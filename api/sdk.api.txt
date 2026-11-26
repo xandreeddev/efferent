@@ -5,6 +5,7 @@ class Curator
 class CurrentTurn
 class EmbedFailed
 class Embedder
+class ErasureRefused
 class Feed
 class FeedPayloadInvalid
 class FeedRefused
@@ -253,9 +254,9 @@ const checkedKnowledgeOptions
 const checkedMeaningOptions
 const clipTo
 const clippedMarker
-const contextHeld
 const conversationKeyOf
 const conversationOwner
+const conversationTombstoneOf
 const cosine
 const curate
 const curateAgain
@@ -274,12 +275,13 @@ const enqueue
 const enqueued
 const entityEvent
 const erasableInProcessJournal
+const eraseConversation
 const eraseKnowledgeOf
+const eraseOwnedConversation
 const eraseOwnedKnowledge
 const eraseOwnedSources
 const eraseSources
 const erasureOf
-const erasureOfAll
 const estimateContext
 const estimateTokens
 const factHandlers
@@ -338,8 +340,6 @@ const memoryWrapperConformance
 const messageText
 const modelAnswer
 const nextIds
-const originOf
-const ownLineage
 const ownedJournal
 const ownedKnowledgeId
 const ownedKnowledgeJournal
@@ -389,7 +389,6 @@ const staged
 const standing
 const statusOf
 const steerable
-const storedKnowledgeOf
 const summarizedEvent
 const summarizerConformance
 const summaryMemory
@@ -401,15 +400,14 @@ const taskReport
 const taskTools
 const tasks
 const tombstoneOf
-const tombstoned
 const turnSource
 const turnsOf
-const unfinishedOf
 const unitVector
 const vectorSpacesConformance
 const vectorStoreConformance
 const viewEvent
 const viewsOf
+const visibleRecords
 const waitingOf
 const webStorageJournal
 const wholeTombstoneOf
@@ -562,7 +560,6 @@ type KnowledgeErasedData
 type KnowledgeRecalledData
 type KnowledgeTombstoneData
 type LearnedData
-type Lineage
 type LoadedSkill
 type MediaHash
 type MediaRefusedBecause

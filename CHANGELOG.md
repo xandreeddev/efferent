@@ -220,44 +220,56 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 - `@xandreed/core`: a plugin's sessions (ADR 0048). Every owner under
   `RESERVED_OWNER_PREFIX` (`plugin.`) is a plugin's (`isReservedOwner`), and
   `Sessions.fork` refuses its session with `SessionRefused`'s new reason
-  `Unbranchable` (`branchable`). A branch of a branch names every session
-  before it and where each was cut (`Branch.origins`, `Origin`), which the
-  storage kit's `fork` check holds.
+  `Unbranchable` (`branchable`).
 - `@xandreed/sdk`: erasure by identity, generation and lock (ADR 0048).
   `OwnerId` (`OWNER_LIMIT`, `ownerIdOf`, `ownerKeyOf`) is what every owned
   knowledge function and every `PassageStore` call takes, and what is kept
   per owner is keyed by its SHA-256; `conversationOwner` refuses a chain
-  holding another person (`OwnerRefused`), which then recalls nothing;
-  erasing an owner leaves their session as stubs, failed turns' reasons
-  too (`erasureOfAll`). Every erasure appends `plugin.knowledge.tombstone`
-  (`knowledgeTombstoneEvent`, `KnowledgeTombstoneData`, `TombstonedTurn`,
-  skippable), the turns it takes out named where they were first said, each
-  conversation by a key (`ConversationKey`, `conversationKeyOf`, `Lineage`,
-  `ownLineage`, `originOf`, `tombstoneOf`, `wholeTombstoneOf`); it decides
-  at once: `knowledgeOf` leaves out what it erases whatever the redaction
-  did (`storedKnowledgeOf`, `Knowledge.withheld`), and the next erasure or
-  `finishErasures` redacts what one left (`unfinishedOf`); its count is the
-  knowledge's generation (`Knowledge.erasures`, `Erasures`). A redaction is
+  holding another person (`OwnerRefused`), which then recalls nothing.
+  An erasure has three units: the owner (`eraseKnowledgeOf`, which leaves
+  the session as stubs), the conversation (`eraseConversation`,
+  `eraseOwnedConversation`) and the source (`eraseSources`); a branch is a
+  conversation of its own, which an erasure in the one it was cut from does
+  not reach. Erasing a source resets every later source of its conversation
+  (`ErasedSources.reset`): what their curations made goes, and `curateAgain`
+  curates them again without it. Every erasure appends
+  `plugin.knowledge.tombstone` (`knowledgeTombstoneEvent`,
+  `KnowledgeTombstoneData`, `TombstonedTurn`, skippable), its turns and
+  conversations each by a key (`ConversationKey`, `conversationKeyOf`,
+  `tombstoneOf`, `conversationTombstoneOf`, `wholeTombstoneOf`); it decides
+  at once: every reader goes through it (`visibleRecords`, `knowledgeOf`,
+  `keptFrom`, `Knowledge.withheld`), and the next erasure or
+  `finishErasures` redacts what one left (`erasureOf`), every failed turn's
+  reason left as `erased`; its count is the knowledge's generation
+  (`Knowledge.erasures`, `Erasures`). Recall by meaning reads the knowledge
+  again when an erasure came while it embedded. A redaction is
   a compare and set: `Redaction.was` names the record a change was made
   from, and `JournalErasure.redact` refuses the whole once one changed
   (`SeqConflict`; the erasure kit's `redact-changed`). A failed curation
   stores the kernel's words (`NOT_CURATED.call`, `.reply`, `.review`). A
   curation that overlaps
   an erasure stores nothing (`NOT_CURATED.stale`), an erased turn is never
-  curated again under any id (`tombstoned`, `NOT_CURATED.tombstoned`) nor
-  kept as context (`contextHeld`, `SourceFrom`), and `curate` refuses
+  curated again under any id (`NOT_CURATED.tombstoned`) nor kept as a later
+  turn's context (`SourceFrom`), and `curate` refuses
   another person's conversation into an owner's knowledge
   (`NOT_CURATED.otherOwner`). `Generation`, which `VectorSpaces.generation`
   and `PassageStore.generation` read and a put carries, refused as `erased`
   once an erasure moved it. `unitVector`. A feed never serves a plugin's
-  session.
+  session. `ErasureRefused`: a store that cannot erase where it is asked
+  refuses with nothing changed; `JournalErasure`'s `erase` and `redact`,
+  `VectorSpaces.drop` and `PassageStore.erase` may fail with it.
 - `@xandreed/sdk/node`: `postgresVectors` and `postgresPassages` keep a
   `generations` table, with the vectors' lengths, at index layout 3; a put
   locks its name's generation row and checks the generation and the length
   there, so a drop or another length since a host's REPEATABLE READ
   transaction began refuses the put; locks are in the index's own
   namespace; passages are keyed by the owner's hash, and vectors kept at
-  length 1.
+  length 1. A drop, an erasure of passages and `erasablePostgresJournal`'s
+  erase and redaction inside a host's transaction above READ COMMITTED are
+  refused (`ErasureRefused`, `isolation`); a redaction reads its places
+  10,000 at a time, so one of any size runs in one transaction; a model's
+  length is released once its last passage goes, by a put that replaced it
+  too.
 
 ### Changed
 
@@ -267,17 +279,18 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `tombstoned` and `otherOwner`; `KNOWLEDGE_VOCABULARY` knows
   `plugin.knowledge.erased` and `plugin.knowledge.tombstone`. A `Knowledge`
   built by hand adds `erased: []`, `erasures: { generation: 0, turns: [],
-  unplaced: false }` and `withheld: { entities: [], memories: [] }`.
+  conversations: [] }` and `withheld: { entities: [], memories: [] }`.
   `eraseSources` answers among `sources` every other source of an erased
-  turn it took with them. `plugin.knowledge.failed` stores the kernel's
-  words, no longer the curator's; `CurationOutcome` still answers with
-  them. `erasureOf` takes what a tombstone decides, `erasureOfAll` the place
-  of its tombstone.
+  turn it took with them, and the sources it reset (`reset`).
+  `plugin.knowledge.failed` stores the kernel's words, no longer the
+  curator's; `CurationOutcome` still answers with them. `erasureOf(journal)`
+  gives what the journal's tombstones decided and its records do not show
+  yet.
 - `@xandreed/sdk`: `Redaction` has a field, `was`, the record a change was
   made from; a store's `redact` refuses a change whose record changed.
 - `@xandreed/sdk`: an owner's passages of a model keep their length until
-  none of that model is left; a source put again with another length is
-  refused (`dimension`).
+  none of that model is left; a source put again with another length of
+  the same model is refused (`dimension`).
 - `@xandreed/sdk`: `PassageStore`, `indexPassages` and `findPassages` take
   an `OwnerId`, no longer core's `Owner`.
 - `@xandreed/sdk`: `cosine` divides each vector by its largest number

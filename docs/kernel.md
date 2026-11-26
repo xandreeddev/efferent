@@ -1925,41 +1925,52 @@ the owner's vectors, kept in the space of `VectorSpaces` named after the
 owner's session; no option names the owner, so recall cannot be pointed at
 another's. A store that can erase gives `JournalErasure` beside
 `JournalStorage` (`erasableInProcessJournal`, and `erasablePostgresJournal`
-on the Node entry): `eraseKnowledgeOf(owner)` replaces every record of the
-owner's session with `plugin.knowledge.erased`, and every failed turn's
-reason with `erased`, leaving the session with no word of what it held, so a
-curation asked before finds its source gone; and
-`eraseSources(session, sources)` replaces, at their places, every record
-that holds what the sources said or what was made of it, and rewrites
-without its context every later source whose conversation holds an erased
-turn, whatever order they were stored in; a memory a source ended stands
-again. Each erasure first appends a tombstone
-(`plugin.knowledge.tombstone`) naming the turns it takes out where each was
-first said, a branch's copied turn as the turn it copies (a branch's header
-names every session it came from), each conversation by a key, never its
-id. The tombstone decides at once: every read of the knowledge leaves out
-what it erases, so a redaction that fails after it exposes nothing, and the
-next erasure, or `finishErasures(session)`, carries it out. A redaction is a
-compare and set: it changes a record only while it is the one it was made
-from, so an erasure cut short never writes back what a later one took out.
-A failure is stored in the kernel's words, never the curator's. The
-tombstones count the knowledge's generation: a curation that overlaps any erasure
-stores nothing and waits for `curateAgain` (`NOT_CURATED.stale`), since what
-its curator was shown may hold the erased words; an erased turn is never
-curated again, whatever source id or branch it comes under
-(`NOT_CURATED.tombstoned`), and a source curated later is stored without a
-context that may hold one. The owner's vectors are an index of the journal: a host that
-recalls by meaning erases with `eraseOwnedKnowledge` and
+on the Node entry). An erasure has three units, and nothing else is traced:
+the owner, `eraseKnowledgeOf(owner)`, which replaces every record of the
+owner's session with `plugin.knowledge.erased`, leaving the session with no
+word of what it held, so a curation asked before finds its source gone; the
+conversation, `eraseConversation(session, conversation)`, every source of
+it and every turn of it, whenever it comes; and the source,
+`eraseSources(session, sources)`, which replaces, at their places, every
+record that holds what the sources said or what was made of it. A branch is
+a conversation of its own: erasing a turn in the conversation it was cut
+from does not reach its copy, and a host erases each conversation it wants
+gone. Erasing a source resets every later source of its conversation, since
+its curation was made with the erased turn in view: what it made goes, and
+it waits for `curateAgain`, which a host runs for each source the erasure
+answers in `reset`; a memory a source ended stands again. Each erasure
+first appends a tombstone (`plugin.knowledge.tombstone`) naming the turns
+and conversations it takes out, each conversation by a key, never its id,
+the sources it erases and those it resets. The tombstone decides at once:
+every reader goes through it (`visibleRecords`, which `knowledgeOf` and
+`keptFrom` read), so a redaction that fails after it exposes nothing, and
+the next erasure, or `finishErasures(session)`, carries it out. A
+redaction is a compare and set: it changes a record only while it is the
+one it was made from, so an erasure cut short never writes back what a
+later one took out. A failure is stored in the kernel's words, never the
+curator's, and every erasure leaves each failed turn's reason as `erased`.
+The tombstones count the knowledge's generation: a curation that overlaps
+any erasure stores nothing and waits for `curateAgain`
+(`NOT_CURATED.stale`), since what its curator was shown may hold the erased
+words; an erased turn or conversation is never curated again, whatever
+source id it comes under (`NOT_CURATED.tombstoned`), and a later turn's
+new source is stored without the context the host gives. The owner's
+vectors are an index of the journal: a host that recalls by meaning erases
+with `eraseOwnedKnowledge`, `eraseOwnedConversation` and
 `eraseOwnedSources`, which also drop the owner's space. A drop counts one
 more generation of the space, and a request that read the knowledge before
-it has its put refused, so nothing erased is put back; the next request
-embeds what stands again. Documents a person brought are a `PassageStore`'s,
-by an `OwnerId` and a source (`indexPassages`, `findPassages`), erased by
-source or by owner with a generation of their own (ADR 0047); on the Node
-entry `postgresVectors` and `postgresPassages` keep both in Postgres with
-pgvector, an owner by their hash, and a put checks the generation and the
-vectors' length under its row's lock, so a drop, or another length, is seen
-even inside a host's REPEATABLE READ transaction.
+it has its put refused, so nothing erased is put back; a request reads the
+generations again after it embeds, and reads the knowledge again when one
+moved; the next request embeds what stands again. Documents a person
+brought are a `PassageStore`'s, by an `OwnerId` and a source
+(`indexPassages`, `findPassages`), erased by source or by owner with a
+generation of their own (ADR 0047); on the Node entry `postgresVectors` and
+`postgresPassages` keep both in Postgres with pgvector, an owner by their
+hash, and a put checks the generation and the vectors' length under its
+row's lock, so a drop, or another length, is seen even inside a host's
+REPEATABLE READ transaction; a drop or an erasure there is refused
+(`ErasureRefused`), since its delete could not see a row put since the
+snapshot.
 
 ## The inbox: queueing messages for a turn
 
