@@ -58,7 +58,14 @@ kernel's rules:
   behind itself and returns. Never join or
   interrupt a listener's fiber in a way that waits for it, and never issue
   the report from the listener's own interruption: an uninterruptible one
-  never gets there. Whatever a handler ends with is its own failure,
+  never gets there. A publisher may also stop waiting without cutting
+  anyone short (`PublishOptions.stopWaiting`): from that signal on, the
+  listener it waits for and each after it are called and left running, the
+  failure of one left so reported by a fiber of its own when it ends, and
+  the event is handed over. A waiting listener's call marks the listener's
+  own fiber by its id (`waitingDelivery`, the event as published): a fiber
+  it forks inherits the mark and is told apart by its own id, so never read
+  "inside a listener" from a `Context.Reference` alone. Whatever a handler ends with is its own failure,
   `ListenerFailed`, an interrupt it was not sent included (`Effect.interrupt`,
   a join of an interrupted fiber, an await of an interrupted deferred):
   only the interruption of whoever waits is the cut, so a handler's own
@@ -176,10 +183,15 @@ kernel's rules:
   does not wait for its announcement. A session's events are announced in
   one line, in the order stored or said, none lost or announced twice
   whoever is interrupted (`Sessions`): a turn's end, a cancel's included, is
-  heard after its start, records and live events, within the plugin's one
-  bound on a turn's close, which cuts a slower listener short and hands each
-  event over all the same, in order; notes are announced beside the line. A
-  turn cancelled before its body runs never runs it (`NoOpenTurn`). A live
+  heard after its start, records and live events, each announcement waiting
+  for its listeners a bound of the plugin's at most and the close within
+  another, past which a slower listener is left running and each event is
+  handed over all the same, in order; notes are announced beside the line.
+  Inside the session is a fiber (a waiting listener's own, or a decision's),
+  never what a fiber inherits. Every store call is bounded, and a plugin
+  whose scope closed refuses every write before the store is asked. A
+  turn cancelled before its body runs never runs it (`NoOpenTurn`): a
+  cancel marks it closed in the step that stores its end. A live
   event a `transact`'s `decide` publishes is announced before the decision's
   record, once the write lock is let go (`OpenSession.publish`). A handler
   that throws as it is called is that listener's failure, never the

@@ -27,7 +27,8 @@ const calls = (made: ReadonlyArray<readonly [string, unknown]>, files: Layer.Lay
     const paths = yield* workspace.list(Option.none())
     const after = Object.fromEntries(yield* Effect.forEach(paths, (path) => Effect.map(workspace.read(path), (text) => [path, text] as const), { concurrency: 1 }))
     return { stored, after, heard: yield* Ref.get(heard) }
-  }).pipe(Effect.provide(Layer.mergeAll(fileHandlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))).pipe(Layer.provideMerge(files))))))
+    // The turn closes with this scope, before the plugins it runs over close.
+  })).pipe(Effect.provide(Layer.mergeAll(fileHandlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))).pipe(Layer.provideMerge(files)))))
 
 const results = (stored: ReadonlyArray<Message | undefined>) => stored.map((message) => (message?._tag === "ToolResult" ? [message.result, message.isFailure] : message))
 

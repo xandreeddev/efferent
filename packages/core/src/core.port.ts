@@ -39,6 +39,16 @@ export interface PublishOptions {
    * asks for it: the end of a turn, a queued message.
    */
   readonly listenerFailures?: "fail" | "report"
+  /**
+   * When the publisher stops waiting. Once this effect completes, the
+   * publish waits for no waiting listener: the one it is waiting for is
+   * left running, not interrupted, and each after it is called and left
+   * running too; the event is then handed over. A listener left so reports
+   * its failure (`core.listener.failed`) when it ends, and may hear later
+   * events before it finishes. Until then the publish waits as it always
+   * does. The session plugin bounds each of its announcements so.
+   */
+  readonly stopWaiting?: Effect.Effect<void>
 }
 
 /**
@@ -67,7 +77,12 @@ export interface PublishOptions {
  * interrupted behind it. The close of a listener's scope does not wait for
  * a call of the listener that is under way either. Whatever a handler ends
  * with is its own failure, an interrupt it was not sent included: only the
- * interruption of whoever waits cuts a listener short.
+ * interruption of whoever waits cuts a listener short. A publisher that
+ * would stop waiting without cutting its listeners short says when
+ * (`PublishOptions.stopWaiting`): from then on it waits for none, leaves
+ * them running and hands the event over. A waiting listener's own fiber is
+ * marked for as long as it handles the event (`waitingDelivery`, by the
+ * fiber's id, so a fiber it forks is not marked).
  */
 export class Core extends Context.Service<Core, {
   /** Tell every listener; stores nothing. Told to report its listeners' failures, it cannot fail. */

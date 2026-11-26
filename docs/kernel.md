@@ -928,17 +928,29 @@ place in line, and each announcement, on a fiber of the plugin, begins once
 the one before it ended; nothing else publishes them. So no stored event is
 lost or announced twice, whoever is interrupted, and none is heard out of
 the order stored. The session is freed once the listeners the end's
-announcement waits for are done or cut short, just before the end is
+announcement waits for are done or left behind, just before the end is
 handed to the background and the stream, and the next turn's start is in
-line after that end. An end sets one deadline, `closeWait` (5 seconds when
-left out) on the monotonic clock from its store, for every announcement in
-line up to it, its own included: a waiting listener still running then is
-cut short and reported, and each event is handed over all the same, in
-order, so the session is held at most that long. A waiting listener that
-never returns holds the announcements after it until that deadline. So
-whoever hears of the end in the background finds the session free. Until
-then the session is busy, and a turn asked for it is refused with
-`SessionBusy`.
+line after that end. Each announcement waits for its listeners
+`listenWait` at most (`closeWait` when left out), and an end sets one
+deadline, `closeWait` (5 seconds when left out) on the monotonic clock
+from its store, for every announcement in line up to it, its own
+included: past either, the announcement stops waiting and goes on (core's
+`stopWaiting`), leaving a listener still running to run on, its failure
+reported when it ends, so a listener slower than that may hear later
+events before it finishes, and the session is held at most `closeWait`.
+So whoever hears of the end in the background finds the session free.
+Until then the session is busy, and a turn asked for it is refused with
+`SessionBusy`. Every call the plugin makes to the store is bounded too,
+by `storeWait` (30 seconds when left out): past it the call fails as
+`Unavailable` and lets go of the turn's lock, and what it asked may or may
+not be in the journal, which the next write reads. As the plugin's own
+scope closes it begins nothing more and gives the turns it holds
+`closeWait` to close (a plugin over it, closing at the same time, may be
+closing them); then it writes nothing more: a write, a note, a turn, its end,
+a recovery and a cancel are refused before the store is asked
+(`JournalStorageError`, `Unavailable`; a publish, `NoOpenTurn`), so a turn
+whose scope outlives the plugin stays open in the journal until a
+recovery, and nothing of it is announced after the plugin went.
 
 A host follows events by running the stream, which has no replay, so it
 starts reading before the turn it wants to see:
@@ -1035,12 +1047,13 @@ session, a tool or a memory, publishes a live fact about its turn with
 ```ts
 const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
   yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
+  yield* gone
   const inside = yield* insideOf(open.id)
   const kept = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
     if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
-    return yield* store(open, event, false, told(inside))         // in the journal, after any note before it, and in line to be announced
+    return yield* store(open, event, false, told(!waits(inside)))  // in the journal, after any note before it, and in line to be announced
   }))
-  if (!inside) yield* heardBy(kept.announcement)                  // then announced, in the order stored, before the turn's end
+  if (waits(inside)) yield* heardBy(kept.announcement)            // then announced, in the order stored, before the turn's end
   return kept.stored
 })
 ```

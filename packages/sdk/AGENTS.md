@@ -633,15 +633,26 @@ imports `node:path` and must be caught.
   that awaits the one before it, publishes, and only then lets the next
   begin (`announceOne`); nothing else publishes a session's events. A
   writer waits for its announcement's outcome (`heardBy`), but one inside
-  the session (`Insides`, a `Context.Reference` whose mark holds only while
-  an announcement's listeners or a `decide` run, `within`), whose event is
-  announced in its place with failures reported; a live event a `decide`
-  says waits in line for the lock to be let go and comes before the
-  record. An end (`closing`) sets the deadline of its group, `closeWait`
-  on the monotonic clock from its store, past which a waiting listener is
-  cut and the event handed over all the same (a publish cut before it began
-  is published again); it gives the claim back just before its hand-over
-  and on settle, and its caller only waits. A cancel said to come from a
+  the session (`insideOf`, by the running fiber's id: the fiber running a
+  `decide`, kept in `decisions` by `deciding` under its fiber and session, or a waiting listener's own
+  fiber, core's `waitingDelivery`, whose event is in `announcing`; never a
+  fiber either forks), whose event is announced in its place with failures
+  reported; a live event a `decide` says waits in line for the lock to be
+  let go and comes before the record. Each announcement waits for its
+  listeners `listenWait` at most (`closeWait` when left out), and an end
+  (`closing`) sets the deadline of its group, `closeWait` on the monotonic
+  clock from its store: past either, the publish stops waiting (core's
+  `stopWaiting`), leaving a listener running, and the event is handed over;
+  an end gives the claim back just before its hand-over and on settle (the
+  token guard makes the second a no-op that frees no later claim), and its
+  caller only waits. Every store call goes through `answered`: a fiber of
+  its own, waited `storeWait` at most (30 seconds), then `Unavailable` and
+  the call interrupted behind. A plugin whose scope closed (`shut`, set by
+  its first finalizer) refuses every write before the store is asked
+  (`gone`, inside `appendAt` and at each entry; a publish `NoOpenTurn`). A
+  cancel marks the turn closed between its store and its place in line
+  (`appendAndEnqueue`'s `marked`), and the opener reads `closed` under the
+  turn's lock. A cancel said to come from a
   waiting listener (`fromListener`) does not wait for the end's
   announcement; every other cancel does. The start is stored, the turn
   registered and the start put in line in one step (`claimTurn`,
@@ -661,13 +672,14 @@ imports `node:path` and must be caught.
   `NoOpenTurn`. The lock holds the store and not the announcement, so no
   listener holds the end; each event is announced after its own store.
   The place is unknown from the moment a store is asked until it reports
-  success: a write interrupted while its store had not answered, or one
-  whose store failed after it kept the event, leaves the next write, the
-  end's included, to read the last place from the store, so the end is
-  stored after it (such an event is in the journal and was never
-  announced). Its end is stored, then announced with
-  `listenerFailures: "report"` on a fiber of the plugin bounded
-  by `closeWait`, whatever its listeners do, and the session is freed in
+  success: a write is never interrupted while its store has not answered
+  (`storeWait` bounds the wait), and one whose store failed or timed out
+  after it kept the event leaves the next write, the end's included, to
+  read the last place from the store, so the end is stored after it (such
+  an event is in the journal and was never announced). Its end is stored,
+  then announced with `listenerFailures: "report"` on a fiber of the
+  plugin bounded by `listenWait` and `closeWait`, whatever its listeners
+  do (a slower one left running), and the session is freed in
   the publish's own step before the hand-over (`beforeHandOver`): events
   appended one after another reach listeners in journal order, whoever
   hears of the end in the background finds the session free (held by a
@@ -850,7 +862,21 @@ imports `node:path` and must be caught.
   opening, a cancel given a far larger scheduler budget than the opener or
   a live event's publisher, and interrupting a recovery after its store, each at every point
   under several budgets, every stored event handed over once, in journal
-  order, and the session freed (`streamOf`); a cancel by the holding plugin of a turn
+  order, and the session freed (`streamOf`); a detached fiber of a
+  decision saying a live event at once under every small budget of its own
+  while the turn runs on, handed over before the end or refused; a decision
+  of one session transacting on another on its fiber, still its own
+  session's; a listener waiting for a worker the body started, or one it
+  forks, that writes to the turn, a
+  start listener that never returns and a listener's write inside a
+  timeout, each let go at `listenWait`; a store that never answers, bounded
+  by `storeWait`, a cancel taking the turn after it and a host's timeout
+  returning within it; a cancel a start listener starts elsewhere, the body
+  never running once the end is in the journal however late the store
+  answers; a plugin whose scope closed refusing an end, an append, a
+  check-then-append, a publish, a note, a turn, a recovery and a cancel
+  before the store is asked, nothing announced (`closable`), and closed
+  while an append is under way, at every point, never hanging it; a cancel by the holding plugin of a turn
   another plugin closed completing `closed` at once; read back by `turnsOf`;
   two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every

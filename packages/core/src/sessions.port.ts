@@ -45,7 +45,12 @@ export interface OpenSession {
   /**
    * Store the event at the next place of the journal, then announce it on
    * `Core` under the same name, and return it as stored. A waiting listener
-   * that fails fails the append, after the event is stored. Once the turn
+   * that fails fails the append, after the event is stored, while the
+   * announcement waits for it: one slower than the plugin's bound on an
+   * announcement is left behind, and its failure reported when it ends,
+   * never the append's. A store that does not answer within the plugin's
+   * bound fails it (`JournalStorageError`, `Unavailable`), and the event may
+   * or may not be in the journal, unannounced. Once the turn
    * closed, an append is refused (`SessionRefused`, `NoOpenTurn`), and so
    * is one to a turn another writer closed in the store (`recover`). A record
    * named under `core.` is refused (`SessionRefused`, `ReservedName`) and
@@ -76,7 +81,8 @@ export interface OpenSession {
   readonly transact: <A, E, R>(decide: Decide<A, E, R>) => Effect.Effect<Noted<A>, E | JournalStorageError | ListenerFailed | SessionRefused, R>
   /**
    * Publish a live event of `definition` about this turn, on `Core`: it is
-   * stored nowhere. A waiting listener that fails fails the publish. Once
+   * stored nowhere. A waiting listener that fails fails the publish, while
+   * the announcement waits for it (the plugin's bound on one). Once
    * the turn closed, a publish is refused (`SessionRefused`, `NoOpenTurn`).
    * So a part that holds the open session, a tool or a memory, needs no
    * `Core` to say what it is doing. It is announced in its place among the
@@ -138,10 +144,20 @@ export interface CancelOptions {
  * events (its turns' starts, records, live events and ends) are announced
  * one after another, in the order stored or said, whoever stores them and
  * whatever interrupts them: each stored event is announced once, never
- * lost. A waiting listener that holds one holds those after it, until the
- * next end's bound on a close cuts it short. A note waits for no turn and
- * is announced beside them, so it may be handed over out of the journal's
- * order. A store
+ * lost. A waiting listener that holds one holds those after it for a
+ * bound of the plugin's at most; past it the announcement stops waiting,
+ * leaves the listener running (its failure reported when it ends) and goes
+ * on, so a listener slower than that may hear later events before it
+ * finishes. Inside the session is a fiber, never what a fiber inherits: a
+ * waiting listener's own fiber writes to the session without waiting for
+ * its own announcement, which comes after the one it is part of, and so
+ * does the fiber running a `transact`'s `decide`; a fiber either forks (a
+ * worker, a timeout, a race) writes as any other does. A note waits for no
+ * turn and is announced beside them, so it may be handed over out of the
+ * journal's order. Each call to the store is bounded by the plugin: past
+ * the bound it fails (`JournalStorageError`, `Unavailable`), and what it
+ * asked may or may not be in the journal. Once the plugin is gone (its
+ * scope closed), every write is refused before the store is asked. A store
  * failure is a `JournalStorageError`, and a turn whose end cannot be stored
  * stays open, as the journal says it is. A store has one writer: `recover`
  * closes a turn whose writer is gone, and only a host knows that it is.
@@ -197,14 +213,16 @@ export class Sessions extends Context.Service<Sessions, {
    * refused rather than waiting for itself. The end is heard after every
    * event of the session stored or said before it (the turn's start, its
    * appends and `transact`s, its live events), within the plugin's one bound
-   * on a turn's close: a listener slower than that is cut short, and each
-   * event is handed over all the same, in order. The only cancel that
+   * on a turn's close: a listener slower than that is left behind, and each
+   * event is handed over all the same, in order. A cancel marks the turn
+   * closed in the step that stores its end, before any listener can run, so
+   * a body that has not begun never runs after it. The only cancel that
    * returns before the session is free is one asked with `fromListener`
    * (`CancelOptions`), by a waiting listener of such an event: the end comes
    * after that event's announcement, so the cancel returns once the end is
    * stored, and the end is announced once that announcement ended. Asked
    * there without it, the cancel waits for the end, which waits for the
-   * listener until the plugin's bound runs out.
+   * listener until the plugin's bound on an announcement runs out.
    * A cancel asked once the turn's own end is stored gives false and leaves
    * its `closed` pending. A cancel that races a body that returned records
    * the turn as cancelled when its end is stored first.

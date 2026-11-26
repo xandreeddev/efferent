@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Scheduler, Schema, Scope, Stream } from "effect"
-import { kernel, makeCore } from "./core.adapter.js"
+import { kernel, makeCore, waitingDelivery } from "./core.adapter.js"
 import { Core } from "./core.port.js"
 import { announced, live, liveEvent, stored, storedEvent } from "./event.entity.functions.js"
 import type { KernelEvent } from "./event.entity.js"
@@ -238,6 +238,65 @@ describe("Core.publish", () => {
       return yield* Ref.get(ran)
     }))
     expect(ran).toEqual(["first"])
+  })
+})
+
+describe("a publisher that stops waiting (stopWaiting)", () => {
+  test("leaves a waiting listener still running to run on, calls each one after it, hands the event over, and reports the one left behind when it fails", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const release = yield* Deferred.make<void>()
+      const reported = yield* Deferred.make<KernelEvent>()
+      const second = yield* Ref.make(0)
+      yield* core.on(listenerFailedEvent, (event) => Deferred.succeed(reported, event), { name: "host" })
+      yield* core.on(ticked, () => Effect.andThen(Deferred.await(release), Effect.fail(new Broken({ message: "late" }))), { wait: true, name: "slow" })
+      yield* core.on(ticked, () => Ref.update(second, (count) => count + 1), { wait: true, name: "second" })
+      const handed = yield* untilProbe(core)
+      // The publisher stops waiting at once: the slow listener is left running, not interrupted.
+      yield* core.publish(tick(1), { stopWaiting: Effect.void })
+      const heardSecond = yield* Ref.get(second)
+      yield* Deferred.succeed(release, undefined)
+      const report = yield* Deferred.await(reported)
+      yield* core.publish(probe)
+      return { heardSecond, report, handed: Array.from(yield* Fiber.join(handed), (event): string => event.name) }
+    }).pipe(Effect.timeout("2 seconds")))
+    expect(result.heardSecond).toBe(1)
+    expect(result.report).toMatchObject({ name: listenerFailedEvent.name, data: { listener: "slow", event: ticked.name, reason: "Broken: late" } })
+    expect(result.handed.slice(0, 1)).toEqual([ticked.name])
+  })
+
+  test("waits as it always does while the signal has not come: a listener that returns in time is waited for, its failure the publisher's", async () => {
+    const failure = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      yield* core.on(ticked, () => Effect.andThen(Effect.sleep("10 millis"), Effect.fail(new Broken({ message: "in time" }))), { wait: true, name: "timely" })
+      return yield* Effect.flip(core.publish(tick(1), { stopWaiting: Effect.never }))
+    }).pipe(Effect.timeout("2 seconds")))
+    expect(failure).toMatchObject({ _tag: "ListenerFailed", listener: "timely" })
+  })
+})
+
+describe("waitingDelivery", () => {
+  test("is the event on a waiting listener's own fiber, and none on a fiber it forks, in a background listener, or outside", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const own = yield* Deferred.make<Option.Option<KernelEvent>>()
+      const forked = yield* Deferred.make<Option.Option<KernelEvent>>()
+      const background = yield* Deferred.make<Option.Option<KernelEvent>>()
+      yield* core.on(ticked, () => Effect.gen(function* () {
+        yield* Deferred.succeed(own, yield* waitingDelivery)
+        yield* Fiber.join(yield* Effect.forkChild(Effect.flatMap(waitingDelivery, (seen) => Deferred.succeed(forked, seen))))
+      }), { wait: true, name: "waiting" })
+      yield* core.on(ticked, () => Effect.flatMap(waitingDelivery, (seen) => Deferred.succeed(background, seen)), { name: "background" })
+      const event = tick(1)
+      yield* core.publish(event)
+      return {
+        own: Option.map(yield* Deferred.await(own), (seen) => seen === event),
+        forked: yield* Deferred.await(forked),
+        background: yield* Deferred.await(background),
+        outside: yield* waitingDelivery,
+      }
+    }).pipe(Effect.timeout("2 seconds")))
+    expect(result).toEqual({ own: Option.some(true), forked: Option.none(), background: Option.none(), outside: Option.none() })
   })
 })
 

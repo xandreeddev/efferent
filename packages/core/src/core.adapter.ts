@@ -1,4 +1,4 @@
-import { Cause, Effect, Fiber, Layer, Option, PubSub, Ref, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Fiber, Layer, Option, PubSub, Ref, Stream } from "effect"
 import type { Schema } from "effect"
 import { Core } from "./core.port.js"
 import type { ListenOptions, PublishOptions } from "./core.port.js"
@@ -22,11 +22,26 @@ export interface KernelOptions {
 
 const DEFAULT_CAPACITY = 256
 
+/** The waiting listener's call a fiber runs, by that fiber's id: its forks inherit it, and are told apart by their own id. */
+const WaitingCall = Context.Reference<Option.Option<{ readonly fiber: number; readonly event: KernelEvent }>>("@xandreed/core/WaitingCall", { defaultValue: () => Option.none() })
+
+/**
+ * The event the running fiber is a waiting listener's own call of, as `makeCore` publishes it: the very event given to
+ * `publish`, while its publisher waits for the call. None on any other fiber: a fiber the listener forks (a timeout, a
+ * race, a worker), a background listener's, the publisher's. A part that must tell a listener's own write from any
+ * other reads it (the session plugin: a waiting listener's write to its session does not wait for its own
+ * announcement, which comes after the one it is part of). A `Core` not made by `makeCore` marks no call.
+ *
+ * @public
+ */
+export const waitingDelivery: Effect.Effect<Option.Option<KernelEvent>> = Effect.withFiber((fiber) =>
+  Effect.map(WaitingCall, (call) => Option.flatMap(call, (marked) => marked.fiber === fiber.id ? Option.some(marked.event) : Option.none())))
+
 /** A listener the publisher waits for, in the order it registered. */
 interface Waiting {
   readonly key: number
   readonly event: EventName
-  readonly run: (event: KernelEvent) => Effect.Effect<void, ListenerFailed>
+  readonly run: (event: KernelEvent, stopped: Option.Option<Deferred.Deferred<void>>) => Effect.Effect<void, ListenerFailed>
 }
 
 /**
@@ -59,20 +74,41 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
   /**
    * Call a listener on a fiber of its own and wait for it. When the wait is
    * interrupted it returns at once, whatever the listener is doing: `cut`
-   * runs, and the listener is interrupted behind the one who waited.
+   * runs, and the listener is interrupted behind the one who waited. When
+   * `stopped` is done first, it returns at once too, and leaves the listener
+   * running: a fiber that holds nobody reports the failure it ends with. A
+   * waiting call marks the listener's own fiber (`waitingDelivery`).
    */
-  const call = (listener: string, event: KernelEvent, run: Effect.Effect<void, ListenerFailed>, cut: Effect.Effect<void>) =>
+  const call = (event: KernelEvent, run: Effect.Effect<void, ListenerFailed>, cut: Effect.Effect<void>, marked: boolean, stopped: Option.Option<Deferred.Deferred<void>>) =>
     Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
+      const own = marked ? Effect.withFiber((fiber) => Effect.provideService(run, WaitingCall, Option.some({ fiber: fiber.id, event }))) : run
       // Started at once, so a listener that does not suspend is done before anything else runs, as if it were called in place.
-      const fiber = yield* Effect.forkDetach(run, { startImmediately: true })
-      return yield* restore(Fiber.join(fiber)).pipe(
+      const fiber = yield* Effect.forkDetach(own, { startImmediately: true })
+      const waited = Option.match(stopped, {
+        onNone: () => Fiber.join(fiber),
+        onSome: (stop) => Effect.flatMap(
+          Effect.raceFirst(Effect.map(Fiber.await(fiber), Option.some), Effect.as(Deferred.await(stop), Option.none())),
+          (ended) => Option.match(ended, {
+            onSome: (exit) => exit,
+            onNone: () => Effect.asVoid(Effect.forkDetach(Fiber.join(fiber).pipe(Effect.catchTag("ListenerFailed", (failure) => report(event, failure))))),
+          }),
+        ),
+      })
+      return yield* restore(waited).pipe(
         Effect.onInterrupt(() => Effect.andThen(cut, Effect.forkDetach(Fiber.interrupt(fiber)))),
       )
     }))
 
   /** Run a waiting listener, unless its scope closed since the publish began. */
-  const stillWaiting = (listener: Waiting, event: KernelEvent) =>
-    Effect.flatMap(Ref.get(waiting), (now) => now.some((entry) => entry.key === listener.key) ? listener.run(event) : Effect.void)
+  const stillWaiting = (listener: Waiting, event: KernelEvent, stopped: Option.Option<Deferred.Deferred<void>>) =>
+    Effect.flatMap(Ref.get(waiting), (now) => now.some((entry) => entry.key === listener.key) ? listener.run(event, stopped) : Effect.void)
+
+  /** The publisher's signal to stop waiting, as a latch its listeners' calls look at, made for the length of `use`. */
+  const stopSignal = <A, E>(stopWaiting: Effect.Effect<void> | undefined, use: (stopped: Option.Option<Deferred.Deferred<void>>) => Effect.Effect<A, E>) =>
+    stopWaiting === undefined ? use(Option.none()) : Effect.flatMap(Deferred.make<void>(), (stopped) => Effect.flatMap(
+      Effect.forkDetach(Effect.andThen(stopWaiting, Deferred.succeed(stopped, undefined)), { startImmediately: true }),
+      (signalling) => use(Option.some(stopped)).pipe(Effect.ensuring(Effect.forkDetach(Fiber.interrupt(signalling)))),
+    ))
 
   // Waiting listeners first, in registration order; then the publisher's own step; then the hub, whatever they did, so
   // the stream shows what the journal holds. A reader of the hub hears of the event only once it was handed over. By
@@ -82,10 +118,10 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
   function publish(event: KernelEvent, options?: PublishOptions): Effect.Effect<void, ListenerFailed>
   function publish(event: KernelEvent, options?: PublishOptions): Effect.Effect<void, ListenerFailed> {
     const reporting = options?.listenerFailures === "report"
-    return Effect.flatMap(Ref.make<ReadonlyArray<ListenerFailed>>([]), (failed) => {
+    return Effect.flatMap(Ref.make<ReadonlyArray<ListenerFailed>>([]), (failed) => stopSignal(options?.stopWaiting, (stopped) => {
       const run = (listener: Waiting) => reporting
-        ? stillWaiting(listener, event).pipe(Effect.catchTag("ListenerFailed", (failure) => Ref.update(failed, (all) => [...all, failure])))
-        : stillWaiting(listener, event)
+        ? stillWaiting(listener, event, stopped).pipe(Effect.catchTag("ListenerFailed", (failure) => Ref.update(failed, (all) => [...all, failure])))
+        : stillWaiting(listener, event, stopped)
       return Effect.uninterruptibleMask((restore) => restore(Ref.get(waiting).pipe(
         Effect.flatMap((listeners) => Effect.forEach(listeners.filter((listener) => listener.event === event.name), run, { concurrency: 1, discard: true })),
       )).pipe(
@@ -93,7 +129,7 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
         Effect.ensuring(hand(event)),
         Effect.ensuring(Effect.flatMap(Ref.get(failed), (all) => Effect.forEach(all, (failure) => report(event, failure), { concurrency: 1, discard: true }))),
       ))
-    })
+    }))
   }
 
   const on = Effect.fnUntraced(function* <Definition extends EventDefinition<Schema.Json>, E>(definition: Definition, handler: (event: DeliveryOf<Definition>) => Effect.Effect<void, E>, options: ListenOptions) {
@@ -117,7 +153,8 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
     // `core.listener.failed` is never waited for: a report must not be held by the listeners it is for.
     if (options.wait === true && definition.name !== listenerFailedEvent.name) {
       // A waiting listener cut short is reported by name, by the publisher that stopped waiting: it was interrupted, or its limit ran out.
-      const waited = (event: KernelEvent) => ofDefinition(event) ? call(listener, event, run(event), report(event, failed(event, "interrupted before it finished"))) : Effect.void
+      const waited = (event: KernelEvent, stopped: Option.Option<Deferred.Deferred<void>>) =>
+        ofDefinition(event) ? call(event, run(event), report(event, failed(event, "interrupted before it finished")), true, stopped) : Effect.void
       yield* Effect.acquireRelease(
         Ref.update(waiting, (all) => [...all, { key, event: definition.name, run: waited }]),
         () => Ref.update(waiting, (all) => all.filter((entry) => entry.key !== key)),
@@ -129,7 +166,7 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
     // Its scope's close stops the wait for a call under way, and the call behind it: no report, the listener is going.
     yield* Effect.forkScoped(Effect.forever(PubSub.take(subscription).pipe(
       Effect.flatMap((next) => ofDefinition(next)
-        ? call(listener, next, run(next), Effect.void).pipe(Effect.catchTag("ListenerFailed", (failure) => report(next, failure)))
+        ? call(next, run(next), Effect.void, false, Option.none()).pipe(Effect.catchTag("ListenerFailed", (failure) => report(next, failure)))
         : Effect.void),
     )))
   })

@@ -96,6 +96,7 @@ const turnStartedEvent
 const userMessage
 const userMessageEvent
 const vocabularyOf
+const waitingDelivery
 interface CancelOptions
 interface ConformanceCheck
 interface Decided

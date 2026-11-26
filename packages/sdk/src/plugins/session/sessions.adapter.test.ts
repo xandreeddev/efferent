@@ -932,13 +932,16 @@ describe("a cancelled turn (ADR 0041)", () => {
     const budgets = [3, 5, 8, 13, 21, 34]
     const points = Array.from({ length: 12 }, (_, index) => index)
     const results = await run(Effect.forEach(budgets.flatMap((budget) => points.map((point) => [budget, point] as const)), ([budget, point]) => Effect.scoped(Effect.gen(function* () {
-      const { plugins: [turns], core } = yield* over(1)
+      const { plugins: [turns], core, after } = yield* over(1)
       if (turns === undefined) return yield* Effect.die("no session plugin")
       const id = yield* turns.create({ owner })
       const settled = yield* streamOf(core, turns, id)
       const go = yield* Deferred.make<void>()
       const ran = yield* Ref.make(false)
-      const turn = yield* Effect.forkScoped(turns.turn(id, () => Effect.andThen(Ref.set(ran, true), Deferred.await(go))))
+      // What happened, in order: the first end in the journal (the store's own word, as it commits), and the body.
+      const log = yield* Ref.make<ReadonlyArray<string>>([])
+      yield* after((event) => event.name === ENDED ? Ref.update(log, (all) => all.includes("end stored") ? all : [...all, "end stored"]) : Effect.void)
+      const turn = yield* Effect.forkScoped(turns.turn(id, () => Effect.andThen(Effect.andThen(Ref.set(ran, true), Ref.update(log, (all) => [...all, "body"])), Deferred.await(go))))
       for (let step = 0; step < point; step++) yield* Effect.yieldNow
       const cancelled = yield* Effect.match(turns.cancel(id, TurnNumber.make(1)), { onFailure: (error): string => error._tag === "SessionRefused" ? error.reason : error._tag, onSuccess: String })
       yield* Deferred.succeed(go, undefined)
@@ -951,7 +954,10 @@ describe("a cancelled turn (ADR 0041)", () => {
       // which then ran and ended.
       const said = cancelled === "true" ? ended === "cancelled" : cancelled === "false" ? ended === "refused" || (ended === "ended" && (yield* Ref.get(ran))) : cancelled === "SessionBusy" && ended === "ended"
       const whole = probe === "Success" && journal.length === (refused ? 2 : 4) && heard.join(", ") === journal.join(", ")
-      return said && whole ? `cancel ${cancelled}` : `cancel ${cancelled}, turn ${ended}, heard ${heard.join(", ")} of ${journal.join(", ")} after point ${point} under budget ${budget}`
+      // A body that began after the end was in the journal ran in a turn already closed.
+      const order = yield* Ref.get(log)
+      const late = order.includes("body") && order.includes("end stored") && order.indexOf("body") > order.indexOf("end stored")
+      return said && whole && !late ? `cancel ${cancelled}` : `cancel ${cancelled}, turn ${ended}, ${order.join(" then ")}, heard ${heard.join(", ")} of ${journal.join(", ")} after point ${point} under budget ${budget}`
     }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }).pipe(Effect.timeout("30 seconds")))
     expect(results.filter((one) => one !== "cancel true" && one !== "cancel false" && one !== "cancel SessionBusy")).toEqual([])
     // Some case had the cancel find the turn open and cancel it.
@@ -1235,9 +1241,13 @@ describe("a session's announcements, whatever is interrupted or races", () => {
       })))
       const outcome = verdict(yield* settled, budget, point)
       const heardSaid = yield* Ref.get(saidCount)
-      return outcome !== "each once, in order" ? outcome : heardSaid === ((yield* Ref.get(decided)) ? 1 : heardSaid) && heardSaid <= 1 ? outcome : `said heard ${heardSaid} times after point ${point} under budget ${budget}`
+      if (outcome !== "each once, in order") return outcome
+      if (!(heardSaid === ((yield* Ref.get(decided)) ? 1 : heardSaid) && heardSaid <= 1)) return `said heard ${heardSaid} times after point ${point} under budget ${budget}`
+      return heardSaid === 1 ? "each once, in order, said heard" : outcome
     }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }).pipe(Effect.timeout("60 seconds")))
-    expect(results.filter((one) => one !== "each once, in order")).toEqual([])
+    expect(results.filter((one) => one !== "each once, in order" && one !== "each once, in order, said heard")).toEqual([])
+    // Some case had the decision say its event before it was interrupted: it was heard, once.
+    expect(results.filter((one) => one === "each once, in order, said heard").length).toBeGreaterThan(0)
   }, 90_000)
 
   test("a turn whose shared scope closes while it opens, as a cancel races it, at any point: its start and its end each handed over once, the start first", async () => {
@@ -1337,22 +1347,291 @@ describe("a session's announcements, whatever is interrupted or races", () => {
   }, 90_000)
 })
 
-describe("a turn whose scope outlives the plugin's", () => {
-  test("closes without waiting for an announcement the closed plugin can no longer make: its end is stored", async () => {
+/**
+ * A session plugin whose scope the test closes, over a `Core` and a store that outlive it, the store's appends able to
+ * hang before they go through (`pause`) or to answer late once they went through (`after`).
+ */
+const closable = (options: SessionsOptions = {}) => Effect.gen(function* () {
+  const below = yield* Layer.build(Layer.provideMerge(inProcessJournal(), kernel()))
+  const real = Context.get(below, JournalStorage)
+  const pause = yield* Ref.make<Pause>(atOnce)
+  const after = yield* Ref.make<After>(acknowledged)
+  const storage = JournalStorage.of({
+    ...real,
+    append: (id, place, turn, event) => Effect.andThen(Effect.flatMap(Ref.get(pause), (wait) => wait(event)), real.append(id, place, turn, event)).pipe(
+      Effect.tap(() => Effect.flatMap(Ref.get(after), (then) => then(event)))),
+  })
+  const pluginScope = yield* Scope.make()
+  const built = yield* Layer.buildWithScope(Layer.provide(sessions(options), Layer.merge(Layer.succeed(Core, Context.get(below, Core)), Layer.succeed(JournalStorage, storage))), pluginScope)
+  return {
+    turns: Context.get(built, Sessions),
+    core: Context.get(below, Core),
+    storage: real,
+    pause: (next: Pause) => Ref.set(pause, next),
+    after: (next: After) => Ref.set(after, next),
+    close: Scope.close(pluginScope, Exit.void),
+  }
+})
+
+/** Every name the stream hands over about the session from now, live events included. */
+const everythingOf = (core: Context.Service.Shape<typeof Core>, id: SessionId) => Effect.gen(function* () {
+  const heard = yield* Ref.make<ReadonlyArray<string>>([])
+  yield* Effect.forkScoped(Stream.runForEach(Stream.filter(core.events, (event) => event.session === id), (event) => Ref.update(heard, (all) => [...all, event.name])), { startImmediately: true })
+  return Ref.get(heard)
+})
+
+describe("a session plugin whose scope closed (the plugin is gone)", () => {
+  const gone = (error: { readonly _tag: string; readonly reason?: string }) => `${error._tag}${error.reason === undefined ? "" : ` ${error.reason}`}`
+
+  test("refuses the end of a turn whose scope outlives it, typed, storing and announcing nothing: the turn stays open in the journal", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-      const storage = Context.get(yield* Layer.build(inProcessJournal()), JournalStorage)
+      const { turns, core, storage, close } = yield* closable({ closeWait: "50 millis" })
+      const id = yield* turns.create({ owner })
+      const heard = yield* everythingOf(core, id)
       const turnScope = yield* Scope.make()
-      // The plugin's layer is built and closed inside; the turn it opened stays open in a scope of the caller's.
-      const id = yield* Effect.gen(function* () {
-        const turns = yield* Sessions
-        const id = yield* turns.create({ owner })
-        yield* Effect.provideService(turns.open(id), Scope.Scope, turnScope)
-        return id
-      }).pipe(Effect.provide(sessions().pipe(Layer.provide(Layer.succeed(JournalStorage, storage)), Layer.provide(kernel()))))
-      yield* Scope.close(turnScope, Exit.void)
-      return (yield* storage.read(id)).events.map((event): string => event.name)
+      yield* Effect.provideService(turns.open(id), Scope.Scope, turnScope)
+      yield* close
+      const closed = yield* Effect.exit(Scope.close(turnScope, Exit.void))
+      yield* Effect.yieldNow
+      return { closed: closed._tag, journal: (yield* storage.read(id)).events.map((event): string => event.name), stream: yield* heard }
     })).pipe(Effect.timeout("2 seconds")))
-    expect(result).toEqual([STARTED, ENDED])
+    // `open`'s close cannot fail: an end that cannot be stored is a defect of the scope, and the turn stays open.
+    expect(result).toEqual({ closed: "Failure", journal: [STARTED], stream: [STARTED] })
+  })
+
+  test("gives a turn that closes while it closes (one a plugin over it closes as it goes too) closeWait to do so: its end is stored and announced, and no new turn opens meanwhile", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { turns, core, storage, close } = yield* closable()
+      const id = yield* turns.create({ owner })
+      const other = yield* turns.create({ owner })
+      const heard = yield* everythingOf(core, id)
+      const turnScope = yield* Scope.make()
+      yield* Effect.provideService(turns.open(id), Scope.Scope, turnScope)
+      const closing = yield* Effect.forkScoped(close, { startImmediately: true })
+      const opened = yield* Effect.flip(turns.turn(other, () => Effect.void))
+      yield* Scope.close(turnScope, Exit.void)
+      yield* Fiber.join(closing)
+      return { opened: `${opened._tag} ${"reason" in opened ? opened.reason : ""}`, journal: (yield* storage.read(id)).events.map((event): string => event.name), stream: yield* heard }
+    })).pipe(Effect.timeout("2 seconds")))
+    expect(result).toEqual({ opened: "JournalStorageError Unavailable", journal: [STARTED, ENDED], stream: [STARTED, ENDED] })
+  })
+
+  test("refuses a turn's append, a check-then-append and a publish once it is gone, typed, before the store is asked", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { turns, core, storage, close, pause } = yield* closable({ closeWait: "50 millis" })
+      const id = yield* turns.create({ owner })
+      const asked = yield* Ref.make(0)
+      yield* pause(() => Ref.update(asked, (count) => count + 1))
+      const heard = yield* everythingOf(core, id)
+      const turnScope = yield* Scope.make()
+      const session = yield* Effect.provideService(turns.open(id), Scope.Scope, turnScope)
+      const before = yield* Ref.get(asked)
+      yield* close
+      const said = liveEvent("notes", "said", { data: Schema.Struct({}), tags: ["trace"] })
+      const append = yield* Effect.flip(session.append(stored(noted, {})))
+      const transact = yield* Effect.flip(session.transact(() => Effect.succeed({ draft: Option.some(stored(noted, {})), result: "noted" })))
+      const publish = yield* Effect.flip(session.publish(said, {}))
+      yield* Effect.yieldNow
+      return {
+        refused: [gone(append), gone(transact), gone(publish)],
+        asked: (yield* Ref.get(asked)) - before,
+        journal: (yield* storage.read(id)).events.map((event): string => event.name),
+        stream: yield* heard,
+      }
+    })).pipe(Effect.timeout("2 seconds")))
+    expect(result).toEqual({ refused: ["JournalStorageError Unavailable", "JournalStorageError Unavailable", "SessionRefused NoOpenTurn"], asked: 0, journal: [STARTED], stream: [STARTED] })
+  })
+
+  test("refuses a note, a turn, a recovery and a cancel once it is gone, typed, storing nothing", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { turns, storage, close } = yield* closable()
+      const id = yield* turns.create({ owner })
+      yield* close
+      const noteExit = yield* Effect.flip(turns.note(id, () => Effect.succeed({ draft: Option.some(stored(noted, {})), result: "noted" })))
+      const turnExit = yield* Effect.flip(turns.turn(id, () => Effect.void))
+      const recoverExit = yield* Effect.flip(turns.recover(id))
+      const cancelExit = yield* Effect.flip(turns.cancel(id, TurnNumber.make(1)))
+      return { refused: [noteExit, turnExit, recoverExit, cancelExit].map(gone), journal: (yield* storage.read(id)).events.length }
+    })).pipe(Effect.timeout("2 seconds")))
+    expect(result).toEqual({ refused: Array.from({ length: 4 }, () => "JournalStorageError Unavailable"), journal: 0 })
+  })
+
+  test("closed while an append is under way, at any point, never hangs a writer: each ends, stored and handed over or refused", async () => {
+    const results = await Effect.runPromise(Effect.forEach([3, 5, 8, 13], (budget) => Effect.forEach(Array.from({ length: 12 }, (_, point) => point), (point) => Effect.scoped(Effect.gen(function* () {
+      const { turns, close } = yield* closable({ closeWait: "20 millis" })
+      const id = yield* turns.create({ owner })
+      const turnScope = yield* Scope.make()
+      const session = yield* Effect.provideService(turns.open(id), Scope.Scope, turnScope)
+      const writing = yield* Effect.forkScoped(Effect.exit(session.append(stored(noted, {}))), { startImmediately: true })
+      for (let step = 0; step < point; step++) yield* Effect.yieldNow
+      yield* close
+      const wrote = yield* Effect.timeoutOption(Fiber.join(writing), "1 second")
+      yield* Effect.exit(Scope.close(turnScope, Exit.void))
+      return Option.isSome(wrote) ? "ended" : `hung after point ${point} under budget ${budget}`
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }), { concurrency: 1 }).pipe(Effect.timeout("30 seconds")))
+    expect(results.flat().filter((one) => one !== "ended")).toEqual([])
+  }, 60_000)
+})
+
+describe("a session plugin's bounds on its listeners and its store", () => {
+  const marked = storedEvent("notes", "marked", { tags: ["trace"], data: Schema.Struct({}), skippable: true })
+
+  test("a waiting listener of a record that waits for a worker writing to the turn is waited for listenWait at most: the line moves on, and the worker's write and the body's go through", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns, core } = yield* closable({ listenWait: "150 millis" })
+      const id = yield* turns.create({ owner })
+      const heard = yield* everythingOf(core, id)
+      const workerWrote = yield* Deferred.make<string>()
+      const held = yield* Deferred.make<OpenSession>()
+      // The listener starts a worker that appends to the turn, and waits for it: the worker's append is in line after
+      // the record the listener holds.
+      yield* core.on(marked, () => Effect.flatMap(Deferred.await(held), (session) => Effect.flatMap(
+        Effect.forkDetach(Effect.flatMap(Effect.exit(session.append(stored(noted, {}))), (exit) => Deferred.succeed(workerWrote, exit._tag))),
+        Fiber.join,
+      )), { name: "waits-for-worker", wait: true })
+      yield* turns.turn(id, (session) => Effect.andThen(Deferred.succeed(held, session), session.append(stored(marked, {}))))
+      return { worker: yield* Deferred.await(workerWrote), stream: yield* heard }
+    }))
+    expect(result.worker).toBe("Success")
+    expect(result.stream.filter((name) => name !== listenerFailedEvent.name)).toEqual([STARTED, marked.name, noted.name, ENDED])
+  })
+
+  test("a waiting listener of a turn's start that never returns holds its body listenWait at most", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns, core } = yield* closable({ listenWait: "150 millis" })
+      const id = yield* turns.create({ owner })
+      yield* core.on(turnStartedEvent, () => Effect.never, { name: "never", wait: true })
+      return yield* turns.turn(id, (session) => Effect.as(session.append(stored(noted, {})), "ran"))
+    }))
+    expect(result).toBe("ran")
+  })
+
+  test("a write a waiting listener makes on a fiber of its own (inside a timeout) is no write of the listener's: it is announced once the listener is abandoned at listenWait", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns, core } = yield* closable({ listenWait: "150 millis" })
+      const id = yield* turns.create({ owner })
+      const heard = yield* everythingOf(core, id)
+      const held = yield* Deferred.make<OpenSession>()
+      const wrote = yield* Deferred.make<string>()
+      yield* core.on(marked, () => Effect.flatMap(Deferred.await(held), (session) =>
+        Effect.flatMap(Effect.exit(Effect.timeout(session.append(stored(noted, {})), "2 seconds")), (exit) => Deferred.succeed(wrote, exit._tag))), { name: "times-its-write", wait: true })
+      yield* turns.turn(id, (session) => Effect.andThen(Deferred.succeed(held, session), session.append(stored(marked, {}))))
+      return { wrote: yield* Deferred.await(wrote), stream: yield* heard }
+    }))
+    expect(result.wrote).toBe("Success")
+    expect(result.stream.filter((name) => name !== listenerFailedEvent.name)).toEqual([STARTED, marked.name, noted.name, ENDED])
+  })
+
+  test("a store that never answers an append holds the turn's lock storeWait at most: the append fails, typed, and a cancel then takes the turn", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns, pause } = yield* closable({ storeWait: "150 millis" })
+      const id = yield* turns.create({ owner })
+      // The store keeps the append waiting for ever, and cannot be interrupted while it does.
+      yield* pause((event) => event.name === noted.name ? Effect.uninterruptible(Effect.never) : Effect.void)
+      const appended = yield* Deferred.make<string>()
+      const running = yield* Effect.forkScoped(Effect.exit(turns.turn(id, (session) => Effect.flatMap(
+        Effect.match(session.append(stored(noted, {})), { onFailure: (error): string => `${error._tag}${"reason" in error ? ` ${error.reason}` : ""}`, onSuccess: () => "stored" }),
+        (answer) => Effect.andThen(Deferred.succeed(appended, answer), session.closed),
+      ))), { startImmediately: true })
+      const answer = yield* Deferred.await(appended)
+      const cancelled = yield* turns.cancel(id, TurnNumber.make(1))
+      yield* Fiber.join(running)
+      return { answer, cancelled, outcome: yield* endOf(turns, id, 1) }
+    }))
+    expect(result).toEqual({ answer: "JournalStorageError Unavailable", cancelled: true, outcome: "cancelled" })
+  })
+
+  test("a host's own timeout on an append whose store never answers returns within storeWait", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns, pause } = yield* closable({ storeWait: "150 millis" })
+      const id = yield* turns.create({ owner })
+      yield* pause((event) => event.name === noted.name ? Effect.uninterruptible(Effect.never) : Effect.void)
+      return yield* turns.turn(id, (session) => Effect.map(Effect.timeoutOption(session.append(stored(noted, {})), "20 millis"), Option.isNone))
+    }))
+    expect(result).toBe(true)
+  })
+
+  test("a turn cancelled from a waiting listener of its start, on a fiber of the listener's, never runs its body once the end is in the journal, however late the store answers", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns, core, after } = yield* closable()
+      const id = yield* turns.create({ owner })
+      const log = yield* Ref.make<ReadonlyArray<string>>([])
+      const committed = yield* Deferred.make<void>()
+      // The store keeps the end, says so, and answers its caller a while later, as a remote store may.
+      yield* after((event) => event.name === ENDED
+        ? Effect.andThen(Effect.andThen(Ref.update(log, (all) => [...all, "end stored"]), Deferred.succeed(committed, undefined)), Effect.sleep("100 millis"))
+        : Effect.void)
+      // The listener starts a cancel on a fiber of its own and returns once the end is in the journal.
+      yield* core.on(turnStartedEvent, (started) => started.data.turn !== 1 ? Effect.void : Effect.andThen(
+        Effect.forkDetach(Effect.exit(turns.cancel(id, started.data.turn))),
+        Deferred.await(committed),
+      ), { name: "cancels-elsewhere", wait: true })
+      const opened = yield* Effect.match(turns.turn(id, () => Ref.update(log, (all) => [...all, "body"])), { onFailure: (error) => "reason" in error ? error.reason : error._tag, onSuccess: () => "ran" })
+      return { opened, log: yield* Ref.get(log), outcome: yield* endOf(turns, id, 1) }
+    }))
+    expect(result).toEqual({ opened: "NoOpenTurn", log: ["end stored"], outcome: "cancelled" })
+  })
+
+  test("a live event a detached fiber of a decision says at once, preempted anywhere while its turn runs on to its end, is handed over before the end or refused", async () => {
+    const said = liveEvent("notes", "said", { data: Schema.Struct({}), tags: ["trace"] })
+    // The child is preempted every few operations; the turn, around it, runs on far longer between yields.
+    const results = await Effect.runPromise(Effect.forEach(Array.from({ length: 38 }, (_, index) => index + 3), (budget) => Effect.scoped(Effect.gen(function* () {
+      const { turns, core } = yield* closable()
+      const id = yield* turns.create({ owner })
+      const heard = yield* everythingOf(core, id)
+      const answered = yield* Deferred.make<string>()
+      yield* turns.turn(id, (session) => session.transact(() => Effect.as(Effect.forkDetach(
+        Effect.flatMap(Effect.match(session.publish(said, {}), { onFailure: (error) => error._tag === "SessionRefused" ? error.reason : error._tag, onSuccess: () => "said" }), (answer) => Deferred.succeed(answered, answer)).pipe(
+          Effect.provideService(Scheduler.MaxOpsBeforeYield, budget),
+        ),
+        { startImmediately: true },
+      ), { draft: Option.none<StoredDraft>(), result: "decided" })))
+      const answer = yield* Deferred.await(answered)
+      yield* Effect.sleep("5 millis")
+      const names = yield* heard
+      const end = names.indexOf(ENDED)
+      const at = names.indexOf(said.name)
+      const fine = answer === "said" ? at >= 0 && at < end : answer === "NoOpenTurn" && at < 0
+      return fine ? "in order" : `${answer}: ${names.join(", ")} under the child's budget ${budget}`
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 100_000), Effect.timeoutOption("3 seconds"), Effect.map(Option.getOrElse(() => `hung under the child's budget ${budget}`)))), { concurrency: 1 }))
+    expect(results.filter((one) => one !== "in order")).toEqual([])
+  }, 60_000)
+
+  test("a decision of one session that transacts on another, on the same fiber, is still its own session's: what it says there is not held behind its own lock", async () => {
+    const said = liveEvent("notes", "said", { data: Schema.Struct({}), tags: ["trace"] })
+    const result = await run(Effect.gen(function* () {
+      const { turns } = yield* closable()
+      const a = yield* turns.create({ owner })
+      const b = yield* turns.create({ owner })
+      const other = yield* Effect.provideService(turns.open(b), Scope.Scope, yield* Effect.scope)
+      return yield* turns.turn(a, (session) => session.transact(() => Effect.gen(function* () {
+        yield* other.transact(() => Effect.succeed({ draft: Option.some(stored(noted, {})), result: "noted" }))
+        yield* session.publish(said, {})
+        return { draft: Option.none<StoredDraft>(), result: "decided" }
+      })))
+    }))
+    expect(result.result).toBe("decided")
+  })
+
+  test("a waiting listener that waits for a worker the body started, whose write is in line behind the listener's event, is waited for listenWait at most", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns, core } = yield* closable({ listenWait: "150 millis" })
+      const id = yield* turns.create({ owner })
+      const heard = yield* everythingOf(core, id)
+      const go = yield* Deferred.make<void>()
+      const workerDone = yield* Deferred.make<string>()
+      // The listener tells the worker to write, and waits for it.
+      yield* core.on(marked, () => Effect.andThen(Deferred.succeed(go, undefined), Deferred.await(workerDone)), { name: "waits-for-worker", wait: true })
+      yield* turns.turn(id, (session) => Effect.gen(function* () {
+        // A worker the body started before its record, which writes to the turn when it is told to.
+        yield* Effect.forkScoped(Effect.andThen(Deferred.await(go), Effect.flatMap(Effect.exit(session.append(stored(noted, {}))), (exit) => Deferred.succeed(workerDone, exit._tag))))
+        yield* session.append(stored(marked, {}))
+        yield* Deferred.await(workerDone)
+      }))
+      return { worker: yield* Deferred.await(workerDone), stream: yield* heard }
+    }))
+    expect(result.worker).toBe("Success")
+    expect(result.stream.filter((name) => name !== listenerFailedEvent.name)).toEqual([STARTED, marked.name, noted.name, ENDED])
   })
 })
 

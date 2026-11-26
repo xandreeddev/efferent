@@ -54,17 +54,34 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   announced before the decision's record, once the turn's write lock is let
   go, so its listener may write to the turn. The session plugin's
   `closeWait` now bounds a turn's whole close, counted on the monotonic
-  clock from the end's store: a waiting listener still running then is cut
-  short and each event is handed over all the same, in order. A waiting
-  listener that never returns holds the session's later announcements until
-  then. Notes are announced beside the line and may be handed over out of
-  the journal's order.
+  clock from the end's store, and a new `listenWait` (`closeWait` when left
+  out) bounds each announcement: past either, the announcement stops
+  waiting, leaves a listener still running to run on (its failure reported
+  when it ends) and goes on, so a slower listener may hear later events
+  before it finishes. A waiting listener's own fiber, and the fiber running
+  a `decide`, write to the session without waiting for their own
+  announcement; a fiber either forks writes as any other. A new
+  `storeWait` (30 seconds when left out) bounds every call the plugin makes
+  to its store: past it the call fails as `Unavailable` and lets go of the
+  turn's lock, and what it asked may or may not be in the journal. A cancel
+  marks the turn closed in the step that stores its end, so a body that had
+  not begun never runs after it. Once the plugin's scope has closed, every
+  write, note, turn, end, recovery and cancel is refused before the store
+  is asked (`JournalStorageError`, `Unavailable`; a publish, `NoOpenTurn`),
+  so a turn whose scope outlives its plugin stays open in the journal until
+  a recovery. Notes are announced beside the line and may be handed over
+  out of the journal's order.
   The sessions kit has `cancel`, `cancel-closed`, `cancel-ordered`,
   `closed-pending` and `cancel-other-turn`.
 - `@xandreed/core`: a listener whose handler throws as it is called, before
   it gives an effect, fails as that listener (`ListenerFailed`, or a
   `core.listener.failed` report in the background), rather than as a defect
   of its publisher that ends a background listener's loop.
+- `@xandreed/core`: `PublishOptions.stopWaiting`, a publisher's signal to
+  stop waiting for its waiting listeners without cutting them short: they
+  run on, a failure of one is reported when it ends, and the event is
+  handed over. `waitingDelivery` gives the event a waiting listener's own
+  fiber is handling, and none on any other fiber, one it forks included.
 - `@xandreed/sdk`: the session plugin implements both; `RunningTurn` has
   `closed`, and `turnsOf`'s `ClosedRead` carries the mark. The development
   journal fixture holds a cancelled turn.
