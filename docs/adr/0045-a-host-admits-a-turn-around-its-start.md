@@ -32,6 +32,8 @@ is a place where the host's code runs around that append and nothing else.
   with from `admit`. Nothing is stored, nothing is announced, the session is not held, and the body never runs. Any
   other failure of `admit` is the turn's failure as it is: `admit` may fail with `SessionRefused` or
   `JournalStorageError` (a host maps its database's failure to `Unavailable`), and with whatever the start fails with.
+- **The admission runs where the turn is acquired**, which no interrupt cuts: a host whose admission waits (on a lock,
+  a row, a remote count) bounds that wait itself, and refuses or fails when it runs out.
 - **`Admit` has no requirements.** The plugin's layer type stays `Layer<Sessions, never, Core | JournalStorage>`: a
   host whose admission needs a client builds `admit` where it has one, over the same client its journal is given, so
   the start joins its transaction.

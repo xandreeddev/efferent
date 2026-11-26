@@ -665,10 +665,13 @@ imports `node:path` and must be caught.
   before `open`, `turn` and `note` (whose `SessionBusy` from it is passed
   over), reads the journal and, while a turn is open, the store's `now`, and
   closes a turn past it through the cancel's route (`closeTurn`, span
-  `session.expire`, outcome `Abandoned`); a write of the turn past it
-  (`withinClaim`, under the lock) stores the end itself, completes `closed`
-  and is refused (`NoOpenTurn`), the holder's close adopting that end; an end
-  past it is stored `Abandoned`. No renewal. `cancel` (ADR 0041) decides in one
+  `session.expire`, outcome `Abandoned`), first waiting for an end of the
+  session's that a holder's own write announces (`endAnnounced`); a write of
+  the turn past it (`withinClaim`, in `store` and `transact`, under the lock)
+  stores the end itself, completes `closed`, closes the turn as a cancel of
+  the plugin does (marked, its end announced at once, the session freed) and
+  is refused (`NoOpenTurn`); an end past it is stored `Abandoned`. No
+  renewal. `cancel` (ADR 0041) decides in one
   `Ref.modify` of the held sessions (each a `Hold`: the claim's own token,
   which alone releases it, and an `Option<Opened>`, none while a turn opens
   or a recovery or cancel runs) whether the turn is this plugin's (busy
@@ -891,7 +894,9 @@ imports `node:path` and must be caught.
   of a start, the try a note took failing inside it, and a refusal storing
   nothing; a turn's claim on a test clock: past it, another plugin's turn
   closing it as abandoned, the holder's write refused and its `closed`
-  completed, a millisecond short of it still held, writes never renewing
+  completed, a holder's own write past it freeing the session for the same
+  plugin's next turn while its body still runs, a millisecond short of it
+  still held, writes never renewing
   it, and a claim of no time or of no end refused where the layer is built;
   the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every

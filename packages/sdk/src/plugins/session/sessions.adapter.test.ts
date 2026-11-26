@@ -970,6 +970,37 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
     expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
   })
 
+  test("found past it by its holder's own write, frees its session for the same plugin's next turn while the holder's body still runs: its end heard once, and the holder's close doing nothing", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], core, names } = yield* over(1, { claim })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const heard = yield* Ref.make<ReadonlyArray<unknown>>([])
+      yield* core.on(turnEndedEvent, (ended) => Ref.update(heard, (all) => [...all, ended.data]), { name: "ends", wait: true })
+      const id = yield* turns.create({ owner })
+      const refused = yield* Deferred.make<string>()
+      const go = yield* Deferred.make<void>()
+      const holder = yield* Effect.forkScoped(turns.turn(id, (session) => Effect.gen(function* () {
+        yield* session.append(stored(noted, {}))
+        yield* TestClock.adjust("1 minute")
+        const late = yield* session.append(stored(noted, {})).pipe(Effect.as("stored"), Effect.catchTag("SessionRefused", (refusal) => Effect.succeed(refusal.reason)))
+        yield* Deferred.succeed(refused, late)
+        yield* Deferred.await(go)
+        return yield* session.closed
+      })), { startImmediately: true })
+      const late = yield* Deferred.await(refused)
+      // The holder's body still waits: the next turn opens all the same.
+      const next = yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      yield* Deferred.succeed(go, undefined)
+      const closed = yield* Fiber.join(holder)
+      return { late, next, closed, names: yield* names(id), heard: yield* Ref.get(heard) }
+    }).pipe(Effect.provide(TestClock.layer())))
+    expect(result.late).toBe("NoOpenTurn")
+    expect(result.next).toBe(2)
+    expect(result.closed).toEqual({ _tag: "Abandoned" })
+    expect(result.names).toEqual([STARTED, noted.name, ENDED, STARTED, ENDED])
+    expect(result.heard).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
+  })
+
   test("a millisecond short of it, still holds the session: the other's turn is busy, and the holder's write is stored", async () => {
     const result = await run(Effect.gen(function* () {
       const { plugins: [holder, next], names } = yield* over(2, { claim })

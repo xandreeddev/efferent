@@ -34,10 +34,12 @@ the time by one clock (ADR 0043), anyone can tell a turn past that deadline from
   the end reaches the background; a turn of this plugin opening or closing is `SessionBusy` to an `open` (a note goes
   on beside it).
 - **The holder learns it at its next write.** A write of a turn past its deadline (an append, a `transact`) is
-  refused (`NoOpenTurn`) and its `closed` completes with `Abandoned`: when no one closed the turn yet, the holder
-  stores the end itself before refusing the write; when another writer did, the write finds the journal closed, as
-  after any other writer's end. The holder's close then stores nothing, adopts the end the journal holds and announces
-  it. A body that writes nothing learns it at its close, which stores `Abandoned` rather than its own outcome when it
+  refused (`NoOpenTurn`) and its `closed` completes with `Abandoned`. When no one closed the turn yet, the holder
+  stores the end itself and closes the turn as a cancel of its plugin would: the end announced at once on a fiber of
+  the plugin, the session freed, the holder's close storing, announcing and freeing nothing, so the next turn of the
+  session opens while the holder's body still runs (a start still being announced leaves the end's announcement to
+  the holder's close). When another writer closed it, the write finds the journal closed, as after any other
+  writer's end, and the holder's close adopts that end and announces it. A body that writes nothing learns it at its close, which stores `Abandoned` rather than its own outcome when it
   comes past the deadline: the journal says the same whoever closes the turn first. The check reads `now` before the
   write: a write whose check came just before the deadline may be stored up to one store's round trip after it, and
   its `at` says when.
