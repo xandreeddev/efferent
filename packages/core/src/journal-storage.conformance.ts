@@ -74,7 +74,9 @@ const refused = (id: string, what: string, reason: JournalStorageError["reason"]
  * never created, or cut past the end, is refused and leaves no session
  * under its id (`fork`); an append's time, as returned and as read back,
  * lies between the store's `now` read before it and after it: the store
- * stamps with the clock it tells (`clock`, ADR 0043).
+ * stamps with the clock it tells (`clock`, ADR 0043); an append asked to be
+ * stored `before` a time is stored while its stamp is before it, and refused
+ * at or past it (`PastDeadline`), storing nothing (`deadline`, ADR 0044).
  * For a subject with a `pair`: a second handle reads, lists and appends
  * after what the first wrote, and the first then meets the second's
  * append as a conflict (`reopens`).
@@ -193,6 +195,15 @@ export const journalStorageConformance = (subject: JournalStorageSubject): Reado
       yield* expect("clock", Number.isFinite(before) && before <= appended.at && appended.at <= after,
         `an append between the store's now of ${before} and of ${after} was stamped ${appended.at}: not the clock its now reads`)
       yield* expect("clock", kept.events[0]?.at === appended.at, `an append stamped ${appended.at} read back stamped ${show(kept.events[0]?.at)}`)
+    })),
+    check("an append asked to be stored before a time is stored while its stamp would be before it, and refused at or past it, storing nothing", "deadline", (storage) => Effect.gen(function* () {
+      yield* storage.create(header)
+      const now = yield* storage.now
+      const inTime = yield* storage.append(session, Seq.make(0), turn, draft("in time"), { before: now + 3_600_000 })
+      yield* expect("deadline", inTime.seq === 1 && inTime.at < now + 3_600_000, `an append due an hour from now was stored as ${show(inTime)}`)
+      yield* refused("deadline", "an append due at the store's time now, or before it", "PastDeadline", storage.append(session, Seq.make(1), turn, draft("too late"), { before: now }))
+      const kept = yield* storage.read(session)
+      yield* expect("deadline", show(kept.events.map(draftOf)) === show([draft("in time")]), `an append refused as past its time left the events as ${show(kept.events)}`)
     })),
     ...(subject.pair === undefined ? [] : [
       over(subject.pair)("a second handle on the same medium reads, lists and appends after what the first wrote", "reopens", ([first, second]) => Effect.gen(function* () {

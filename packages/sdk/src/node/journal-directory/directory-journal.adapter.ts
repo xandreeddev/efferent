@@ -36,6 +36,7 @@ const call = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: 
 const unavailable = (what: string) => (cause: unknown) =>
   new JournalStorageError({ reason: "Unavailable", message: `${what}: ${messageOf(cause)}` })
 const missing = (id: SessionId) => new JournalStorageError({ reason: "SessionMissing", message: `no session ${id}` })
+const pastDeadline = (at: number, before: number) => new JournalStorageError({ reason: "PastDeadline", message: `an append at ${at} was to be stored before ${before}` })
 const exists = (id: SessionId) => new JournalStorageError({ reason: "SessionExists", message: `session ${id} exists` })
 const unreadable = (file: string, what: string) =>
   new JournalStorageError({ reason: "Unreadable", message: `${file} is not a journal's: ${what}` })
@@ -268,11 +269,13 @@ export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<
       const line = yield* headerLine(header)
       yield* write(publish(header.id, [line]))
     }),
-    append: Effect.fn("journal_directory.append")(function* (id, expectedSeq, turn, event) {
-      const at = yield* Clock.currentTimeMillis
-      const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
-      const line = lineOf(yield* Effect.orDie(encodeEvent(stored)))
+    append: Effect.fn("journal_directory.append")(function* (id, expectedSeq, turn, event, options) {
       return yield* write(Effect.gen(function* () {
+        // Stamped in the write's lane, and refused there when the stamp is at or past its deadline (ADR 0044).
+        const at = yield* Clock.currentTimeMillis
+        const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
+        const line = lineOf(yield* Effect.orDie(encodeEvent(stored)))
+        if (options?.before !== undefined && at >= options.before) return yield* Effect.fail(pastDeadline(at, options.before))
         const tail = yield* tailOf(id)
         if (tail.seq !== expectedSeq) {
           return yield* Effect.fail(new JournalStorageError({ reason: "SeqConflict", message: `the journal is at ${tail.seq}, not ${expectedSeq}` }))

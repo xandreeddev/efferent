@@ -659,19 +659,30 @@ imports `node:path` and must be caught.
   around the store's own append of a turn's start (`admittedStart`), before
   a conflict is read as none, so a start that lost its place fails inside it
   and the next try is admitted again; a refusal (`NotAdmitted`) stores and
-  holds nothing. `SessionsOptions.claim` (ADR 0044, `holdFor` a finite
-  duration above zero, any other a defect where the layer is built) gives
-  each turn a `deadline`, its start's `at` plus `holdFor`: `expireDue`, run
-  before `open`, `turn` and `note` (whose `SessionBusy` from it is passed
-  over), reads the journal and, while a turn is open, the store's `now`, and
-  closes a turn past it through the cancel's route (`closeTurn`, span
-  `session.expire`, outcome `Abandoned`), first waiting for an end of the
-  session's that a holder's own write announces (`endAnnounced`); a write of
-  the turn past it (`withinClaim`, in `store` and `transact`, under the lock)
-  stores the end itself, completes `closed`, closes the turn as a cancel of
-  the plugin does (marked, its end announced at once, the session freed) and
-  is refused (`NoOpenTurn`); an end past it is stored `Abandoned`. No
-  renewal. `cancel` (ADR 0041) decides in one
+  holds nothing; an admission that refuses, fails or is interrupted after a
+  store outside its transaction kept the start has that start, read back from
+  the journal, closed `Abandoned` and both announced (`unadmitted`), so the
+  session is free. `SessionsOptions.claim` (ADR 0044, `holdFor` a finite
+  duration above zero, any other a defect where the layer is built) records
+  `holdFor` in each turn's start and gives the turn a `deadline`, its start's
+  `at` plus it. `expireDue`, run before `open`, `turn` and `note` (whose
+  `SessionBusy` from it is passed over) in a plugin with a claim alone,
+  reads the journal; a turn of this plugin another writer closed while its
+  body runs is closed here with that end (`closeExpired`, whose `cancelHeld`
+  finds it closed), and a turn open past the hold its start records, by the
+  store's `now`, is closed through the cancel's route (`closeTurn`, span
+  `session.expire`, outcome `Abandoned`); `open` and `turn` first wait for an
+  end of the session's that a holder's own write announces (`endAnnounced`),
+  a note never does. Every write of the turn (`store` and `transact`, and the
+  end) asks the store to keep it `before` the deadline (`appendAt`); refused
+  there (`PastDeadline`, `withinClaim`), the holder stores the end itself
+  (`expire`: the end's store and `closed` in one uninterruptible step), closes
+  the turn as a cancel of the plugin does (`closedUnder`: marked, its end
+  announced at once, the session freed) and is refused (`NoOpenTurn`); an end
+  refused so is stored `Abandoned`. No renewal. A cancel of this plugin's turn
+  that finds another writer closed it, while the turn's own scope has not,
+  closes it here with that end (`closedUnder`), gives false and frees the
+  session. `cancel` (ADR 0041) decides in one
   `Ref.modify` of the held sessions (each a `Hold`: the claim's own token,
   which alone releases it, and an `Option<Opened>`, none while a turn opens
   or a recovery or cancel runs) whether the turn is this plugin's (busy
@@ -891,13 +902,22 @@ imports `node:path` and must be caught.
   never leaving the session held; a cancel by the holding plugin of a turn
   another plugin closed completing `closed` at once; read back by `turnsOf`;
   two session plugins over one store; a host's admission run around each try
-  of a start, the try a note took failing inside it, and a refusal storing
-  nothing; a turn's claim on a test clock: past it, another plugin's turn
-  closing it as abandoned, the holder's write refused and its `closed`
-  completed, a holder's own write past it freeing the session for the same
-  plugin's next turn while its body still runs, a millisecond short of it
-  still held, writes never renewing
-  it, and a claim of no time or of no end refused where the layer is built;
+  of a start, the try a note took failing inside it, a refusal storing
+  nothing, and a refusal or a defect after the store kept the start closing
+  it as abandoned, both heard; a turn's claim on a test clock: past it,
+  another plugin's turn closing it as abandoned, the holder's write refused
+  and its `closed` completed, a holder's own write past it freeing the session
+  for the same plugin's next turn while its body still runs, a millisecond
+  short of it still held, writes never renewing it, an append that reaches
+  the store past it and a `transact` whose decision takes it past it storing
+  nothing past it, the hold its start records judged by a plugin of a shorter
+  claim and by one beside a turn opened with none, a holder whose turn
+  another plugin took and ran on to its end opening its own next turn, a
+  holder's expiry losing the end's place to another writer and freeing its
+  session all the same, a waiting listener of the end taking a note that
+  never waits for that end, a writer interrupted while the store keeps the
+  end still completing `closed`, and a claim of no time or of no end refused
+  where the layer is built;
   the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact
@@ -1039,7 +1059,8 @@ the package roots.
   the same client is a savepoint of it, committed or rolled back with it;
   `list` sorts by `byCreation` in code; `now` is the database's
   `clock_timestamp()` (`ClockRow`), which an append reads in its own
-  transaction to stamp `at`, so every writer stamps by one clock (ADR 0043). `SeqConflict` and `SessionExists`
+  transaction to stamp `at`, so every writer stamps by one clock (ADR 0043), and refuses there an append asked
+  `before` a time the stamp is at or past (`PastDeadline`, ADR 0044). `SeqConflict` and `SessionExists`
   need a client that names the constraint a unique violation broke, as
   `@effect/sql-pg` does. Every `SqlError`
   becomes a `JournalStorageError` in `storageErrorOf`: a violation of
@@ -1294,8 +1315,10 @@ the package roots.
   start rolling the start back with its transaction (ADR 0045); one turn of
   a session at a time across them, a cancel by the one that does not hold it
   reaching the holder at its next write; a turn past its claim by the
-  database's clock taken by the other instance, the holder's write refused
-  and its `closed` completed (ADR 0044); a live feed on one instance
+  database's clock, the other instance's turn and the holder's write racing:
+  one abandoned end, nothing of the turn stamped past its claim, the holder's
+  write refused and its `closed` completed, the other's turn opened (ADR
+  0044); a live feed on one instance
   following what another writes, by its poll; and,
   with no database, `storageErrorOf` as a table, the schema names and a
   client that is no Postgres client refused with nothing sent),

@@ -81,7 +81,7 @@ const built = <I, S, E, R>(key: Context.Key<I, S>, layer: Layer.Layer<I, E, R>, 
 
 describe("the storage kit", () => {
   const stock: JournalStorageSubject = { open: built(JournalStorage, inProcessJournal(), Layer.empty) }
-  const every = ["create", "append", "conflict", "read-from", "missing", "list", "fork", "clock"]
+  const every = ["create", "append", "conflict", "read-from", "missing", "list", "fork", "clock", "deadline"]
 
   test("has the checks its doc comment lists, and passes on the in-process journal plugin", async () => {
     expect(ids(journalStorageConformance(stock))).toEqual(every)
@@ -365,9 +365,9 @@ describe("the sessions kit", () => {
     // Its store keeps a cancel's end as a plain interruption: a reader cannot tell a cancel from the turn's own interrupt.
     cancelUnmarked: (): SessionsSubject => overStore((inner) => ({
       ...inner,
-      append: (id, place, turn, event) => inner.append(id, place, turn, Option.exists(dataOf(turnEndedEvent, event), (data) => data.outcome._tag === "Interrupted" && data.outcome.cancelled === true)
+      append: (id, place, turn, event, options) => inner.append(id, place, turn, Option.exists(dataOf(turnEndedEvent, event), (data) => data.outcome._tag === "Interrupted" && data.outcome.cancelled === true)
         ? turnEnded(turn, { _tag: "Interrupted" })
-        : event),
+        : event, options),
     })),
     // Its turns' `closed` never completes: a body that waits for a cancel waits for ever.
     closedNever: (): SessionsSubject => inTurn((session) => Effect.succeed({ ...session, closed: Effect.never })),
@@ -433,10 +433,10 @@ describe("the sessions kit", () => {
     // Its store takes a note between turns for one of the turn that closed: it is stamped with that turn's number.
     lastTurnsNote: (): SessionsSubject => overStore((storage) => JournalStorage.of({
       ...storage,
-      append: (id, place, turn, event) => event.name.startsWith("core.") ? storage.append(id, place, turn, event) : Effect.flatMap(storage.read(id), (journal) => storage.append(id, place, Result.match(sessionStateOf(journal.events), {
+      append: (id, place, turn, event, options) => event.name.startsWith("core.") ? storage.append(id, place, turn, event, options) : Effect.flatMap(storage.read(id), (journal) => storage.append(id, place, Result.match(sessionStateOf(journal.events), {
         onFailure: () => turn,
         onSuccess: (state) => Match.valueTags(state, { Free: ({ turns }) => turns > 0 ? TurnNumber.make(turns) : turn, TurnOpen: () => turn }),
-      }), event)),
+      }), event, options)),
     })),
     // A note decides once, and writes that decision wherever the journal has room for it.
     decidesOnce: (): SessionsSubject => changed((inner) => Sessions.of({
@@ -539,6 +539,11 @@ describe("the sessions kit", () => {
       claims: true,
       open: (core, around, options) => stockOver(core, (storage) => around({ ...storage, now: Effect.map(storage.now, (millis) => millis + 2 * 3_600_000) }), inProcessJournal(), options),
     }),
+    // It holds a turn for half the claim it was handed: a turn is closed half an hour into the kit's hour.
+    halfClaim: (): SessionsSubject => ({
+      claims: true,
+      open: (core, around, options) => stockOver(core, around, inProcessJournal(), options.claim === undefined ? options : { ...options, claim: { holdFor: "30 minutes" } }),
+    }),
   }
 
   test("each careless session plugin fails the checks of what it is careless about, and between them every check", async () => {
@@ -578,6 +583,7 @@ describe("the sessions kit", () => {
       unadmitted: await failedChecks(sessionsConformance(careless.unadmitted())),
       unclaimed: await failedChecks(sessionsConformance(careless.unclaimed())),
       aheadClock: await failedChecks(sessionsConformance(careless.aheadClock())),
+      halfClaim: await failedChecks(sessionsConformance(careless.halfClaim())),
     }
     // Its events, a published live one included, go to a Core of its own.
     // The end a recovery stores, the end another writer stored, a note, a check-then-append's record and a cancel's end are announced there too.
@@ -601,9 +607,11 @@ describe("the sessions kit", () => {
     expect(failed.uncounted).toEqual(["cancel-ordered"])
     expect(failed.unadmitted).toEqual(["admit-refused"])
     expect(failed.unclaimed).toEqual(["expiry", "expiry-write"])
-    // Every turn past its claim as it opens: another turn takes the session within the claim, and the holder's first
-    // write is refused, so no check of a claim holds.
-    expect(failed.aheadClock).toEqual(["expiry", "expiry-held", "expiry-write"])
+    // Every turn past its claim as it opens, to whoever reads its clock: another turn takes the session within the
+    // claim, and a turn another writer holds is closed at once. The holder's own writes are judged by the store, in the
+    // step that stores them, by the clock it stamps with, so they hold to the claim.
+    expect(failed.aheadClock).toEqual(["expiry", "expiry-held"])
+    expect(failed.halfClaim).toEqual(["expiry-held"])
     // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too.
     expect(failed.detached).toEqual(["fork", "open"])
     expect(failed.oneFlag).toEqual(["isolated"])

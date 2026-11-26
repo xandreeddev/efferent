@@ -32,7 +32,9 @@ type JournalStorageShape = Context.Service.Shape<typeof JournalStorage>
  * plugin asks for it (ADR 0040), and a check that needs it fails when the
  * plugin never asked through it. `around` also passes the kit's time: the
  * store's `now`, read through it, runs ahead by what a check says has
- * passed. A plugin built with the options the kit hands `open` says so:
+ * passed, and a deadline an append asks of the store through it is moved
+ * back by as much, so the store refuses by the time the plugin reads. A
+ * plugin built with the options the kit hands `open` says so:
  * `admits`, built with the kit's `admit` (ADR 0045), whose check is then
  * run (`admit-refused`); `claims`, built with the kit's `claim` when it
  * hands one (ADR 0044), whose checks are then run (`expiry-held`, `expiry`,
@@ -98,10 +100,12 @@ const anotherWriter = Effect.map(
   ([armed, passed]) => ({
     around: (inner: JournalStorageShape): JournalStorageShape => ({
       ...inner,
-      append: (id, place, turn, event) => Effect.andThen(
+      // A deadline is the plugin's, read by the time it is told: the store, whose own clock is behind it by what has
+      // passed, is asked for it that much earlier.
+      append: (id, place, turn, event, options) => Effect.andThen(
         Effect.flatMap(Ref.modify(armed, (now) => Option.exists(now, (one) => one.name === event.name) ? [now, Option.none()] as const : [Option.none(), now] as const), (fired) =>
           Option.match(fired, { onNone: () => Effect.void, onSome: (one) => Effect.asVoid(inner.append(id, place, turn, one.draft)) })),
-        inner.append(id, place, turn, event),
+        Effect.flatMap(Ref.get(passed), (ahead) => inner.append(id, place, turn, event, options?.before === undefined ? options : { ...options, before: options.before - ahead })),
       ),
       now: Effect.flatMap(Ref.get(passed), (ahead) => Effect.map(inner.now, (millis) => millis + ahead)),
     }),
@@ -134,6 +138,7 @@ const ENDED = turnEndedEvent.name
 
 /** How long the kit's claim holds a turn (ADR 0044): never reached unless a check passes it on the store's clock. */
 const HOLD = 3_600_000
+const MINUTE = 60_000
 const CLAIM: SessionClaim = { holdFor: Duration.millis(HOLD) }
 const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, noted, markedEvent, glanced, userMessageEvent, assistantMessageEvent, turnEndedEvent]
 
@@ -217,12 +222,15 @@ const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, 
  * per turn, around its start (the start is stored when the start it was
  * handed returns), and never for a note (`admit-refused`). For a subject
  * that `claims` (ADR 0044), over the kit's claim of an hour, its time passed
- * through `around`: within it, another turn of the session is busy, and the
- * holder's writes and a note beside it are stored (`expiry-held`); past it,
- * the next turn of the session closes the turn as `Abandoned`, its end heard
- * once, the holder's `closed` completing with it and its next write refused
- * (`NoOpenTurn`), and the next note of a session another writer's turn holds
- * past it closes that turn and is taken on the free session (`expiry`); a
+ * through `around`: within it, a minute short of it, another turn of the
+ * session is busy, and the holder's writes and a note beside it are stored,
+ * and a turn whose start records no hold is never closed (`expiry-held`);
+ * past it, the next turn of the session closes the turn as `Abandoned`, its
+ * end heard once, the holder's `closed` completing with it and its next
+ * write refused (`NoOpenTurn`), and another writer's turn is judged by the
+ * hold its start records, two hours: a note past the kit's claim is stored
+ * beside it, and the next note past its own closes it and is taken on the
+ * free session (`expiry`); a
  * holder's own write past it is refused and its `closed` completes, the turn
  * ended `Abandoned` and heard once, and a body that returns past it has its
  * turn ended `Abandoned` (`expiry-write`).
@@ -884,9 +892,10 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
         `cancels of turns not open left ${show(journal.events)}`)
     })),
     ...(subject.claims !== true ? [] : [
-      check("a turn within its claim holds its session: another turn is busy, and the holder's writes and a note beside it are stored", "expiry-held", ({ sessions }) => Effect.gen(function* () {
+      check("a turn within its claim, a minute short of it, holds its session: another turn is busy, and the holder's writes and a note beside it are stored; a turn whose start records no hold is never closed", "expiry-held", ({ sessions, storage, pass }) => Effect.gen(function* () {
         const id = yield* sessions.create({ owner })
         const holder = yield* holding(sessions, id, false)
+        yield* pass(HOLD - MINUTE)
         const busy = yield* sessions.turn(id, () => Effect.void).pipe(Effect.match({
           onSuccess: () => "opened",
           onFailure: (error) => error._tag === "SessionRefused" ? error.reason : error._tag,
@@ -898,6 +907,15 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
           `a turn asked for while one held its claim was ${busy}, and the holder's next write was ${show(Option.getOrNull(late))}`)
         yield* expect("expiry-held", show(said(journal.events)) === show([STARTED, "before", "beside the held turn", "after", ENDED]) && outcomeOf(Option.fromNullishOr(journal.events.at(-1))) === "Completed",
           `a turn that held its claim left ${show(journal.events)}`)
+        // Another writer's turn whose start records no hold, as one opened with no claim: it never expires.
+        const one = TurnNumber.make(1)
+        const untimed = yield* sessions.create({ owner })
+        yield* storage.append(untimed, Seq.make(0), one, turnStarted(one))
+        yield* pass(100 * HOLD)
+        const noted = yield* sessions.note(untimed, noting(mark("beside an untimed turn")))
+        const after = yield* sessions.read(untimed)
+        yield* expect("expiry-held", show(said(after.events)) === show([STARTED, "beside an untimed turn"]) && Option.exists(noted.stored, (event) => event.turn === 1),
+          `a note of a session whose other writer's turn records no hold was stored as ${show(Option.getOrNull(noted.stored))} and left ${show(after.events)}`)
       }), CLAIM),
       check("a turn past its claim is closed as abandoned by the next turn of its session, heard once, its holder's closed completing and its next write refused; another writer's, by a note", "expiry", ({ sessions, storage, seen, pass }) => Effect.gen(function* () {
         const id = yield* sessions.create({ owner })
@@ -912,16 +930,20 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
         yield* expect("expiry", show(said(journal.events)) === show([STARTED, "before", ENDED, STARTED, ENDED]) && outcomeOf(Option.fromNullishOr(journal.events[2])) === "Abandoned",
           `a turn past its claim, and the turn after it, left ${show(journal.events)}`)
         yield* expect("expiry", heard.length === 1 && outcomeOf(Option.fromNullishOr(heard[0])) === "Abandoned", `the end of a turn past its claim was heard as ${show(heard)}`)
-        // Another writer's turn, started in the store and never ended: the next note of its session closes it.
+        // Another writer's turn, started in the store with a hold of two of the kit's claims and never ended: judged by
+        // the hold its start records, it is within it past the kit's claim (the time passed so far runs on from its
+        // start), and the next note past it closes it.
         const one = TurnNumber.make(1)
         const theirs = yield* sessions.create({ owner })
-        yield* storage.append(theirs, Seq.make(0), one, turnStarted(one))
+        yield* storage.append(theirs, Seq.make(0), one, turnStarted(one, 2 * HOLD))
+        yield* pass(MINUTE)
+        const beside = yield* sessions.note(theirs, noting(mark("within its own hold")))
         yield* pass(HOLD)
         const noted = yield* sessions.note(theirs, noting(mark("after the expiry")))
         const after = yield* sessions.read(theirs)
-        yield* expect("expiry", show(said(after.events)) === show([STARTED, ENDED, "after the expiry"]) && outcomeOf(Option.fromNullishOr(after.events[1])) === "Abandoned"
-          && Option.exists(noted.stored, (event) => event.turn === 2),
-          `a note of a session whose other writer's turn was past its claim was stored as ${show(Option.getOrNull(noted.stored))} and left ${show(after.events)}`)
+        yield* expect("expiry", show(said(after.events)) === show([STARTED, "within its own hold", ENDED, "after the expiry"]) && outcomeOf(Option.fromNullishOr(after.events[2])) === "Abandoned"
+          && Option.exists(beside.stored, (event) => event.turn === 1) && Option.exists(noted.stored, (event) => event.turn === 2),
+          `notes of a session whose other writer's turn recorded a hold of two hours were stored as ${show([Option.getOrNull(beside.stored), Option.getOrNull(noted.stored)])} and left ${show(after.events)}`)
       }), CLAIM),
       check("a holder's own write past its claim is refused and its closed completes, the turn ended as abandoned; a body that returns past it is ended as abandoned", "expiry-write", ({ sessions, seen, pass }) => Effect.gen(function* () {
         const id = yield* sessions.create({ owner })

@@ -196,23 +196,34 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   Postgres runs the start in its own transaction beside its own count, so an
   allowance is spent if and only if the turn opened. A refusal is
   `SessionRefused` with the new reason `NotAdmitted` in the host's words,
-  storing, announcing and holding nothing. The sessions kit checks it
-  (`admit-refused`) for a subject that `admits`.
+  storing, announcing and holding nothing. An admission that refuses or
+  breaks after a store outside its transaction kept the start has that
+  start closed as `Abandoned`, both announced, so the session is free. The
+  sessions kit checks it (`admit-refused`) for a subject that `admits`.
 - `@xandreed/core` and `@xandreed/sdk`: a turn's claim expires (ADR 0044).
   `sessions({ claim: { holdFor } })` (`SessionClaim`) holds each turn's
   session for `holdFor`, counted from its start's `at` by the store's
-  clock: past it, the next `open`, `turn` or `note` of the session, on any
-  instance over the store, closes the turn as `Abandoned` (stored and
-  announced as any end) and goes on, and the holder's next write is refused
+  clock, and records it in the start (`core.session.turn.started`'s new
+  optional key `holdFor`; no format change): every instance judges a turn
+  by the hold its start records, and a start with none never expires. Past
+  it, the next `open`, `turn` or `note` of the session, on any instance
+  built with a claim, closes the turn as `Abandoned` (stored and announced
+  as any end) and goes on, and the holder's next write is refused
   (`NoOpenTurn`) while its `closed` completes with `Abandoned`; a body that
-  returns past it ends `Abandoned`. A turn's writes do not renew it. A
-  `holdFor` that is not a finite time above zero dies where the layer is
-  built. The sessions kit checks it (`expiry-held`, `expiry`,
-  `expiry-write`) for a subject that `claims`, passing time through the
-  store it hands the plugin (`around`). Over Postgres, two instances of a
-  host are held to one turn at a time, a cancel by one reaching the other's
-  turn, a claim run out by the database's clock letting the other take the
-  session, and a feed on one following what the other writes, by its poll.
+  returns past it ends `Abandoned`. Each write of the turn is asked of the
+  store `before` the deadline (`AppendOptions`), which every stock store
+  decides in the step that stores it, so nothing of a turn but its end is
+  stored past its claim. A turn of a plugin that another writer closed is
+  taken back at the plugin's next `open`, `turn` or `note` of the session,
+  which frees it. A turn's writes do not renew it. A `holdFor` that is not a
+  finite time above zero dies where the layer is built. The storage kit
+  checks the deadline (`deadline`), and the sessions kit the claim
+  (`expiry-held`, `expiry`, `expiry-write`) for a subject that `claims`,
+  passing time through the store it hands the plugin (`around`). Over
+  Postgres, two instances of a host are held to one turn at a time, a cancel
+  by one reaching the other's turn, a claim run out by the database's clock
+  letting the other take the session as the holder's write races it, and a
+  feed on one following what the other writes, by its poll.
 
 ### Changed
 
@@ -239,7 +250,12 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `OpenSession` or a `RunningTurn` built by hand `closed` (ADR 0041).
 - **Breaking for a hand-written `JournalStorage`:** a store of a host's own
   must add `now`, the clock its appends stamp `at` with (over Effect's
-  clock, `Clock.currentTimeMillis`).
+  clock, `Clock.currentTimeMillis`), and honour `append`'s fifth argument,
+  `AppendOptions`: an append asked `before` a time is refused with the new
+  reason `PastDeadline`, storing nothing, when the time it would be stamped
+  with is at or past it, decided in the step that stores (the storage kit's
+  `deadline`). A store that wraps another passes it on. A caller that
+  matched every `JournalStorageError` reason must handle `PastDeadline`.
 - **Breaking for a sessions kit subject and an exhaustive match of
   `SessionRefused`:** a subject's `open` is handed a third argument, the
   kit's options (`SessionsSubjectOptions`: `admit`, and `claim` for the

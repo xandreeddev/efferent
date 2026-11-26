@@ -437,7 +437,7 @@ export class LessonRuntime {
       }))
     const delegating = JournalStorage.of({
       create: (header) => through((store) => store.create(header)),
-      append: (id, expectedSeq, turn, event) => through((store) => store.append(id, expectedSeq, turn, event)),
+      append: (id, expectedSeq, turn, event, options) => through((store) => store.append(id, expectedSeq, turn, event, options)),
       read: (id, from) => through((store) => store.read(id, from)),
       list: through((store) => store.list),
       fork: (header) => through((store) => store.fork(header)),

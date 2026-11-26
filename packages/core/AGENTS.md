@@ -183,15 +183,21 @@ kernel's rules:
   `closed` pending, a cancel asked while its end is announced included) and
   `cancel-other-turn`, each with a careless subject in `kits.test.ts`.
 - A turn's claim may expire (ADR 0044): a plugin built with a
-  `SessionClaim` (`holdFor`) closes as `Abandoned`, at the next `open`,
-  `turn` or `note` of the session, a turn open past its start's `at` plus
-  `holdFor` by the store's `now`, as a cancel closes one; its holder's next
-  write is refused and its `closed` completes. No renewal. The sessions
+  `SessionClaim` (`holdFor`) records the hold in its turns' starts
+  (`core.session.turn.started`'s optional `holdFor`, in milliseconds; none,
+  never expires), and closes as `Abandoned`, at the next `open`, `turn` or
+  `note` of the session, a turn open past its start's `at` plus the hold that
+  start records, by the store's `now`, as a cancel closes one. Each write of
+  a turn under a claim is asked of the store `before` the deadline
+  (`AppendOptions`), which the store refuses at or past it in the step that
+  would store it (`PastDeadline`, the storage kit's `deadline`): its holder's
+  write is then refused and its `closed` completes. No renewal. The sessions
   kit hands its claim (an hour) through `SessionsSubjectOptions.claim` to a
   subject that `claims`, and passes time through `around` (the store's
-  `now` read through it runs ahead), so its checks need no sleep and run
-  over any clock: `expiry-held`, `expiry`, `expiry-write`, with the careless
-  `unclaimed` and `aheadClock` in `kits.test.ts`.
+  `now` read through it runs ahead, and a deadline asked through it is moved
+  back as much), so its checks need no sleep and run over any clock:
+  `expiry-held`, `expiry`, `expiry-write`, with the careless `unclaimed`,
+  `aheadClock` and `halfClaim` in `kits.test.ts`.
 - A host may admit a turn (ADR 0045): `Admit`, given the append of a turn's
   start and its `Admission` (the session and the turn it would open), runs
   it or refuses with `SessionRefused` `NotAdmitted` in the host's words; a
@@ -244,7 +250,9 @@ kernel's rules:
   store keeps no index. `now` is the store's clock, the one `append` stamps
   `at` with (ADR 0043): Effect's `Clock` for a store one process writes, the
   database's for one many write; a reader that compares a stored `at` with
-  the time now reads `now`, and the kit checks it (`clock`). A store whose journals outlive its handle gives
+  the time now reads `now`, and the kit checks it (`clock`). An append asked
+  to be stored `before` a time is refused at or past it, by that clock, in
+  the step that would store it, and stores nothing (ADR 0044, `deadline`). A store whose journals outlive its handle gives
   the kit a `pair` and is held to `reopens`. A stored value that is not a
   journal's is `Unreadable`, never passed over. `Sessions.recover` closes
   a turn whose writer is gone as `Abandoned`; the kernel never calls it,

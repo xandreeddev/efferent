@@ -5,8 +5,8 @@ import type { TurnNumber } from "./ids.entity.js"
 import { listenerFailedEvent, turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
 import type { TurnOutcome } from "./vocabulary.entity.js"
 
-/** `core.session.turn.started`, for the turn that opened. */
-export const turnStarted = (turn: TurnNumber): StoredDraft => stored(turnStartedEvent, { turn })
+/** `core.session.turn.started`, for the turn that opened; with `holdFor`, under a claim that holds that many milliseconds (ADR 0044). */
+export const turnStarted = (turn: TurnNumber, holdFor?: number): StoredDraft => stored(turnStartedEvent, holdFor === undefined ? { turn } : { turn, holdFor })
 
 /** How a turn that exited this way ended. */
 export const outcomeOf = (exit: Exit.Exit<unknown, unknown>): TurnOutcome =>

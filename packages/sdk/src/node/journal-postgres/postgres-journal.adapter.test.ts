@@ -483,7 +483,7 @@ describe("several instances of a host over one database", () => {
     expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Interrupted", cancelled: true } }, { turn: 2, outcome: { _tag: "Completed" } }])
   }, 30_000)
 
-  test.skipIf(off)("take a session whose turn is past its claim by the database's clock: the other instance's turn closes it as abandoned, and the holder's write is refused, its closed completing", async () => {
+  test.skipIf(off)("take a session whose turn is past its claim by the database's clock: the other instance's turn and the holder's write race, the turn is ended as abandoned once, nothing of it is stored past its claim, and the other's turn opens", async () => {
     const result = await run(Effect.gen(function* () {
       const schema = yield* freshSchema
       const claimed = () => ({ claim: { holdFor: "400 millis" } } as const)
@@ -493,17 +493,20 @@ describe("several instances of a host over one database", () => {
       const release = yield* holding(a.sessions, id)
       // Within the claim the session is held; then wait, on the database's clock, until the claim has run out.
       const busy = yield* Effect.flip(b.sessions.turn(id, () => Effect.void))
-      const started = (yield* b.storage.read(id)).events[0]?.at ?? 0
-      yield* b.storage.now.pipe(Effect.repeat({ until: (now) => now >= started + 400, schedule: Schedule.spaced("20 millis") }), Effect.timeout("10 seconds"))
-      const next = yield* b.sessions.turn(id, (session) => Effect.succeed(Number(session.turn)))
-      const held = yield* release
+      const started = (yield* b.storage.read(id)).events[0]
+      const deadline = (started?.at ?? 0) + 400
+      yield* b.storage.now.pipe(Effect.repeat({ until: (now) => now >= deadline, schedule: Schedule.spaced("20 millis") }), Effect.timeout("10 seconds"))
+      // The holder's next write and the other instance's turn, at once: whichever reaches the database first.
+      const [held, next] = yield* Effect.all([release, b.sessions.turn(id, (session) => Effect.succeed(Number(session.turn)))], { concurrency: 2 })
       const journal = yield* b.storage.read(id)
-      return { busy, next, held, names: journal.events.map((event) => event.name), ends: endsOf(journal.events) }
+      const pastClaim = journal.events.filter((event) => event.turn === 1 && event.name !== turnEndedEvent.name && event.at >= deadline).map((event) => event.name)
+      return { busy, start: started?.data, next, held, pastClaim, ends: endsOf(journal.events) }
     }))
     expect(result.busy).toMatchObject({ _tag: "SessionRefused", reason: "SessionBusy" })
+    expect(result.start).toEqual({ turn: 1, holdFor: 400 })
     expect(result.next).toBe(2)
     expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Abandoned" } })
-    expect(result.names).toEqual([turnStartedEvent.name, noted.name, turnEndedEvent.name, turnStartedEvent.name, turnEndedEvent.name])
+    expect(result.pastClaim).toEqual([])
     expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
   }, 30_000)
 

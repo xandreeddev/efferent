@@ -11,12 +11,14 @@ export type Journal = typeof Journal.Type
  * A storage call that was refused or could not run: a session created twice
  * (`SessionExists`), one that was never created (`SessionMissing`), an
  * append that expected another journal than the stored one (`SeqConflict`),
- * a store that cannot be reached or written now (`Unavailable`), or a
+ * a store that cannot be reached or written now (`Unavailable`), a
  * stored value that is not a journal's (`Unreadable`): trying again does
- * not help that one.
+ * not help that one, or an append asked to be stored `before` a time its
+ * store's clock is at or past (`PastDeadline`, ADR 0044), which stored
+ * nothing.
  */
 export class JournalStorageError extends Schema.TaggedError<JournalStorageError>()("JournalStorageError", {
-  reason: Schema.Literals(["SessionExists", "SessionMissing", "SeqConflict", "Unavailable", "Unreadable"]),
+  reason: Schema.Literals(["SessionExists", "SessionMissing", "SeqConflict", "Unavailable", "Unreadable", "PastDeadline"]),
   message: Schema.String,
 }) {}
 

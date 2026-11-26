@@ -7,6 +7,7 @@ type Journals = ReadonlyMap<SessionId, Journal>
 type Decided<A> = readonly [Effect.Effect<A, JournalStorageError>, Journals]
 
 const missing = (id: SessionId) => new JournalStorageError({ reason: "SessionMissing", message: `no session ${id}` })
+const pastDeadline = (at: number, before: number) => new JournalStorageError({ reason: "PastDeadline", message: `an append at ${at} was to be stored before ${before}` })
 
 /**
  * Journals kept in the process: the journals of one agent, gone with the
@@ -22,9 +23,10 @@ export const inProcessJournal = (): Layer.Layer<JournalStorage> => Layer.effect(
     create: (header) => Ref.modify(journals, (all): Decided<void> => all.has(header.id)
       ? [Effect.fail(new JournalStorageError({ reason: "SessionExists", message: `session ${header.id} exists` })), all]
       : [Effect.void, new Map([...all, [header.id, { header, events: [] }]])]).pipe(Effect.flatten),
-    append: (id, expectedSeq, turn, event) => Effect.flatMap(Clock.currentTimeMillis, (at) => Ref.modify(journals, (all): Decided<StoredEvent> => {
+    append: (id, expectedSeq, turn, event, options) => Effect.flatMap(Clock.currentTimeMillis, (at) => Ref.modify(journals, (all): Decided<StoredEvent> => {
       const journal = all.get(id)
       if (journal === undefined) return [Effect.fail(missing(id)), all]
+      if (options?.before !== undefined && at >= options.before) return [Effect.fail(pastDeadline(at, options.before)), all]
       if (journal.events.length !== expectedSeq) {
         return [Effect.fail(new JournalStorageError({ reason: "SeqConflict", message: `the journal is at ${journal.events.length}, not ${expectedSeq}` })), all]
       }

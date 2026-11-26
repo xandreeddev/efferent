@@ -7,6 +7,7 @@
   `cancel-ordered` and `closed-pending`
 - **Amends:** ADR 0010 (a turn whose writer lives can be closed by another writer, on purpose), ADR 0040 (an end
   another writer stores is how a turn learns it was closed)
+- **Amended by:** ADR 0044 (a cancel by the holding plugin of a turn another writer closed frees the session here)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context
@@ -108,7 +109,10 @@ once. So a request handler beside the runner in one process cancels through the 
 uses. The holder's close keeps announcing an end it adopts: a holder whose turn another process closed hears of it
 only so, and the sessions kit's `recovered-writer` holds that. The kit's careless `pooled` subject shows the twice-heard
 case. A turn whose holder is a cancel of this plugin that found it closed by another writer has its `closed` completed
-with that writer's end at once.
+with that writer's end at once. Amended by ADR 0044: that cancel also closes the turn here with that writer's end, as a
+cancel of this plugin closes one (its writes refused, its close storing, announcing and freeing nothing, the end
+announced here and the session freed), unless the turn's own scope is closing it; the cancel stored nothing and still
+gives false.
 
 ## Consequences
 

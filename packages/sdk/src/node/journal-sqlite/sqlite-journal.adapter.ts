@@ -73,6 +73,7 @@ const decodeEventRow = Schema.decodeUnknownResult(EventRow)
 const decodeLast = Schema.decodeUnknownResult(LastRow)
 
 const missing = (id: SessionId) => new JournalStorageError({ reason: "SessionMissing", message: `no session ${id}` })
+const pastDeadline = (at: number, before: number) => new JournalStorageError({ reason: "PastDeadline", message: `an append at ${at} was to be stored before ${before}` })
 const exists = (id: SessionId) => new JournalStorageError({ reason: "SessionExists", message: `session ${id} exists` })
 const unreadable = (what: string) => new JournalStorageError({ reason: "Unreadable", message: `${what} is not a journal's` })
 
@@ -172,14 +173,14 @@ export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<Journa
   const reading = <A>(what: string, work: () => Result.Result<A, JournalStorageError>) =>
     connection.withPermits(1)(Effect.flatMap(Effect.try({ try: work, catch: failed(what) }), Effect.fromResult))
   /**
-   * One transaction, in the process's write lane and the connection's turn: committed when `work` succeeds, rolled
-   * back when it refuses or throws.
+   * One transaction, in the process's write lane and the connection's turn, given what `prepare` gave in that turn
+   * (an append's stamp): committed when `work` succeeds, rolled back when it refuses or throws.
    */
-  const transaction = <A>(what: string, work: () => Result.Result<A, JournalStorageError>) => writer.lane.withPermits(1)(connection.withPermits(1)(
-    Effect.try({
+  const transactionWith = <P, A>(prepare: Effect.Effect<P>, what: string, work: (prepared: P) => Result.Result<A, JournalStorageError>) => writer.lane.withPermits(1)(connection.withPermits(1)(
+    Effect.flatMap(prepare, (prepared) => Effect.try({
       try: () => {
         db.exec("BEGIN IMMEDIATE")
-        const outcome = work()
+        const outcome = work(prepared)
         db.exec(Result.isSuccess(outcome) ? "COMMIT" : "ROLLBACK")
         return outcome
       },
@@ -189,10 +190,11 @@ export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<Journa
         Effect.catch((cause) => Effect.logDebug(`no transaction was left to roll back in ${path}`, cause)),
       )),
       Effect.flatMap(Effect.fromResult),
-    ),
+    )),
   ))
+  const transaction = <A>(what: string, work: () => Result.Result<A, JournalStorageError>) => transactionWith(Effect.void, what, work)
 
-  const has = (id: SessionId) => db.all("SELECT id FROM sessions WHERE id = ?", [id]).length > 0
+  const has =(id: SessionId) => db.all("SELECT id FROM sessions WHERE id = ?", [id]).length > 0
   const lastOf = (id: SessionId): Result.Result<number, JournalStorageError> => Result.map(
     Result.mapError(decodeLast(db.all("SELECT max(seq) AS last FROM events WHERE session = ?", [id])[0]), () => unreadable(`the events of ${id}`)),
     (row) => row.last ?? 0,
@@ -207,12 +209,15 @@ export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<Journa
         return Result.void
       })
     }),
-    append: Effect.fn("journal_sqlite.append")(function* (id, expectedSeq, turn, event) {
-      const at = yield* Clock.currentTimeMillis
-      const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
-      const text = yield* Effect.orDie(encodeEvent(stored))
-      return yield* transaction("an event could not be appended", () => {
+    append: Effect.fn("journal_sqlite.append")(function* (id, expectedSeq, turn, event, options) {
+      // Stamped in the write's turn, and refused there when the stamp is at or past its deadline (ADR 0044).
+      const stamped = Effect.flatMap(Clock.currentTimeMillis, (at) => {
+        const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
+        return Effect.map(Effect.orDie(encodeEvent(stored)), (text) => ({ stored, text }))
+      })
+      return yield* transactionWith(stamped, "an event could not be appended", ({ stored, text }) => {
         if (!has(id)) return Result.fail(missing(id))
+        if (options?.before !== undefined && stored.at >= options.before) return Result.fail(pastDeadline(stored.at, options.before))
         return Result.flatMap(lastOf(id), (last) => {
           if (last !== expectedSeq) return Result.fail(new JournalStorageError({ reason: "SeqConflict", message: `the journal is at ${last}, not ${expectedSeq}` }))
           db.run("INSERT INTO events (session, seq, event) VALUES (?, ?, ?)", [id, stored.seq, text])

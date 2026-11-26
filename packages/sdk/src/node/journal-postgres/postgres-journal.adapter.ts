@@ -188,14 +188,19 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
       const text = yield* Effect.orDie(encodeHeader(header))
       yield* refused(`session ${header.id} could not be created`)(sql`INSERT INTO ${sessions} (id, header) VALUES (${header.id}, ${text})`)
     }),
-    append: Effect.fn("journal_postgres.append")(function* (id, expectedSeq, turn, event) {
+    append: Effect.fn("journal_postgres.append")(function* (id, expectedSeq, turn, event, options) {
       return yield* refused(`an event could not be appended to ${id}`)(own(Effect.gen(function* () {
         const place = yield* placeOf(id)
         if (!place.there) return yield* Effect.fail(missing(id))
         const last = place.last ?? 0
         if (last !== expectedSeq) return yield* Effect.fail(new JournalStorageError({ reason: "SeqConflict", message: `the journal is at ${last}, not ${expectedSeq}` }))
-        // Stamped with the database's clock, in the transaction that stores it: the clock `now` reads (ADR 0043).
-        const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at: yield* clock, turn, ...event }
+        // Stamped with the database's clock, in the transaction that stores it: the clock `now` reads (ADR 0043). An
+        // append due before a time is refused, in that transaction, when its stamp is at or past it (ADR 0044).
+        const at = yield* clock
+        if (options?.before !== undefined && at >= options.before) {
+          return yield* Effect.fail(new JournalStorageError({ reason: "PastDeadline", message: `an append at ${at} was to be stored before ${options.before}` }))
+        }
+        const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
         const text = yield* Effect.orDie(encodeEvent(stored))
         yield* sql`INSERT INTO ${events} (session, seq, event) VALUES (${id}, ${stored.seq}, ${text})`
         return stored

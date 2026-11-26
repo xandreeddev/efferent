@@ -6,6 +6,16 @@ import type { Journal, JournalStorageError } from "./journal.entity.js"
 import type { Branch, SessionHeader } from "./session.entity.js"
 
 /**
+ * How an append is to be stored: `before`, a time by the store's clock (`now`) it must be stored before, or not at
+ * all (ADR 0044): the deadline of the claim of the turn it is a record of.
+ *
+ * @public
+ */
+export interface AppendOptions {
+  readonly before?: number
+}
+
+/**
  * Where journals are kept: a header and its events per session, in order.
  * The store sees every event as an envelope and never decodes its data. Every
  * refusal is a `JournalStorageError`: a session created twice (`SessionExists`),
@@ -21,9 +31,11 @@ export class JournalStorage extends Context.Service<JournalStorage, {
   readonly create: (header: SessionHeader) => Effect.Effect<void, JournalStorageError>
   /**
    * Append an event of turn `turn` after `expectedSeq`, the place of the last stored event (0 for none): stamp it
-   * with the next place, the turn and the time, and return it as stored.
+   * with the next place, the turn and the time, and return it as stored. With `before` (ADR 0044), only while the time
+   * it would be stamped with is before it, decided in the same step as the store: at or past it, the append is refused
+   * (`PastDeadline`) and stores nothing.
    */
-  readonly append: (id: SessionId, expectedSeq: Seq, turn: TurnNumber, event: StoredDraft) => Effect.Effect<StoredEvent, JournalStorageError>
+  readonly append: (id: SessionId, expectedSeq: Seq, turn: TurnNumber, event: StoredDraft, options?: AppendOptions) => Effect.Effect<StoredEvent, JournalStorageError>
   /** The header and the stored events, in order; with `from`, the events from that place on. */
   readonly read: (id: SessionId, from?: Seq) => Effect.Effect<Journal, JournalStorageError>
   /**

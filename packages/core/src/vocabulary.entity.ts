@@ -12,11 +12,14 @@ import type { Vocabulary } from "./journal.entity.js"
  */
 
 /**
- * The data of `core.session.turn.started`: the turn that opened.
+ * The data of `core.session.turn.started`: the turn that opened, and, for a turn opened under a claim (ADR 0044), how
+ * long in milliseconds the claim holds its session from this record's `at`, by the store's clock (`holdFor`). An
+ * optional key, written only under a claim: a start without it never expires, and a reader that does not know it reads
+ * the start as any other.
  *
  * @public
  */
-export const TurnStartedData = Schema.Struct({ turn: TurnNumber })
+export const TurnStartedData = Schema.Struct({ turn: TurnNumber, holdFor: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))) })
 export type TurnStartedData = typeof TurnStartedData.Type
 
 /** `core.session.turn.started`: a turn opened on the session. Stored. */

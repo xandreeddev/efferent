@@ -97,6 +97,7 @@ const userMessage
 const userMessageEvent
 const vocabularyOf
 interface Admission
+interface AppendOptions
 interface ConformanceCheck
 interface Decided
 interface JournalStorageSubject

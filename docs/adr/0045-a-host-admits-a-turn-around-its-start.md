@@ -32,8 +32,19 @@ is a place where the host's code runs around that append and nothing else.
   with from `admit`. Nothing is stored, nothing is announced, the session is not held, and the body never runs. Any
   other failure of `admit` is the turn's failure as it is: `admit` may fail with `SessionRefused` or
   `JournalStorageError` (a host maps its database's failure to `Unavailable`), and with whatever the start fails with.
+- **A refusal or a failure after the start was stored closes that start.** On Postgres inside the host's transaction,
+  the start rolls back with it, and nothing is left. A store outside the host's transaction (the directory, SQLite,
+  the in-process and web storage stores, or a Postgres journal on another client) keeps the start once its append
+  returned: an admission that then refuses, fails, dies or is interrupted would leave a start no turn holds, and the
+  session busy until a recovery. The plugin reads the journal: a start of its own still there (the place, turn and
+  stamp the store reported) is closed with its end, `Abandoned`, stored after it, and both are announced, so the session
+  is free; one the host's transaction rolled back is not there, and nothing is done. The caller gets the admission's
+  own failure.
 - **The admission runs where the turn is acquired**, which no interrupt cuts: a host whose admission waits (on a lock,
-  a row, a remote count) bounds that wait itself, and refuses or fails when it runs out.
+  a row, a remote count) bounds that wait itself, and refuses or fails when it runs out. A slow admission inside the
+  host's transaction holds that transaction's locks, the row of the start's place among them, while it runs, so every
+  writer of the session waits behind it: the host's own timeout around its work (`Effect.timeout`, or a statement
+  timeout of its client) is the bound, and the plugin sets none.
 - **`Admit` has no requirements.** The plugin's layer type stays `Layer<Sessions, never, Core | JournalStorage>`: a
   host whose admission needs a client builds `admit` where it has one, over the same client its journal is given, so
   the start joins its transaction.

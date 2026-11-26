@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { Effect, Layer, Option, Schema } from "effect"
 import {
   assistantMessageEvent, dataOf, JOURNAL_FORMAT, Journal, JournalStorage, kernel, listenerFailedEvent, SessionHeader, SessionId, Sessions, toolResultEvent, turnEndedEvent, TurnNumber,
-  turnStartedEvent, userMessageEvent,
+  turnStarted, turnStartedEvent, userMessageEvent,
 } from "@xandreed/core"
 import type { StoredDefinition } from "@xandreed/core"
 import {
@@ -188,6 +188,18 @@ test("a taken input's message adds an optional key and no format: a reader of 0.
   expect(taken.map((event) => [event.data, event.message])).toEqual([[{ queued: "command-1" }, { _tag: "User", text: "Is the archive open on Sunday?" }]])
   expect(taken.map((event) => Schema.decodeUnknownOption(UserMessageBefore)(event.data))).toEqual([Option.some({})])
   expect(dataOf(userMessageEvent, { name: userMessageEvent.name, data: { from: "a-task-session" } })).toEqual(Option.some({ from: SessionId.make("a-task-session") }))
+})
+
+/** `core.session.turn.started`'s data as 0.24.0 defined it, before a claim's hold (ADR 0044), copied from its source. */
+const TurnStartedBefore = Schema.Struct({ turn: TurnNumber })
+
+test("a claimed turn's start adds an optional key and no format: a reader of 0.24.0 reads it as the start of its turn, and today's reads 0.24.0's start as one that never expires", () => {
+  const claimed = turnStarted(TurnNumber.make(3), 600_000)
+  expect(claimed.data).toEqual({ turn: 3, holdFor: 600_000 })
+  expect(Schema.decodeUnknownOption(TurnStartedBefore)(claimed.data)).toEqual(Option.some({ turn: TurnNumber.make(3) }))
+  // A start as 0.24.0 stored it, with no key, reads as today's start with no hold: its turn never expires.
+  expect(dataOf(turnStartedEvent, { name: turnStartedEvent.name, data: { turn: 2 } })).toEqual(Option.some({ turn: TurnNumber.make(2) }))
+  expect(JOURNAL_FORMAT).toBe(2)
 })
 
 test("a journal of another format, today's recording stamped with the next one, is refused without change", async () => {
