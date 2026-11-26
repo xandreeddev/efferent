@@ -91,7 +91,7 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
           return yield* Effect.fail(new PassagesRefused({ reason: "erased", message: `The owner's passages were erased since generation ${at} was read: nothing of this put was kept.` }))
         }
         // The row holds the length of the owner's vectors of each model too, so two puts can never keep two lengths.
-        const length = Option.fromNullishOr(held.value.dims[model])
+        const length = Object.hasOwn(held.value.dims, model) ? Option.fromNullishOr(held.value.dims[model]) : Option.none<number>()
         yield* Option.match(refusedPassagePut(model, length, entries), { onNone: () => Effect.void, onSome: Effect.fail })
         const first = entries[0]
         if (Option.isNone(length) && first !== undefined) yield* index.claimLength(owner, model, first.vector.length)

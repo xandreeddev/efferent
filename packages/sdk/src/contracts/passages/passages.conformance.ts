@@ -108,8 +108,10 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
     yield* putNow(store,ana, source("doc-1"), MODEL, [passage("three numbers long", [1, 0, 0])])
     yield* refuses("dimension", "a put of a vector of two numbers where the owner's are three", putNow(store,ana, source("doc-2"), MODEL, [passage("two numbers long", [1, 0])]), isRefused("dimension"))
     yield* refuses("dimension", "a put of vectors of three and two numbers", putNow(store,ana, source("doc-3"), MODEL, [passage("three", [1, 0, 0]), passage("two", [1, 0])]), isRefused("dimension"))
+    // A source put again keeps the length too, while the owner holds a vector of the model (ADR 0048).
+    yield* refuses("dimension", "doc-1, the owner's only source, put again with vectors of two numbers", putNow(store,ana, source("doc-1"), MODEL, [passage("two numbers long", [1, 0])]), isRefused("dimension"))
     const listed = yield* store.sources(ana)
-    yield* expect("dimension", show(listed) === show(["doc-1"]), `after two refused puts, the owner lists ${show(listed)}`)
+    yield* expect("dimension", show(listed) === show(["doc-1"]), `after three refused puts, the owner lists ${show(listed)}`)
     yield* refuses("dimension", "a search by a vector of two numbers where the owner's are three", store.nearest(ana, MODEL, [1, 0], { limit: 5 }), isRefused("dimension"))
   }).pipe(unexpected("dimension"))],
   ["erase", "an erased source, or owner, is found and listed no more; the rest is as it was", (store) => Effect.gen(function* () {
@@ -164,8 +166,8 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
  * limit, and a limit that is none is refused (`limit`); a search kept to sources finds only theirs, and an owner's
  * sources are listed in code-unit order (`sources`); no owner's passages are found, listed or erased through
  * another's (`owners`); a search by meaning finds only its model's vectors, each model's of their own length
- * (`models`); a vector of another length than the owner's of its model is refused by a put, which keeps nothing, and
- * by a search (`dimension`); an erased source, or owner, is found and listed no more (`erase`); a text that is no
+ * (`models`); a vector of another length than the owner's of its model is refused by a put, which keeps nothing, a
+ * source put again included, and by a search (`dimension`); an erased source, or owner, is found and listed no more (`erase`); a text that is no
  * passage, numbers that are no vector and a model with no name are refused, the source keeping what it had
  * (`refused`); an erasure counts one more generation of its owner, a put at the one before refused as `erased` and
  * keeping nothing (`generation`). The words are ASCII letters, and no check pins a words' score beyond its order of

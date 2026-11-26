@@ -6,7 +6,8 @@ import { OwnerId } from "../erasure/erasure.entity.js"
 import type { Redaction } from "../erasure/erasure.entity.js"
 import { ownerIdOf, redactedEvent } from "../erasure/erasure.entity.functions.js"
 import {
-  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, knowledgeTombstoneEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, Quote, SourceData, sourceEvent,
+  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, knowledgeTombstoneEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, NOT_CURATED, Quote, SourceData,
+  sourceEvent,
   SourceId, USER_ENTITY,
 } from "./knowledge.entity.js"
 import type { Lineage } from "./knowledge.entity.js"
@@ -143,7 +144,7 @@ describe("what a knowledge session's journal holds", () => {
 
   test("an empty journal holds the user and nothing else", () => {
     const knowledge = knowledgeOf([])
-    expect(knowledge).toEqual({ entities: [{ id: USER_ENTITY, name: "the user", kind: "person", aliases: ["I", "me"], source: Option.none() }], memories: [], sources: [], erased: [], erasures: { generation: 0, turns: [], unplaced: false } })
+    expect(knowledge).toEqual({ entities: [{ id: USER_ENTITY, name: "the user", kind: "person", aliases: ["I", "me"], source: Option.none() }], memories: [], sources: [], erased: [], erasures: { generation: 0, turns: [], unplaced: false }, withheld: { entities: [], memories: [] } })
     expect<unknown>(nextIds(knowledge)).toEqual({ source: "s1", entity: "n2", memory: "m1" })
   })
 
@@ -386,6 +387,24 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
     expect(tombstoned(erasures, TurnNumber.make(2), ownLineageOf(conversation))).toBe(false)
     // Another knowledge session keys the conversation apart.
     expect(conversationKeyOf(SessionId.make("plugin.knowledge/other"), conversation)).not.toBe(keyOf(conversation))
+  })
+
+  test("a failure an earlier release stored in the curator's words, made over a context an erasure takes out, is left with the kernel's", () => {
+    const conversation = SessionId.make("conversation-1")
+    const at = (turn: number) => ({ session: conversation, turn: TurnNumber.make(turn) })
+    const journal = journalOf(
+      source("s1", parts(["user", "My sister lives in Porto."]), { from: at(1) }),
+      source("s2", parts(["user", "And she has a cat."]), { context: "User: My sister lives in Porto.", from: at(2) }),
+      failed("s2", 1, "could not keep this: My sister lives in Porto"),
+      failed("s2", 2, NOT_CURATED.reply),
+    )
+    const after = applied(journal, erasureOf(journal, decided(journal, [SourceId.make("s1")])))
+    expect(JSON.stringify(after)).not.toContain("Porto")
+    expect<unknown>(knowledgeOf(after).sources.map((one) => one.state)).toEqual([{ _tag: "Failed", attempts: 2, reason: NOT_CURATED.reply }])
+    expect(after.filter((event) => event.name === "plugin.knowledge.failed").map((event) => JSON.stringify(event.data))).toEqual([
+      JSON.stringify({ source: "s2", attempt: 1, reason: NOT_CURATED.call }),
+      JSON.stringify({ source: "s2", attempt: 2, reason: NOT_CURATED.reply }),
+    ])
   })
 
   test("a branch's copied turn is the turn it copies: erased in one, it is erased in the other, and so is the context that holds it", () => {

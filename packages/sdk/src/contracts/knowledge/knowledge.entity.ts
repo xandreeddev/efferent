@@ -636,6 +636,11 @@ export interface Knowledge {
   readonly erased: ReadonlyArray<SourceId>
   /** What the erasures left: their count and the turns they took out (ADR 0048). */
   readonly erasures: Erasures
+  /**
+   * The ids of the entities and memories a tombstone leaves out that the journal still stores, its redaction not yet
+   * done (ADR 0048): no new record takes one.
+   */
+  readonly withheld: { readonly entities: ReadonlyArray<EntityId>; readonly memories: ReadonlyArray<MemoryId> }
 }
 
 /**

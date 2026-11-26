@@ -55,7 +55,7 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
           message: `The space ${space} was dropped since ${Option.match(at, { onNone: () => "this transaction began", onSome: (one) => `generation ${one} was read` })}: nothing of this put was kept.`,
         }))
       }
-      const length = Option.fromNullishOr(held.value.dims[SPACE_LENGTH])
+      const length = Object.hasOwn(held.value.dims, SPACE_LENGTH) ? Option.fromNullishOr(held.value.dims[SPACE_LENGTH]) : Option.none<number>()
       yield* Option.match(refusedPut(length, entries), { onNone: () => Effect.void, onSome: Effect.fail })
       const first = entries[0]
       if (Option.isNone(length) && first !== undefined) yield* index.claimLength(space, SPACE_LENGTH, first.vector.length)

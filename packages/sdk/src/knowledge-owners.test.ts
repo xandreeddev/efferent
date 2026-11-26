@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Result } from "effect"
 import type { Prompt } from "effect/ai"
-import { assistantMessage, JournalStorage, JournalStorageError, kernel, Owner, Sessions, TurnNumber, userMessage } from "@xandreed/core"
-import type { SessionId } from "@xandreed/core"
+import { assistantMessage, JOURNAL_FORMAT, JournalStorage, JournalStorageError, kernel, Owner, Seq, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
 import {
   conversationOwner, curate, curateAgain, CurationFailed, Curator, Embedder, erasableInProcessJournal, eraseKnowledgeOf, finishErasures, eraseOwnedKnowledge, eraseOwnedSources, eraseSources, flatMemory, inMemoryVectorSpaces,
   JournalErasure, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeJournal, knowledgeOf, knowledgeSession, meaningKey, Memory, NOT_CURATED, ownedJournal, ownedKnowledgeId,
@@ -456,6 +455,61 @@ describe("an erased turn stays erased (ADR 0048)", () => {
     expect(finished).toBeGreaterThan(0)
     expect(after).not.toContain("Porto")
     expect(after).toContain("Pip")
+  })
+
+  test("while a redaction is not done, a new curation takes no id the journal still stores: finishing it leaves the new memory and its entity whole", async () => {
+    const failsOnce = (inner: ErasureShape) => Effect.map(Ref.make(true), (first) => JournalErasure.of({
+      ...inner,
+      redact: (id, changes) => Effect.flatMap(Ref.getAndSet(first, false), (fail) => (fail
+        ? Effect.fail(new JournalStorageError({ reason: "Unavailable", message: "the disk is full" }))
+        : inner.redact(id, changes))),
+    }))
+    const { journal, memories } = await Effect.runPromise(Effect.gen(function* () {
+      yield* keepTurn(yield* talk(ownerA, "My friend Person A lives in Porto."), 1)
+      const session = yield* ownedKnowledgeSession(ownerA)
+      yield* Effect.exit(eraseSources(session, [SourceId.make("s1")]))
+      // Another conversation, about someone else, curated while the erasure's records are still stored.
+      yield* keepTurn(yield* talk(ownerA, "Person B has a cat."), 1)
+      yield* finishErasures(session)
+      const events = yield* ownedKnowledgeJournal(ownerA)
+      const knowledge = knowledgeOf(events)
+      const names = new Map(knowledge.entities.map((one) => [one.id, one.name]))
+      return { journal: JSON.stringify(events), memories: knowledge.memories.map((one) => `${one.text} about ${one.about.map((id) => names.get(id)).join(", ")}`) }
+    }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(storeOver(failsOnce)))), Effect.orDie))
+    expect(memories).toEqual(["Person B has a cat. about Person B"])
+    expect(journal).not.toContain("Person A")
+    expect(journal).not.toContain("Porto")
+  })
+
+  test("a branch cut earlier than the branch it was cut from was cut traces its turns to the first conversation, the one between kept or erased", async () => {
+    const traced = (eraseMiddle: boolean) => Effect.runPromise(Effect.gen(function* () {
+      const all = yield* Sessions
+      const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
+      yield* keepTurn(as, 1)
+      const middle = yield* all.fork(as)
+      const last = yield* all.fork(middle, { through: TurnNumber.make(1) })
+      if (eraseMiddle) yield* (yield* JournalErasure).erase(middle)
+      yield* eraseSources(yield* ownedKnowledgeSession(ownerA), [SourceId.make("s1")])
+      return reason(yield* keepTurn(last, 1))
+    }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(store()))), Effect.orDie))
+    expect([await traced(false), await traced(true)]).toEqual([Option.some(NOT_CURATED.tombstoned), Option.some(NOT_CURATED.tombstoned)])
+  })
+
+  test("a branch whose header an earlier release wrote, naming only the branch it was cut from, traces its turns through that branch's header", async () => {
+    const copied = await Effect.runPromise(Effect.gen(function* () {
+      const all = yield* Sessions
+      const storage = yield* JournalStorage
+      const as = yield* talk(ownerA, "My friend Person A lives in Porto.")
+      yield* keepTurn(as, 1)
+      const middle = yield* all.fork(as)
+      const cut = (yield* all.read(middle)).events.at(-1)?.seq ?? Seq.make(1)
+      // As an earlier release forked: a header with no origins.
+      const last = SessionId.make("conversation-forked-before")
+      yield* storage.fork({ id: last, owner: Owner.make(ownerA), createdAt: NOON, format: JOURNAL_FORMAT, branch: { of: middle, through: cut } })
+      yield* eraseSources(yield* ownedKnowledgeSession(ownerA), [SourceId.make("s1")])
+      return reason(yield* keepTurn(last, 1))
+    }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(store()))), Effect.orDie))
+    expect(copied).toEqual(Option.some(NOT_CURATED.tombstoned))
   })
 
   test("an erasure whose turn is cancelled while it redacts, and that goes on after a later erasure, redacts nothing it read before: what the later one erased stays erased", async () => {

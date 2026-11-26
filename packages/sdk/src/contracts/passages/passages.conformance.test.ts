@@ -45,7 +45,10 @@ describe("the passage store kit", () => {
         put: (owner, source, model, entries, at) => Effect.gen(function* () {
           yield* stock.put(scratch, source, model, entries, yield* stock.generation(scratch))
           yield* stock.erase(scratch)
-          if (!(yield* stock.sources(owner)).includes(source)) yield* stock.put(owner, source, model, entries, at)
+          if (!(yield* stock.sources(owner)).includes(source)) return yield* stock.put(owner, source, model, entries, at)
+          // A source it holds is left as it was, though a length the owner's are not is still refused, as a search refuses it.
+          const first = entries[0]
+          if (first !== undefined) yield* stock.nearest(owner, model, first.vector, { limit: 1 })
         }),
       })))),
       // Halves every cosine.

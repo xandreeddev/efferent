@@ -1,7 +1,7 @@
 import { Clock, Effect, Option, Predicate, Result, Schedule } from "effect"
 import type { Context } from "effect"
 import { isReservedOwner, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
-import type { Journal, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
+import type { Branch, Journal, JournalStorageError, OpenSession, Origin, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
 import type { OwnerId, Redaction } from "../erasure/erasure.entity.js"
 import { ownerIdOf } from "../erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../erasure/erasure.port.js"
@@ -140,23 +140,45 @@ export const conversationOwner = Effect.fn("knowledge.conversation_owner")(funct
 })
 
 /**
- * Where a conversation's turns were first said (`Lineage`, ADR 0048), keyed for the knowledge session `knowledge`: the
- * conversation, then each session it was cut from as its header records it (`Branch.of`, then `Branch.origins`,
- * nearest first), never walked through those sessions, so a session between that the store no longer holds changes
- * nothing. Each cut's turn is read from the conversation's own journal, which holds the copied records at their
- * places. A conversation the store does not hold is its own lineage.
+ * The sessions a branch was cut from, nearest first, with the place of each cut: as its header records them
+ * (`Branch.of`, then `Branch.origins`, ADR 0048), never walked through those sessions, so a session between that the
+ * store no longer holds changes nothing. A header written before `origins` names only the session it was cut from: the
+ * sessions before it are read from that session's header, as far as the store holds them.
  */
-const lineageOf = (sessions: Context.Service.Shape<typeof Sessions>, knowledge: SessionId, conversation: SessionId) => Effect.map(heldJournal(sessions, conversation), (journal): Lineage => {
+const originsOf = (sessions: Context.Service.Shape<typeof Sessions>, branch: Branch): Effect.Effect<ReadonlyArray<Origin>, JournalStorageError> => Effect.gen(function* () {
+  const recorded: Array<Origin> = [{ of: branch.of, through: branch.through }]
+  if (branch.origins !== undefined) return [...recorded, ...branch.origins]
+  let parent = yield* heldJournal(sessions, branch.of)
+  while (Option.isSome(parent) && parent.value.header.branch !== undefined) {
+    if (recorded.length > OWNER_CHAIN) return yield* Effect.die(new Error(`the branches before session ${branch.of} go round, or past ${OWNER_CHAIN} sessions`))
+    const before = parent.value.header.branch
+    recorded.push({ of: before.of, through: before.through })
+    if (before.origins !== undefined) return [...recorded, ...before.origins]
+    parent = yield* heldJournal(sessions, before.of)
+  }
+  return recorded
+})
+
+/**
+ * Where a conversation's turns were first said (`Lineage`, ADR 0048), keyed for the knowledge session `knowledge`: the
+ * conversation, then each session it was cut from (`originsOf`), nearest first. Each cut's turn is read from the
+ * conversation's own journal, which holds the copied records at their places: a cut past what the conversation copied
+ * (its record not in the conversation's journal) holds every turn it did copy. A conversation the store does not hold
+ * is its own lineage.
+ */
+const lineageOf = (sessions: Context.Service.Shape<typeof Sessions>, knowledge: SessionId, conversation: SessionId) => Effect.gen(function* () {
   const own = ownLineage(conversationKeyOf(knowledge, conversation))
+  const journal = yield* heldJournal(sessions, conversation)
   if (Option.isNone(journal) || journal.value.header.branch === undefined) return own
-  const { branch } = journal.value.header
   const events = journal.value.events
   let through = Number.POSITIVE_INFINITY
-  const origins = [{ of: branch.of, through: branch.through }, ...(branch.origins ?? [])].map((origin) => {
-    through = Math.min(through, events.find((event) => event.seq === origin.through)?.turn ?? 0)
+  const origins = (yield* originsOf(sessions, journal.value.header.branch)).map((origin) => {
+    const cut = events.find((event) => event.seq === origin.through)
+    if (cut !== undefined) through = Math.min(through, cut.turn)
     return { conversation: conversationKeyOf(knowledge, origin.of), through }
   })
-  return [...own, ...origins]
+  const lineage: Lineage = [...own, ...origins]
+  return lineage
 })
 
 /** The lineage of every conversation `journal`'s sources came from, read once each, for the pure rules. */
@@ -204,15 +226,17 @@ const unfinishedChanges = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<R
  * Carry out what the erasures of a knowledge session decided and a redaction did not finish (ADR 0048): an erasure's
  * tombstone is stored before its redaction, and a redaction that failed, or was cut short, leaves records that every
  * fold already leaves out (`knowledgeOf`) but the store still holds. In a turn of the session, waited for as the
- * curation step's are, they are redacted as the tombstones decided (`unfinishedOf`, a compare and set); nothing is
- * appended. Every erasure does this first too. The number of records changed; 0 when nothing was left, or there is no
- * session.
+ * curation step's are, they are redacted as the tombstones decided (`unfinishedOf`, a compare and set); no record of
+ * knowledge is appended, and with nothing left no turn is opened. Every erasure does this too. The number of records
+ * changed; 0 when nothing was left, or there is no session.
  *
  * @public
  */
 export const finishErasures = Effect.fn("knowledge.finish_erasures")(function* (session: SessionId) {
   const sessions = yield* Sessions
-  if (Option.isNone(yield* heldJournal(sessions, session))) return 0
+  // Read first: with nothing left to redact, no turn is opened, and nothing is stored.
+  const journal = yield* heldJournal(sessions, session)
+  if (Option.isNone(journal) || unfinishedChanges(journal.value.events).length === 0) return 0
   return yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) =>
     redactFresh(session, open.journal, (events) => Effect.succeed(unfinishedChanges(events))))))
 })

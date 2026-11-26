@@ -6,7 +6,7 @@ import { ownerKeyOf } from "../erasure/erasure.entity.functions.js"
 import { mediaHashOf } from "../media/media.entity.functions.js"
 import {
   aliasedEvent, ConversationKey, curatedEvent, curationFailedEvent, EntityId, entityEvent, knowledgeErasedEvent, knowledgeTombstoneEvent, memoryEndedEvent, memoryEvent,
-  MemoryId, memoryRestatedEvent, OWNED_KNOWLEDGE_PREFIX, SourceId, sourceEvent, SourceState, USER_ALIASES, USER_ENTITY, USER_NAME,
+  MemoryId, memoryRestatedEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, SourceId, sourceEvent, SourceState, USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./knowledge.entity.js"
 import type {
   Erasures, KeptRecords, Knowledge, KnowledgeTombstoneData, KnownEntity, KnownMemory, KnownSource, Lineage, NextIds, SaidBy, SourceData, SourcePart, TombstonedTurn,
@@ -129,8 +129,14 @@ const foldOf = (journal: ReadonlyArray<StoredEvent>, hidden: ReadonlySet<number>
   let generation = 0
   const tombstones: Array<TombstonedTurn> = []
   let unplaced = false
+  const withheld = { entities: new Set<EntityId>(), memories: new Set<MemoryId>() }
   for (const event of journal) {
-    if (hidden.has(event.seq)) continue
+    if (hidden.has(event.seq)) {
+      // A record still stored keeps its id from every new one until the redaction takes it out.
+      Option.map(dataOf(entityEvent, event), ({ id }) => withheld.entities.add(id))
+      Option.map(dataOf(memoryEvent, event), ({ id }) => withheld.memories.add(id))
+      continue
+    }
     Option.map(dataOf(knowledgeErasedEvent, event), (data) => {
       for (const source of data.sources) erased.add(source)
     })
@@ -199,6 +205,7 @@ const foldOf = (journal: ReadonlyArray<StoredEvent>, hidden: ReadonlySet<number>
     sources: [...sources.values()],
     erased: [...erased],
     erasures: { generation, turns: tombstones, unplaced },
+    withheld: { entities: [...withheld.entities], memories: [...withheld.memories] },
   }
 }
 
@@ -230,8 +237,8 @@ const numberAfter = (ids: ReadonlyArray<string>): number => 1 + ids.reduce((high
  */
 export const nextIds = (knowledge: Knowledge): NextIds => ({
   source: SourceId.make(`s${numberAfter([...knowledge.sources.map((one) => one.source.id), ...knowledge.erased])}`),
-  entity: EntityId.make(`n${numberAfter(knowledge.entities.map((one) => one.id))}`),
-  memory: MemoryId.make(`m${numberAfter(knowledge.memories.map((one) => one.id))}`),
+  entity: EntityId.make(`n${numberAfter([...knowledge.entities.map((one) => one.id), ...knowledge.withheld.entities])}`),
+  memory: MemoryId.make(`m${numberAfter([...knowledge.memories.map((one) => one.id), ...knowledge.withheld.memories])}`),
 })
 
 /**
@@ -401,9 +408,10 @@ const tombstonesOf = (journal: ReadonlyArray<StoredEvent>) => {
  *   source itself, and each entity, name, memory, restatement, end, `curated` with what its checks dropped and
  *   `failed` that names it); every restatement or end of a memory taken out, and every end whose
  *   replacement is one; every name of an entity taken out.
- * - Rewritten: each of `contexts` without its context, and its `curated` without what its checks dropped (the
- *   curator's words, made over that context). Nothing reads a context but a curation of its source; a kept source
- *   not yet curated is curated without it.
+ * - Rewritten: each of `contexts` without its context, its `curated` without what its checks dropped (the curator's
+ *   words, made over that context), and each `failed` of it stored in other words than the kernel's (an earlier
+ *   release stored the curator's) with `NOT_CURATED.call`. Nothing reads a context but a curation of its source; a kept
+ *   source not yet curated is curated without it.
  *
  * An entity an erased source made, this erasure's or an earlier one's, stays while a memory of a kept source is about
  * it: that memory names it; once none is, it goes. A memory a kept source said again goes with the source that said
@@ -425,9 +433,15 @@ export const erasureOf = (journal: ReadonlyArray<StoredEvent>, decided: { readon
     })
     const withoutDropped = Option.flatMap(Option.filter(dataOf(curatedEvent, event), (data) => rewritten.has(data.source)), (data): Option.Option<Redaction> =>
       data.dropped.length === 0 ? Option.none() : Option.some({ place: event.seq, was: event, draft: stored(curatedEvent, { ...data, dropped: [] }) }))
-    return Option.toArray(Option.orElse(withoutContext, () => withoutDropped))
+    // A failure stored before the kernel kept its own words (ADR 0048) may hold the curator's, made over that context.
+    const withoutWords = Option.flatMap(Option.filter(dataOf(curationFailedEvent, event), (data) => rewritten.has(data.source) && !FIXED_REASONS.has(data.reason)), (data): Option.Option<Redaction> =>
+      Option.some({ place: event.seq, was: event, draft: stored(curationFailedEvent, { ...data, reason: NOT_CURATED.call }) }))
+    return Option.toArray(Option.orElse(Option.orElse(withoutContext, () => withoutDropped), () => withoutWords))
   })
 }
+
+/** The words a failure of a curation is stored in: the kernel's own. */
+const FIXED_REASONS: ReadonlySet<string> = new Set([NOT_CURATED.call, NOT_CURATED.reply, NOT_CURATED.review])
 
 /** The reason a failed turn of an erased owner's knowledge session is left with: no words of what failed. */
 const ERASED_REASON = "erased"
