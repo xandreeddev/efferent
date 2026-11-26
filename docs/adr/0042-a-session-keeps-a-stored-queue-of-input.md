@@ -26,12 +26,14 @@ Notes (ADR 0040) are a check-then-append any `Sessions` over the store makes, be
   `ui`, not `conversation`: no memory sends it, and a note of it is taken while a turn is open (`ConversationInTurn`
   refuses only the conversation's records). Not skippable: what waits is rebuilt from it. `enqueued(id, input, {
   capacity })` is the `decide` (`enqueue` the note around it, as the span `queue.enqueue`):
-  - a text that is blank, or longer than `INPUT_LIMIT` (24,000 characters), is `QueueRefused`, its message saying
-    which: a host's type says nothing of either, so the decision checks; the record that takes the input holds the
-    text whole, and every later prompt sends it;
   - an id already queued, waiting or taken, with the same input (text, delivery and `from` alike) is a retry: nothing
     is stored, and the receipt says `fresh: false`;
   - with other content, `QueueConflict`: an id names one input;
+  - a new id with a text that is blank, or longer than `INPUT_LIMIT` (24,000 characters), is `QueueRefused`, its
+    message saying which: a host's type says nothing of either, so the decision checks; the record that takes the
+    input holds the text whole, and every later prompt sends it. The bound is on what is taken, never on a stored
+    record: `plugin.queue.queued` reads its text back whatever its length, so a record of another writer, or of a
+    later limit, still waits under its id, and its id is never free for other content;
   - with `capacity` inputs waiting (`QUEUE_CAPACITY`, 64), `QueueFull`; a taken input frees its place;
   - otherwise the record.
 - **Taken as a real user message.** A turn takes an input by storing `conversation.user.message`, as `userMessage`

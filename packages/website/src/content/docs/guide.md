@@ -989,12 +989,14 @@ it, and frees the session once the listeners the announcement waits for are
 done or cut short, just before the end is handed to the background and the
 stream. A turn interrupted as it opened, its start stored but its body
 never begun, has its start announced there first, so no listener hears an
-end without its start. The whole close, the wait for the turn's own records
-still being announced, that start and the end, shares one `closeWait` (5
-seconds when left out), counted from the end's store: what is left when it
-runs out is cut short and handed over at once, so the session is held at
-most that long, and a listener slower than it may hear a turn's record after
-the turn's end. So the events of one
+end without its start; a start still being announced inside the turn is
+waited for, then cut short, and never announced twice. The whole close, the
+wait for the turn's own records still being announced, that start and the
+end, shares one `closeWait` (5 seconds when left out), counted on the
+monotonic clock from the end's store: what is left when it runs out is cut
+short and handed over at once, never lost, so the session is held at most
+that long, and a listener slower than it may hear a turn's record after the
+turn's end. So the events of one
 session, appended one after another, arrive in journal order, and whoever
 hears of the end in the background finds the session free. Until then the session is busy, and a
 turn asked for it is refused with `SessionBusy`.
@@ -1092,7 +1094,7 @@ const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
       if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
       return yield* Effect.tap(store(open, event, false), () => countedOn(open, counted))   // in the journal first, after any note before it
     }))
-    yield* announceRecord(open, stored)                           // then announced, same name, before the turn's end
+    yield* core.publish(announced(open, stored))                  // then announced, same name, before the turn's end
     return stored
   }).pipe(Effect.ensuring(countedOff(open, counted)))
 })
@@ -1172,15 +1174,22 @@ turn (its own appends and `transact`s; a note beside it is not the turn's)
 is counted from its store until its announcement ends (`append` above), and
 a turn's end, a cancel's included, is announced once none is left, within
 the close's one `closeWait`. So a waiting listener of a record may cancel
-its turn: asked inside that record's announcement (by the listener, or a
-fiber it forked), its cancel returns once the end is stored, without waiting
-for the announcement that waits for it, and the end is heard after the
-record. A cancel asked once the turn's own end is stored gives false and
+its turn by saying so, `sessions.cancel(id, turn, { fromListener: true })`:
+its cancel returns once the end is stored, without waiting for the
+announcement that waits for it, and the end is heard after the record. It
+is the asker's word, never guessed from the fiber: a worker the listener
+started that cancels on its own leaves it out and waits for the session to
+be free. A cancel asked once the turn's own end is stored gives false and
 leaves `closed` pending. A cancel while the turn's start is still being
-announced, or while a `transact` of it decides, is `SessionBusy`. Inside a turn, the same check-then-append
+announced waits for it within `closeWait`, and is `SessionBusy` from a
+listener (the start's own may be asking); one while a `transact` of the
+turn decides is `SessionBusy`. Inside a turn, the same check-then-append
 is `session.transact(decide)`, under the turn's write lock, so no write of
 that turn comes between the read and the store; `decide` must not append to
-the turn itself. A record a note writes is read by every fold as any record
+the turn itself. A live event `decide` publishes on the turn is held back
+until the lock is let go and the decision's record announced, so a waiting
+listener of it may write to the turn; its listeners' failures are reported
+rather than failing the decision. A record a note writes is read by every fold as any record
 of its name, in the turn it names: the memories send what they sent without
 it, `turnsOf` holds it among that turn's records (a note after the last turn
 is no turn until the next opens, so the last turn listed is the one that
