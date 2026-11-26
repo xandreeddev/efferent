@@ -313,6 +313,16 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
   })
 
   /**
+   * `effect`, once a turn of the session past its claim is closed (ADR 0044); `effect` alone, not a step more, without
+   * a claim. `beside`, for a note: a turn of this plugin opening or closing is left to its own end, and the note goes on.
+   */
+  const afterExpiry = <A, E, R>(id: SessionId, effect: Effect.Effect<A, E, R>, beside = false): Effect.Effect<A, E | TurnFailure, R> =>
+    Option.isNone(holdFor) ? effect : Effect.andThen(
+      beside ? Effect.catchTag(expireDue(id), "SessionRefused", (refused) => refused.reason === "SessionBusy" ? Effect.void : Effect.fail(refused)) : expireDue(id),
+      effect,
+    )
+
+  /**
    * Wait for the end of a turn of this plugin that its own write found past its claim (`withinClaim`) to be handed
    * over, which frees its session: the next turn of the session then opens, rather than finding it busy.
    */
@@ -352,7 +362,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * the place tried is no writer's progress: the store's failure, which leaves the turn open.
    */
   const store = Effect.fnUntraced(function* (open: Turn, event: StoredDraft, ending: boolean) {
-    if (!ending) yield* withinClaim(open)                           // a write of the body past the turn's claim is refused (ADR 0044)
+    if (!ending && Option.isSome(open.deadline)) yield* withinClaim(open)   // a write of the body past the turn's claim is refused (ADR 0044)
     for (let retried = 0; ; retried++) {
       const place = yield* Option.match(yield* Ref.get(open.place), { onNone: () => Effect.map(stillOpen(open), placeOf), onSome: Effect.succeed })
       yield* Ref.set(open.place, Option.none())
@@ -424,7 +434,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       const noted = yield* open.writes.withPermits(1)(Effect.gen(function* () {
         for (let retried = 0; ; retried++) {
           if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
-          yield* withinClaim(open)                                  // a write past the turn's claim is refused (ADR 0044)
+          if (Option.isSome(open.deadline)) yield* withinClaim(open)   // a write past the turn's claim is refused (ADR 0044)
           const events = yield* stillOpen(open)
           // A cancel of this turn while it decides would wait for the lock the decision holds: it is refused instead.
           const decided = yield* Effect.ensuring(Effect.andThen(Ref.set(open.deciding, true), decide(events)), Ref.set(open.deciding, false))
@@ -593,7 +603,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     const ended = yield* open.turn.writes.withPermits(1)(Effect.gen(function* () {
       if (yield* Ref.get(open.turn.cancelledHere)) return Option.none<StoredEvent>()
       // Past its claim, the turn ends as abandoned, whatever its body did: the end anyone else would store (ADR 0044).
-      const outcome = (yield* pastDeadline(open.turn)) ? ABANDONED : outcomeOf(exit)
+      const outcome = Option.isSome(open.turn.deadline) && (yield* pastDeadline(open.turn)) ? ABANDONED : outcomeOf(exit)
       return Option.some(yield* store(open.turn, turnEnded(turn, outcome), true).pipe(
         Effect.catchTag("SessionRefused", (refused) => Effect.flatMap(storage.read(id), (journal) => Option.match(
           Arr.findLast(journal.events, (event) => event.name === turnEndedEvent.name && event.turn === turn),
@@ -801,10 +811,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     recover,
     cancel,
     // A turn past its claim is closed first (ADR 0044); a turn of this plugin opening or closing is left to its own end.
-    note: (id, decide) => Effect.andThen(
-      Effect.catchTag(expireDue(id), "SessionRefused", (refused) => refused.reason === "SessionBusy" ? Effect.void : Effect.fail(refused)),
-      note(id, decide),
-    ),
+    note: (id, decide) => afterExpiry(id, note(id, decide), true),
     // A branch: the journal as stored, cut at the end of a closed turn, copied by the store in one step. Nothing is
     // claimed or announced: the records it copies were heard when they were stored, and a turn open in the session
     // goes on there, past the cut.
@@ -817,13 +824,13 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       return branch
     }),
     // The turn closes with the scope. The scope's close cannot fail: an end that cannot be stored is its defect, and the turn stays open, as the journal says.
-    open: (id) => Effect.andThen(expireDue(id), Effect.flatMap(   // a turn past its claim is closed first (ADR 0044)
+    open: (id) => afterExpiry(id, Effect.flatMap(                   // a turn past its claim is closed first (ADR 0044)
       Effect.acquireRelease(begin(id), (open, exit) => Effect.orDie(end(open, exit))),   // Free → TurnOpen, or refused; the end stores core.session.turn.ended with the scope's outcome
       announceStart,
     )),
     // The turn is a span, `session.turn`, around its begin, its body and its end: the session it is of, its number once it
     // opened, and how it ended. A body's work (its memory, its model calls, its tools) is under it.
-    turn: (id, body) => Effect.andThen(expireDue(id), Effect.acquireUseRelease(   // a turn past its claim is closed first (ADR 0044)
+    turn: (id, body) => afterExpiry(id, Effect.acquireUseRelease(   // a turn past its claim is closed first (ADR 0044)
       begin(id),                                                    // Free → TurnOpen, or refused; stores core.session.turn.started
       (open) => Effect.andThen(Effect.annotateCurrentSpan(TURN_ATTRIBUTE, open.turn.turn), Effect.flatMap(announceStart(open), body)),   // announced inside the turn, so a listener that fails it still closes it
       (open, exit) => Effect.andThen(Effect.annotateCurrentSpan(OUTCOME_ATTRIBUTE, outcomeOf(exit)._tag.toLowerCase()), end(open, exit)),   // stores core.session.turn.ended with the outcome, announces it, frees the session; always runs

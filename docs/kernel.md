@@ -1142,7 +1142,7 @@ turn stays open, as the journal says:
 <!-- pinned: packages/sdk/src/plugins/session/sessions.adapter.ts -->
 
 ```ts
-open: (id) => Effect.andThen(expireDue(id), Effect.flatMap(   // a turn past its claim is closed first (ADR 0044)
+open: (id) => afterExpiry(id, Effect.flatMap(                   // a turn past its claim is closed first (ADR 0044)
   Effect.acquireRelease(begin(id), (open, exit) => Effect.orDie(end(open, exit))),   // Free → TurnOpen, or refused; the end stores core.session.turn.ended with the scope's outcome
   announceStart,
 )),

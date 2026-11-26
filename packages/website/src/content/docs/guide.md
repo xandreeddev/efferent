@@ -1107,7 +1107,7 @@ under `open`, and the storage failure itself under `turn`; either way the
 turn stays open, as the journal says:
 
 ```ts
-open: (id) => Effect.andThen(expireDue(id), Effect.flatMap(   // a turn past its claim is closed first (ADR 0044)
+open: (id) => afterExpiry(id, Effect.flatMap(                   // a turn past its claim is closed first (ADR 0044)
   Effect.acquireRelease(begin(id), (open, exit) => Effect.orDie(end(open, exit))),   // Free → TurnOpen, or refused; the end stores core.session.turn.ended with the scope's outcome
   announceStart,
 )),
