@@ -928,22 +928,17 @@ place in line, and each announcement, on a fiber of the plugin, begins once
 the one before it ended; nothing else publishes them. So no stored event is
 lost or announced twice, whoever is interrupted, and none is heard out of
 the order stored. The session is freed once the listeners the end's
-announcement waits for are done or left behind, just before the end is
+announcement waits for are done or cut, just before the end is
 handed to the background and the stream, and the next turn's start is in
 line after that end. Each announcement waits for its listeners
 `listenWait` at most (`closeWait` when left out), and an end sets one
 deadline, `closeWait` (5 seconds when left out) on the monotonic clock
 from its store, for every announcement in line up to it, its own
 included: past either, the announcement stops waiting and goes on (core's
-`stopWaiting`), leaving a listener still running to run on, its failure
-reported when it ends, so a listener slower than that may hear later
-events before it finishes, and the session is held at most `closeWait`.
-A listener left so is not called again for that session's events until it
-ends, what it misses counted on that call and reported once when it ends,
-so a stuck listener is left once, never once per event; another session's
-events still reach it, until eight of its calls are left running at once,
-past which it is called for none (said once) until one ends. Unregistering
-it interrupts its calls left running, and so does the Core's close.
+`stopWaiting`): the listener still running is interrupted, waited for by
+nobody (one inside an uninterruptible step ends when it leaves it), and
+reported once as `core.listener.failed`, and the session is held at most
+`closeWait`. Every later event calls the listener afresh.
 So whoever hears of the end in the background finds the session free.
 Until then the session is busy, and a turn asked for it is refused with
 `SessionBusy`. The plugin waits for its store's answer and never gives up

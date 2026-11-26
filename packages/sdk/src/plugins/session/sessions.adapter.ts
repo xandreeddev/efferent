@@ -45,8 +45,8 @@ export interface SessionsOptions {
    * start and records), and the listeners of `core.session.turn.ended`, all
    * within this one bound. The session stays busy while they run and is
    * free when they are done or, at the latest, after this long, when a
-   * listener still running is left running, no longer waited for (its
-   * failure reported when it ends), and each event is handed over all the
+   * listener still running is cut (interrupted, waited for by nobody, and
+   * reported once), and each event is handed over all the
    * same, in the order stored, never lost. As the plugin's scope closes, it
    * is also how long the turns it holds are given to close before it writes
    * nothing more. 5 seconds when left out.
@@ -55,10 +55,10 @@ export interface SessionsOptions {
   /**
    * How long one announcement of a session's event waits for its waiting
    * listeners, from the moment it begins: past it the announcement stops
-   * waiting, leaves a listener still running to run on (its failure
-   * reported when it ends) and goes on, so the session's later events are
-   * announced. A listener slower than this may hear later events before it
-   * finishes. An end's `closeWait` still bounds what comes before it.
+   * waiting, cuts a listener still running (interrupted, waited for by
+   * nobody, reported once) and goes on, so the session's later events are
+   * announced; each later event calls that listener afresh. An end's
+   * `closeWait` still bounds what comes before it.
    * `closeWait` when left out.
    */
   readonly listenWait?: Duration.Input
@@ -1007,8 +1007,8 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     }))))
     const ran = yield* restore(Deferred.await(result)).pipe(Effect.onInterrupt(() => Effect.andThen(Effect.sync(() => fiber.interruptUnsafe()), Deferred.await(result))))
     // A cancel that stopped the body before it returned decided the turn: `NoOpenTurn`, whatever the body ended with.
+    // Only that: a body its caller interrupted, or one that returned before a cancel, ends as it ended.
     if ((yield* Ref.get(phase)) === "Stopped" && (yield* Ref.get(open.turn.cancelledHere))) return yield* Effect.fail(closedHere(open.turn))
-    if (Exit.isFailure(ran) && Cause.hasInterruptsOnly(ran.cause) && (yield* Ref.get(open.turn.cancelledHere))) return yield* Effect.fail(closedHere(open.turn))
     return yield* ran
   }))
 

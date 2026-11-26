@@ -56,20 +56,21 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `closeWait` now bounds a turn's whole close, counted on the monotonic
   clock from the end's store, and a new `listenWait` (`closeWait` when left
   out) bounds each announcement: past either, the announcement stops
-  waiting, leaves a listener still running to run on (its failure reported
-  when it ends) and goes on, so a slower listener may hear later events
-  before it finishes. A waiting listener's own fiber, and the fiber running
+  waiting, cuts a listener still running (interrupted, waited for by
+  nobody, reported once as `core.listener.failed`) and goes on; every later
+  event calls that listener afresh. A waiting listener's own fiber, and the fiber running
   a `decide`, write to the session without waiting for their own
   announcement; a fiber either forks writes as any other. A waiting
   listener a publisher stopped waiting for (`PublishOptions.stopWaiting`)
-  is not called again for that session's events until it ends, what it
-  misses counted on that call and reported once as `core.listener.failed`
-  when it ends; with eight calls left running at once it is called for no
-  session until one ends, said once; its unregistering and `Core`'s close
-  interrupt them. A publish on a `Core` whose scope closed, before it or
-  while its listeners ran, is a defect whatever its listeners did, never a
-  success and never `ListenerFailed`; the session plugin closes before
-  `Core`, the order a stack composed over `kernel()` closes in. A store bounds
+  is interrupted, waited for by nobody, and reported once as
+  `core.listener.failed`; nothing of the call is kept, and every later event
+  calls the listener afresh. Every listener call runs among `Core`'s own,
+  so `Core`'s close interrupts them all. A publish on a `Core` whose scope
+  closed, before it or while its listeners ran, is a defect whatever its
+  listeners did, never a success and never `ListenerFailed`, so a publish
+  waiting for a listener that never returns ends with it when `Core`
+  closes; the session plugin closes before `Core`, the order a stack
+  composed over `kernel()` closes in. A store bounds
   its own calls, and its error means the write did not happen
   (`JournalStorage`): the session plugin waits for its store's answer and
   never gives up on a call that may still commit. A cancel marks the turn

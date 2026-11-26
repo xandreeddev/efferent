@@ -642,7 +642,8 @@ imports `node:path` and must be caught.
   listeners `listenWait` at most (`closeWait` when left out), and an end
   (`closing`) sets the deadline of its group, `closeWait` on the monotonic
   clock from its store: past either, the publish stops waiting (core's
-  `stopWaiting`), leaving a listener running, and the event is handed over;
+  `stopWaiting`), cutting a listener still running (interrupted, waited
+  for by nobody, reported once), and the event is handed over;
   an end gives the claim back just before its hand-over and on settle (the
   token guard makes the second a no-op that frees no later claim), and its
   caller only waits. The plugin calls its store as it is and waits for the
@@ -669,7 +670,8 @@ imports `node:path` and must be caught.
   as it ends (`RunningBody`), never for the fibers the body started, which
   the body's fiber then waits for, interruptibly, so they live as long as
   on the caller's fiber (interrupted, it interrupts the body and waits for
-  its end), and is `NoOpenTurn` for a body a cancel stopped; the body's
+  its end), and is `NoOpenTurn` for a body a cancel stopped, and only for
+  it (a body its caller interrupted reports the interruption); the body's
   phase (`RunningBody.phase`) leaves `Running` once, in one `Ref.modify`,
   for `Returned` (its own end) or `Stopped` (a cancel or the turn's close,
   `stopBody`), and only the one that moved it to `Stopped` interrupts its
@@ -705,7 +707,7 @@ imports `node:path` and must be caught.
   an event is in the journal and was never announced). Its end is stored,
   then announced with `listenerFailures: "report"` on a fiber of the
   plugin bounded by `listenWait` and `closeWait`, whatever its listeners
-  do (a slower one left running), and the session is freed in
+  do (a slower one cut), and the session is freed in
   the publish's own step before the hand-over (`beforeHandOver`): events
   appended one after another reach listeners in journal order, whoever
   hears of the end in the background finds the session free (held by a
@@ -733,7 +735,8 @@ imports `node:path` and must be caught.
   model that fails part-way, a memory that fails, what the test turn and
   a memory with a budget refuse), `plugins` (a different turn over the same
   layers; a plugin's own event and a reaction to it), `listeners` (also a
-  listener that cannot be interrupted), `unknown-records` (also a second
+  listener cut at `closeWait`, called afresh for the next turn and reported
+  once per call, and one that cannot be interrupted), `unknown-records` (also a second
   session plugin over one store, a memory swapped over one base, and a
   journal holding the record of dropped turns a memory of 0.23.0 wrote
   (ADR 0037), which the flat and summary memories pass over as another
@@ -895,7 +898,7 @@ imports `node:path` and must be caught.
   session's; a listener waiting for a worker the body started, or one it
   forks, that writes to the turn, a
   start listener that never returns and a listener's write inside a
-  timeout, each let go at `listenWait`; a slow store waited for, its append
+  timeout, each cut at `listenWait` and the line moving on; a slow store waited for, its append
   stored, announced and answered; a cancel a start listener starts
   elsewhere, the body never running once the end is in the journal however
   late the store answers; a body a cancel finds running interrupted, and

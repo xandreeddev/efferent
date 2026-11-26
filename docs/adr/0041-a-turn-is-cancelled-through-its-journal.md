@@ -86,7 +86,8 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   timeout, a race, a concurrent `forEach`), and the body of a `turn` either opens (a fiber the plugin forks), are not
   inside: each writes as any other writer does, a live event it says
   takes the turn's lock and is checked against its close there. So `decide` must not wait for a fiber that writes to
-  the turn: it would wait for the lock `decide` holds, and that wait has no bound. A listener that waits for one waits until its own
+  the turn, a cancel of its own turn included (a cancel takes the turn's lock to store the end): it would wait for the
+  lock `decide` holds, and that wait has no bound. It is the caller's misuse, which the plugin does not detect. A listener that waits for one waits until its own
   announcement stops waiting for it (`listenWait`, below). An earlier design marked a `Context.Reference` set around
   each, which every fork inherited: a detached fiber of a decision could put a live event in line after the turn's
   end, and the marks grew with every write a listener made. Events from inside are announced in their place, their
@@ -117,19 +118,20 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   worst once it ended), and the end's caller (the turn's close, a cancel, a recovery) only waits for it: none of them
   gives the claim back once the end is in line. So whoever hears of the end in the background may open the next
   turn, whose start is in line after that end.
-- **Every announcement has its own bound, and a listener is left behind, never cut.** Each announcement waits for
+- **Every announcement has its own bound, and a listener past it is cut.** Each announcement waits for
   its waiting listeners `listenWait` at most (`closeWait` when left out), end or not; and an end, once stored, sets a
   deadline `closeWait` from its store on the monotonic clock for every announcement in line up to it, its own
   included. Past either, the announcement stops waiting (core's `PublishOptions.stopWaiting`): the listener it waits
-  for is left running, not interrupted, each waiting listener after it is called and left running too, the event is
-  handed over, and the line goes on. A listener left so reports its failure (`core.listener.failed`) when it ends,
-  and is not called again for that session's events until it does (another session's it is, up to eight calls left
-  running at once; past them it is called for none, said once): what it misses is counted on that call and reported
-  once, when the call ends, after those events were handed over, so a stuck listener is left once, never once per
-  event, and its reports do not crowd the events out of a lagging stream; its unregistering and the Core's close
-  interrupt it. So no waiting listener holds a session's later events past
-  `listenWait`: one that waits for a worker writing to the turn, whose write is in line behind the event it holds,
-  and one that never lets a turn's start go, which would hold the body, are left behind and the line goes on. The
+  for is interrupted, waited for by nobody (one inside an uninterruptible step ends when it leaves it), and reported
+  once, after the event (`core.listener.failed`); each waiting listener after it is still called and cut the same
+  unless it ended as it was called; the event is handed over, and the line goes on. Nothing of a call cut so holds
+  the listener back: every later event calls it afresh, and the Core's close interrupts every call still running. An
+  earlier draft left the listener running instead, and kept, per listener and session, the calls left, the events
+  each missed and a cap on how many could be left: every review of it found its bugs there (calls kept after the
+  listener was gone, misses counted on the wrong call, the cap passed by publishes under way at once, a listener
+  starved across sessions by eight stuck calls), so it is gone. So no waiting listener holds a session's later events
+  past `listenWait`: one that waits for a worker writing to the turn, whose write is in line behind the event it
+  holds, and one that never lets a turn's start go, which would hold the body, are cut and the line goes on. The
   publish is never interrupted to stop waiting, so the event is always handed over. The session is held at most
   `closeWait` past the end's store, whatever its listeners do. Notes (ADR 0040) are announced beside the line, each
   under the same `listenWait`, never lost once stored, so a listener of one holds up no turn, and a note may be
