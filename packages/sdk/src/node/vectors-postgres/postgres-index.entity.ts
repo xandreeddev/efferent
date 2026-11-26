@@ -45,9 +45,10 @@ export const POSTGRES_VECTORS_STORE = "efferent.kernel.vectors-postgres"
 export const POSTGRES_PASSAGES_STORE = "efferent.kernel.passages-postgres"
 
 /**
- * The layout of an index schema this release reads and writes: `store`, the marker's one row; and `vectors` (a space, a
+ * The layout of an index schema this release reads and writes: `store`, the marker's one row; `vectors` (a space, a
  * key, the vector's length and the vector) or `passages` (an owner, a source, a place, the model, the text, the
- * vector's length, the vector and the text's words).
+ * vector's length, the vector and the text's words); and `generations` (a space's or an owner's name, and how many
+ * times it was erased).
  *
  * @public
  */
@@ -67,3 +68,5 @@ export const StoreColumns = Schema.Struct({ columns: Schema.Int, ours: Schema.In
 export const ExtensionRow = Schema.Struct({ schema: Schema.String })
 /** The length of the vectors a space or an owner's model holds, when it holds one. */
 export const DimsRow = Schema.Struct({ dims: Schema.Int })
+/** How many times a space, or an owner's passages, were erased. */
+export const GenerationRow = Schema.Struct({ generation: Schema.Int })

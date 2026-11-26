@@ -4,6 +4,8 @@ import { Sessions } from "@xandreed/core"
 import type { JournalStorageError, OpenSession, StoredEvent } from "@xandreed/core"
 import type { EmbedFailed, Vector } from "../../contracts/embedder/embedder.entity.js"
 import { Embedder } from "../../contracts/embedder/embedder.port.js"
+import { Generation } from "../../contracts/erasure/erasure.entity.js"
+import type { OwnerId } from "../../contracts/knowledge/knowledge.entity.js"
 import { knowledgeOf, ownedKnowledgeId } from "../../contracts/knowledge/knowledge.entity.functions.js"
 import {
   askedOf, checkedKnowledgeOptions, checkedMeaningOptions, checkedModel, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge,
@@ -20,15 +22,29 @@ type SessionsShape = Context.Service.Shape<typeof Sessions>
 type StoreShape = Context.Service.Shape<typeof VectorStore>
 type MemoryShape = Context.Service.Shape<typeof Memory>
 
+/** The space a request whose conversation is no person's would search: none, since it reads no knowledge to rank. */
+const NO_OWNER = "plugin.knowledge/no-owner"
+
 /** How a wrapper reads the knowledge a request recalls from: the shared knowledge session's, or the conversation's owner's. */
 type KnowledgeRead = (sessions: SessionsShape, session: OpenSession) => Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError>
 
 /** The shared knowledge session's journal (ADR 0023). */
 const sharedKnowledge: KnowledgeRead = (sessions) => Effect.provideService(knowledgeJournal, Sessions, sessions)
 
+/**
+ * The conversation's owner (ADR 0046), or none when its chain is refused (`OwnerRefused`: a session of another person
+ * under its root, or a root that is no person's): no knowledge is read for it, and a warning says why.
+ */
+const ownerOf = (sessions: SessionsShape, session: OpenSession) => Effect.provideService(conversationOwner(session.id), Sessions, sessions).pipe(
+  Effect.map(Option.some),
+  Effect.catchTag("OwnerRefused", (refused) => Effect.as(Effect.logWarning(`no knowledge is recalled for session ${session.id}: ${refused.message}`), Option.none<OwnerId>())),
+)
+
 /** The knowledge of the conversation's owner (ADR 0046): its root's owner, and that owner's knowledge session. */
-const ownersKnowledge: KnowledgeRead = (sessions, session) =>
-  Effect.provideService(Effect.flatMap(conversationOwner(session.id), ownedKnowledgeJournal), Sessions, sessions)
+const ownersKnowledge: KnowledgeRead = (sessions, session) => Effect.flatMap(ownerOf(sessions, session), Option.match({
+  onNone: () => Effect.succeed<ReadonlyArray<StoredEvent>>([]),
+  onSome: (owner) => Effect.provideService(ownedKnowledgeJournal(owner), Sessions, sessions),
+}))
 
 /** Recall by words over the knowledge `read` gives, on top of the memory below. */
 const byWords = (options: KnowledgeOptions, read: KnowledgeRead) => {
@@ -99,8 +115,11 @@ const reasonOf = (failed: EmbedFailed): string => {
   return tags.length > 0 ? tags.join("/") : failed.message
 }
 
-/** What a request recalls by meaning from: the knowledge's records, and the store its vectors are kept in. */
-type MeaningRead = (sessions: SessionsShape, session: OpenSession) => Effect.Effect<{ readonly events: ReadonlyArray<StoredEvent>; readonly store: StoreShape }, JournalStorageError>
+/**
+ * What a request recalls by meaning from: the knowledge's records, the store its vectors are kept in, and the store's
+ * generation (`epoch`), read before the records: what the layer keeps for a request is kept for that generation.
+ */
+type MeaningRead = (sessions: SessionsShape, session: OpenSession) => Effect.Effect<{ readonly events: ReadonlyArray<StoredEvent>; readonly store: StoreShape; readonly epoch: string }, JournalStorageError>
 
 /** Recall by words and by meaning over what `read` gives, on top of the memory below. */
 const meaningContext = (
@@ -122,7 +141,10 @@ const meaningContext = (
   }), (first) => (first
     ? Effect.logWarning(`recall by meaning is skipped: the embedder ${model} failed, so memories are found by their words alone until it works (${reasonOf(failed)})`)
     : Effect.void))
-  /** The last message's vector: kept for the steps of one turn while the message is the same, else embedded as a query. */
+  /**
+   * The last message's vector: kept for the steps of one turn while the message and the store's generation are the
+   * same, else embedded as a query. An erasure moves the generation, so nothing kept outlives it.
+   */
   const queryVector = (turn: string, last: string) => Effect.flatMap(Ref.get(lastAsked), (kept) => Option.match(Option.filter(kept, (one) => one.turn === turn && one.text === last), {
     onSome: (one) => Effect.succeed(one.vector),
     onNone: () => Effect.flatMap(embedder.embed([last], "query"), (vectors) => {
@@ -152,19 +174,24 @@ const meaningContext = (
   return Memory.of({
     context: Effect.fnUntraced(function* (session) {
       const context = yield* below.context(session)
-      const { events, store } = yield* read(sessions, session)
+      const { events, store, epoch } = yield* read(sessions, session)
       const knowledge = knowledgeOf(events)
       const asked = askedOf(yield* session.journal)
       const texts = meaningTexts(knowledge)
+      const none: { readonly found: ReadonlyArray<FoundText>; readonly skipped: Option.Option<string> } = { found: [], skipped: Option.none() }
       // An embedder that fails (a model not loaded, a service down or over its budget) costs the request the list by
-      // meaning, and nothing else: recall runs by its other lists, and the event says why.
+      // meaning, and nothing else: recall runs by its other lists, and the event says why. A space dropped while the
+      // request read it (ADR 0046: the knowledge was erased meanwhile) refuses the put, and the request recalls
+      // nothing: what it read is no longer the owner's.
       const ranked = checked.weights.meaning > 0 && asked.last.trim().length > 0 && texts.length > 0
-        ? yield* nearest(store, texts, asked.last, `${session.id} ${session.turn}`).pipe(
-          Effect.map((found) => ({ found, skipped: Option.none<string>() })),
-          Effect.catchTag("EmbedFailed", (failed) => Effect.as(warnOnce(failed), { found: [], skipped: Option.some(failed.message) })),
+        ? yield* nearest(store, texts, asked.last, `${session.id} ${session.turn} ${epoch}`).pipe(
+          Effect.map((found) => Option.some({ found, skipped: Option.none<string>() })),
+          Effect.catchTag("EmbedFailed", (failed) => Effect.as(warnOnce(failed), Option.some({ found: [], skipped: Option.some(failed.message) }))),
+          Effect.catchTag("VectorsRefused", (refused) => (refused.reason === "erased" ? Effect.succeed(Option.none()) : Effect.fail(refused))),
         )
-        : { found: [], skipped: Option.none<string>() }
-      const recall = recallKnowledge(knowledge, asked, checked, Option.some({ model, pool: checked.pool, weights: checked.weights, floor: checked.floor, ...ranked }))
+        : Option.some(none)
+      if (Option.isNone(ranked)) return context
+      const recall = recallKnowledge(knowledge, asked, checked, Option.some({ model, pool: checked.pool, weights: checked.weights, floor: checked.floor, ...ranked.value }))
       const note = recall.sent.length === 0 ? Option.none<string>() : Option.some(knowledgeNote(recall.sent))
       yield* session.publish(knowledgeRecalledEvent, knowledgeRecalledOf(recall, checked, note))
         .pipe(Effect.ignoreCause({ log: "Warn", message: "what recall from the knowledge did could not be said" }))
@@ -211,7 +238,7 @@ export const withKnowledgeByMeaning = (options: MeaningOptions = {}) => {
     Layer.effect(Memory, Effect.gen(function* () {
       const store = yield* VectorStore
       return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder,
-        (sessions, session) => Effect.map(sharedKnowledge(sessions, session), (events) => ({ events, store })))
+        (sessions, session) => Effect.map(sharedKnowledge(sessions, session), (events) => ({ events, store, epoch: "shared" })))
     })).pipe(Layer.provide(memory))
 }
 
@@ -229,10 +256,16 @@ export const withOwnedKnowledgeByMeaning = (options: MeaningOptions = {}) => {
   return <E, R>(memory: Layer.Layer<Memory, E, R>): Layer.Layer<Memory, E, R | Sessions | Embedder | VectorSpaces> =>
     Layer.effect(Memory, Effect.gen(function* () {
       const spaces = yield* VectorSpaces
-      return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder, (sessions, session) => Effect.provideService(Effect.gen(function* () {
-        const owner = yield* conversationOwner(session.id)
-        const events = yield* ownedKnowledgeJournal(owner)
-        return { events, store: spaces.space(SpaceName.make(ownedKnowledgeId(owner))) }
-      }), Sessions, sessions))
+      // The space's generation is read before the owner's knowledge, so a put made from knowledge an erasure took out
+      // meanwhile is refused (ADR 0046): the erasure redacts the journal, then drops the space.
+      return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder, (sessions, session) => Effect.flatMap(ownerOf(sessions, session), Option.match({
+        onNone: () => Effect.succeed({ events: [], store: spaces.space(SpaceName.make(NO_OWNER), Generation.make(0)), epoch: NO_OWNER }),
+        onSome: (owner) => Effect.gen(function* () {
+          const name = SpaceName.make(ownedKnowledgeId(owner))
+          const at = yield* Effect.orDie(spaces.generation(name))
+          const events = yield* Effect.provideService(ownedKnowledgeJournal(owner), Sessions, sessions)
+          return { events, store: spaces.space(name, at), epoch: `${name} ${at}` }
+        }),
+      })))
     })).pipe(Layer.provide(memory))
 }

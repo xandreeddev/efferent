@@ -57,12 +57,13 @@ export interface PassageSearch {
 
 /**
  * Why a store refused a put or a search: a text that is no passage (`text`), numbers that are no vector (`vector`), a
- * vector of another length than the owner's of that model (`dimension`), a model with no name (`model`), or a limit
- * that is no whole number of at least 1 (`limit`).
+ * vector of another length than the owner's of that model (`dimension`), a model with no name (`model`), a limit
+ * that is no whole number of at least 1 (`limit`), or a put whose owner's passages were erased since the put read the
+ * owner's generation (`erased`, ADR 0046).
  *
  * @public
  */
-export const PassagesRefusedBecause = Schema.Literals(["text", "vector", "dimension", "model", "limit"])
+export const PassagesRefusedBecause = Schema.Literals(["text", "vector", "dimension", "model", "limit", "erased"])
 export type PassagesRefusedBecause = typeof PassagesRefusedBecause.Type
 
 /**

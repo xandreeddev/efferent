@@ -97,7 +97,7 @@ export type SessionState = typeof SessionState.Type
  * which could land between a tool call and its result (`ConversationInTurn`, ADR 0040).
  */
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()("SessionRefused", {
-  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn"]),
+  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn", "Unbranchable"]),
   message: Schema.String,
 }) {}
 

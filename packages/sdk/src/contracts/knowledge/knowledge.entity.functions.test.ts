@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { Option, Result, Schema } from "effect"
-import { readJournal, stored, storedEvent, userMessage } from "@xandreed/core"
+import { readJournal, SessionId, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
-import { Owner } from "@xandreed/core"
 import { redactedEvent } from "../erasure/erasure.entity.functions.js"
 import {
-  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, Quote, SourceData, sourceEvent, SourceId, USER_ENTITY,
+  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, OwnerId, Quote, SourceData, sourceEvent, SourceId,
+  USER_ENTITY,
 } from "./knowledge.entity.js"
 import {
-  dayOf, endedBy, erasureOf, evidenceOf, folded, holdsRun, isOwnedKnowledge, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, quoted, sourceText, standing,
+  contextErased, dayOf, endedBy, erasureOf, erasureOfAll, evidenceOf, folded, holdsRun, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, ownerIdOf, quoted, sourceText, standing,
 } from "./knowledge.entity.functions.js"
 import { aliased, called, curated, ended, entity, failed, journalOf, memory, noon, parts, restated, source } from "./knowledge.testing.js"
 
@@ -294,7 +294,7 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
     expect(knowledge.entities.map((one) => `${one.id} ${one.name} [${one.aliases.join(", ")}]`)).toEqual(["n1 the user [I, me]", "n2 Ana Silva []", "n3 Pip []"])
     expect(texts(knowledge)).toEqual(["m2: Ana Silva lives in Braga.", "m3: Ana Silva has a parrot called Pip."])
     expect<unknown>(knowledge.sources.map((one) => one.source.id)).toEqual(["s2", "s3", "s4"])
-    expect<unknown>(knowledge.erased).toEqual(["s1"])
+    expect<unknown>(knowledge.erased).toEqual([{ id: "s1", from: Option.none() }])
     expect(JSON.stringify(after)).not.toContain("Porto")
     expect(JSON.stringify(after)).not.toContain("sister")
     // No erased source's id is given again.
@@ -316,7 +316,8 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
   })
 
   test("a source that failed: its words and its reason go; two sources at once; a source the journal does not hold takes out nothing", () => {
-    expect(placesOf("s4")).toEqual(["15:source", "16:failed"])
+    // Neither s4 nor s3 says which turn it was: s3's context may hold what s4 said, so it goes, whatever their places.
+    expect(placesOf("s4")).toEqual(["10:source rewritten", "14:curated rewritten", "15:source", "16:failed"])
     expect(JSON.stringify(erased("s4"))).not.toContain("the model is down")
     expect(placesOf("s1", "s3")).toEqual(["1:source", "3:aliased", "4:memory", "5:curated", "8:ended", "10:source", "11:restated", "12:entity", "13:memory", "14:curated"])
     // A rewritten source keeps what it said, and stays curated.
@@ -325,9 +326,85 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
     expect(placesOf("s9")).toEqual([])
   })
 
-  test("an owner's knowledge session is named after the owner, and is told from the shared one by its id", () => {
-    const id = ownedKnowledgeId(Owner.make("operator-7"))
-    expect<unknown>(id).toBe("plugin.knowledge/operator-7")
-    expect(isOwnedKnowledge(id)).toBe(true)
+  test("an entity an earlier erasure kept for a memory of another source goes once that source is erased too", () => {
+    // s1 named Ana Silva; s2's memory is about her too, so erasing s1 keeps her; erasing s2 then leaves her nothing.
+    const two = journalOf(
+      source("s1", parts(["user", "My sister Ana Silva lives in Porto."])), entity("n2", "Ana Silva"), memory("m1", "Ana Silva lives in Porto.", ["n2"]), curated("s1", 2),
+      source("s2", parts(["user", "Ana Silva likes tea."])), memory("m2", "Ana Silva likes tea.", ["n2"], { from: "s2" }), curated("s2", 1),
+    )
+    const apply = (journal: ReadonlyArray<StoredEvent>, name: string) => {
+      const drafts = new Map(erasureOf(journal, [SourceId.make(name)]).map((change) => [change.place, change.draft]))
+      return journal.map((event) => Option.match(Option.fromNullishOr(drafts.get(event.seq)), { onNone: () => event, onSome: (draft) => redactedEvent(event, draft) }))
+    }
+    const first = apply(two, "s1")
+    expect(knowledgeOf(first).entities.map((one) => one.name)).toEqual(["the user", "Ana Silva"])
+    const both = apply(first, "s2")
+    expect(knowledgeOf(both).entities.map((one) => one.name)).toEqual(["the user"])
+    expect(JSON.stringify(both)).not.toContain("Ana Silva")
+  })
+
+  test("a later source's context is erased by conversation and turn, never by where it was stored", () => {
+    // Turn 2 of a conversation was curated before turn 1; turn 1 is erased: turn 2's context held it, wherever it sits.
+    const conversation = SessionId.make("conversation-1")
+    const at = (turn: number) => ({ session: conversation, turn: TurnNumber.make(turn) })
+    const journal = journalOf(
+      source("s1", parts(["user", "And she moved to Braga."]), { context: "User: My sister lives in Porto.", from: at(2) }),
+      source("s2", parts(["user", "My sister lives in Porto."]), { from: at(1) }),
+      source("s3", parts(["user", "Something else."]), { context: "User: Before in another chat.", from: { session: SessionId.make("conversation-2"), turn: TurnNumber.make(2) } }),
+    )
+    const changes = erasureOf(journal, [SourceId.make("s2")]).map((change) => `${change.place}:${change.draft.name === knowledgeErasedEvent.name ? "erased" : "rewritten"}`)
+    expect(changes).toEqual(["1:rewritten", "2:erased"])
+    const stub = erasureOf(journal, [SourceId.make("s2")]).find((change) => change.place === 2)?.draft.data
+    expect<unknown>(stub).toEqual({ sources: ["s2"], turns: [{ source: "s2", session: "conversation-1", turn: 1 }] })
+    // A source curated after the erasure: one of a later turn of that conversation is stored without its context;
+    // one of another conversation keeps it.
+    const after = journal.map((event) => Option.match(Option.fromNullishOr(new Map(erasureOf(journal, [SourceId.make("s2")]).map((change) => [change.place, change.draft])).get(event.seq)), {
+      onNone: () => event,
+      onSome: (draft) => redactedEvent(event, draft),
+    }))
+    const knowledge = knowledgeOf(after)
+    expect(contextErased(knowledge, Option.some(at(3)))).toBe(true)
+    expect(contextErased(knowledge, Option.some({ session: SessionId.make("conversation-2"), turn: TurnNumber.make(5) }))).toBe(false)
+    expect(contextErased(knowledge, Option.none())).toBe(true)
+  })
+
+  test("an owner's whole knowledge erased: every record but core's own is a stub naming each source, and the session's places stay", () => {
+    const all = erasureOfAll(journal)
+    expect(all.map((change) => change.place)).toEqual(journal.map((event) => event.seq))
+    const after = journal.map((event) => Option.match(Option.fromNullishOr(new Map(all.map((change) => [change.place, change.draft])).get(event.seq)), {
+      onNone: () => event,
+      onSome: (draft) => redactedEvent(event, draft),
+    }))
+    const knowledge = knowledgeOf(after)
+    expect([knowledge.sources.length, knowledge.memories.length, knowledge.entities.length]).toEqual([0, 0, 1])
+    expect<unknown>(nextIds(knowledge).source).toBe("s5")
+    expect(JSON.stringify(after)).not.toContain("Ana")
+    expect(erasureOfAll(after)).toEqual([])
+  })
+})
+
+describe("an owner whose knowledge is kept apart (ADR 0046)", () => {
+  test("an owner's knowledge session is named by the SHA-256 of the owner, the same each time, another for another owner", () => {
+    const id = ownedKnowledgeId(OwnerId.make("operator-7"))
+    expect<unknown>(id).toBe("plugin.knowledge/d0d93ebf17171259d8f03bea26410bb6108e0f6af80f5dcdf7f12edefa8daf6e")
+    expect(ownedKnowledgeId(OwnerId.make("operator-7"))).toBe(id)
+    expect(ownedKnowledgeId(OwnerId.make("operator-8"))).not.toBe(id)
+    // An owner of any length is kept under an id of one length.
+    expect(ownedKnowledgeId(OwnerId.make("x".repeat(200))).length).toBe(id.length)
+  })
+
+  test("an owner that is blank, too long, not well-formed or a plugin's is refused in words", () => {
+    const refused = (owner: string) => Result.isFailure(ownerIdOf(owner))
+    expect(refused("operator-7")).toBe(false)
+    expect(refused("Ольга 😀")).toBe(false)
+    expect(refused("")).toBe(true)
+    expect(refused("   ")).toBe(true)
+    expect(refused("x".repeat(201))).toBe(true)
+    // A surrogate alone could not be told from U+FFFD once encoded: two owners would share one id.
+    expect(refused("a\uD800")).toBe(true)
+    expect(refused("\uDC00b")).toBe(true)
+    expect(refused("plugin.knowledge")).toBe(true)
+    expect(refused("plugin.tasks")).toBe(true)
+    expect(Result.match(ownerIdOf("plugin.knowledge"), { onFailure: (problem) => problem, onSuccess: () => "" })).toContain("not a plugin's")
   })
 })

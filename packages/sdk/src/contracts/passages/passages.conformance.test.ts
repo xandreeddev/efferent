@@ -34,7 +34,7 @@ const bruno = Owner.make("kit-bruno")
 describe("the passage store kit", () => {
   test("has the checks its doc comment lists, and passes on the store in memory", async () => {
     const stock = careless(() => ({}))
-    expect(passageStoreConformance(stock).map((check) => check.id)).toEqual(["replace", "nearest", "words", "limit", "sources", "owners", "models", "dimension", "erase", "refused"])
+    expect(passageStoreConformance(stock).map((check) => check.id)).toEqual(["replace", "nearest", "words", "limit", "sources", "owners", "models", "dimension", "erase", "refused", "generation"])
     expect(await failedChecks(passageStoreConformance(stock))).toEqual([])
   })
 
@@ -42,10 +42,10 @@ describe("the passage store kit", () => {
     const failed = {
       // A source put again keeps what it had, once the put is one the store takes.
       keeping: await failedChecks(passageStoreConformance(careless((stock) => ({
-        put: (owner, source, model, entries) => Effect.gen(function* () {
-          yield* stock.put(scratch, source, model, entries)
+        put: (owner, source, model, entries, at) => Effect.gen(function* () {
+          yield* stock.put(scratch, source, model, entries, yield* stock.generation(scratch))
           yield* stock.erase(scratch)
-          if (!(yield* stock.sources(owner)).includes(source)) yield* stock.put(owner, source, model, entries)
+          if (!(yield* stock.sources(owner)).includes(source)) yield* stock.put(owner, source, model, entries, at)
         }),
       })))),
       // Halves every cosine.
@@ -81,15 +81,19 @@ describe("the passage store kit", () => {
       })))),
       // Takes a put of another length for one that keeps nothing.
       lenient: await failedChecks(passageStoreConformance(careless((stock) => ({
-        put: (owner, source, model, entries) => stock.put(owner, source, model, entries).pipe(Effect.catchIf((error) => error._tag === "PassagesRefused" && error.reason === "dimension", () => Effect.void)),
+        put: (owner, source, model, entries, at) => stock.put(owner, source, model, entries, at).pipe(Effect.catchIf((error) => error._tag === "PassagesRefused" && error.reason === "dimension", () => Effect.void)),
       })))),
-      // Erases an owner, never one source.
+      // Erases an owner, never one source, and so counts no generation for a source either.
       wholesale: await failedChecks(passageStoreConformance(careless((stock) => ({
         erase: (owner, source) => (source === undefined ? stock.erase(owner) : Effect.void),
       })))),
       // Takes a text that is no passage for one that keeps nothing.
       textBlind: await failedChecks(passageStoreConformance(careless((stock) => ({
-        put: (owner, source, model, entries) => stock.put(owner, source, model, entries).pipe(Effect.catchIf((error) => error._tag === "PassagesRefused" && error.reason === "text", () => Effect.void)),
+        put: (owner, source, model, entries, at) => stock.put(owner, source, model, entries, at).pipe(Effect.catchIf((error) => error._tag === "PassagesRefused" && error.reason === "text", () => Effect.void)),
+      })))),
+      // Puts at the owner's generation as it is now, not the one the writer read.
+      ageless: await failedChecks(passageStoreConformance(careless((stock) => ({
+        put: (owner, source, model, entries) => Effect.flatMap(stock.generation(owner), (now) => stock.put(owner, source, model, entries, now)),
       })))),
     }
     expect(failed).toEqual({
@@ -101,8 +105,9 @@ describe("the passage store kit", () => {
       sharing: ["owners"],
       modelBlind: ["models"],
       lenient: ["dimension"],
-      wholesale: ["erase"],
+      wholesale: ["erase", "generation"],
       textBlind: ["refused"],
+      ageless: ["generation"],
     })
   })
 })

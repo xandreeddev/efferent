@@ -30,7 +30,7 @@ const careless = (change: (stock: SpacesShape) => Partial<SpacesShape>): VectorS
 describe("the vector spaces kit", () => {
   test("has the store's checks and its own, and passes on the spaces in memory", async () => {
     const stock = careless(() => ({}))
-    expect(vectorSpacesConformance(stock).map((check) => check.id)).toEqual(["replace", "order", "ties", "limit", "among", "has", "dimension", "empty", "apart", "drop"])
+    expect(vectorSpacesConformance(stock).map((check) => check.id)).toEqual(["replace", "order", "ties", "limit", "among", "has", "dimension", "empty", "apart", "drop", "generation"])
     expect(await failedChecks(vectorSpacesConformance(stock))).toEqual([])
   })
 
@@ -38,9 +38,9 @@ describe("the vector spaces kit", () => {
     const failed = {
       // A space's `has` also answers for the keys of two other spaces.
       leaky: await failedChecks(vectorSpacesConformance(careless((stock) => ({
-        space: (name) => {
-          const own = stock.space(name)
-          const others = [SpaceName.make("kit-one"), SpaceName.make("kit-two")].filter((other) => other !== name).map((other) => stock.space(other))
+        space: (name, at) => {
+          const own = stock.space(name, at)
+          const others = [SpaceName.make("kit-one"), SpaceName.make("kit-two")].filter((other) => other !== name).map((other) => stock.space(other, at))
           return {
             ...own,
             has: (keys) => Effect.map(Effect.forEach([own, ...others], (space) => space.has(keys), { concurrency: 1 }), (found) => {
@@ -50,9 +50,13 @@ describe("the vector spaces kit", () => {
           }
         },
       })))),
-      // A drop that drops nothing.
+      // A drop that drops nothing, and so counts no generation either.
       stubborn: await failedChecks(vectorSpacesConformance(careless(() => ({ drop: () => Effect.void })))),
+      // A put that keeps its entries at whatever generation the space is now, not the one it was given.
+      ageless: await failedChecks(vectorSpacesConformance(careless((stock) => ({
+        space: (name, at) => ({ ...stock.space(name, at), put: (entries) => Effect.flatMap(Effect.orDie(stock.generation(name)), (now) => stock.space(name, now).put(entries)) }),
+      })))),
     }
-    expect(failed).toEqual({ leaky: ["apart"], stubborn: ["drop"] })
+    expect(failed).toEqual({ leaky: ["apart"], stubborn: ["drop", "generation"], ageless: ["generation"] })
   })
 })

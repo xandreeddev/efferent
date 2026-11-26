@@ -206,6 +206,14 @@ export const SourcePart = Schema.Union([
 export type SourcePart = typeof SourcePart.Type
 
 /**
+ * Where a source came from, when it is a turn: the conversation and the turn's number.
+ *
+ * @public
+ */
+export const SourceFrom = Schema.Struct({ session: SessionId, turn: TurnNumber })
+export type SourceFrom = typeof SourceFrom.Type
+
+/**
  * The data of `plugin.knowledge.source`: what was said, in parts (one or more); `context`, what came before it;
  * `at`, when what it holds happened, in milliseconds (the record's own `at` is when it was stored); `from`, the
  * conversation and turn it is, when it is a turn; and `meta`, a host's own words about it. The text a curator
@@ -218,7 +226,7 @@ export const SourceData = Schema.Struct({
   said: Schema.NonEmptyArray(SourcePart),
   context: Schema.optionalKey(SourceContext),
   at: Schema.Finite,
-  from: Schema.optionalKey(Schema.Struct({ session: SessionId, turn: TurnNumber })),
+  from: Schema.optionalKey(SourceFrom),
   meta: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 })
 export type SourceData = typeof SourceData.Type
@@ -389,11 +397,21 @@ export type CurationFailedData = typeof CurationFailedData.Type
 export const curationFailedEvent = storedEvent("knowledge", "failed", { data: CurationFailedData, skippable: false, tags: ["memory"] })
 
 /**
- * The data of `plugin.knowledge.erased`: the sources an erasure erased (`eraseSources`), by their ids alone.
+ * An erased source that was a turn, and where it came from (`SourceFrom`): no words of it.
  *
  * @public
  */
-export const KnowledgeErasedData = Schema.Struct({ sources: Schema.Array(SourceId) })
+export const ErasedTurn = Schema.Struct({ source: SourceId, session: SessionId, turn: TurnNumber })
+export type ErasedTurn = typeof ErasedTurn.Type
+
+/**
+ * The data of `plugin.knowledge.erased`: the sources an erasure erased (`eraseSources`), by their ids, and for each
+ * that was a turn, which conversation and turn it was (`turns`), so that a later source of the conversation is
+ * stored without the context that turn is in. No words of what was erased.
+ *
+ * @public
+ */
+export const KnowledgeErasedData = Schema.Struct({ sources: Schema.Array(SourceId), turns: Schema.optionalKey(Schema.Array(ErasedTurn)) })
 export type KnowledgeErasedData = typeof KnowledgeErasedData.Type
 
 /**
@@ -407,19 +425,62 @@ export type KnowledgeErasedData = typeof KnowledgeErasedData.Type
 export const knowledgeErasedEvent = storedEvent("knowledge", "erased", { data: KnowledgeErasedData, skippable: true, tags: ["memory"] })
 
 /**
- * The owner of the knowledge session: the journal that holds what a curator keeps.
+ * The owner of the knowledge sessions, the shared one and each owner's: the journals that hold what a curator keeps.
+ * A reserved owner (`plugin.`): no host's owner is it, and no feed serves its sessions.
  *
  * @public
  */
 export const KNOWLEDGE_OWNER = "plugin.knowledge"
 
 /**
+ * The id of the shared knowledge session (ADR 0046): read and created under this id alone, never looked for in a
+ * list, so no other session (a branch, another owner's) is ever taken for it.
+ *
+ * @public
+ */
+export const KNOWLEDGE_SESSION = SessionId.make("plugin.knowledge")
+
+/**
  * What the id of an owner's knowledge session starts with (ADR 0046): `ownedKnowledgeId(owner)` is this, then the
- * owner. The shared knowledge session (`knowledgeSession`) is never one of these.
+ * SHA-256 of the owner's UTF-8 bytes in hexadecimal. The shared knowledge session is never one of these.
  *
  * @public
  */
 export const OWNED_KNOWLEDGE_PREFIX = "plugin.knowledge/"
+
+/**
+ * The longest owner's id the owned knowledge takes, in UTF-16 code units.
+ *
+ * @public
+ */
+export const OWNER_LIMIT = 200
+
+/**
+ * An owner whose knowledge is kept apart (ADR 0046), as a host names a person: not blank, at most `OWNER_LIMIT`
+ * code units, well-formed Unicode (no surrogate alone), and no reserved owner (`plugin.`, `RESERVED_OWNER_PREFIX`),
+ * so a person can never be a plugin's sessions' owner. Every owned knowledge function takes one; the id it keeps
+ * the knowledge under is made from it (`ownedKnowledgeId`), whatever it holds.
+ *
+ * @public
+ */
+export const OwnerId = Schema.String.check(
+  Schema.isPattern(/\S/),
+  Schema.isMaxLength(OWNER_LIMIT),
+  Schema.isPattern(/^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/),
+  Schema.isPattern(/^(?!plugin\.)/),
+).pipe(Schema.brand("OwnerId"))
+export type OwnerId = typeof OwnerId.Type
+
+/**
+ * Why an owner's knowledge is not read: the owner is no `OwnerId`, or a conversation's chain of parents holds a
+ * session of another person than its root (`Mixed`), whose knowledge would be read for the wrong person.
+ *
+ * @public
+ */
+export class OwnerRefused extends Schema.TaggedError<OwnerRefused>()("OwnerRefused", {
+  reason: Schema.Literals(["NotAnOwner", "Mixed"]),
+  message: Schema.String,
+}) {}
 
 /**
  * The vocabulary of the knowledge session: core's own records and the nine of this contract. A journal read with
@@ -522,6 +583,16 @@ export interface KnownSource {
 }
 
 /**
+ * A source an erasure took out: its id, and the conversation and turn it was, when the erasure said so.
+ *
+ * @public
+ */
+export interface ErasedSource {
+  readonly id: SourceId
+  readonly from: Option.Option<SourceFrom>
+}
+
+/**
  * What a knowledge session's journal holds, as `knowledgeOf` folds it: the entities (the user's first), every
  * memory in the order written, and every source with its state.
  *
@@ -531,8 +602,11 @@ export interface Knowledge {
   readonly entities: ReadonlyArray<KnownEntity>
   readonly memories: ReadonlyArray<KnownMemory>
   readonly sources: ReadonlyArray<KnownSource>
-  /** The ids of the sources an erasure took out (`plugin.knowledge.erased`, ADR 0046), each once. */
-  readonly erased: ReadonlyArray<SourceId>
+  /**
+   * The sources an erasure took out (`plugin.knowledge.erased`, ADR 0046), each once, with the conversation and turn
+   * each was when the erasure said so.
+   */
+  readonly erased: ReadonlyArray<ErasedSource>
 }
 
 /**

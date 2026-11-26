@@ -16,18 +16,21 @@ const unavailable = { PassagesUnavailable: Effect.die } as const
  * here), each embedded as a `passage`, 32 a call, then all of them put under `source` in one step, replacing what the
  * source had. A failure before the put (`EmbedFailed`, an embedder that gives another count of vectors) leaves the
  * source as it was. A text of white space alone leaves the source with no passage. It gives how many passages it put.
+ * The owner's generation is read before anything is embedded and the put carries it: an erasure of the owner's
+ * passages while the text is embedded has the put refused (`PassagesRefused`, `erased`), so the erased is not put back.
  *
  * @public
  */
 export const indexPassages = Effect.fn("passages.index")(function* (owner: Owner, source: PassageSource, text: string, split: PassageSplit = {}) {
   const embedder = yield* Embedder
   const store = yield* PassageStore
+  const at = yield* store.generation(owner).pipe(Effect.catchTags(unavailable))
   const texts = yield* Result.match(passagesOf(text, split), { onFailure: (problem) => Effect.die(new Error(problem)), onSuccess: Effect.succeed })
   const vectors = yield* Effect.forEach(Arr.chunksOf(texts, EMBED_CHUNK), (chunk) => Effect.flatMap(embedder.embed(chunk, "passage"), (made) => made.length === chunk.length
     ? Effect.succeed(made)
     : Effect.die(new Error(`the embedder gave ${made.length} vectors for ${chunk.length} passages`))), { concurrency: 1 })
   const flat = vectors.flat()
-  yield* store.put(owner, source, embedder.model, texts.map((passage, at) => ({ text: passage, vector: flat[at] ?? [] }))).pipe(Effect.catchTags(unavailable))
+  yield* store.put(owner, source, embedder.model, texts.map((passage, place) => ({ text: passage, vector: flat[place] ?? [] })), at).pipe(Effect.catchTags(unavailable))
   return texts.length
 })
 

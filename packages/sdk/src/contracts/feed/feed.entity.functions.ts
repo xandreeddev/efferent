@@ -1,5 +1,5 @@
 import { Effect, Match, Option, Predicate, Result, Schema } from "effect"
-import { Seq } from "@xandreed/core"
+import { isReservedOwner, Seq } from "@xandreed/core"
 import type { Journal, JournalStorageError, Owner, SessionId } from "@xandreed/core"
 import { FeedPayload, FeedPayloadInvalid, FeedRefused } from "./feed.entity.js"
 import type { FeedFrame } from "./feed.entity.js"
@@ -66,11 +66,12 @@ export const afterOf = (lastEventId: string | ReadonlyArray<string> | undefined)
   )
 
 /**
- * A journal read for a feed, held to its owner: the journal when its header names `owner`, else `NotOwner`. Pure: the
- * check the feed makes on every read, before any frame.
+ * A journal read for a feed, held to its owner: the journal when its header names `owner`, else `NotOwner`. A
+ * plugin's owner (`plugin.`, `isReservedOwner`) is no person's, so a session a plugin keeps (an owner's knowledge, ADR
+ * 0046) is never fed, whatever the host names. Pure: the check the feed makes on every read, before any frame.
  */
 export const ownedBy = (journal: Journal, owner: Owner): Result.Result<Journal, FeedRefused> =>
-  journal.header.owner === owner
+  journal.header.owner === owner && !isReservedOwner(owner)
     ? Result.succeed(journal)
     : Result.fail(new FeedRefused({ reason: "NotOwner", session: journal.header.id, message: `session ${journal.header.id} is not this owner's` }))
 

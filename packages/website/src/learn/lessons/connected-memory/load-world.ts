@@ -17,7 +17,7 @@
 // a clock that reads its day.
 import { Clock, Effect, Option, Result } from "effect"
 import { dataOf, Sessions, stored } from "@xandreed/core"
-import type { StoredDraft, StoredEvent } from "@xandreed/core"
+import type { JournalStorage, StoredDraft, StoredEvent } from "@xandreed/core"
 import {
   aliasedEvent, curatedEvent, EntityId, entityEvent, folded, knowledgeOf, knowledgeSession, memoryEndedEvent, memoryEvent, MemoryId, memoryRestatedEvent, nextIds, SourceId,
   sourceEvent, standing,
@@ -218,7 +218,7 @@ export const storedWords = (counts: WorldCounts): string =>
  * its time. It is refused, storing nothing, when the knowledge session holds the world already. It gives what it
  * stored in words, or why it stored nothing.
  */
-export const loadWorld: Effect.Effect<string, string, Sessions> = Effect.gen(function* () {
+export const loadWorld: Effect.Effect<string, string, Sessions | JournalStorage> = Effect.gen(function* () {
   const sessions = yield* Sessions
   const session = yield* knowledgeSession
   // Read first, so a second load opens no turn; read again inside the turn, where nothing else writes.

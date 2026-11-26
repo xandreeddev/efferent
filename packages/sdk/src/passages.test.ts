@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit, Layer, Option } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { Owner } from "@xandreed/core"
-import { findPassages, indexPassages, inMemoryPassages, PassageSource, PassageStore, recordedEmbedder } from "./index.js"
+import { Embedder, findPassages, indexPassages, inMemoryPassages, PassageSource, PassageStore, recordedEmbedder } from "./index.js"
 
 /*
  * A document's passages (ADR 0047), as a host indexes and finds them: cut, embedded and put in one step, then found by
  * meaning and by words, fused by rank, and by words alone when the embedder fails.
  */
 
-const ana = Owner.make("ana")
+const ana = Owner.make("owner-a")
 const manual = PassageSource.make("house-manual")
 const TEXT = "The boiler is serviced every October. The spare key is under the blue pot."
 
@@ -55,5 +55,28 @@ describe("a document's passages", () => {
   test("a blank query finds nothing, and asks the embedder nothing", async () => {
     const found = await Effect.runPromise(findPassages(ana, "  ").pipe(Effect.provide(stack), Effect.orDie))
     expect(found).toEqual({ found: [], skipped: Option.none() })
+  })
+
+  test("the owner's passages erased while a document is embedded: its put is refused, and nothing of it is put back", async () => {
+    const { indexed, listed } = await Effect.runPromise(Effect.gen(function* () {
+      const embedding = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      // The embedder says when it is asked, and answers once released.
+      const held = Layer.effect(Embedder, Effect.map(Embedder, (inner) => Embedder.of({
+        model: inner.model,
+        embed: (texts, as) => Effect.andThen(Effect.andThen(Deferred.succeed(embedding, undefined), Deferred.await(release)), inner.embed(texts, as)),
+      }))).pipe(Layer.provide(embedder))
+      return yield* Effect.gen(function* () {
+        const indexing = yield* Effect.forkChild(Effect.result(indexPassages(ana, manual, TEXT, { size: 40, overlap: 0 })))
+        yield* Deferred.await(embedding)
+        yield* Effect.flatMap(PassageStore, (store) => store.erase(ana))
+        yield* Deferred.succeed(release, undefined)
+        const indexed = yield* Fiber.join(indexing)
+        const listed = yield* Effect.flatMap(PassageStore, (store) => store.sources(ana))
+        return { indexed, listed }
+      }).pipe(Effect.provide(Layer.mergeAll(held, inMemoryPassages())))
+    }).pipe(Effect.orDie))
+    expect(indexed._tag === "Failure" && indexed.failure._tag === "PassagesRefused" ? indexed.failure.reason : indexed._tag).toBe("erased")
+    expect(listed).toEqual([])
   })
 })

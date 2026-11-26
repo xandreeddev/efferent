@@ -1,9 +1,10 @@
 import { Array as Arr, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { SqlError, Statement } from "effect/sql"
-import { ExtensionRow, FoundSchema, IndexMarker, IndexOpenFailed, POSTGRES_INDEX_LAYOUT, StoreColumns } from "./postgres-index.entity.js"
+import { ExtensionRow, FoundSchema, GenerationRow, IndexMarker, IndexOpenFailed, POSTGRES_INDEX_LAYOUT, StoreColumns } from "./postgres-index.entity.js"
 import { indexSchemaProblem, indexSqlMessageOf, quotedIdentifier } from "./postgres-index.entity.functions.js"
 
+const decodeGeneration = Schema.decodeUnknownResult(GenerationRow)
 const decodeFound = Schema.decodeUnknownResult(FoundSchema)
 const decodeColumns = Schema.decodeUnknownResult(StoreColumns)
 const decodeMarker = Schema.decodeUnknownResult(IndexMarker)
@@ -25,6 +26,15 @@ export interface OpenedIndex {
   readonly norm: Statement.Fragment
   /** One of the index's own transactions, at READ COMMITTED whatever the database's default, as the journal's are. */
   readonly own: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SqlError.SqlError, R>
+  /**
+   * The lock of a name (a space, an owner) in the open transaction, held until it ends: `exclusive` for a write or an
+   * erasure, shared for a read that must not see a write between two of its statements.
+   */
+  readonly lock: (name: string, exclusive: boolean) => Effect.Effect<void, SqlError.SqlError>
+  /** How many times a name was erased (0 before the first), read in the open transaction. */
+  readonly generationOf: (name: string) => Effect.Effect<number, SqlError.SqlError>
+  /** One more erasure of a name counted, in the open transaction, under its lock. */
+  readonly countErased: (name: string) => Effect.Effect<void, SqlError.SqlError>
 }
 
 /**
@@ -55,6 +65,7 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
     const extension = yield* sql`SELECT n.nspname AS schema FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`
     const where = yield* Effect.mapError(Effect.fromResult(decodeExtension(extension[0])), () => format("where pgvector's extension lives could not be read"))
     const qualified = quotedIdentifier(where.schema)
+    const generations = table("generations")
     const index: OpenedIndex = {
       sql,
       schema,
@@ -63,6 +74,15 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
       distance: sql.literal(`OPERATOR(${qualified}.<=>)`),
       norm: sql.literal(`${qualified}.vector_norm`),
       own,
+      lock: (name, exclusive) => Effect.asVoid(exclusive
+        ? sql`SELECT pg_advisory_xact_lock(hashtext(${`${store}:${schema}:${name}`}))`
+        : sql`SELECT pg_advisory_xact_lock_shared(hashtext(${`${store}:${schema}:${name}`}))`),
+      generationOf: (name) => Effect.flatMap(sql`SELECT generation FROM ${generations} WHERE name = ${name}`, (rows) => Arr.match(rows, {
+        onEmpty: () => Effect.succeed(0),
+        onNonEmpty: ([row]) => Effect.orDie(Effect.map(Effect.fromResult(decodeGeneration(row)), (read) => read.generation)),
+      })),
+      countErased: (name) => Effect.asVoid(sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 1)
+        ON CONFLICT (name) DO UPDATE SET generation = ${generations}.generation + 1`),
     }
     yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${store}:${schema}`}))`
     const read = yield* sql`
@@ -76,6 +96,7 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
     if (found.tables === 0) {
       if (!found.there) yield* sql`CREATE SCHEMA ${sql(schema)}`
       yield* sql`CREATE TABLE ${table("store")} (store text NOT NULL, layout integer NOT NULL)`
+      yield* sql`CREATE TABLE ${generations} (name text NOT NULL PRIMARY KEY, generation integer NOT NULL)`
       yield* create(index)
       yield* sql`INSERT INTO ${table("store")} (store, layout) VALUES (${store}, ${POSTGRES_INDEX_LAYOUT})`
       return index

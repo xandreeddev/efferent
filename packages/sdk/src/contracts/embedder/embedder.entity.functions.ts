@@ -31,9 +31,17 @@ export const quoted = (text: string, limit = 80): string => {
   return `${JSON.stringify(text.slice(0, end))} [… ${text.length - end} characters clipped]`
 }
 
-/** Why numbers are no `Vector` (none, or one that is not finite), in words, or nothing when they are one. */
+/** The largest number a 32-bit float holds, which is what a store of vectors (pgvector's `vector`) keeps each number as. */
+const FLOAT32_MAX = 3.4028234663852886e38
+
+/**
+ * Why numbers are no `Vector` (none, one that is not finite, or one past what a 32-bit float holds, which no store
+ * of vectors could keep), in words, or nothing when they are one.
+ */
 export const notAVector = (numbers: ReadonlyArray<number>): Option.Option<string> => {
   if (numbers.length === 0) return Option.some("it holds no number")
   const at = numbers.findIndex((number) => !Number.isFinite(number))
-  return at === -1 ? Option.none() : Option.some(`its number at ${at} is ${String(numbers[at])}, not a finite number`)
+  if (at !== -1) return Option.some(`its number at ${at} is ${String(numbers[at])}, not a finite number`)
+  const past = numbers.findIndex((number) => Math.abs(number) > FLOAT32_MAX)
+  return past === -1 ? Option.none() : Option.some(`its number at ${past} is ${String(numbers[past])}, more than a 32-bit float holds`)
 }

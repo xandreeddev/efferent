@@ -3,8 +3,8 @@ import { Context, Deferred, Effect, Fiber, Layer, Option, Schedule, Schema } fro
 import { assistantMessage, JOURNAL_FORMAT, JournalStorage, kernel, Owner, Seq, SessionId, Sessions, StoredEvent, TurnNumber, userMessage } from "@xandreed/core"
 import type { Scope } from "effect"
 import {
-  conversationOwner, curate, Curator, eraseKnowledgeOf, eraseSources, JournalErasure, journalErasureConformance, knowledgeOf, ownedKnowledgeJournal, ownedKnowledgeSession, sessions,
-  standing, turnSource, turnsOf,
+  conversationOwner, curate, Curator, eraseKnowledgeOf, eraseSources, JournalErasure, journalErasureConformance, knowledgeOf, ownedKnowledgeId, ownedKnowledgeJournal,
+  ownedKnowledgeSession, OwnerId, sessions, standing, turnSource, turnsOf,
 } from "../../index.js"
 import { failedChecks } from "../testing.js"
 import { freshSchema, onDatabase, pgClient, postgresOff, rowsHolding } from "../vectors-postgres/postgres.testing.js"
@@ -24,7 +24,8 @@ const storeIn = (schema: string) => erasablePostgresJournal({ schema }).pipe(Lay
 const openIn = (schema: string): Effect.Effect<{ readonly storage: StorageShape; readonly erasure: ErasureShape }, never, Scope.Scope> =>
   Effect.map(Effect.orDie(Layer.build(storeIn(schema))), (built) => ({ storage: Context.get(built, JournalStorage), erasure: Context.get(built, JournalErasure) }))
 
-const ana = Owner.make("ana")
+const ana = OwnerId.make("owner-a")
+const anasHeader = Owner.make("owner-a")
 const reply = (said: string) => said.includes("moved to Braga")
   ? `{"entities":[{"key":"a","name":"Braga","kind":"place"}],"aliases":[],"memories":[{"kind":"fact","text":"Ana Silva lives in Braga.","about":["n2","a"],"quote":"she moved to Braga last month","by":"user","on":null,"ends":["m1"],"why":"changed"}],"restates":[],"forget":[]}`
   : `{"entities":[{"key":"a","name":"Ana Silva","kind":"person"},{"key":"b","name":"Porto","kind":"place"}],"aliases":[],"memories":[{"kind":"fact","text":"Ana Silva lives in Porto.","about":["a","b"],"quote":"Ana Silva lives in Porto","by":"user","on":null,"ends":[],"why":null}],"restates":[],"forget":[]}`
@@ -43,7 +44,7 @@ describe("erasure of journals in Postgres", () => {
     expect(refusal.reason).toBe("Format")
   }, 30_000)
 
-  test.skipIf(postgresOff)("an owner's source erased, then the owner: no row holds what they said, and the session is gone", async () => {
+  test.skipIf(postgresOff)("an owner's source erased, then the owner: no row holds what they said, and the session is left with no word of it", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const schema = yield* freshSchema
       return yield* Effect.gen(function* () {
@@ -72,19 +73,21 @@ describe("erasure of journals in Postgres", () => {
         yield* eraseKnowledgeOf(ana)
         // The conversation is the host's to erase too (`JournalErasure.erase` of it); it is left here.
         const bragaAfter = yield* held("Braga")
-        const rowsLeft = yield* held("")
-        const sessionsLeft = yield* rowsHolding(schema, "sessions", "id", "plugin.knowledge/ana")
-        return { porto: porto > 1, left, portoAfter, braga: braga > 0, bragaAfter, sessionsLeft, rowsLeft, knowledge: (yield* ownedKnowledgeJournal(ana)).length }
+        const namesLeft = yield* held("Ana Silva")
+        // The session stays, its records stubs that name sources and turns: no word of what they held.
+        const sessionsLeft = yield* rowsHolding(schema, "sessions", "id", ownedKnowledgeId(ana))
+        const knowledge = knowledgeOf(yield* ownedKnowledgeJournal(ana))
+        return { porto: porto > 1, left, portoAfter, braga: braga > 0, bragaAfter, sessionsLeft, namesLeft, knowledge: knowledge.memories.length + knowledge.sources.length }
       }).pipe(Effect.provide(Layer.mergeAll(curator).pipe(Layer.provideMerge(sessions()), Layer.provideMerge(storeIn(schema)), Layer.provideMerge(kernel()))))
     })))
-    expect(result).toEqual({ porto: true, left: ["Ana Silva lives in Braga."], portoAfter: 0, braga: true, bragaAfter: 0, sessionsLeft: 0, rowsLeft: 0, knowledge: 0 })
+    expect(result).toEqual({ porto: true, left: ["Ana Silva lives in Braga."], portoAfter: 0, braga: true, bragaAfter: 0, sessionsLeft: 1, namesLeft: 0, knowledge: 0 })
   }, 30_000)
 
   test.skipIf(postgresOff)("an erase while another connection's append to the session is not yet committed waits for it, and erases it too", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const schema = yield* freshSchema
       const { storage, erasure } = yield* openIn(schema)
-      const header = { id: SessionId.make("s-erased"), owner: ana, createdAt: 1, format: JOURNAL_FORMAT }
+      const header = { id: SessionId.make("s-erased"), owner: anasHeader, createdAt: 1, format: JOURNAL_FORMAT }
       yield* storage.create(header)
       yield* storage.append(header.id, Seq.make(0), TurnNumber.make(1), userMessage("first"))
       const theirs = yield* Schema.encodeUnknownEffect(Schema.fromJsonString(StoredEvent))({ seq: Seq.make(2), at: 1, turn: TurnNumber.make(1), ...userMessage("theirs") })

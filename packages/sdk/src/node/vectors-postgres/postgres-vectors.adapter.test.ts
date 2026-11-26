@@ -3,7 +3,7 @@ import { Context, Effect, Exit, Layer } from "effect"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, Statement } from "effect/sql"
 import type { Scope } from "effect"
-import { SpaceName, VectorKey, VectorSpaces, vectorSpacesConformance, VectorStore, vectorStoreConformance } from "../../index.js"
+import { Generation, SpaceName, VectorKey, VectorSpaces, vectorSpacesConformance, VectorStore, vectorStoreConformance } from "../../index.js"
 import { postgresJournal } from "../journal-postgres/postgres-journal.adapter.js"
 import { failedChecks } from "../testing.js"
 import { postgresPassages } from "./postgres-passages.adapter.js"
@@ -58,9 +58,9 @@ describe("vectors in Postgres", () => {
     const result = await run(Effect.gen(function* () {
       const schema = yield* freshSchema
       const spaces = yield* spacesIn(schema)
-      const owner = spaces.space(SpaceName.make("plugin.knowledge/ana"))
+      const owner = spaces.space(SpaceName.make("plugin.knowledge/ana"), Generation.make(0))
       yield* owner.put([{ key: VectorKey.make("owners-model\nAna Silva has parrot Pip."), vector: [0.9, 0.1] }, { key: VectorKey.make("zeros"), vector: [0, 0] }])
-      yield* spaces.space(SpaceName.make("plugin.knowledge/bruno")).put([{ key: VectorKey.make("owners-model\nBruno Reis has a cat."), vector: [0.1, 0.9] }])
+      yield* spaces.space(SpaceName.make("plugin.knowledge/bruno"), Generation.make(0)).put([{ key: VectorKey.make("owners-model\nBruno Reis has a cat."), vector: [0.1, 0.9] }])
       const found = yield* owner.search([1, 0], { limit: 5 })
       const zero = yield* owner.search([0, 0], { limit: 5 })
       const before = yield* rowsHolding(schema, "vectors", "key", "parrot")

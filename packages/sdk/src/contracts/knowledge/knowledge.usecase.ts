@@ -1,74 +1,38 @@
 import { Clock, Effect, Option, Predicate, Result, Schedule } from "effect"
-import { currentFormat, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
-import type { InvalidSession, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
+import type { Context } from "effect"
+import { isReservedOwner, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
+import type { Journal, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
 import { JournalErasure } from "../erasure/erasure.port.js"
 import { SpaceName } from "../vector-store/vector-store.entity.js"
 import { VectorSpaces } from "../vector-store/vector-spaces.port.js"
 import { Curator } from "./curator.port.js"
-import { curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, NOT_CURATED, sourceEvent, SourceState } from "./knowledge.entity.js"
-import type { CurateOptions, CurationOutcome, ErasedSources, Knowledge, NewSource, SourceData, SourceId } from "./knowledge.entity.js"
-import { erasureOf, isOwnedKnowledge, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId } from "./knowledge.entity.functions.js"
+import { curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, NOT_CURATED, OwnerRefused, sourceEvent, SourceState } from "./knowledge.entity.js"
+import type { CurateOptions, CurationOutcome, ErasedSources, Knowledge, NewSource, OwnerId, SourceData, SourceId } from "./knowledge.entity.js"
+import { contextErased, erasureOf, erasureOfAll, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, ownerIdOf } from "./knowledge.entity.functions.js"
 import { curationOf, draftsOf, staged } from "./knowledge-curation.entity.functions.js"
 import { curationPrompt, reviewPrompt } from "./knowledge-prompt.entity.functions.js"
 import { shownFor } from "./knowledge-shown.entity.functions.js"
-
-/**
- * The knowledge session among a store's headers: the first by creation whose owner is `KNOWLEDGE_OWNER`, that
- * continues no other, that is no owner's (ADR 0046), and that this kernel reads. One written in another journal format
- * is passed over, as the facts' memory session is: old journals are not migrated.
- */
-const knowledgeAmong = (headers: ReadonlyArray<SessionHeader>): Option.Option<SessionId> =>
-  Option.map(
-    Option.fromNullishOr(headers.find((header) =>
-      header.owner === KNOWLEDGE_OWNER && header.parent === undefined && !isOwnedKnowledge(header.id) && Result.isSuccess(currentFormat(header)))),
-    (header) => header.id,
-  )
-
-/**
- * The knowledge session (ADR 0022): the journal a curator's work is kept in. It is the first session, by creation,
- * whose owner is `KNOWLEDGE_OWNER`; with none in the store, one is created, and the store is listed again, so two
- * programs that each created one before either listed again both write to the first, as with the facts' memory
- * session. A host on a store that outlives its process recovers this session as it recovers its conversation.
- *
- * @public
- */
-export const knowledgeSession: Effect.Effect<SessionId, InvalidSession | JournalStorageError, Sessions> = Effect.gen(function* () {
-  const sessions = yield* Sessions
-  const found = knowledgeAmong(yield* sessions.list)
-  if (Option.isSome(found)) return found.value
-  const created = yield* sessions.create({ owner: KNOWLEDGE_OWNER })
-  return Option.getOrElse(knowledgeAmong(yield* sessions.list), () => created)
-})
-
-/**
- * The knowledge session's journal, or none when the store holds no knowledge session: reading stores nothing, and no
- * session is created. What recall folds (`knowledgeOf`).
- *
- * @public
- */
-export const knowledgeJournal: Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError, Sessions> = Effect.gen(function* () {
-  const sessions = yield* Sessions
-  return yield* Option.match(knowledgeAmong(yield* sessions.list), {
-    onNone: () => Effect.succeed<ReadonlyArray<StoredEvent>>([]),
-    onSome: (id) => Effect.map(sessions.read(id), (journal) => journal.events),
-  })
-})
 
 /** A store's refusal of a call because the session is not there (`SessionMissing`). */
 const isMissing = (error: JournalStorageError): boolean => error.reason === "SessionMissing"
 
 /**
- * An owner's knowledge session (ADR 0046): the session `ownedKnowledgeId(owner)`, read by its id, never looked for in
- * a list. When the store has none, it is created under that id through `JournalStorage.create` (its header's owner
- * `KNOWLEDGE_OWNER`); a second writer that created it first is the session found. A host curates an owner's sources
- * into it (`curate`).
- *
- * @public
+ * A knowledge session as read by its id, held to what it must be: the session asked for, kept by `KNOWLEDGE_OWNER`.
+ * A store that gives another is a defect, never knowledge to recall from.
  */
-export const ownedKnowledgeSession = Effect.fn("knowledge.owned_session")(function* (owner: Owner) {
+const checkedKnowledge = (id: SessionId) => (journal: Journal): Effect.Effect<Journal> =>
+  journal.header.id === id && journal.header.owner === KNOWLEDGE_OWNER
+    ? Effect.succeed(journal)
+    : Effect.die(new Error(`the store gave session ${journal.header.id} of ${journal.header.owner} for the knowledge session ${id}`))
+
+/**
+ * A knowledge session read by its id, or created under it through `JournalStorage.create` (its header's owner
+ * `KNOWLEDGE_OWNER`): a second writer that created it first is the session found.
+ */
+const knowledgeAt = (id: SessionId) => Effect.gen(function* () {
   const storage = yield* JournalStorage
-  const id = ownedKnowledgeId(owner)
   const found = yield* storage.read(id).pipe(
+    Effect.flatMap(checkedKnowledge(id)),
     Effect.as(true),
     Effect.catchIf(isMissing, () => Effect.succeed(false)),
   )
@@ -80,18 +44,53 @@ export const ownedKnowledgeSession = Effect.fn("knowledge.owned_session")(functi
   return id
 })
 
+/** A knowledge session's journal read by its id, or none when the store holds none: nothing created. */
+const knowledgeEventsAt = (id: SessionId) => Effect.flatMap(Sessions, (sessions) => sessions.read(id).pipe(
+  Effect.flatMap(checkedKnowledge(id)),
+  Effect.map((journal): ReadonlyArray<StoredEvent> => journal.events),
+  Effect.catchIf(isMissing, () => Effect.succeed<ReadonlyArray<StoredEvent>>([])),
+))
+
 /**
- * An owner's knowledge session's journal, or none when the store holds none: reading stores nothing, and no session
- * is created. What owned recall folds (`withOwnedKnowledge`).
+ * The knowledge session (ADR 0022): the journal a curator's work is kept in, the session `KNOWLEDGE_SESSION` (ADR
+ * 0046), read by that id and never looked for in a list, so a branch or another owner's session is never taken for
+ * it. With none in the store, it is created under that id through `JournalStorage.create`; a second writer that
+ * created it first is the session found. A host on a store that outlives its process recovers this session as it
+ * recovers its conversation.
  *
  * @public
  */
-export const ownedKnowledgeJournal = Effect.fn("knowledge.owned_journal")(function* (owner: Owner) {
-  const sessions = yield* Sessions
-  return yield* sessions.read(ownedKnowledgeId(owner)).pipe(
-    Effect.map((journal): ReadonlyArray<StoredEvent> => journal.events),
-    Effect.catchIf(isMissing, () => Effect.succeed<ReadonlyArray<StoredEvent>>([])),
-  )
+export const knowledgeSession: Effect.Effect<SessionId, JournalStorageError, JournalStorage> = knowledgeAt(KNOWLEDGE_SESSION)
+
+/**
+ * The knowledge session's journal, or none when the store holds no knowledge session: reading stores nothing, and no
+ * session is created. What recall folds (`knowledgeOf`).
+ *
+ * @public
+ */
+export const knowledgeJournal: Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError, Sessions> = knowledgeEventsAt(KNOWLEDGE_SESSION)
+
+/**
+ * An owner's knowledge session (ADR 0046): the session `ownedKnowledgeId(owner)`, read by its id, never looked for in
+ * a list. When the store has none, it is created under that id through `JournalStorage.create` (its header's owner
+ * `KNOWLEDGE_OWNER`); a second writer that created it first is the session found. A host curates an owner's sources
+ * into it (`curate`).
+ *
+ * @public
+ */
+export const ownedKnowledgeSession = Effect.fn("knowledge.owned_session")(function* (owner: OwnerId) {
+  return yield* knowledgeAt(ownedKnowledgeId(owner))
+})
+
+/**
+ * An owner's knowledge session's journal, or none when the store holds none: reading stores nothing, and no session
+ * is created. What owned recall folds (`withOwnedKnowledge`). A store that gives another session for the id is a
+ * defect.
+ *
+ * @public
+ */
+export const ownedKnowledgeJournal = Effect.fn("knowledge.owned_journal")(function* (owner: OwnerId) {
+  return yield* knowledgeEventsAt(ownedKnowledgeId(owner))
 })
 
 /** The most sessions `conversationOwner` follows up a parent chain: a chain longer than this is the store's defect. */
@@ -99,33 +98,61 @@ const OWNER_CHAIN = 64
 
 /**
  * Whose a conversation is (ADR 0046): its root's owner, after each `parent` to the first session that has none, so a
- * task's session and a helper's are their caller's person's. A branch keeps its owner and parent. A chain that goes
- * round, or is longer than 64 sessions, is a defect.
+ * task's session and a helper's are their caller's person's. Every session of the chain is the root's owner's or a
+ * plugin's (a reserved owner, `plugin.`, as a task's is): a session of another person under someone's root is
+ * refused (`OwnerRefused`, `Mixed`), so that person is never given the root's knowledge; and a root whose owner is no
+ * `OwnerId` (blank, too long, not well-formed, or a plugin's) is refused (`NotAnOwner`). A branch keeps its owner and
+ * parent. A chain that goes round, or is longer than 64 sessions, is a defect.
  *
  * @public
  */
 export const conversationOwner = Effect.fn("knowledge.conversation_owner")(function* (id: SessionId) {
   const sessions = yield* Sessions
   const seen = new Set<SessionId>()
-  let header = (yield* sessions.read(id)).header
+  let header: SessionHeader = (yield* sessions.read(id)).header
+  const chain: Array<SessionHeader> = [header]
   while (header.parent !== undefined) {
     if (seen.has(header.id) || seen.size >= OWNER_CHAIN) return yield* Effect.die(new Error(`the parents of session ${id} go round, or past ${OWNER_CHAIN} sessions`))
     seen.add(header.id)
     header = (yield* sessions.read(header.parent)).header
+    chain.push(header)
   }
-  return header.owner
+  const root = header.owner
+  const other = chain.find((one) => one.owner !== root && !isReservedOwner(one.owner))
+  if (other !== undefined) {
+    return yield* Effect.fail(new OwnerRefused({ reason: "Mixed", message: `session ${other.id} is ${other.owner}'s, under a conversation of ${root}'s: neither one's knowledge is read for it` }))
+  }
+  return yield* Result.match(ownerIdOf(root), {
+    onFailure: (problem) => Effect.fail(new OwnerRefused({ reason: "NotAnOwner", message: problem })),
+    onSuccess: Effect.succeed,
+  })
 })
 
+/** A session's journal, or none when the store does not hold it. */
+const heldJournal = (sessions: Context.Service.Shape<typeof Sessions>, session: SessionId) =>
+  sessions.read(session).pipe(Effect.map(Option.some), Effect.catchIf(isMissing, () => Effect.succeed(Option.none<Journal>())))
+
 /**
- * Erase an owner's knowledge (ADR 0046): their knowledge session removed from the store (`JournalErasure.erase`),
- * true when there was one. Their vectors and passages are their own contracts' (`VectorSpaces.drop` of
- * `ownedKnowledgeId(owner)`, `PassageStore.erase(owner)`), which a host calls beside it.
+ * Erase an owner's knowledge (ADR 0046): in a turn of their knowledge session, waited for as the curation step's are,
+ * every record that is not core's own replaced by `plugin.knowledge.erased` naming every source it held
+ * (`erasureOfAll`, `JournalErasure.redact`, whole or nothing). The session stays, with no words of what it held: its
+ * stubs tell a curation asked before the erasure that its source is gone, so it stores nothing, and no source's id is
+ * given again, so nothing curated before is taken for something said after. True when there was a session. Their
+ * vectors and passages are their own contracts' (`VectorSpaces.drop` of `ownedKnowledgeId(owner)`,
+ * `PassageStore.erase(owner)`): `eraseOwnedKnowledge` drops the vectors too.
  *
  * @public
  */
-export const eraseKnowledgeOf = Effect.fn("knowledge.erase_owner")(function* (owner: Owner) {
+export const eraseKnowledgeOf = Effect.fn("knowledge.erase_owner")(function* (owner: OwnerId) {
+  const sessions = yield* Sessions
   const erasure = yield* JournalErasure
-  return yield* erasure.erase(ownedKnowledgeId(owner))
+  const session = ownedKnowledgeId(owner)
+  if (Option.isNone(yield* heldJournal(sessions, session))) return false
+  yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
+    const changes = erasureOfAll(yield* open.journal)
+    if (changes.length > 0) yield* erasure.redact(session, changes)
+  }))))
+  return true
 })
 
 /**
@@ -264,12 +291,16 @@ export const curate = Effect.fn("knowledge.curate")(function* (session: SessionI
   // The source's id is decided on the journal at the place it is stored (ADR 0040): another writer's source between
   // the read and the write has it decided again.
   const made = yield* whenFree(sessions.turn(session, (open) => Effect.map(open.transact((events) => {
+    const knowledge = knowledgeOf(events)
+    // A context that may hold an erased turn's words (ADR 0046: a turn of the conversation an erasure took out, read
+    // again from the conversation by the host) is not stored: the erasure decides by conversation and turn.
+    const context = source.context !== undefined && !contextErased(knowledge, Option.fromNullishOr(source.from)) ? source.context : undefined
     // The source's own fields, by name: a host's value may hold more (a `TurnSource`'s text), which is never stored.
     const data: SourceData = {
-      id: nextIds(knowledgeOf(events)).source,
+      id: nextIds(knowledge).source,
       said: source.said,
       at: source.at,
-      ...(source.context === undefined ? {} : { context: source.context }),
+      ...(context === undefined ? {} : { context }),
       ...(source.from === undefined ? {} : { from: source.from }),
       ...(source.meta === undefined ? {} : { meta: source.meta }),
     }
@@ -329,12 +360,14 @@ export const eraseSources = Effect.fn("knowledge.erase_sources")(function* (sess
 
 /**
  * Erase an owner's knowledge and its vectors (ADRs 0046 and 0047), for a host that recalls by meaning
- * (`withOwnedKnowledgeByMeaning`): `eraseKnowledgeOf(owner)`, then the owner's space of `VectorSpaces` dropped, so
- * neither the session nor a vector of its sentences is kept. True when there was a session.
+ * (`withOwnedKnowledgeByMeaning`): `eraseKnowledgeOf(owner)`, then the owner's space of `VectorSpaces` dropped, its
+ * generation one more, so no vector of its sentences is kept, and a request that read the knowledge before the
+ * erasure puts none back. The journal is redacted before the space is dropped: a request reads the generation before
+ * the journal. True when there was a session.
  *
  * @public
  */
-export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* (owner: Owner) {
+export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* (owner: OwnerId) {
   const spaces = yield* VectorSpaces
   const erased = yield* eraseKnowledgeOf(owner)
   yield* spaces.drop(SpaceName.make(ownedKnowledgeId(owner)))
@@ -343,13 +376,13 @@ export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* 
 
 /**
  * Erase sources from an owner's knowledge and its vectors (ADRs 0046 and 0047), for a host that recalls by meaning:
- * `eraseSources` over the owner's knowledge session, then the owner's space dropped, since a vector is keyed by its
- * sentence and an erased one would stay. Vectors are an index of the journal: the next request embeds what stands
- * again (a call for each 32 of the owner's memories).
+ * `eraseSources` over the owner's knowledge session, then the owner's space dropped, its generation one more, since a
+ * vector is keyed by its sentence and an erased one would stay. Vectors are an index of the journal: the next request
+ * embeds what stands again (a call for each 32 of the owner's memories).
  *
  * @public
  */
-export const eraseOwnedSources = Effect.fn("knowledge.erase_owned_sources")(function* (owner: Owner, sources: ReadonlyArray<SourceId>) {
+export const eraseOwnedSources = Effect.fn("knowledge.erase_owned_sources")(function* (owner: OwnerId, sources: ReadonlyArray<SourceId>) {
   const spaces = yield* VectorSpaces
   const erased = yield* eraseSources(ownedKnowledgeId(owner), sources)
   yield* spaces.drop(SpaceName.make(ownedKnowledgeId(owner)))

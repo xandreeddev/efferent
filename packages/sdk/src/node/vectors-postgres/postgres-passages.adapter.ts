@@ -1,7 +1,8 @@
 import { Array as Arr, Effect, Layer, Option, Order, Result, Schema } from "effect"
 import type { SqlClient, SqlError } from "effect/sql"
-import { FoundPassage, PassageSource, PassagesUnavailable } from "../../contracts/passages/passages.entity.js"
-import type { PassageSearch, PassagesRefused } from "../../contracts/passages/passages.entity.js"
+import { Generation } from "../../contracts/erasure/erasure.entity.js"
+import { FoundPassage, PassageSource, PassagesRefused, PassagesUnavailable } from "../../contracts/passages/passages.entity.js"
+import type { PassageSearch } from "../../contracts/passages/passages.entity.js"
 import { passageOrder, refusedLimit, refusedNearest, refusedPassagePut } from "../../contracts/passages/passages.entity.functions.js"
 import { PassageStore } from "../../contracts/passages/passages.port.js"
 import { openIndex } from "./postgres-index.adapter.js"
@@ -33,9 +34,12 @@ const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Resu
  *   (`POSTGRES_PASSAGES_STORE`, `POSTGRES_INDEX_LAYOUT`), and `passages`, a row a passage (its owner, source, place,
  *   model, text and vector, the vector's length, and the text's words as a `tsvector` of Postgres's `simple`
  *   configuration, kept beside it). Made as `postgresVectors` makes its own, under the same rules.
- * - A put is one transaction at READ COMMITTED under a lock of its owner: the length of the owner's other vectors of
- *   the model checked, the source's rows deleted, its passages inserted; whole or nothing.
- * - A search by meaning is exact, as `postgresVectors`' is, among the owner's rows of the model; a search by words is
+ * - A put is one transaction at READ COMMITTED under a lock of its owner: the owner's generation (`generations`, as
+ *   `postgresVectors` counts a space's) checked against the one the put carries, the length of the owner's other
+ *   vectors of the model checked, the source's rows deleted, its passages inserted; whole or nothing. An erasure
+ *   deletes the rows and counts one more generation in one transaction under the same lock.
+ * - A search by meaning is exact, as `postgresVectors`' is, among the owner's rows of the model, its length checked
+ *   and its rows scored in one transaction under a shared lock of the owner; a search by words is
  *   one `OR` of the words (`plainto_tsquery` of `simple`, its `&`s made `|`), the rows it matches ranked by
  *   `ts_rank`. Both read the rows at or above the `limit`-th score and order them in code, ties by source in
  *   code-unit order, then place.
@@ -46,7 +50,7 @@ const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Resu
  */
 export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Layer<PassageStore, IndexOpenFailed, SqlClient.SqlClient> =>
   Layer.effect(PassageStore, Effect.gen(function* () {
-    const { sql, table, vector, distance, norm, own, schema } = yield* openIndex(options.schema ?? DEFAULT_PASSAGES_SCHEMA, POSTGRES_PASSAGES_STORE, (index) =>
+    const index = yield* openIndex(options.schema ?? DEFAULT_PASSAGES_SCHEMA, POSTGRES_PASSAGES_STORE, (index) =>
       Effect.asVoid(index.sql`CREATE TABLE ${index.table("passages")} (
         owner text NOT NULL,
         source text NOT NULL,
@@ -58,6 +62,7 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         words tsvector GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED,
         CONSTRAINT index_passage PRIMARY KEY (owner, source, place)
       )`))
+    const { sql, table, vector, distance, norm, own } = index
     const passages = table("passages")
     /** The length of an owner's vectors of a model, among the rows of sources other than `except`. */
     const dimensionOf = (owner: string, model: string, except: string | null) => Effect.flatMap(
@@ -69,8 +74,12 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
     const best = (rows: ReadonlyArray<unknown>, search: PassageSearch) =>
       Effect.map(decoded(rows, decodeFound, "a found passage"), (found) => Arr.sort(found, passageOrder).slice(0, search.limit))
     const store = PassageStore.of({
-      put: (owner, source, model, entries) => unavailable(`the passages of ${source} could not be put`)(own(Effect.gen(function* () {
-        yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_PASSAGES_STORE}:${schema}:${owner}`}))`
+      generation: (owner) => medium(`the generation of ${owner}'s passages could not be read`)(Effect.map(index.generationOf(owner), Generation.make)),
+      put: (owner, source, model, entries, at) => unavailable(`the passages of ${source} could not be put`)(own(Effect.gen(function* () {
+        // An erasure of the owner takes the same lock, so the generation read here holds until the put commits.
+        yield* index.lock(owner, true)
+        const now = yield* index.generationOf(owner)
+        if (now !== at) return yield* Effect.fail(new PassagesRefused({ reason: "erased", message: `The passages of ${owner} were erased since generation ${at} was read: nothing of this put was kept.` }))
         yield* Option.match(refusedPassagePut(model, yield* dimensionOf(owner, model, source), entries), { onNone: () => Effect.void, onSome: Effect.fail })
         yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
         for (const [place, entry] of entries.entries()) {
@@ -78,7 +87,10 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
             VALUES (${owner}, ${source}, ${place}, ${model}, ${entry.text}, ${entry.vector.length}, ${vectorText(entry.vector)}::${vector})`
         }
       }))),
-      nearest: (owner, model, searched, search) => unavailable(`the passages of ${owner} could not be searched`)(Effect.gen(function* () {
+      // The length is checked and the passages scored in one transaction under a shared lock of the owner: no put
+      // commits between the two statements, so the length checked is the length scored.
+      nearest: (owner, model, searched, search) => unavailable(`the passages of ${owner} could not be searched`)(own(Effect.gen(function* () {
+        yield* index.lock(owner, false)
         yield* Option.match(refusedNearest(yield* dimensionOf(owner, model, null), searched, search), { onNone: () => Effect.void, onSome: Effect.fail })
         if (search.sources !== undefined && search.sources.length === 0) return []
         const asked = vectorText(searched)
@@ -91,7 +103,7 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
           SELECT source, place, text, score FROM scored
           WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
         return yield* best(rows, search)
-      })),
+      }))),
       matching: (owner, words, search) => unavailable(`the passages of ${owner} could not be searched`)(Effect.gen(function* () {
         yield* Option.match(refusedLimit(search), { onNone: () => Effect.void, onSome: Effect.fail })
         if (search.sources !== undefined && search.sources.length === 0) return []
@@ -109,13 +121,20 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         sql`SELECT DISTINCT source FROM ${passages} WHERE owner = ${owner}`,
         (rows) => Effect.map(decoded(rows, decodeSource, "a source"), (read) => Arr.sort(read.map((row) => row.source), Order.String)),
       )),
-      erase: (owner, source) => medium(`the passages of ${owner} could not be erased`)(Effect.asVoid(source === undefined
-        ? sql`DELETE FROM ${passages} WHERE owner = ${owner}`
-        : sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`)),
+      // Under the lock every put of the owner takes: a put not yet committed is erased with the rest, or waits for the
+      // erasure and then finds the generation moved.
+      erase: (owner, source) => medium(`the passages of ${owner} could not be erased`)(own(Effect.gen(function* () {
+        yield* index.lock(owner, true)
+        yield* source === undefined
+          ? sql`DELETE FROM ${passages} WHERE owner = ${owner}`
+          : sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
+        yield* index.countErased(owner)
+      }))),
     })
     // Each call is one span, `postgres_passages.<call>`.
     return PassageStore.of({
-      put: (owner, source, model, entries) => store.put(owner, source, model, entries).pipe(Effect.withSpan("postgres_passages.put")),
+      generation: (owner) => store.generation(owner).pipe(Effect.withSpan("postgres_passages.generation")),
+      put: (owner, source, model, entries, at) => store.put(owner, source, model, entries, at).pipe(Effect.withSpan("postgres_passages.put")),
       nearest: (owner, model, vector, search) => store.nearest(owner, model, vector, search).pipe(Effect.withSpan("postgres_passages.nearest")),
       matching: (owner, words, search) => store.matching(owner, words, search).pipe(Effect.withSpan("postgres_passages.matching")),
       sources: (owner) => store.sources(owner).pipe(Effect.withSpan("postgres_passages.sources")),
