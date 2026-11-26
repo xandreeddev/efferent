@@ -4,6 +4,36 @@ import type { ListenerFailed, LiveDefinition, StoredDraft, StoredEvent } from ".
 import type { SessionId, TurnNumber } from "./ids.entity.js"
 import type { Journal, JournalStorageError, UnknownRecord } from "./journal.entity.js"
 import type { InvalidSession, NewSessionInput, SessionHeader, SessionRefused } from "./session.entity.js"
+import type { TurnOutcome } from "./vocabulary.entity.js"
+
+/**
+ * What a check-then-append decides, given the journal as it stands (ADR 0040): the record to append, if any, and
+ * what to give back to the caller.
+ *
+ * @public
+ */
+export interface Decided<A> {
+  readonly draft: Option.Option<StoredDraft>
+  readonly result: A
+}
+
+/**
+ * A check-then-append done: what was decided, and the record as stored, none when nothing was to be appended.
+ *
+ * @public
+ */
+export interface Noted<A> {
+  readonly result: A
+  readonly stored: Option.Option<StoredEvent>
+}
+
+/**
+ * Read the journal, decide, and append what was decided at the place read. A function of the journal it is given
+ * and nothing else: it is called again, on the journal as it stands then, when another writer took that place.
+ *
+ * @public
+ */
+export type Decide<A, E, R> = (events: ReadonlyArray<StoredEvent>) => Effect.Effect<Decided<A>, E, R>
 
 /** A session with its turn open: what a turn reads and writes. */
 export interface OpenSession {
@@ -21,9 +51,29 @@ export interface OpenSession {
    * named under `core.` is refused (`SessionRefused`, `ReservedName`) and
    * nothing is stored: core's records are the session plugin's to write. A
    * value `stored` did not make, an object built by hand, is refused too
-   * (`NotADraft`).
+   * (`NotADraft`). The turn is not the journal's only writer (ADR 0040): a
+   * note stored by another writer while it is open takes the place this
+   * append was to take, and the append is stored after it, as long as the
+   * journal still holds the turn open; a place taken every time it is tried
+   * is refused (`Contended`), and the append stored nothing. The turn's end
+   * is never refused so: its body is stored, and it tries until it is.
    */
   readonly append: (event: StoredDraft) => Effect.Effect<StoredEvent, JournalStorageError | ListenerFailed | SessionRefused>
+  /**
+   * Check, then append, in this turn (ADR 0040): read the journal, call
+   * `decide` with it, and store the record it decided on, if any, at the
+   * place read, in this turn; then announce it as `append` does. It holds
+   * the turn's writes while it runs, so no append of this turn comes
+   * between the read and the store: `decide` must not append to this turn
+   * itself, which would wait for the write it is part of. A note another
+   * writer stores between the two takes the place: `decide` is called
+   * again on the journal as it stands then, at most eight times in all,
+   * then the write is refused (`SessionRefused`, `Contended`). A failure of
+   * `decide` fails it, with nothing stored. It refuses what `append`
+   * refuses: a closed turn (`NoOpenTurn`), a record named under `core.`
+   * (`ReservedName`) and a value `stored` did not make (`NotADraft`).
+   */
+  readonly transact: <A, E, R>(decide: Decide<A, E, R>) => Effect.Effect<Noted<A>, E | JournalStorageError | ListenerFailed | SessionRefused, R>
   /**
    * Publish a live event of `definition` about this turn, on `Core`: it is
    * stored nowhere. A waiting listener that fails fails the publish. Once
@@ -32,6 +82,16 @@ export interface OpenSession {
    * `Core` to say what it is doing.
    */
   readonly publish: <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.Effect<void, ListenerFailed | SessionRefused>
+  /**
+   * How the turn ended, once someone other than its own scope closed it
+   * (ADR 0041): at once for a `Sessions.cancel` of this plugin, and, for an
+   * end another writer stored (a cancel or a recovery of another process
+   * or another `Sessions`), when a write of this turn finds the journal
+   * closed. It never completes for a turn its own scope closes. A host races
+   * its answer against it: once it completes, every write of the turn is
+   * refused (`NoOpenTurn`) and its close stores nothing.
+   */
+  readonly closed: Effect.Effect<TurnOutcome>
 }
 
 /**
@@ -51,6 +111,8 @@ export type TurnFailure = SessionRefused | JournalStorageError | UnknownRecord |
  * failure is a `JournalStorageError`, and a turn whose end cannot be stored
  * stays open, as the journal says it is. A store has one writer: `recover`
  * closes a turn whose writer is gone, and only a host knows that it is.
+ * The open turn is not a journal's only writer (ADR 0040): a note is written
+ * beside it, or between turns, and the turn goes on after it.
  * `sessionsConformance` is the contract as runnable checks.
  */
 export class Sessions extends Context.Service<Sessions, {
@@ -70,9 +132,43 @@ export class Sessions extends Context.Service<Sessions, {
    * It assumes the store has one writer, and the host is the one that
    * knows: called while another writer lives, it closes that writer's
    * turn, whose next write is refused (`NoOpenTurn`) and whose close
-   * stores nothing.
+   * stores nothing. It is the host's word that the writer is gone, and it
+   * cannot check it (ADR 0040): a record stored while the turn is open,
+   * between its read and its end, is taken for a note, and the end is
+   * stored after it, whether it is a note or a write of the turn's own
+   * writer, alive in another process or another `Sessions`.
    */
   readonly recover: (id: SessionId) => Effect.Effect<Option.Option<TurnNumber>, TurnFailure>
+  /**
+   * Cancel turn `turn` of the session (ADR 0041): when the journal holds it
+   * open, whoever holds it (a turn of this plugin, of another `Sessions`
+   * over the store, of another process), store `core.session.turn.ended`
+   * with the outcome `Interrupted`, marked `cancelled`, announce it and give
+   * true. A free session, another turn's number, and a turn that closed
+   * before the end could be stored give false and store nothing. Unlike
+   * `recover`, it does not refuse a turn this plugin holds: that turn's
+   * `closed` completes at once, its next write is refused (`NoOpenTurn`),
+   * its close stores and announces nothing, and the session is free by the
+   * time the cancel's end reaches a background listener. A turn another
+   * writer holds learns of it at its next write. A turn of this plugin
+   * still opening or whose start is still being announced (a waiting
+   * listener of its start that cancels it), or another recovery or cancel of
+   * the session under way, is `SessionBusy`; a place taken by other writers
+   * every time it is tried is `Contended`, and nothing is stored; a journal
+   * of another format is `FormatMismatch`. A cancel of a turn of this plugin
+   * waits for a write of the turn under way, and is `SessionBusy` while a
+   * `transact` of it decides, so a `decide` that cancels its own turn is
+   * refused rather than waiting for itself. The end is heard after every
+   * record of the turn stored before it: a cancel asked by a waiting listener
+   * of such a record returns once the end is stored, and the end is announced
+   * once that record's announcement ended. A cancel that races a body that
+   * returned records the turn as cancelled when its end is stored first.
+   * Two `Sessions` over one store in one process share a `Core`: a cancel
+   * through the one that does not hold the turn is announced by it and again
+   * by the holder's close, so a host cancels through the `Sessions` that runs
+   * its turns.
+   */
+  readonly cancel: (id: SessionId, turn: TurnNumber) => Effect.Effect<boolean, TurnFailure>
   /**
    * Open the session's next turn in the current scope, and close it when the
    * scope closes. Opening stores `core.session.turn.started`; the close stores
@@ -93,6 +189,27 @@ export class Sessions extends Context.Service<Sessions, {
    * the outcome and frees the session.
    */
   readonly turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => Effect.Effect<A, E | TurnFailure, R>
+  /**
+   * Take a note (ADR 0040): a check-then-append outside any turn, whether a
+   * turn is open or not, which opens none. It reads the journal, calls
+   * `decide` with it, and stores the record it decided on, if any, at the
+   * place read, then announces it on `Core` as an append is announced. The
+   * note names the open turn, and sits among its records, or on a free
+   * session the next turn (`turns + 1`), which the next turn then opens
+   * under. That turn may never open, and a note of a free session can be
+   * announced before the end of the turn before it reaches the background
+   * listeners: a client that groups by turn does not take a note for a
+   * turn's start, nor wait for one after it. When another writer took the place, `decide` is called again on
+   * the journal as it stands then, at most eight times in all, then the
+   * note is refused (`SessionRefused`, `Contended`). A failure of `decide`
+   * fails it, with nothing stored. A record named under `core.` is refused
+   * (`ReservedName`), and so is a value `stored` did not make (`NotADraft`)
+   * and a journal of another format (`FormatMismatch`). A record of the
+   * conversation (tagged `conversation`) is refused while a turn is open
+   * (`ConversationInTurn`), since it could land between a tool call and its
+   * result; on a free session it is a note like any other.
+   */
+  readonly note: <A, E, R>(id: SessionId, decide: Decide<A, E, R>) => Effect.Effect<Noted<A>, E | TurnFailure, R>
   /**
    * Branch a session (ADR 0016): a new session, with the same owner and parent, whose journal starts as `id`'s up
    * to the end of turn `through`, or of its last closed turn without `through`, copied in the store in one step

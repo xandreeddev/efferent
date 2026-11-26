@@ -78,6 +78,7 @@ const messageOf
 const modelSpendConformance
 const modelSpendMemory
 const newSession
+const noteTurn
 const originOf
 const outcomeOf
 const readJournal
@@ -96,11 +97,13 @@ const userMessage
 const userMessageEvent
 const vocabularyOf
 interface ConformanceCheck
+interface Decided
 interface JournalStorageSubject
 interface KernelOptions
 interface ListenOptions
 interface LiveDefinition
 interface ModelSpendSubject
+interface Noted
 interface OpenSession
 interface PluginFailure
 interface PublishOptions
@@ -110,6 +113,7 @@ type AnnouncedEvent
 type AssistantMessage
 type AssistantMessageData
 type Branch
+type Decide
 type DefinitionTag
 type Delivered
 type DeliveryOf

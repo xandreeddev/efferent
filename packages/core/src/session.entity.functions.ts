@@ -47,9 +47,22 @@ export const abandonedTurn = (state: SessionState): Option.Option<TurnNumber> =>
   })
 
 /**
+ * The turn a note names (ADR 0040): the open turn, written beside it, or the
+ * next turn of a free session, which opens no turn. So the turns records
+ * name never go down along a journal, and a record of turn N always sits
+ * after the end of turn N - 1 and before the end of turn N.
+ */
+export const noteTurn = (state: SessionState): TurnNumber =>
+  Match.valueTags(state, {
+    Free: ({ turns }) => TurnNumber.make(turns + 1),
+    TurnOpen: ({ turn }) => turn,
+  })
+
+/**
  * A session's state as its journal tells it: the two transitions folded
  * over its `core.session.turn.started` and `core.session.turn.ended`
- * records. So the state can be rebuilt from storage alone. A journal the
+ * records; any other record, a note's included (ADR 0040), moves nothing.
+ * So the state can be rebuilt from storage alone. A journal the
  * transitions do not allow (a turn ended that never started) is refused as
  * they refuse it.
  */

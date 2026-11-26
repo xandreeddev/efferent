@@ -3,13 +3,13 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Effect, Layer, Option, Schema } from "effect"
 import {
-  assistantMessageEvent, dataOf, JOURNAL_FORMAT, Journal, JournalStorage, kernel, listenerFailedEvent, SessionHeader, Sessions, toolResultEvent, turnEndedEvent,
+  assistantMessageEvent, dataOf, JOURNAL_FORMAT, Journal, JournalStorage, kernel, listenerFailedEvent, SessionHeader, SessionId, Sessions, toolResultEvent, turnEndedEvent, TurnNumber,
   turnStartedEvent, userMessageEvent,
 } from "@xandreed/core"
 import type { StoredDefinition } from "@xandreed/core"
 import {
   aliasedEvent, curatedEvent, curationFailedEvent, decidedEvent, entityEvent, factsOf, FACTS_OWNER, forgottenEvent, grantsOf, KNOWLEDGE_OWNER, knowledgeOf, learnedEvent, Memory,
-  memoryEndedEvent, memoryEvent, memoryRestatedEvent, recoverTurns, sessions, sourceEvent, standing, summarizedEvent, Summarizer, summaryMemory, turnsOf, viewEvent,
+  memoryEndedEvent, memoryEvent, memoryRestatedEvent, queuedEvent, recoverTurns, sessions, sourceEvent, standing, summarizedEvent, Summarizer, summaryMemory, turnsOf, viewEvent,
 } from "../index.js"
 import { DIRECTORY_LAYOUT, DIRECTORY_STORE } from "./journal-directory/directory-journal.entity.js"
 import { fileNameOf, lineOf } from "./journal-directory/directory-journal.entity.functions.js"
@@ -44,7 +44,7 @@ const fixtures = await Effect.runPromise(Effect.forEach(files, (file) => Effect.
 const definitions: ReadonlyMap<string, StoredDefinition<Schema.Json>> = new Map<string, StoredDefinition<Schema.Json>>([
   userMessageEvent, assistantMessageEvent, toolResultEvent, turnStartedEvent, turnEndedEvent, listenerFailedEvent, decidedEvent, learnedEvent, forgottenEvent,
   summarizedEvent, viewEvent, sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent,
-  curationFailedEvent,
+  curationFailedEvent, queuedEvent,
 ].map((definition): readonly [string, StoredDefinition<Schema.Json>] => [definition.name, definition as StoredDefinition<Schema.Json>]))
 
 /** A directory journal holding `sessions` as that store writes them: its marker, and a file per session, a line per header and event. */
@@ -146,6 +146,49 @@ fixtures.filter(({ fixture }) => fixture.journalFormat !== JOURNAL_FORMAT).forEa
   const result = await Effect.runPromise(refusedUnchanged(fixture.sessions))
   expect(result).toEqual({ recovered: 0, refused: fixture.sessions.map(() => "FormatMismatch"), read: fixture.sessions.length, unchanged: true })
 }, 30_000))
+
+/**
+ * `core.session.turn.ended`'s data as 0.24.0 defined it, before a cancel's mark (ADR 0041): copied from its source, and
+ * read as 0.24.0's `dataOf` reads a record, with `Schema.decodeUnknownOption` of the definition's data.
+ */
+const TurnEndedBefore = Schema.Struct({
+  turn: TurnNumber,
+  outcome: Schema.Union([
+    Schema.TaggedStruct("Completed", {}),
+    Schema.TaggedStruct("Failed", { reason: Schema.String }),
+    Schema.TaggedStruct("Interrupted", {}),
+    Schema.TaggedStruct("Abandoned", {}),
+  ]),
+})
+
+test("a cancel's end adds an optional key and no format: a reader of 0.24.0 reads it as an interrupted turn, and today's reads 0.24.0's interrupted end", () => {
+  const current = fixtures.find(({ file }) => file === "journal-unreleased.json")!.fixture
+  const journals = Effect.runSync(Schema.decodeUnknownEffect(Schema.Array(Journal))(current.sessions))
+  const cancelled = journals.flatMap((journal) => journal.events).filter((event) =>
+    Option.exists(dataOf(turnEndedEvent, event), (data) => data.outcome._tag === "Interrupted" && data.outcome.cancelled === true))
+  // The development journals hold one, as the stock session plugin stores it.
+  expect(cancelled.map((event) => event.data)).toEqual([{ turn: 1, outcome: { _tag: "Interrupted", cancelled: true } }])
+  expect(cancelled.map((event) => Schema.decodeUnknownOption(TurnEndedBefore)(event.data))).toEqual([Option.some({ turn: TurnNumber.make(1), outcome: { _tag: "Interrupted" } })])
+  // An interrupted end as 0.24.0 stored it, with no key, reads as today's interrupted turn, not cancelled.
+  const before = { name: turnEndedEvent.name, data: { turn: 2, outcome: { _tag: "Interrupted" } } }
+  expect(dataOf(turnEndedEvent, before)).toEqual(Option.some({ turn: TurnNumber.make(2), outcome: { _tag: "Interrupted" } }))
+  expect(JOURNAL_FORMAT).toBe(2)
+})
+
+/** `conversation.user.message`'s data as 0.24.0 defined it, before a queued input's id (ADR 0042), copied from its source. */
+const UserMessageBefore = Schema.Struct({ from: Schema.optionalKey(SessionId) })
+
+test("a taken input's message adds an optional key and no format: a reader of 0.24.0 reads it as the person's message, and today's reads 0.24.0's", () => {
+  const current = fixtures.find(({ file }) => file === "journal-unreleased.json")!.fixture
+  const journals = Effect.runSync(Schema.decodeUnknownEffect(Schema.Array(Journal))(current.sessions))
+  const events = journals.flatMap((journal) => journal.events)
+  const taken = events.filter((event) => Option.exists(dataOf(userMessageEvent, event), (data) => data.queued !== undefined))
+  // The development journals hold one queued input and the message that took it, as the stock plugins store them.
+  expect(events.filter((event) => event.name === queuedEvent.name).map((event) => event.data)).toEqual([{ id: "command-1", text: "Is the archive open on Sunday?", delivery: "next" }])
+  expect(taken.map((event) => [event.data, event.message])).toEqual([[{ queued: "command-1" }, { _tag: "User", text: "Is the archive open on Sunday?" }]])
+  expect(taken.map((event) => Schema.decodeUnknownOption(UserMessageBefore)(event.data))).toEqual([Option.some({})])
+  expect(dataOf(userMessageEvent, { name: userMessageEvent.name, data: { from: "a-task-session" } })).toEqual(Option.some({ from: SessionId.make("a-task-session") }))
+})
 
 test("a journal of another format, today's recording stamped with the next one, is refused without change", async () => {
   const current = fixtures.find(({ file }) => file === "journal-unreleased.json")!.fixture

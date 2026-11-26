@@ -170,7 +170,9 @@ imports `node:path` and must be caught.
   kit, since nothing here is a contract a host implements; the plugin
   (`plugins/facts`) holds the two tools (`RememberFact`, `ForgetFact`,
   `factTools`), which declare `Sessions` and `CurrentTurn`, their handlers
-  (`factHandlers`: each call a turn on the memory session; a store that
+  (`factHandlers`: each call a turn on the memory session, the fact's id and
+  the fact to forget decided where the record is stored (`transact`, ADR
+  0040), `SessionBusy` and `Contended` both `MEMORY_BUSY`; a store that
   fails is a defect, as a tool's failed append is), `memorySession`, which
   passes over a session of another journal format,
   `rememberedFacts` (over the contract's `memoryJournal`,
@@ -343,8 +345,11 @@ imports `node:path` and must be caught.
   `plugin.knowledge.failed` (`NOT_CURATED`) and nothing else; an
   interruption stores nothing after the source, which stays `Pending`, and
   the turns that store the records are uninterruptible, and each turn waits
-  while another holds the session (`SessionBusy`), every 25 ms for up to 10
-  seconds; the source's
+  while another holds the session (`SessionBusy`) or other writers kept
+  taking its place (`Contended`, ADR 0040), every 25 ms for up to 10
+  seconds; the source's id and what a curation kept are decided where they
+  are stored (`transact`, a record at a time, another writer's knowledge
+  between two of a curation's records a defect, whatever it names); the source's
   fields are stored by name;
   `curateAgain(session, id)` takes up a source no curation kept, its try
   one more than those that failed; `knowledgeSession` (the first by
@@ -401,7 +406,24 @@ imports `node:path` and must be caught.
   the draft a program stores (a user message whose `from` is the task's
   session: core's `conversation.user.message` takes an optional `from`),
   the report's words (`reportText`), the limits and refusals; no kit (one
-  plugin); `contracts/inbox` holds `Inbox`, its turn function
+  plugin); `contracts/queue` holds the stored queue of input (ADR 0042):
+  `QueueId` (the host's, 1 to 200 characters), `Delivery` (`steer` or
+  `next`), `QueueInput` (`text`, `delivery`, `from?`; text alone, as a user
+  message holds), `queuedEvent` (`plugin.queue.queued`, `QueuedData`, tagged
+  `ui`, not skippable), stored by a note; `enqueued(id, input, { capacity })`,
+  the note's `decide` (a retry of the same input under its id a no-op,
+  `fresh: false`; other content `QueueConflict`; `capacity` inputs waiting,
+  `QUEUE_CAPACITY` 64, `QueueFull`); `waitingOf(journal)`, the inputs no user
+  message names in its `queued` key, in the order queued; `takenDraft`, the
+  person's message as `userMessage` makes it, naming the input (and `from`):
+  message and receipt in one record, a real `conversation.user.message`, so
+  every reader of the person's messages reads it as one; `steerable`, no tool
+  call of the open turn's last answer waiting for its result; and the use
+  case (`queue.usecase.ts`): `enqueue(session, id, input, options?)` over
+  `Sessions.note`, `takeSteers(session)` (every waiting steer, a `transact`
+  each, while `steerable`) and `takeNext(session)` (the oldest waiting input
+  as the turn's message, none while a tool call waits for its result); no
+  layer and no service; `contracts/inbox` holds `Inbox`, its turn function
   (`InboxTurn`, failing with `InboxTurnFailure`), its ticket, refusals and
   event; `contracts/feed` holds a session's records for a browser (ADR
   0039): `Feed` (`feed.port.ts`, key `@xandreed/sdk/Feed`:
@@ -617,9 +639,41 @@ imports `node:path` and must be caught.
   the document together.
 - The session plugin stores, then publishes, and the store is the truth.
   Every `begin` reads the journal for the phase and the last place, and the
-  append of `core.session.turn.started` there is the claim: a conflict is
-  `SessionBusy`, not a storage failure, and a turn that did not open
-  (failure or defect) holds nothing. A turn's start is announced inside the
+  append of `core.session.turn.started` there is the claim: a conflict with
+  another writer's turn is `SessionBusy`, not a storage failure, one with a
+  note (ADR 0040) has the journal read again and the claim made after it,
+  and a turn that did not open (failure or defect) holds nothing. The open
+  turn is not the journal's only writer: `note` (a check-then-append outside
+  any turn, claiming nothing, its record naming `noteTurn`'s turn, `decide`
+  called again on a conflict) and `transact` (the same inside a turn, under
+  its lock) store beside it, and a write of the turn, its end's and
+  `recover`'s end included, whose place a note took is stored after it while
+  the journal still holds the turn open; each tries eight times, then
+  `Contended` (`RETRIES` after the first try), which stored nothing, but the
+  end, which tries with no bound, yielding between tries, since the body's
+  records are stored, while each conflict follows a record past the place it
+  tried (a conflict over a journal that holds nothing past it is the store's
+  failure, the turn left open). `cancel` (ADR 0041) decides in one
+  `Ref.modify` of the held sessions (each a `Hold`: the claim's own token,
+  which alone releases it, and an `Option<Opened>`, none while a turn opens
+  or a recovery or cancel runs) whether the turn is this plugin's (busy
+  while its start's waiting listeners still hear it, so the start is
+  announced once): if so, under the turn's write lock and uninterruptibly, it
+  stores the end, marks the turn (`cancelledHere`, `closed`), completes its
+  `closedBy` and forks the turn's own end announcement, which frees the
+  session, so the turn's later close does nothing; if the session is free
+  here, it claims it, stores the end and announces it as `recover` does;
+  while busy here it is `SessionBusy` for a turn the journal holds open.
+  A write that finds its turn closed by another writer completes
+  `closedBy` with that writer's end (`stillOpen`). Each record of a turn is
+  counted (`Turn.unannounced`) from its store under the lock until its
+  announcement ends, and `announceEnd` waits, within `closeWait`, for none
+  to be left, so a cancel asked by a waiting listener of a record returns
+  once the end is stored and the end follows that record; the start's
+  announcement state (`StartState`) is one `Ref` the start and a cancel
+  each move in one step; a cancel while a `transact` decides is busy; the
+  claims of `cancel` and `recover` and their releases run under
+  `uninterruptibleMask`, only the waits interruptible. A turn's start is announced inside the
   turn; a turn interrupted as it opened, whose body never began, has its
   start announced by the end, before the end and within a `closeWait` of
   its own (`Opened.announcing`, set in the start's `beforeHandOver`), so
@@ -736,7 +790,27 @@ imports `node:path` and must be caught.
   person's `Approval`, each quoted), `branches` (a conversation branched after its first turn
   and asked again, quoted by `docs/kernel.md`; the two stock memories, a
   summary stored before the cut, an approval for good and `readResult`
-  reading a branch as the conversation at the cut),
+  reading a branch as the conversation at the cut), `notes` (ADR 0040: a
+  conversation with notes taken beside and between its turns, by the plugin
+  that runs them and by a second one over the store, the note quoted by
+  `docs/kernel.md`; each stock memory sending what it sends without them,
+  the place a pointer names aside; `turnsOf` reading the same turns, the
+  notes among their records and one after the last turn no turn, so the
+  last turn listed is the one that ran and its `turnSource` the one the
+  conversation without notes gives;
+  a branch carrying the notes of the turns it copies; `RunningTurn`'s
+  `transact`; the person's message noted on a free session, asked by
+  `askedOf`, kept out of the summary's fold, answered by the next turn and
+  carried by a branch with it), `queue` (ADR 0042: an input queued by a
+  second plugin over the store while a turn runs, taken by that turn as a
+  steer after its call's result and sent as the person's message, read by
+  `turnsOf`, `askedOf` and `questionOf`; a retry, a conflict and a full
+  queue; a steer queued between turns taken as the next turn's message; two
+  plugins draining one session, the second's turn `SessionBusy` and the
+  input taken once; a task's report queued as `next` with `from`, taken as
+  the message `taskReport` makes and passed over by recall),
+  `contracts/queue/queue.entity.functions.test.ts` (`waitingOf`, `enqueued`,
+  `takenDraft` and `steerable` as tables),
   `model-plans` (a host's loop under a plan, quoted by
   `docs/kernel.md`: a retry that answers, a failure handed to the spare, an
   answer cut after a word, each call of a turn planned anew), `approvals` (a tool that asks, quoted by `docs/kernel.md`: approved,
@@ -763,8 +837,28 @@ imports `node:path` and must be caught.
   time; an append whose store did not report success followed by the
   end; a body's append of a `core.` record; a turn interrupted as it
   opens, also with a listener that never lets its start go; every waiting listener of the end hearing it; the end's
-  hand-over to a background listener that opens the next turn; two
-  session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
+  hand-over to a background listener that opens the next turn; a place
+  another writer's note took: a write of the turn, its claim, its end and a
+  recovery's end stored after it, eight tries then `Contended`, an end
+  taken forty times still stored and the turn closed, an end a store refuses
+  as taken with nothing past its place left open, and a note decided
+  eight times; a cancelled turn: held by another plugin over the store,
+  learning of it at its next write, its close adopting the cancel's end;
+  cancelled by its own plugin, the next turn opening while its close stores,
+  announces and frees nothing; a turn a background listener of the end
+  opened, cancelled by its plugin wherever the end's publisher is preempted;
+  a publish after the cancel refused; a waiting listener of the start
+  refused its cancel, the start heard once; a cancel cut short while a
+  listener holds the end leaving no session held; a waiting listener of a
+  body's record cancelling its turn, the end handed over after the record;
+  a cancel cut short at many points under several scheduler budgets, never
+  leaving the session held; a cancel while the turn opens, its start heard
+  once at most; a `decide` cancelling its own turn refused as busy; a body
+  that returned on `closed` and the host's next turn on its fiber opening,
+  under several scheduler budgets; a recovery cut short at many points
+  never leaving the session held; a cancel by the holding plugin of a turn
+  another plugin closed completing `closed` at once; read back by `turnsOf`;
+  two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact
   over twenty, each context starting with the one before between them,
@@ -1170,7 +1264,10 @@ the package roots.
   summary and curated knowledge, each read back by its fold, and is read back
   as it is from a directory journal it is written into, a new turn opening on
   each session and the summary memory building from the stored summary
-  without asking for a new one; a journal of another format is refused where
+  without asking for a new one; the development fixture's cancelled end
+  (ADR 0041) is read by a copy of 0.24.0's schema as an interrupted turn,
+  and 0.24.0's interrupted end by today's, and its taken input's user
+  message (ADR 0042) by a copy of 0.24.0's as the person's message; a journal of another format is refused where
   a turn would open (`FormatMismatch`), passed over by `recoverTurns`, and
   left byte for byte, never migrated. Keep released fixtures byte-identical
   to their release tags. The engine of earlier releases kept its own journals
@@ -1265,7 +1362,7 @@ the package roots.
 - The kernel is the package's `src` (ADR 0036): its root entry is `@xandreed/sdk`, its Node entry
   `@xandreed/sdk/node`. `quality/exports-have-consumers` runs on both (`CURATED_ENTRIES`): each export is imported by another package, a script or a doc code block, or
   is tagged `@public` at its declaration.
-- `@xandreed/sdk` (`src/index.ts`): the workflow contracts (memory's: `Memory` (`MemoryFailure`), `memoryConformance` (`MemorySubject`), `memoryWrapperConformance` (`MemoryWrapperSubject`), `Tokens`, `estimateTokens`, `estimateContext`, `messageText`, `promptMessage`, `paired`, `hostNote`, `framed`, `clipTo`, `clippedMarker`, `questionOf`, `OverBudget`, `isOverBudget`, `InvalidBudget`, `pointed` (`PointerOptions`), `resultText`, `ResultPage`, `READ_RESULT`, `READ_RESULT_PAGE`; the tool call's: `CurrentTurn`, `callTool` (`ModelToolCall`, `ToolNeeds`, `OwnTools`), `SentWhole`, `planned`, `retryable`, `AnswerCut`, `attemptEvent` (`AttemptData`), `turnsOf` (`TurnRead`, `StepRead`, `CallRead`, `ResultRead`, `MessageRead`, `ClosedRead`), and the tool `ReadResult` with its handler `readResult`; asking before acting: `Approval`, `approve`, `approveIn`, `grantsOf`, `ApprovalRequest`, `Decision`, `DecidedData`, `decidedEvent`, `APPROVAL_REFUSED` (`ApprovalRefusal`, the type `approve` fails with), `DETAIL_LIMIT`, and the wrapper `autoApprove`; skills: `defineSkill` (`Skill`, `SkillOptions`), `SkillId`, `catalogue`, `loadedOf`, `LoadedSkill`, `LOAD_SKILL`, the tool `LoadSkill`, and `skills(base, ...skills)` (`SkillSet`, `SkillTools`, `Offered`, `OwnSkills`), the one value over a host's tools and skills; the facts': `Fact`, `FactId`, `FactText`, `FACT_LIMIT`, `FACTS_OWNER`, `learnedEvent` (`LearnedData`), `forgottenEvent` (`ForgottenData`), `factsOf`, `relevant`, `factsNote`, `REMEMBER_FACT`, `FORGET_FACT`, `RememberedFact`, `FactsOptions`, and from the plugin the tools `RememberFact` and `ForgetFact`, `factTools`, `factHandlers`, `memorySession`, `rememberedFacts` and `withFacts`; the summary's: `Summarizer`, `SummaryFailed`, `summarizerConformance` (`SummarizerSubject`); what the UI shows: `View`, `TextView`, `ListView`, `TableView`, `CardView`, `ViewId`, `ViewData`, `viewEvent`, `showView`, `ProgressData`, `progressEvent`, `viewsOf` (`Shown`); the inbox's: `Inbox`, the types `InboxTurn`, `InboxTurnFailure` and `Queued`, `Ticket`, `InboxRefused`, `InboxClosed`, `inboxQueuedEvent` and its data), and the stock plugins, each a layer, with what a host needs beside them: `inProcessJournal`, `sessions` (`SessionsOptions`), `flatMemory`, `flatMemoryWith` (`FlatOptions`), `summaryMemory` (`SummaryOptions`, `summarizedEvent` and its data `SummarizedData`), `scriptedModel` (`ModelScript`, `ScriptedAnswer` with its `Calls` answer and its `Fails`, worth another try or not, before anything or after some pieces, `ScriptedCalls`), the model that follows a script, for kits and tests, the inbox: `inbox`, `inboxOf` (`InboxOptions`), and the workspace: `Files`, `FilePath`, `workspacePath`, `Expected`, `FileNotFound`, `FileChanged`, `FilesRefused`, `FilesUnavailable`, `FilePage`, `FileList`, `FileWritten`, `WrittenData`, `writtenEvent`, `FILE_PAGE`, `WRITE_LIMIT`, `LIST_LIMIT`, `PATH_LIMIT`, `READ_FILE`, `LIST_FILES`, `WRITE_FILE`, `EDIT_FILE`, `filesConformance` (`FilesSubject`), `inMemoryFiles`, and the tools `ReadFile`, `ListFiles`, `WriteFile`, `EditFile` with `fileTools` and `fileHandlers`, a shell: `Shell`, `RunRequest`, `Ran`, `RunEnded`, `ShellRefused`, `ShellUnavailable`, `CommandRun`, `RUN_COMMAND`, `COMMAND_TIMEOUT_LIMIT`, `shellConformance` (`ShellSubject`), `scriptedShell` (`ScriptedRun`), and the tool `RunCommand` with `shellTools` and `shellHandlers`, search: `Search`, `SearchQuery`, `SearchMatch`, `Found`, `PatternInvalid`, `PatternProblem`, `SearchUnavailable`, `LINE_SHOWN`, `LINE_BEFORE`, `PATTERN_LIMIT`, `SEARCH_LIMIT`, `SEARCH_FILES`, `searchConformance` (`SearchSubject`), `filesSearch` (`FilesSearchOptions`), and the tool `SearchFiles` with `searchTools` and `searchHandlers`, ranking by meaning: `Embedder`, `EmbedAs`, `EmbedFailed`, `Vector`, `cosine`, `embedderConformance` (`EmbedderSubject`), `recordedEmbedder` (`RecordedOptions`, `RecordedVectors`), `VectorStore`, `VectorKey`, `VectorEntry`, `Scored`, `SearchOptions`, `RefusedBecause`, `VectorsRefused`, `VectorsUnavailable`, `KEY_LIMIT`, `vectorStoreConformance` (`VectorStoreSubject`) and `inMemoryVectors`, knowledge kept by a curator: `Curator`, `CurationJob`, `CurationFailed`, `curatorConformance` (`CuratorSubject`), the ids and texts `SourceId`, `EntityId`, `MemoryId`, `USER_ENTITY`, `USER_NAME`, `USER_ALIASES`, `EntityName`, `EntityKind`, `ENTITY_KINDS`, `ENTITY_NAME_LIMIT`, `MemoryText`, `MemoryKind`, `MemoryDay`, `MEMORY_LIMIT`, `Quote`, `QUOTE_LIMIT`, `SourceText`, `SOURCE_LIMIT`, `SourceContext`, `CONTEXT_LIMIT`, `SaidBy`, `SourcePart`, `SourceCall`, the records `sourceEvent` (`SourceData`), `entityEvent` (`EntityData`), `aliasedEvent` (`AliasedData`), `memoryEvent` (`MemoryData`), `memoryRestatedEvent` (`MemoryRestatedData`), `memoryEndedEvent` (`MemoryEndedData`, `EndedWhy`), `curatedEvent` (`CuratedData`, `Dropped`, `DROPPED_SHOWN`), `curationFailedEvent` (`CurationFailedData`), `KNOWLEDGE_OWNER`, `KNOWLEDGE_VOCABULARY`, `KNOWLEDGE_PROMPT`, `KNOWLEDGE_CHECKS`, the fold `knowledgeOf` (`Knowledge`, `KnownEntity`, `KnownMemory`, `Ended`, `KnownSource`, `SourceState`), `standing`, `endedBy`, `nextIds` (`NextIds`), `folded`, `sourceText`, `turnSource` (`TurnSource`, `TurnSourceOptions`, `TURN_MESSAGE_SHOWN`, `TURN_RESULT_SHOWN`), `shownFor` (`ShownKnowledge`, `ShownLimits`, `SHOWN_LIMITS`), `curationPrompt` (`CurationOptions`), `reviewPrompt`, `curationOf` (`ReadCuration`, `Curation`, `CurationRef`), `staged` (`Staged`, `About`), `draftsOf`, the curation step `curate` and `curateAgain` (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`, `NOT_CURATED`), `knowledgeSession`, `knowledgeJournal`, `keptFrom` (`KeptRecords`), recall from the knowledge: `askedOf` (`Asked`), `seedsOf` (`Seed`, `SeedWay`), `keywordScores` (`ScoredMemory`), `recallKnowledge` (`KnowledgeRecall`, `FusedMemory`, `ListPlace`, `WalkedMemory`, `Bridge`, `SentMemory`), `knowledgeNote`, `knowledgeRecalledOf`, `knowledgeRecalledEvent` (`KnowledgeRecalledData`, `RecalledWhy`), `checkedKnowledgeOptions` (`KnowledgeOptions`, `KnowledgeRecallOptions`, `KNOWLEDGE_RECALL`), `KNOWLEDGE_SHOWN`, `ASKED_SHOWN`, `BEFORE_SHOWN`, and the wrapper `withKnowledge`; found by meaning too: `RecallWeights`, `WORDS_WEIGHTS`, `ByMeaning`, `FoundText`, `MeaningPlace`, `meaningTexts`, `meaningKey`, `MEANING_MODEL_LIMIT`, `SKIPPED_SHOWN`, `checkedMeaningOptions` (`MeaningOptions`, `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`) and the wrapper `withKnowledgeByMeaning`, and background tasks: `Tasks`, `TaskReports`, `TaskId`, `TaskReport`, `TaskOutcome`, `StartedTask`, `TaskRefused`, `TasksOptions`, `taskReport`, `TASKS_OWNER`, `TASK_LIMIT`, `REPORT_LIMIT`, `DEFAULT_RUNNING`, `START_TASK`, `CANCEL_TASK`, `tasks` (`TaskRun`), and the tools `StartTask`, `CancelTask` with `taskTools` and `taskHandlers`. No loop and no tool service: the host writes its turn over these, core's conversation records and Effect AI's `Toolkit` (ADRs 0003 and 0004). A first cut: it changes as the parts it leaves out return.
+- `@xandreed/sdk` (`src/index.ts`): the workflow contracts (memory's: `Memory` (`MemoryFailure`), `memoryConformance` (`MemorySubject`), `memoryWrapperConformance` (`MemoryWrapperSubject`), `Tokens`, `estimateTokens`, `estimateContext`, `messageText`, `promptMessage`, `paired`, `hostNote`, `framed`, `clipTo`, `clippedMarker`, `questionOf`, `OverBudget`, `isOverBudget`, `InvalidBudget`, `pointed` (`PointerOptions`), `resultText`, `ResultPage`, `READ_RESULT`, `READ_RESULT_PAGE`; the tool call's: `CurrentTurn`, `callTool` (`ModelToolCall`, `ToolNeeds`, `OwnTools`), `SentWhole`, `planned`, `retryable`, `AnswerCut`, `attemptEvent` (`AttemptData`), `turnsOf` (`TurnRead`, `StepRead`, `CallRead`, `ResultRead`, `MessageRead`, `ClosedRead`), and the tool `ReadResult` with its handler `readResult`; asking before acting: `Approval`, `approve`, `approveIn`, `grantsOf`, `ApprovalRequest`, `Decision`, `DecidedData`, `decidedEvent`, `APPROVAL_REFUSED` (`ApprovalRefusal`, the type `approve` fails with), `DETAIL_LIMIT`, and the wrapper `autoApprove`; skills: `defineSkill` (`Skill`, `SkillOptions`), `SkillId`, `catalogue`, `loadedOf`, `LoadedSkill`, `LOAD_SKILL`, the tool `LoadSkill`, and `skills(base, ...skills)` (`SkillSet`, `SkillTools`, `Offered`, `OwnSkills`), the one value over a host's tools and skills; the facts': `Fact`, `FactId`, `FactText`, `FACT_LIMIT`, `FACTS_OWNER`, `learnedEvent` (`LearnedData`), `forgottenEvent` (`ForgottenData`), `factsOf`, `relevant`, `factsNote`, `REMEMBER_FACT`, `FORGET_FACT`, `RememberedFact`, `FactsOptions`, and from the plugin the tools `RememberFact` and `ForgetFact`, `factTools`, `factHandlers`, `memorySession`, `rememberedFacts` and `withFacts`; the summary's: `Summarizer`, `SummaryFailed`, `summarizerConformance` (`SummarizerSubject`); what the UI shows: `View`, `TextView`, `ListView`, `TableView`, `CardView`, `ViewId`, `ViewData`, `viewEvent`, `showView`, `ProgressData`, `progressEvent`, `viewsOf` (`Shown`); the inbox's: `Inbox`, the types `InboxTurn`, `InboxTurnFailure` and `Queued`, `Ticket`, `InboxRefused`, `InboxClosed`, `inboxQueuedEvent` and its data), and the stock plugins, each a layer, with what a host needs beside them: `inProcessJournal`, `sessions` (`SessionsOptions`), `flatMemory`, `flatMemoryWith` (`FlatOptions`), `summaryMemory` (`SummaryOptions`, `summarizedEvent` and its data `SummarizedData`), `scriptedModel` (`ModelScript`, `ScriptedAnswer` with its `Calls` answer and its `Fails`, worth another try or not, before anything or after some pieces, `ScriptedCalls`), the model that follows a script, for kits and tests, the inbox: `inbox`, `inboxOf` (`InboxOptions`), and the workspace: `Files`, `FilePath`, `workspacePath`, `Expected`, `FileNotFound`, `FileChanged`, `FilesRefused`, `FilesUnavailable`, `FilePage`, `FileList`, `FileWritten`, `WrittenData`, `writtenEvent`, `FILE_PAGE`, `WRITE_LIMIT`, `LIST_LIMIT`, `PATH_LIMIT`, `READ_FILE`, `LIST_FILES`, `WRITE_FILE`, `EDIT_FILE`, `filesConformance` (`FilesSubject`), `inMemoryFiles`, and the tools `ReadFile`, `ListFiles`, `WriteFile`, `EditFile` with `fileTools` and `fileHandlers`, a shell: `Shell`, `RunRequest`, `Ran`, `RunEnded`, `ShellRefused`, `ShellUnavailable`, `CommandRun`, `RUN_COMMAND`, `COMMAND_TIMEOUT_LIMIT`, `shellConformance` (`ShellSubject`), `scriptedShell` (`ScriptedRun`), and the tool `RunCommand` with `shellTools` and `shellHandlers`, search: `Search`, `SearchQuery`, `SearchMatch`, `Found`, `PatternInvalid`, `PatternProblem`, `SearchUnavailable`, `LINE_SHOWN`, `LINE_BEFORE`, `PATTERN_LIMIT`, `SEARCH_LIMIT`, `SEARCH_FILES`, `searchConformance` (`SearchSubject`), `filesSearch` (`FilesSearchOptions`), and the tool `SearchFiles` with `searchTools` and `searchHandlers`, ranking by meaning: `Embedder`, `EmbedAs`, `EmbedFailed`, `Vector`, `cosine`, `embedderConformance` (`EmbedderSubject`), `recordedEmbedder` (`RecordedOptions`, `RecordedVectors`), `VectorStore`, `VectorKey`, `VectorEntry`, `Scored`, `SearchOptions`, `RefusedBecause`, `VectorsRefused`, `VectorsUnavailable`, `KEY_LIMIT`, `vectorStoreConformance` (`VectorStoreSubject`) and `inMemoryVectors`, knowledge kept by a curator: `Curator`, `CurationJob`, `CurationFailed`, `curatorConformance` (`CuratorSubject`), the ids and texts `SourceId`, `EntityId`, `MemoryId`, `USER_ENTITY`, `USER_NAME`, `USER_ALIASES`, `EntityName`, `EntityKind`, `ENTITY_KINDS`, `ENTITY_NAME_LIMIT`, `MemoryText`, `MemoryKind`, `MemoryDay`, `MEMORY_LIMIT`, `Quote`, `QUOTE_LIMIT`, `SourceText`, `SOURCE_LIMIT`, `SourceContext`, `CONTEXT_LIMIT`, `SaidBy`, `SourcePart`, `SourceCall`, the records `sourceEvent` (`SourceData`), `entityEvent` (`EntityData`), `aliasedEvent` (`AliasedData`), `memoryEvent` (`MemoryData`), `memoryRestatedEvent` (`MemoryRestatedData`), `memoryEndedEvent` (`MemoryEndedData`, `EndedWhy`), `curatedEvent` (`CuratedData`, `Dropped`, `DROPPED_SHOWN`), `curationFailedEvent` (`CurationFailedData`), `KNOWLEDGE_OWNER`, `KNOWLEDGE_VOCABULARY`, `KNOWLEDGE_PROMPT`, `KNOWLEDGE_CHECKS`, the fold `knowledgeOf` (`Knowledge`, `KnownEntity`, `KnownMemory`, `Ended`, `KnownSource`, `SourceState`), `standing`, `endedBy`, `nextIds` (`NextIds`), `folded`, `sourceText`, `turnSource` (`TurnSource`, `TurnSourceOptions`, `TURN_MESSAGE_SHOWN`, `TURN_RESULT_SHOWN`), `shownFor` (`ShownKnowledge`, `ShownLimits`, `SHOWN_LIMITS`), `curationPrompt` (`CurationOptions`), `reviewPrompt`, `curationOf` (`ReadCuration`, `Curation`, `CurationRef`), `staged` (`Staged`, `About`), `draftsOf`, the curation step `curate` and `curateAgain` (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`, `NOT_CURATED`), `knowledgeSession`, `knowledgeJournal`, `keptFrom` (`KeptRecords`), recall from the knowledge: `askedOf` (`Asked`), `seedsOf` (`Seed`, `SeedWay`), `keywordScores` (`ScoredMemory`), `recallKnowledge` (`KnowledgeRecall`, `FusedMemory`, `ListPlace`, `WalkedMemory`, `Bridge`, `SentMemory`), `knowledgeNote`, `knowledgeRecalledOf`, `knowledgeRecalledEvent` (`KnowledgeRecalledData`, `RecalledWhy`), `checkedKnowledgeOptions` (`KnowledgeOptions`, `KnowledgeRecallOptions`, `KNOWLEDGE_RECALL`), `KNOWLEDGE_SHOWN`, `ASKED_SHOWN`, `BEFORE_SHOWN`, and the wrapper `withKnowledge`; found by meaning too: `RecallWeights`, `WORDS_WEIGHTS`, `ByMeaning`, `FoundText`, `MeaningPlace`, `meaningTexts`, `meaningKey`, `MEANING_MODEL_LIMIT`, `SKIPPED_SHOWN`, `checkedMeaningOptions` (`MeaningOptions`, `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`) and the wrapper `withKnowledgeByMeaning`, and background tasks: `Tasks`, `TaskReports`, `TaskId`, `TaskReport`, `TaskOutcome`, `StartedTask`, `TaskRefused`, `TasksOptions`, `taskReport`, `TASKS_OWNER`, `TASK_LIMIT`, `REPORT_LIMIT`, `DEFAULT_RUNNING`, `START_TASK`, `CANCEL_TASK`, `tasks` (`TaskRun`), and the tools `StartTask`, `CancelTask` with `taskTools` and `taskHandlers`, and the stored queue (ADR 0042): `QueueId`, `Delivery`, `QueueInput`, `QueuedData`, `queuedEvent`, `QueueReceipt`, `WaitingInput`, `QueueConflict`, `QueueFull`, `QUEUE_CAPACITY`, `waitingOf`, `enqueued`, `takenDraft`, `steerable`, `enqueue`, `takeSteers`, `takeNext`. No loop and no tool service: the host writes its turn over these, core's conversation records and Effect AI's `Toolkit` (ADRs 0003 and 0004). A first cut: it changes as the parts it leaves out return.
 - `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`), `postgresJournal` (`PostgresJournalOptions`, `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`) and `JournalOpenFailed` (`OpenRefusal`); the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`, `OpenAiCompatibleTimeouts`, with `OpenAiCompatibleRequest` (`OpenAiCompatibleRequestOptions`), a call's own body fields, and `OPENAI_COMPATIBLE_FILE_LIMIT`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the feed's SSE peer `sseNodePeer` (`SseNodePeerOptions`, `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.
 - `@xandreed/sdk`, the media store (ADR 0034): `MediaStore`, `MediaHash`, `MediaRefused` (`MediaRefusedBecause`), `MediaUnavailable`, `MediaDamaged`, `MEDIA_LIMIT`, `mediaHashOf`, `checkedBytes`, `mediaStoreConformance` (`MediaStoreSubject`) and `inMemoryMedia` (`InMemoryMediaOptions`). The contract (`contracts/media`): its entities, the pure SHA-256 and the byte check both stores call, and its kit, whose self-test (`media.conformance.test.ts`) holds the eight ids and a careless store for each, failing that check alone; `plugins/media-in-memory`: a map in a `Ref`.
 - `@xandreed/sdk`, a feed for a browser (ADR 0039): `Feed`, `FeedProjection`, `FeedFramesOptions`, `FeedFailure`, `SsePeer`, `FeedEvent`, `FeedData`, `FeedPayload`, `FeedRecord`, `FeedLive`, `FeedReady`, `FeedHeartbeat`, `FeedFrame`, `FeedRefused` (`FeedRefusedBecause`), `FeedPayloadInvalid`, `ssePreamble`, `LIVE_HELD`, `FEED_PAGE`, `encodeSse`, `payloadOf`, `afterOf`, `statusOf`, `ownedJournal`, `serveSse`, `feedConformance` (`FeedSubject`) and `feed` (`FeedOptions`, `FEED_TIMING`). Tests: `contracts/feed/feed.entity.functions.test.ts` (each frame's block pinned, a name that could end its line refused, `payloadOf`, `afterOf`, `nextPollMs`), `contracts/feed/feed.usecase.test.ts` (`serveSse`: the blocks and one end, a failure before the first frame answered 403, 503 or 500 with nothing written, a failure after a frame ending the response, a client that leaves never ended; `ownedJournal`'s refusals), `contracts/feed/feed.conformance.test.ts` (the seven ids, the stock feed passing, and a careless feed for each check failing it alone, `live` by three: live frames before ready, as records, with a seq), `plugins/feed/feed.adapter.test.ts` (the kit; a record stored inside the first read arriving at once with polls a minute apart, which fails when the wake is followed after the read; a record stored after ready arriving long before a poll; one another process stored arriving by polling; a projection's none moving the cursor; the longest duration; a heartbeat `heartbeatMs` after the last frame, a live one included, on Effect's test clock, which fails with the wait left to the poll; a cursor at the end, and one past it seeing only the record past it; a journal of 1,202 records projected 500 before its first frame; a live stream never pulled for a refused feed; a live stream that ends or fails; a payload no feed can send; the stream's services reaching the projection; options refused, a poll cap over the heartbeat among them).

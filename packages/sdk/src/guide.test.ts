@@ -136,6 +136,7 @@ describe("docs/kernel.md", () => {
       "packages/sdk/src/guide.test.ts#own-event",
       "packages/sdk/src/plugins/session/sessions.adapter.ts#",
       "packages/sdk/src/plugins/session/sessions.adapter.ts#",
+      "packages/sdk/src/notes.test.ts#note",
       "packages/sdk/src/plugins/memory-flat/flat.adapter.ts#",
       "packages/sdk/src/guide.test.ts#memory-plugin",
       "packages/sdk/src/plugins/memory-summary/summary.adapter.ts#",

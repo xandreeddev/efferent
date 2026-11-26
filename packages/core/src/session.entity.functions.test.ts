@@ -3,7 +3,7 @@ import { Array as Arr, Option, Result, Schema } from "effect"
 import { stored, storedEvent } from "./event.entity.functions.js"
 import type { StoredDraft, StoredEvent } from "./event.entity.js"
 import { EventName, Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
-import { abandonedTurn, beginTurn, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, newSession, sessionStateOf } from "./session.entity.functions.js"
+import { abandonedTurn, beginTurn, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, newSession, noteTurn, sessionStateOf } from "./session.entity.functions.js"
 import { JOURNAL_FORMAT, SessionHeader as SessionHeaderSchema } from "./session.entity.js"
 import type { SessionHeader, SessionState } from "./session.entity.js"
 import { turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
@@ -42,6 +42,33 @@ describe("a session's state", () => {
     const first = Result.getOrThrow(beginTurn(newSession))
     const after = Result.getOrThrow(endTurn(first))
     expect(told(beginTurn(after))).toEqual(open(2))
+  })
+})
+
+describe("the turn a note names", () => {
+  const table: ReadonlyArray<readonly [string, SessionState, number]> = [
+    // the state, the turn a note written then names
+    ["a new session: the first turn, not opened yet", free(0), 1],
+    ["a session after two turns: the third, not opened yet", free(2), 3],
+    ["a session in its first turn: that turn", open(1), 1],
+    ["a session in its third turn: that turn", open(3), 3],
+  ]
+
+  table.forEach(([name, state, turn]) => {
+    test(name, () => {
+      expect(noteTurn(state)).toBe(TurnNumber.make(turn))
+    })
+  })
+
+  test("is the turn the session opens next, or the one open: notes never go back a turn", () => {
+    [free(0), free(4)].forEach((state) => expect(Result.map(beginTurn(state), (opened) => opened.turn)).toEqual(Result.succeed(noteTurn(state))))
+    expect(noteTurn(Result.getOrThrow(endTurn(open(2))))).toBe(TurnNumber.make(3))
+  })
+
+  test("a note moves no state: the fold passes over it, free or open", () => {
+    const one = TurnNumber.make(1)
+    expect(told(sessionStateOf(journal(note("before any turn"))))).toEqual(free(0))
+    expect(told(sessionStateOf(journal(turnStarted(one), note("beside"), turnEnded(one, { _tag: "Completed" }), note("between"))))).toEqual(free(1))
   })
 })
 

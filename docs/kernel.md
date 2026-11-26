@@ -152,7 +152,9 @@ const turn = (conversation: SessionId, message: string) =>
 
 - **A turn is a scope.** `sessions.open(id)` opens the session's next turn
   and closes it when the scope ends, however it ends: completed, failed or
-  interrupted. Only a turn writes: `append` exists on the open session alone.
+  interrupted. A turn writes the conversation: `append` exists on the open
+  session alone. What a host records about a session outside its turns is a
+  note (`sessions.note`, see "Inside a session").
 - **The journal holds the conversation, and only that.** The turn stores the
   user's message and the model's answer. The system text is code: the program
   sends it first in every prompt and never stores it, so changing it changes
@@ -1086,7 +1088,8 @@ is the truth. The session plugin begins every turn by reading the journal,
 folding it to the phase and appending `core.session.turn.started` at the
 next place. That append is its claim: the store refuses an append at a
 place that is taken, so of two writers that begin a turn of one session at
-once, one is refused with `SessionBusy`. A write whose store did not report
+once, one is refused with `SessionBusy`; a place a note took (below) is no
+other turn, and the turn is claimed after it. A write whose store did not report
 success, because its caller was interrupted while the store had not
 answered or because the store failed after it had kept the event (an
 uncertain acknowledgement, as a remote store may give), leaves the turn's
@@ -1112,16 +1115,16 @@ session, a tool or a memory, publishes a live fact about its turn with
 
 ```ts
 const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
-  // Only what `stored` made, from a definition `storedEvent` made, is a record: an object written by hand, or a definition
-  // written by hand, could carry a tag no part reads by, or another skip flag than its definition's.
-  if (!isStoredDraft(event)) return yield* Effect.fail(new SessionRefused({ reason: "NotADraft", message: "this value is not a record `stored(definition, data)` made from a definition `storedEvent` made: build a record with `stored`, or with `userMessage`, `assistantMessage` or `toolResult`, never by hand or as a copy" }))
-  if (reserved(event)) return yield* Effect.fail(new SessionRefused({ reason: "ReservedName", message: `${event.name} is core's to write, not a turn's body` }))
-  const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
-    if (yield* Ref.get(open.closed)) return yield* Effect.fail(new SessionRefused({ reason: "NoOpenTurn", message: `turn ${open.turn} of session ${open.id} has closed` }))
-    return yield* store(open, event)                              // in the journal first
-  }))
-  yield* core.publish(announced(open, stored))                    // then announced, same name
-  return stored
+  yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
+  const counted = yield* Ref.make(false)
+  return yield* Effect.gen(function* () {
+    const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
+      if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
+      return yield* Effect.tap(store(open, event, false), () => countedOn(open, counted))   // in the journal first, after any note before it
+    }))
+    yield* core.publish(announced(open, stored))                  // then announced, same name, before the turn's end
+    return stored
+  }).pipe(Effect.ensuring(countedOff(open, counted)))
 })
 ```
 
@@ -1139,6 +1142,80 @@ open: (id) => Effect.flatMap(
   announceStart,
 ),
 ```
+
+The open turn is not the journal's only writer (ADR 0040). A host records
+what is not a turn's (what a person did in its interface while the agent
+answered, a diagnostic, a rule a later turn must respect) as a note:
+`sessions.note(id, decide)` reads the journal, calls `decide` with it, and
+stores the record `decide` gives, if any, at the place it read, then
+announces it as an append is announced. It opens no turn and claims
+nothing, so it is taken whether a turn is open or not, by the session
+plugin that runs the turns or by a second one over the same store. When
+another writer took the place, `decide` is called again on the journal as
+it stands then, eight times at most, then the note is refused
+(`SessionRefused`, `Contended`, which always means nothing was stored). A
+note names the open turn, among whose records it sits, or on a free session
+the next turn, which then opens under that number (`noteTurn`): the turns
+records name never go down along a journal. A note on a free session after
+turn N is announced stamped N + 1, and may reach a listener before turn N's
+end reaches the background listeners; turn N + 1 may never open, so a
+client that groups what it hears by turn does not wait for a start after
+it. It is refused, as an append is, for a `core.` name
+(`ReservedName`) or a value `stored` did not make (`NotADraft`), and on a
+journal of another format (`FormatMismatch`). The conversation is the
+turn's to write while one is open: a note of a record tagged
+`conversation` is refused then (`ConversationInTurn`), since it could land
+between a tool call and its result, and taken on a free session:
+
+<!-- pinned: packages/sdk/src/notes.test.ts#note -->
+
+```ts
+// The host's own record about a conversation: no memory reads it, and it bears no message.
+const takenEvent = storedEvent("notes", "taken", { data: Schema.Struct({ where: Schema.String }), skippable: true, tags: ["trace"] })
+
+// A note, outside the turns, whether one is open or not: decided on the journal as it stands, taken once.
+const noteOnce = (writer: Context.Service.Shape<typeof Sessions>, conversation: SessionId, where: string) =>
+  writer.note(conversation, (events) => Effect.succeed({
+    draft: events.some((event) => Option.exists(dataOf(takenEvent, event), (data) => data.where === where))
+      ? Option.none()
+      : Option.some(stored(takenEvent, { where })),
+    result: where,
+  }))
+```
+
+The turn makes room for it: a write of the turn whose place a note took is
+stored after the note while the journal still holds the turn open, eight
+tries at most, then `Contended`; its end, once the body's records are
+stored, tries for as long as the journal holds the turn open, and is never
+`Contended`. `recover` stores its end after any record stored while the
+turn is open: it is the host's word that the turn's writer is gone, and it
+does not and cannot tell a live writer's appends from notes. A turn is
+stopped through its journal too, whoever holds it (ADR 0041):
+`sessions.cancel(id, turn)` stores its end as `Interrupted` marked
+`cancelled: true`, announces it and gives true, or false and stores
+nothing for a free session, another turn's number or a turn that closed
+by then. It does not refuse a turn this plugin holds. The turn's
+`session.closed` (also on `RunningTurn`) completes with that outcome: at
+once for a cancel of the same plugin, and for another writer's end (a
+cancel or a recovery of another process or another `Sessions`) at the
+turn's next write, which is refused (`NoOpenTurn`). A host races its
+answer against `closed`; the turn's close stores nothing. Every record of
+a turn is counted from its store until its announcement ends (`append`
+above), and a turn's end, a cancel's included, is announced once none is
+left, within a `closeWait`: a waiting listener of a record may cancel its
+turn, its cancel returns at once, and the end is heard after the record. A
+cancel while the turn's start is still being announced, or while a
+`transact` of it decides, is `SessionBusy`. Inside a turn, the same check-then-append
+is `session.transact(decide)`, under the turn's write lock, so no write of
+that turn comes between the read and the store; `decide` must not append to
+the turn itself. A record a note writes is read by every fold as any record
+of its name, in the turn it names: the memories send what they sent without
+it, `turnsOf` holds it among that turn's records (a note after the last turn
+is no turn until the next opens, so the last turn listed is the one that
+ran), and a branch cut at a turn carries the notes that name it. The
+kernel's own writers that decide an id from the journal, the facts tools
+and the knowledge step, store with `transact`, and wait on `Contended` as on
+`SessionBusy`. ADR 0040 goes through each reader.
 
 ## What the model is sent
 
@@ -1875,6 +1952,42 @@ places, or replies a caller waits for one by one. Its rules:
   fails with `SessionBusy`.
 - **In the process only.** Queued messages do not survive the process.
 
+### A stored queue: input that outlives the process
+
+When input must survive the process, or come from another one (a page that
+sends a message while the agent answers, a request served beside the one
+that runs the turn), it is stored in the session's journal instead (ADR
+0042). `enqueue(session, id, { text, delivery, from? })` takes a note
+(`Sessions.note`) of `plugin.queue.queued`, tagged `ui`, so it is stored
+whether a turn is open or not, by any `Sessions` over the store. `id` is
+the host's (`QueueId`: a command's id): the same input queued again under
+it stores nothing, so a caller that lost the answer, or got `Contended`,
+asks again; other content under it is `QueueConflict`, and a session with
+`capacity` inputs waiting (64 by default) refuses another (`QueueFull`).
+`delivery` says when a turn takes it: `steer`, between the open turn's
+steps (`takeSteers(session)`, which takes none while a tool call of the
+last answer waits for its result, so the message never lands between a
+call and its result), or `next`, as a turn's first record
+(`takeNext(session)`, the oldest waiting input of either delivery). A
+steer no turn took before its turn ended waits, and is the next turn's.
+
+A turn takes an input by storing the person's message: a
+`conversation.user.message`, as `userMessage(text)` makes it, whose
+`queued` names the input. That one record is the message every memory,
+`turnsOf`, `questionOf` and `askedOf` read, and the receipt `waitingOf`
+reads: an input waits while no user message names it. Only an open turn
+takes, so two processes draining one session cannot take one input twice:
+the second's turn is `SessionBusy`. A drainer reads `waitingOf` before it
+opens a turn, rather than opening one to look, which would store an empty
+turn each time. A background task's report (ADR 0018) is queued as `next`
+with `from`, the task's session: the message a turn takes is the one
+`taskReport` makes, which recall passes over.
+
+Use the inbox when the process that queues is the one that runs the turns
+and a lost message is acceptable; use the stored queue when input must
+outlive the process, come from another, or be retried without being taken
+twice.
+
 ## A store that outlives its process
 
 A store is a part like any other: `JournalStorage` is five calls
@@ -1928,7 +2041,10 @@ when the host was wrong: a writer whose turn was closed under it finds that
 out at its next write, which reads the journal and is refused
 (`NoOpenTurn`), and its close stores nothing, taking the end the journal
 holds for its own. A turn this process holds is never recovered by it
-(`SessionBusy`). The session a header names as its parent is not checked
+(`SessionBusy`). Nor can `recover` find out that the host was wrong: a
+record stored while the turn is open is taken for a note (ADR 0040), and
+the end is stored after it, whether a note or a live writer's own append
+wrote it. The session a header names as its parent is not checked
 to exist: the parent may be in another store.
 
 ### On Node and Bun: a directory, a SQLite file or a Postgres schema
@@ -2883,7 +2999,7 @@ fail on a careless plugin written for it.
 | Contract | Kit | Or why none |
 |---|---|---|
 | `JournalStorage` | `journalStorageConformance`; with the subject's `pair` (two handles on one medium) it also checks that a second handle reads what the first wrote, which a store kept in the process has no way to show | |
-| `Sessions` | `sessionsConformance`, over the plugin and the store it runs on | |
+| `Sessions` | `sessionsConformance`, over the plugin and the store it runs on, the plugin built over the store as the kit's `around` gives it back | |
 | `Memory` | `memoryConformance`; a wrapper of it, `memoryWrapperConformance` | |
 | `Summarizer` | `summarizerConformance` | |
 | `Curator` | `curatorConformance` | |

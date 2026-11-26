@@ -18,11 +18,16 @@ import { turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
  * The data of `conversation.user.message`: where the message came from, when another session sent it. A person's
  * message has none; a background task's report (ADR 0018) names the task's session in `from`, so a part that must
  * tell the person's words from a report (a chat, a fold of what the person asked) reads it here. The message is the
- * record's. The key is optional, so a journal written before it reads the same.
+ * record's. `queued` names the stored input this message took (ADR 0042: the sdk's queue, whose id it is), so the
+ * message is the input's receipt too, in one record. Both keys are optional, so a journal written before them reads
+ * the same, and a reader that does not know `queued` reads a person's message.
  *
  * @public
  */
-export const UserMessageData = Schema.Struct({ from: Schema.optionalKey(SessionId) })
+export const UserMessageData = Schema.Struct({
+  from: Schema.optionalKey(SessionId),
+  queued: Schema.optionalKey(Schema.Trimmed.check(Schema.isNonEmpty(), Schema.isMaxLength(200))),
+})
 export type UserMessageData = typeof UserMessageData.Type
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))

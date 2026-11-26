@@ -568,9 +568,13 @@ export class LessonRuntime {
     return this.curatingSources.size > 0
   }
 
-  /** Why a run that takes turns with the chat cannot start now, if it cannot: a turn runs, the curator keeps one, or another such run is under way. */
+  /**
+   * Why a run that takes turns with the chat cannot start now, if it cannot: a turn runs, another such run is under
+   * way, or the curator keeps a turn. A run under way is said before the curator: Load the world stores sources and
+   * their curations itself, so how far it has gone when it is asked again does not change the answer.
+   */
   private notAlone(): Option.Option<string> {
-    return this.busy ? Option.some(TURN_RUNNING) : this.curating ? Option.some(CURATING) : this.checking ? Option.some("it is running already.") : Option.none()
+    return this.busy ? Option.some(TURN_RUNNING) : this.checking ? Option.some("it is running already.") : this.curating ? Option.some(CURATING) : Option.none()
   }
 
   /** Whether a program runs. */

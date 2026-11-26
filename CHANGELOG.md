@@ -90,6 +90,91 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   (`ToolParamsPiece`: the call's id, the tool's name, the piece); what it
   stores is unchanged.
 
+- `@xandreed/sdk`: a stored queue of input for a session, durable across
+  processes (ADR 0042, `contracts/queue`). `enqueue(session, id, { text,
+  delivery, from? })` notes `plugin.queue.queued` (tagged `ui`, so it is
+  taken beside an open turn) under a host's `QueueId`: a retry of the same
+  input stores nothing, other content under the id is `QueueConflict`, and a
+  session with `capacity` inputs waiting (64) refuses with `QueueFull`.
+  `takeSteers(session)` takes every waiting steer between a turn's steps,
+  none while a tool call waits for its result; `takeNext(session)` takes the
+  oldest waiting input as a turn's message. A turn takes an input by storing
+  the person's message as a `conversation.user.message` naming it, so every
+  memory and reader sends and reads it as the person's; `waitingOf`,
+  `enqueued`, `takenDraft` and `steerable` are the pure rules. Only an open
+  turn takes, so an input is taken once. A task's report can be queued as
+  `next` with `from`. The development journal fixture holds a queued input.
+- `@xandreed/core`: `conversation.user.message`'s data takes the optional
+  key `queued`, the id of the stored input the message took (ADR 0042). No
+  journal format change: a reader of 0.24.0 reads the message as before.
+- `@xandreed/core`: a turn is cancelled through its journal, whoever holds
+  it (ADR 0041). `Sessions.cancel(id, turn)` stores the turn's end as
+  `Interrupted` marked `cancelled: true`, announces it and gives true; a
+  free session, another turn's number or a turn closed by then gives false
+  and stores nothing. Unlike `recover` it does not refuse a turn the plugin
+  holds. `OpenSession.closed` completes with the outcome once someone other
+  than the turn's scope closed it: at once for a cancel of the same plugin,
+  at the holder's next write for another writer's end; that write is
+  refused (`NoOpenTurn`) and the turn's close stores nothing. `TurnOutcome`'s
+  `Interrupted` member takes the optional key `cancelled`, written only when
+  true: no journal format change, since a reader of 0.24.0 reads the end as
+  an interrupted turn. A turn's end, a cancel's included, is heard after
+  every record of the turn stored before it; a cancel while the turn's start
+  is being announced, or while a `transact` of it decides, is `SessionBusy`.
+  The sessions kit has `cancel`, `cancel-closed`, `cancel-ordered`,
+  `closed-pending` and `cancel-other-turn`.
+- `@xandreed/sdk`: the session plugin implements both; `RunningTurn` has
+  `closed`, and `turnsOf`'s `ClosedRead` carries the mark. The development
+  journal fixture holds a cancelled turn.
+- `@xandreed/core`: a session takes notes beside its turns (ADR 0040).
+  `Sessions.note(id, decide)` is a check-then-append outside any turn,
+  allowed whether a turn is open or not and opening none: it reads the
+  journal, calls `decide` (`Decide`, giving `Decided`: a draft or none, and
+  a result), stores the draft at the place it read, announces it as an
+  append is announced, and gives `Noted` (the result, and the record as
+  stored). A note names the open turn, or on a free session the next one
+  (`noteTurn`). When another writer took the place, `decide` is called
+  again on the journal as it stands then, eight times at most, then the
+  note is refused with the new reason `SessionRefused` `Contended`, which
+  always means that the write stored nothing. It
+  refuses a `core.` name, a value `stored` did not make and a journal of
+  another format. `OpenSession.transact(decide)` is the same inside a turn,
+  under the turn's write lock. A note on a free session is announced
+  stamped with the next turn, which may never open, and possibly before the
+  previous turn's end reaches the background listeners. The sessions kit
+  has new checks, `note-beside`, `note-free`, `note-redecide`,
+  `note-reserved`, `transact-in-turn`, and `claim-note`, `end-note` and
+  `recover-note` (a turn's claim and its end stored after a note taken at
+  that moment, a recovery after notes), and its `format` check refuses a
+  note too. A note of
+  a record of the conversation (tagged `conversation`) is refused while a
+  turn is open, with the new reason `SessionRefused` `ConversationInTurn`
+  and nothing stored, so it never lands between a tool call and its
+  result; on a free session it is taken. The kit checks it
+  (`note-conversation`). `recover` takes a record stored while the turn is
+  open for a note: it is the host's word that the writer is gone, and
+  cannot tell a live writer's appends from notes.
+- `@xandreed/sdk`: the session plugin implements both, and its open turn
+  makes room for other writers: a write of the turn, its end and
+  `recover`'s end whose place a note took are stored after it while the
+  journal still holds the turn open, and a `begin` whose claim a note took
+  claims the turn after it instead of answering `SessionBusy`; each tries
+  eight times, then `Contended`, but the end, which tries until it is
+  stored, since the body's records are. `RunningTurn` (what `CurrentTurn` gives) has
+  `transact`, `decide`'s failure kept and a refused write a defect. No
+  journal format change: a note is an ordinary record, and every stock
+  memory sends what it sent without it. `turnsOf` leaves out records that
+  name a turn no record opened or closed (notes taken after the last
+  turn) until that turn opens, so its last turn is the one that ran. The
+  facts tools and the knowledge step decide the ids they store
+  (`nextFactId`, the fact to forget, a source's id, what a curation kept)
+  with `transact`, so another writer's record between their read and their
+  write has them decided again, and treat `Contended` as busy (the facts
+  tools say `MEMORY_BUSY`; the knowledge step asks for its turn again).
+  Another writer's knowledge, of any name, stored between two of a
+  curation's records is a defect, and nothing more of the curation is
+  stored.
+
 ### Changed
 
 - `@xandreed/sdk/node`: `openAiCompatibleModel`'s `generateText` sends one
@@ -104,6 +189,15 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   body value that is no JSON is refused in words where it was sent as `{}`,
   an `image/*` image is labelled by its own type, a `data:` URL that is not
   base64 is refused, and an id made for a call never repeats another's.
+- **Breaking for a hand-written `Sessions`, `OpenSession` or `RunningTurn`:**
+  a `Sessions` of a host's own must add `note`, an `OpenSession` or a
+  `RunningTurn` built by hand must add `transact`. A caller that matched
+  every `SessionRefused` reason exhaustively must handle `Contended`, which
+  a turn's write, its claim, a recovery and a note can now fail
+  with, and `ConversationInTurn`, which a note can. A sessions kit subject's
+  `open` takes a second argument, `around`, and builds its plugin over
+  `around(store)`. A `Sessions` of a host's own must add `cancel`, and an
+  `OpenSession` or a `RunningTurn` built by hand `closed` (ADR 0041).
 
 ## 0.24.0 — 2026-11-24
 

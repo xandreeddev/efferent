@@ -76,11 +76,12 @@ export const factTools = Toolkit.make(RememberFact, ForgetFact)
 
 /**
  * What a failed call says to the model: a refusal of the tool's own in its words, and a memory session that
- * another turn is writing to in fixed words. Any other failure of the store or the session is a defect, as a
- * tool's failed append is: `callTool` stores it as the call's failed result, and a loop of a host's own sees it.
+ * another turn is writing to, or other writers kept taking the place of (`Contended`, ADR 0040), in fixed words. Any
+ * other failure of the store or the session is a defect, as a tool's failed append is: `callTool` stores it as the
+ * call's failed result, and a loop of a host's own sees it.
  */
 const said = (error: string | { readonly _tag: string; readonly reason?: string }): Effect.Effect<never, string> =>
-  typeof error === "string" ? Effect.fail(error) : error._tag === "SessionRefused" && error.reason === "SessionBusy" ? Effect.fail(MEMORY_BUSY) : Effect.die(error)
+  typeof error === "string" ? Effect.fail(error) : error._tag === "SessionRefused" && (error.reason === "SessionBusy" || error.reason === "Contended") ? Effect.fail(MEMORY_BUSY) : Effect.die(error)
 
 /**
  * What the two tools do: each call is one turn on the memory session, which stores the record with the
@@ -94,21 +95,22 @@ export const factHandlers = factTools.toLayer({
     const sessions = yield* Sessions
     const caller = yield* CurrentTurn
     const text = yield* Effect.fromResult(factFrom(fact))
-    return yield* sessions.turn(yield* memorySession, (session) => Effect.gen(function* () {
-      const id = nextFactId(yield* session.journal)
-      yield* session.append(learned({ id, text, from: { session: caller.id, turn: caller.turn } }))
-      return { id }
-    }))
+    // The id is decided on the journal at the place the fact is stored (ADR 0040): another writer's fact between the
+    // read and the write has it decided again, so no two facts share an id.
+    return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) => {
+      const fact = nextFactId(events)
+      return Effect.succeed({ draft: Option.some(learned({ id: fact, text, from: { session: caller.id, turn: caller.turn } })), result: { id: fact } })
+    }), (done) => done.result))
   }).pipe(Effect.catch(said)),
   forgetFact: ({ id }) => Effect.gen(function* () {
     const sessions = yield* Sessions
-    // Read first, so an id no fact has opens no turn; read again inside the turn, where nothing else writes.
+    // Read first, so an id no fact has opens no turn; then decided again where the record is stored (ADR 0040), so a
+    // fact another writer forgot meanwhile is not forgotten twice.
     yield* Effect.fromResult(factToForget(yield* rememberedFacts, id))
-    return yield* sessions.turn(yield* memorySession, (session) => Effect.gen(function* () {
-      const fact = yield* Effect.fromResult(factToForget(factsOf(yield* session.journal), id))
-      yield* session.append(forgotten(fact.id))
-      return `Forgot ${fact.id}: ${fact.text}`
-    }))
+    return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) => Effect.map(
+      Effect.fromResult(factToForget(factsOf(events), id)),
+      (fact) => ({ draft: Option.some(forgotten(fact.id)), result: `Forgot ${fact.id}: ${fact.text}` }),
+    )), (done) => done.result))
   }).pipe(Effect.catch(said)),
 })
 

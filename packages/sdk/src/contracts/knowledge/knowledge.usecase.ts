@@ -1,9 +1,9 @@
 import { Effect, Option, Predicate, Result, Schedule } from "effect"
 import { currentFormat, Sessions, stored } from "@xandreed/core"
-import type { InvalidSession, JournalStorageError, SessionHeader, SessionId, StoredEvent } from "@xandreed/core"
+import type { InvalidSession, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
 import { Curator } from "./curator.port.js"
 import { curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, NOT_CURATED, sourceEvent, SourceState } from "./knowledge.entity.js"
-import type { CurateOptions, CurationOutcome, NewSource, SourceData, SourceId } from "./knowledge.entity.js"
+import type { CurateOptions, CurationOutcome, Knowledge, NewSource, SourceData, SourceId } from "./knowledge.entity.js"
 import { keptFrom, knowledgeOf, nextIds } from "./knowledge.entity.functions.js"
 import { curationOf, draftsOf, staged } from "./knowledge-curation.entity.functions.js"
 import { curationPrompt, reviewPrompt } from "./knowledge-prompt.entity.functions.js"
@@ -50,9 +50,12 @@ export const knowledgeJournal: Effect.Effect<ReadonlyArray<StoredEvent>, Journal
   })
 })
 
-/** A refusal of a turn because another turn holds the session (`SessionBusy`). */
+/**
+ * A refusal of a turn because another turn holds the session (`SessionBusy`), or because other writers kept taking the
+ * place its claim or a write was to take (`Contended`, ADR 0040): both pass, and the turn is asked for again.
+ */
 const isBusy = (error: unknown): boolean =>
-  Predicate.isTagged(error, "SessionRefused") && Predicate.hasProperty(error, "reason") && error.reason === "SessionBusy"
+  Predicate.isTagged(error, "SessionRefused") && Predicate.hasProperty(error, "reason") && (error.reason === "SessionBusy" || error.reason === "Contended")
 
 /**
  * A turn of the knowledge session, waited for while another turn holds the session: every writer of it (a curation's
@@ -63,6 +66,37 @@ const isBusy = (error: unknown): boolean =>
  */
 const whenFree = <A, E, R>(turn: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.retry(turn, { while: isBusy, times: 400, schedule: Schedule.spaced("25 millis") })
+
+/** Whether a record is the knowledge contract's: named under its owner's prefix, whoever stored it. */
+const isKnowledge = (event: StoredEvent): boolean => event.name.startsWith(`${KNOWLEDGE_OWNER}.`)
+
+/**
+ * Store records made over the knowledge, in the open turn of the knowledge session (ADR 0040). They are made over the
+ * knowledge at the place the first is stored (`transact`): another writer's record there has them made again. Each
+ * after it is stored only while no other writer has stored a record of knowledge since the first, of whatever name:
+ * one could take an id the records were made with, end a memory they restate, or name the source they curate, so the
+ * curation would no longer be the one made. A record of another writer's that is not knowledge (a note of a host's) is
+ * passed over. Knowledge stored by another writer, and a place taken every time once some are stored, are defects,
+ * never stored past, since the records stored so far are not taken back.
+ */
+const storeMade = (open: OpenSession, make: (knowledge: Knowledge) => ReadonlyArray<StoredDraft>) => Effect.gen(function* () {
+  const first = yield* open.transact((events) => {
+    const made = make(knowledgeOf(events))
+    return Effect.succeed({ draft: Option.fromNullishOr(made[0]), result: { made, read: events } })
+  })
+  const kept: Array<StoredEvent> = [...Option.toArray(first.stored)]
+  for (const draft of first.result.made.slice(1)) {
+    const ours = new Set(kept.map((event) => event.seq))
+    const since = Option.match(Option.fromNullishOr(kept[0]), { onNone: () => Number.POSITIVE_INFINITY, onSome: (event) => event.seq })
+    const next = yield* open.transact((events) => events.some((event) => event.seq > since && isKnowledge(event) && !ours.has(event.seq))
+      ? Effect.die(`another writer stored knowledge in session ${open.id} while a curation's records were being stored: the curation was made over the knowledge before it`)
+      : Effect.succeed({ draft: Option.some(draft), result: undefined })).pipe(
+      Effect.catchIf((error) => isBusy(error), (error) => Effect.die(error)),
+    )
+    kept.push(...Option.toArray(next.stored))
+  }
+  return kept
+})
 
 /**
  * One try at a stored source: the curator asked, the reply checked, and what passed stored with the record that the
@@ -109,9 +143,10 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
   // What passed is stored in one turn, over the knowledge as it stands now: it may have moved while the model answered.
   // The turn is not cut short, so its records are never stored without the one that says the source was curated.
   const kept = yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
-    const drafts = draftsOf(stage, knowledgeOf(yield* open.journal), source)
-    yield* Effect.forEach(drafts, (draft) => open.append(draft), { concurrency: 1, discard: true })
-    yield* open.append(stored(curatedEvent, { source: source.id, calls: prompts.length, kept: drafts.length, dropped: stage.dropped.slice(0, DROPPED_SHOWN) }))
+    yield* storeMade(open, (knowledge) => {
+      const drafts = draftsOf(stage, knowledge, source)
+      return [...drafts, stored(curatedEvent, { source: source.id, calls: prompts.length, kept: drafts.length, dropped: stage.dropped.slice(0, DROPPED_SHOWN) })]
+    })
     return keptFrom(yield* open.journal, source.id)
   }))))
   const outcome: CurationOutcome = { _tag: "Curated", source, attempt, calls: calls(), shown, malformed: read.malformed, dropped: stage.dropped, kept }
@@ -137,19 +172,20 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
  */
 export const curate = Effect.fn("knowledge.curate")(function* (session: SessionId, source: NewSource, options: CurateOptions = {}) {
   const sessions = yield* Sessions
-  const made = yield* whenFree(sessions.turn(session, (open) => Effect.gen(function* () {
+  // The source's id is decided on the journal at the place it is stored (ADR 0040): another writer's source between
+  // the read and the write has it decided again.
+  const made = yield* whenFree(sessions.turn(session, (open) => Effect.map(open.transact((events) => {
     // The source's own fields, by name: a host's value may hold more (a `TurnSource`'s text), which is never stored.
     const data: SourceData = {
-      id: nextIds(knowledgeOf(yield* open.journal)).source,
+      id: nextIds(knowledgeOf(events)).source,
       said: source.said,
       at: source.at,
       ...(source.context === undefined ? {} : { context: source.context }),
       ...(source.from === undefined ? {} : { from: source.from }),
       ...(source.meta === undefined ? {} : { meta: source.meta }),
     }
-    yield* open.append(stored(sourceEvent, data))
-    return data
-  })))
+    return Effect.succeed({ draft: Option.some(stored(sourceEvent, data)), result: data })
+  }), (done) => done.result)))
   return yield* curateStored(session, made, 1, options)
 })
 

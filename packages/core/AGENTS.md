@@ -137,6 +137,50 @@ kernel's rules:
   own. A scope's close cannot fail, so an end that cannot be stored is a
   defect of the scope under `open` and the storage failure itself under
   `turn`; the sessions kit checks `open` (`open`).
+- The open turn is not a journal's only writer (ADR 0040). `Sessions.note(id,
+  decide)` is a check-then-append outside any turn: the journal read,
+  `decide` (`Decide`, giving `Decided`: a draft or none, and a result)
+  called with it, the draft stored at the place read and announced as an
+  append is; it claims nothing and opens no turn. It names the turn
+  `noteTurn` gives (the open one, or a free session's next), so the turns
+  records name never go down along a journal. A conflict calls `decide`
+  again, eight times at most, then `SessionRefused` `Contended`, which
+  always means the write stored nothing.
+  `OpenSession.transact(decide)` is the same inside a turn, under its write
+  lock. A turn's writes, its claim and its end are stored after a note that
+  took their place; the end, whose body is stored, has no bound and is never
+  `Contended`. `recover` takes any record stored while the turn is open for
+  a note, and cannot tell a live writer's appends from one: it is the host's
+  word that the writer is gone. A note on a free session is announced
+  stamped with a turn that may never open. A note of a record tagged
+  `conversation` is refused while a turn is open (`ConversationInTurn`).
+  The sessions kit checks `note-beside`, `note-free`, `note-redecide`,
+  `note-reserved`, `transact-in-turn`, `note-conversation`, `claim-note`,
+  `end-note` and `recover-note`, and a note in `format`; each has a careless
+  subject in `kits.test.ts` that fails it. The last three take a place at
+  the moment the plugin asks for it, through the store its subject built it
+  over (`SessionsSubject.open(core, around)`: the plugin over
+  `around(store)`).
+- A turn is cancelled through its journal (ADR 0041): `Sessions.cancel(id,
+  turn)` stores its end as `Interrupted` marked `cancelled: true` (an
+  optional key of `TurnOutcome`, so no format change), announces it and
+  gives true, whoever holds the turn; false for a free session, another
+  turn's number or a turn closed by then, storing nothing. It does not
+  refuse a turn the plugin holds. `OpenSession.closed` completes when
+  someone other than the turn's scope closed it: at once for a cancel of the
+  same plugin, at the holder's next write otherwise; the holder's next write
+  is `NoOpenTurn` and its close stores nothing. A turn's end, a cancel's
+  included, is heard after every record of the turn stored before it. The
+  sessions kit checks `cancel`, `cancel-closed`, `cancel-ordered` (a
+  waiting listener of a record cancels its turn: its cancel returns, and the
+  end is handed over after the record), `closed-pending` (a turn its own
+  scope closed leaves `closed` pending) and `cancel-other-turn`, each with a
+  careless subject in `kits.test.ts`.
+- `conversation.user.message`'s data has two optional keys: `from`, the
+  session a report came from (ADR 0018), and `queued`, the id of the stored
+  input the message took (ADR 0042, the sdk's queue), so the person's
+  message is the input's receipt in one record. A reader that does not know
+  a key reads a person's message; neither changes the journal format.
 - A contract carries a plugin's own tagged error as it was raised
   (`PluginFailure`), so core names no plugin's error.
 - `Sessions.create` takes the input as a host writes it
