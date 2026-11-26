@@ -1,7 +1,7 @@
 // An evaluation run's budget over a real model provider of the kernel's: the runnable builds
 // `openAiCompatibleModel` inside its `execute`, so the layer takes the trial's account the run provides as
 // `ModelSpend`, and every call it sends is held and settled there. The provider talks to a fake `fetch` shaped like
-// the gateway's stream; no network. A provider built once for the whole run, outside the trials, would take
+// the gateway's whole answer; no network. A provider built once for the whole run, outside the trials, would take
 // whatever ledger was in context when it was built, and the run's budget would cap none of its calls.
 import { expect, test } from "bun:test"
 import { Effect, Layer, Option, Ref, Redacted } from "effect"
@@ -17,13 +17,15 @@ const MODEL = "provider/model"
 const price = { input: 1, output: 2 }
 const COST = (1_000 * 1 + 500 * 2) / 1_000_000
 
-/** A gateway that answers every request the same way, reporting 1,000 tokens in and 500 out, and counts the requests. */
+/**
+ * A gateway that answers every request whole (`generateText` sends no `stream`) the same way, reporting 1,000 tokens
+ * in and 500 out, and counts the requests.
+ */
 const gateway = () => {
   let sent = 0
-  const chunk = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`
   const fetch = Object.assign(async () => {
     sent++
-    return new Response(`${chunk({ choices: [{ delta: { content: "answer" }, finish_reason: "stop" }] })}${chunk({ choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 500 } })}data: [DONE]\n\n`, { status: 200 })
+    return Response.json({ choices: [{ message: { role: "assistant", content: "answer" }, finish_reason: "stop" }], usage: { prompt_tokens: 1_000, completion_tokens: 500 } })
   }, { preconnect: () => {} })
   return { fetch, sent: () => sent }
 }

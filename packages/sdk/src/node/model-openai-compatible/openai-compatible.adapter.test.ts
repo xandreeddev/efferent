@@ -2,15 +2,19 @@
 // 2026-11-16 (DeepSeek V4.1 Flash on Baseten): reasoning deltas, a call's arguments in pieces, two calls by index,
 // the usage and the billed cost in the last chunk. No network.
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, ExecutionPlan, Fiber, Layer, Metric, Redacted, Schema, Stream, Tracer } from "effect"
+import { Deferred, Effect, ExecutionPlan, Fiber, Layer, Match, Metric, Option, Predicate, Redacted, Result, Schema, Stream, Tracer } from "effect"
 import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { kernel, ModelSpend, modelSpendMemory, Sessions, userMessage } from "@xandreed/core"
 import { callTool, flatMemory, inProcessJournal, Memory, modelAnswer, planned, retryable, sessions } from "../../index.js"
+import type { ToolParamsPiece } from "../../index.js"
 import { isSpendRefusal } from "../model-spend/model-spend.entity.functions.js"
 import { modelCalls, modelCost, modelTokens } from "../model-spend/model-spend.entity.js"
 import type { SpendOptions } from "../model-spend/model-spend.entity.js"
+import { requestBody } from "./chat-wire.entity.functions.js"
+import { OpenAiCompatibleRequest } from "./openai-compatible-request.port.js"
 import { openAiCompatibleModel } from "./openai-compatible.adapter.js"
+import { OPENAI_COMPATIBLE_FILE_LIMIT } from "./openai-compatible.entity.js"
 import type { OpenAiCompatibleOptions } from "./openai-compatible.entity.js"
 
 const MODEL = "deepseek/deepseek-v4.1-flash-1017"
@@ -45,6 +49,8 @@ const fakeFetch = (answer: Answer) => {
   return { fetch, sent }
 }
 const stream = (body: string, status = 200) => () => new Response(body, { status, headers: { "content-type": "text/event-stream" } })
+/** An answer asked for whole, as the wire's `chat.completion` object. */
+const whole = (body: unknown, status = 200) => () => Response.json(body, { status })
 
 const options = (spend: SpendOptions, more: Partial<OpenAiCompatibleOptions> = {}, bounded = true): OpenAiCompatibleOptions => ({
   model: MODEL, baseUrl: BASE, apiKey: Redacted.make("test-key"), ...(bounded ? { maxOutputTokens: 1000 } : {}), spend, ...more,
@@ -197,28 +203,179 @@ describe("the OpenAI-compatible provider", () => {
     expect([fromPrice.run.outcome._tag, fromPrice.sent[0]!.body["max_completion_tokens"], fromPrice.sent[0]!.body["max_tokens"]]).toEqual(["Success", 300, undefined])
   })
 
-  test("a request it cannot send is refused before it leaves: a file, a structured answer, an extra field a request is made of", async () => {
-    const file = Prompt.make([{ role: "user", content: [{ type: "file", mediaType: "image/png", data: new Uint8Array([1]) }] }])
+  test("a request it cannot send is refused before it leaves, in words: a file of another type, a PDF by its address, a file over the bound, a schema with no object at its root, a field a request is made of", async () => {
+    const fileOf = (mediaType: string, data: string | Uint8Array | URL) => Prompt.make([{ role: "user", content: [{ type: "text", text: "Read this." }, { type: "file", mediaType, data }] }])
     const { fetch, sent } = fakeFetch(stream(words))
+    const asked = (file: Prompt.Prompt) => over(fetch, options(priced), LanguageModel.streamText({ prompt: file }).pipe(Stream.runCollect))
     const runs = await Promise.all([
-      over(fetch, options(priced), LanguageModel.streamText({ prompt: file }).pipe(Stream.runCollect)),
-      over(fetch, options(priced), LanguageModel.generateObject({ prompt, schema: Schema.Struct({ n: Schema.Number }) })),
+      asked(fileOf("text/csv", new Uint8Array([1]))),
+      asked(fileOf("application/pdf", "https://doc.test/a.pdf")),
+      asked(fileOf("image/png", new Uint8Array(OPENAI_COMPATIBLE_FILE_LIMIT + 1))),
+      over(fetch, options(priced), LanguageModel.generateObject({ prompt, schema: Schema.Union([Schema.Struct({ n: Schema.Number }), Schema.Struct({ s: Schema.String })]) })),
       over(fetch, options(priced, { extra: { model: "another" } }), streamed),
     ])
-    expect(runs.map((run) => failureOf(run.outcome))).toEqual([["InvalidRequestError", false], ["InvalidRequestError", false], ["InvalidRequestError", false]])
+    expect(runs.map((run) => failureOf(run.outcome))).toEqual([
+      ["InvalidRequestError", false], ["InvalidRequestError", false], ["InvalidRequestError", false], ["UnsupportedSchemaError", false], ["InvalidRequestError", false],
+    ])
+    const said = runs.map((run) => (run.outcome._tag === "Failure" && AiError.isAiError(run.outcome.failure) && Predicate.hasProperty(run.outcome.failure.reason, "description") ? run.outcome.failure.reason.description : ""))
+    expect(said.slice(0, 3)).toEqual([
+      "this provider sends a user's images and PDFs: a file of type text/csv cannot be sent",
+      "a PDF given by its address cannot be sent: chat completions take a PDF's bytes alone",
+      `a file of ${OPENAI_COMPATIBLE_FILE_LIMIT + 1} bytes cannot be sent: a file may hold at most ${OPENAI_COMPATIBLE_FILE_LIMIT} bytes (20 MiB)`,
+    ])
+    expect(said[3]).toStartWith("the structured answer's schema cannot be sent as a strict JSON schema: ")
+    expect(said[4]).toBe("the extra body fields model are fields a request is made of, and are not sent")
     expect(sent).toEqual([])
-    expect(runs.map((run) => run.totals)).toEqual([{ settled: 0, reserved: 0 }, { settled: 0, reserved: 0 }, { settled: 0, reserved: 0 }])
+    expect(runs.map((run) => run.totals)).toEqual(runs.map(() => ({ settled: 0, reserved: 0 })))
   })
 
-  test("an answer asked for whole is the streamed one, its text joined", async () => {
-    const run = await over(fakeFetch(stream(words)).fetch, options(priced), Effect.map(LanguageModel.generateText({ prompt }), (response) => response.text))
-    expect(run.outcome).toMatchObject({ _tag: "Success", success: "12 × 3 = 36." })
+  test("a user's image is sent as an image_url part beside the text, its bytes as a data: URL or its address as it is; a PDF's bytes as a file part", async () => {
+    const { fetch, sent } = fakeFetch(stream(words))
+    const looked = Prompt.make([{ role: "user", content: [
+      { type: "text", text: "What is in these?" },
+      { type: "file", mediaType: "image/png", data: new Uint8Array([1, 2, 3]) },
+      { type: "file", mediaType: "image/*", data: new URL("https://img.test/cat.jpg") },
+      { type: "file", mediaType: "image/webp", data: "data:image/webp;base64,AAAA" },
+      { type: "file", mediaType: "application/pdf", fileName: "terms.pdf", data: new Uint8Array([37, 80, 68, 70]) },
+    ] }])
+    const run = await over(fetch, options(priced), LanguageModel.streamText({ prompt: looked }).pipe(Stream.runCollect))
+    expect(run.outcome._tag).toBe("Success")
+    expect(sent[0]!.body["messages"]).toEqual([{ role: "user", content: [
+      { type: "text", text: "What is in these?" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+      { type: "image_url", image_url: { url: "https://img.test/cat.jpg" } },
+      { type: "image_url", image_url: { url: "data:image/webp;base64,AAAA" } },
+      { type: "file", file: { filename: "terms.pdf", file_data: "data:application/pdf;base64,JVBERg==" } },
+    ] }])
   })
 
-  test("a kernel host's turn over it: the model asks for a tool, the call runs, the model answers; both calls charged", async () => {
+  test("an answer asked for whole is one request with no stream: its text and calls read whole, on its span, settled at what was billed", async () => {
+    const { fetch, sent } = fakeFetch(whole({
+      id: "chatcmpl-1", object: "chat.completion", model: MODEL,
+      choices: [{ index: 0, message: { role: "assistant", content: "12 × 3 = 36.", tool_calls: [{ id: "call-a", type: "function", function: { name: "add", arguments: "{\"a\":2,\"b\":3}" } }] }, finish_reason: "tool_calls" }],
+      usage,
+    }))
+    const { spans, tracer } = recording()
+    const run = await over(fetch, options(priced), LanguageModel.generateText({ prompt, toolkit: tools, disableToolCallResolution: true }).pipe(
+      Effect.map((response) => ({ text: response.text, calls: response.toolCalls.map((call) => [call.id, call.name, call.params]), finish: response.finishReason })),
+      Effect.withTracer(tracer),
+    ))
+    expect(run.outcome).toMatchObject({ _tag: "Success", success: { text: "12 × 3 = 36.", calls: [["call-a", "add", { a: 2, b: 3 }]], finish: "tool-calls" } })
+    expect(sent.length).toBe(1)
+    expect([sent[0]!.body["stream"], sent[0]!.body["stream_options"], sent[0]!.body["max_tokens"], sent[0]!.headers.get("accept")]).toEqual([undefined, undefined, 1000, "application/json"])
+    expect(run.totals).toEqual({ settled: 0.0002205, reserved: 0 })
+    const [answered] = spans.filter((span) => span.name === "LanguageModel.generateText")
+    expect(Object.fromEntries(answered!.attributes)).toMatchObject({
+      "gen_ai.provider.name": "openai", "gen_ai.request.model": MODEL, "gen_ai.response.model": MODEL, "gen_ai.response.finish_reasons": ["tool-calls"],
+      "gen_ai.usage.input_tokens": 411, "gen_ai.usage.output_tokens": 81, "gen_ai.usage.cache_read.input_tokens": 256,
+    })
+  })
+
+  test("an answer asked for whole that the provider failed in, that is no answer or that its cap cut before any word fails; what it reported settles it", async () => {
+    const bodies = [
+      whole({ error: { message: "upstream reset" } }),
+      () => new Response("not json", { status: 200 }),
+      whole({ choices: [{ message: { role: "assistant", content: "" }, finish_reason: "length" }], usage }),
+      whole({ error: { message: "down" } }, 503),
+    ]
+    const runs = await Promise.all(bodies.map((answer) => over(fakeFetch(answer).fetch, options(priced), LanguageModel.generateText({ prompt }))))
+    expect(runs.map((run) => failureOf(run.outcome))).toEqual([["InternalProviderError", true], ["InternalProviderError", true], ["UnknownError", false], ["InternalProviderError", true]])
+    const hold = runs[0]!.totals.settled
+    expect(hold).toBeGreaterThan(1000 * 4 / 1_000_000)
+    expect(runs.map((run) => run.totals)).toEqual([{ settled: hold, reserved: 0 }, { settled: hold, reserved: 0 }, { settled: 0.0002205, reserved: 0 }, { settled: hold, reserved: 0 }])
+  })
+
+  test("an answer asked for whole whose headers do not come within timeouts.response, or whose body stops coming within idle, fails as a lost connection and settles at the hold", async () => {
+    const never = (_: Sent, signal: AbortSignal) => new Promise<Response>((_resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("aborted"))) })
+    const stalls = () => new Response(new ReadableStream({ start: (controller) => controller.enqueue(new TextEncoder().encode("{\"choices\":[")) }), { status: 200 })
+    const timeouts = { response: "30 millis", idle: "30 millis" } as const
+    const runs = await Promise.all([never, stalls].map((answer) => over(fakeFetch(answer).fetch, options(priced, { timeouts }), LanguageModel.generateText({ prompt }))))
+    expect(runs.map((run) => failureOf(run.outcome))).toEqual([["NetworkError", true], ["NetworkError", true]])
+    const said = runs.map((run) => (run.outcome._tag === "Failure" && AiError.isAiError(run.outcome.failure) && Predicate.hasProperty(run.outcome.failure.reason, "description") ? run.outcome.failure.reason.description : ""))
+    expect(said).toEqual(["no response came within 30ms", "the answer was not read whole within 30ms"])
+    expect(runs.map((run) => run.totals.settled > 0 && run.totals.reserved === 0)).toEqual([true, true])
+  })
+
+  test("a structured answer is asked for by its schema as a strict JSON schema, in one request with no stream, and decoded by the same rules", async () => {
+    const { fetch, sent } = fakeFetch(whole({ choices: [{ message: { role: "assistant", content: "{\"n\":36,\"note\":null}" }, finish_reason: "stop" }], usage }))
+    const Sum = Schema.Struct({ n: Schema.Finite, note: Schema.optional(Schema.String) })
+    const run = await over(fetch, options(priced), Effect.map(LanguageModel.generateObject({ prompt, schema: Sum, objectName: "the sum" }), (response) => response.value))
+    expect(run.outcome).toMatchObject({ _tag: "Success", success: { n: 36 } })
+    expect(run.outcome._tag === "Success" ? Object.keys(run.outcome.success) : []).toEqual(["n"])
+    expect(sent[0]!.body["stream"]).toBeUndefined()
+    // The schema is Effect AI's for OpenAI's strict mode: every field required, an optional one nullable, no other field.
+    expect(sent[0]!.body["response_format"]).toMatchObject({
+      type: "json_schema",
+      json_schema: {
+        name: "the_sum",
+        strict: true,
+        schema: { type: "object", properties: { n: { type: "number" } }, required: ["n", "note"], additionalProperties: false },
+      },
+    })
+    expect(JSON.stringify(sent[0]!.body["response_format"])).toContain("\"note\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}")
+    expect(run.totals).toEqual({ settled: 0.0002205, reserved: 0 })
+  })
+
+  test("a call's own body fields go over the layer's extra, one level deep, for that call alone; one a request is made of is refused before it is sent", async () => {
+    const { fetch, sent } = fakeFetch((one) => (one.body["stream"] === true ? stream(words)() : whole({ choices: [{ message: { content: "Hi." }, finish_reason: "stop" }], usage })()))
+    const layer = options(priced, { extra: { providerOptions: { gateway: { order: ["baseten"] } }, reasoning_effort: "low" } })
+    const own = { body: { prompt_cache_key: "conversation-7", providerOptions: { gateway: { order: ["another-provider"] } } } }
+    const run = await over(fetch, layer, Effect.gen(function* () {
+      yield* LanguageModel.streamText({ prompt }).pipe(Stream.provideService(OpenAiCompatibleRequest, own), Stream.runCollect)
+      yield* LanguageModel.generateText({ prompt }).pipe(Effect.provideService(OpenAiCompatibleRequest, own))
+      yield* LanguageModel.generateText({ prompt })
+      return yield* Effect.result(LanguageModel.generateText({ prompt }).pipe(Effect.provideService(OpenAiCompatibleRequest, { body: { messages: [], prompt_cache_key: "x" } })))
+    }))
+    expect(sent.map((one) => [one.body["stream"], one.body["prompt_cache_key"], one.body["providerOptions"], one.body["reasoning_effort"]])).toEqual([
+      [true, "conversation-7", { gateway: { order: ["another-provider"] } }, "low"],
+      [undefined, "conversation-7", { gateway: { order: ["another-provider"] } }, "low"],
+      [undefined, undefined, { gateway: { order: ["baseten"] } }, "low"],
+    ])
+    const refused = run.outcome._tag === "Success" ? run.outcome.success : undefined
+    expect(refused?._tag === "Failure" && AiError.isAiError(refused.failure) ? [refused.failure.reason._tag, refused.failure.message] : []).toEqual([
+      "InvalidRequestError", "OpenAiCompatible.generateText: Invalid request. the request's body fields messages are fields a request is made of, and are not sent",
+    ])
+    expect(sent.length).toBe(3)
+  })
+
+  test("a call's parameters stream as tool-params parts in the order they come, each call previewed under the id it is handed on with, then whole", async () => {
+    const noId = sse([
+      delta({ tool_calls: [{ index: 0, function: { name: "add", arguments: "{\"a\":" } }] }),
+      delta({ tool_calls: [{ index: 0, function: { arguments: "1,\"b\":1}" } }] }, "tool_calls"),
+      { choices: [], usage },
+    ])
+    const runs = await Promise.all([twoCalls, noId].map((body) => over(fakeFetch(stream(body)).fetch, options(priced), streamed)))
+    const [two, unnamed] = [runs[0]!, runs[1]!]
+    const shown = (run: typeof two) => (run.outcome._tag === "Success" ? run.outcome.success : []).flatMap((part) => Match.value(part).pipe(
+      Match.discriminator("type")("tool-params-start", (start) => [["start", start.id, start.name]]),
+      Match.discriminator("type")("tool-params-delta", (piece) => [["delta", piece.id, piece.delta]]),
+      Match.discriminator("type")("tool-params-end", (end) => [["end", end.id]]),
+      Match.discriminator("type")("tool-call", (call) => [["call", call.id, call.name, call.params]]),
+      Match.orElse(() => []),
+    ))
+    expect(shown(two)).toEqual([
+      ["start", "call-a", "add"],
+      ["delta", "call-a", "{\"a\": 2, \"b\": 3}"],
+      ["start", "call-b", "add"],
+      ["delta", "call-b", "{\"a\": 4,"],
+      ["delta", "call-b", " \"b\": 5}"],
+      ["end", "call-a"],
+      ["call", "call-a", "add", { a: 2, b: 3 }],
+      ["end", "call-b"],
+      ["call", "call-b", "add", { a: 4, b: 5 }],
+    ])
+    expect(shown(unnamed)).toEqual([["start", "call_0", "add"], ["delta", "call_0", "{\"a\":"], ["delta", "call_0", "1,\"b\":1}"], ["end", "call_0"], ["call", "call_0", "add", { a: 1, b: 1 }]])
+  })
+
+  test("a kernel host's turn over it: the model asks for a tool, its parameters shown as they stream, the call runs, the model answers; both calls charged", async () => {
     const { fetch } = fakeFetch((sent) => stream(Array.isArray(sent.body["messages"]) && sent.body["messages"].length > 2
       ? sse([delta({ content: "It is 5." }, "stop"), { choices: [], usage: { prompt_tokens: 50, completion_tokens: 5, cost: 0.0001 } }])
-      : sse([delta({ tool_calls: [{ index: 0, id: "c1", function: { name: "add", arguments: "{\"a\":2,\"b\":3}" } }] }, "tool_calls"), { choices: [], usage: { prompt_tokens: 40, completion_tokens: 8, cost: 0.0002 } }]))())
+      : sse([
+        delta({ tool_calls: [{ index: 0, id: "c1", function: { name: "add", arguments: "{\"a\":2," } }] }),
+        delta({ tool_calls: [{ index: 0, function: { arguments: "\"b\":3}" } }] }, "tool_calls"),
+        { choices: [], usage: { prompt_tokens: 40, completion_tokens: 8, cost: 0.0002 } },
+      ]))())
+    const shown: Array<ToolParamsPiece> = []
     const turn = Effect.gen(function* () {
       const all = yield* Sessions
       const conversation = yield* all.create({ owner: "host" })
@@ -228,7 +385,9 @@ describe("the OpenAI-compatible provider", () => {
         yield* session.append(userMessage("What is 2 + 3?"))
         for (let step = 1; step <= 3; step++) {
           const history = yield* (yield* Memory).context(session)
-          const answer = yield* modelAnswer((yield* LanguageModel.LanguageModel).streamText({ prompt: Prompt.make([{ role: "system", content: "Use a tool." }, ...history]), toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" }), session)
+          const answer = yield* modelAnswer((yield* LanguageModel.LanguageModel).streamText({ prompt: Prompt.make([{ role: "system", content: "Use a tool." }, ...history]), toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" }), session, {
+            onToolParams: (piece) => Effect.sync(() => { shown.push(piece) }),
+          })
           if (answer.toolCalls.length === 0) return answer.text
           for (const call of answer.toolCalls) yield* callTool(toolkit, call, session)
         }
@@ -245,6 +404,31 @@ describe("the OpenAI-compatible provider", () => {
     ])
     expect(run.totals.reserved).toBe(0)
     expect(run.totals.settled).toBeCloseTo(0.0003, 12)
+    expect(shown).toEqual([{ id: "c1", name: "add", delta: "{\"a\":2," }, { id: "c1", name: "add", delta: "\"b\":3}" }])
+  })
+})
+
+describe("the OpenAI-compatible provider's body", () => {
+  /** The options Effect AI hands a provider for a structured answer, as `generateObject` prepares them. */
+  const structuredAsked = Effect.runPromise(Effect.gen(function* () {
+    let asked: LanguageModel.ProviderOptions | undefined
+    const model = yield* LanguageModel.make({
+      generateText: (provider) => Effect.sync(() => {
+        asked = provider
+        return [{ type: "text" as const, text: "{\"n\":1}" }]
+      }),
+      streamText: () => Stream.empty,
+    })
+    yield* LanguageModel.generateObject({ prompt: "Sum it.", schema: Schema.Struct({ n: Schema.Finite }), objectName: "sum/v1" }).pipe(Effect.provideService(LanguageModel.LanguageModel, model))
+    return Option.fromNullishOr(asked)
+  }))
+
+  test("a structured answer streamed is asked for as one asked whole is, with the stream's fields: the wire carries it, though Effect AI's streamText never asks it", async () => {
+    const asked = Option.getOrThrow(await structuredAsked)
+    const body = (stream: boolean) => Result.getOrThrow(requestBody(options(priced), asked, Option.some(100), {}, stream))
+    const format = { type: "json_schema", json_schema: { name: "sum_v1", strict: true, schema: { type: "object", properties: { n: { type: "number" } }, required: ["n"], additionalProperties: false } } }
+    expect([body(true)["response_format"], body(true)["stream"], body(true)["stream_options"]]).toEqual([format, true, { include_usage: true }])
+    expect([body(false)["response_format"], body(false)["stream"]]).toEqual([format, undefined])
   })
 })
 

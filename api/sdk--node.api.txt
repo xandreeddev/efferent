@@ -7,6 +7,8 @@ const DirectoryMarker
 const EMBEDDER_NAME_LIMIT
 const EMBEDDING_TIMEOUTS
 const ModelPrice
+const OPENAI_COMPATIBLE_FILE_LIMIT
+const OpenAiCompatibleRequest
 const OpenRefusal
 const OtlpCompression
 const OtlpProtocol
@@ -36,6 +38,7 @@ interface DiskFilesOptions
 interface EmbedPrefixes
 interface OpenAiCompatibleEmbedderOptions
 interface OpenAiCompatibleOptions
+interface OpenAiCompatibleRequestOptions
 interface OtlpSpanPolicy
 interface OtlpTelemetryOptions
 interface ProcessShellOptions

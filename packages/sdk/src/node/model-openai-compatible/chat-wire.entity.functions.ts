@@ -1,8 +1,11 @@
 import { Match, Option, Predicate, Result, Schema } from "effect"
-import { AiError, Tool } from "effect/ai"
+import { AiError, OpenAiStructuredOutput, Tool } from "effect/ai"
 import type { LanguageModel, Prompt, Response } from "effect/ai"
-import { ErrorChunk, WireChunk } from "./chat-wire.entity.js"
-import type { Reading, WireCall, WireMessage, WireTool, WireUsage } from "./chat-wire.entity.js"
+import { Base64 } from "effect/encoding"
+import { ErrorChunk, REQUEST_FIELDS, WireChunk, WireCompletion } from "./chat-wire.entity.js"
+import type { Reading, ReadingCall, WireCall, WireContentPart, WireMessage, WireTool, WireUsage } from "./chat-wire.entity.js"
+import { OPENAI_COMPATIBLE_FILE_LIMIT } from "./openai-compatible.entity.js"
+import type { OpenAiCompatibleOptions, OpenAiCompatibleRequestOptions } from "./openai-compatible.entity.js"
 
 /** The parts of a message that are text, joined. */
 const textOf = (parts: ReadonlyArray<{ readonly type: string }>): string =>
@@ -11,14 +14,64 @@ const textOf = (parts: ReadonlyArray<{ readonly type: string }>): string =>
 /** A value as the text the wire sends: a string as it is, anything else as JSON. */
 const asText = (value: unknown): string => (Predicate.isString(value) ? value : JSON.stringify(value) ?? "null")
 
-/** Why a prompt cannot be sent on this wire: it holds a part the wire carries no text for. */
-export type Unsendable = { readonly part: string }
+/** A thrown value's own words, or that it said none. */
+const wordsOf = (error: unknown): string =>
+  Predicate.hasProperty(error, "message") && Predicate.isString(error.message) ? error.message : "it said nothing of why"
 
-const userMessage = (message: Prompt.UserMessage): Result.Result<ReadonlyArray<WireMessage>, Unsendable> => {
-  const other = message.content.find((part) => part.type !== "text")
-  if (other !== undefined) return Result.fail({ part: other.type })
-  const content = textOf(message.content)
-  return Result.succeed(content.length > 0 ? [{ role: "user", content }] : [])
+/** A file's data given by its address (a `URL`, or text that is an `http(s)` address), which the provider fetches. */
+const addressOf = (data: Prompt.FilePart["data"]): Option.Option<string> =>
+  data instanceof URL ? Option.some(data.href)
+    : Predicate.isString(data) && /^https?:\/\//i.test(data) ? Option.some(data)
+      : Option.none()
+
+/** A file's bytes as base64 (text given as base64, or as a `data:` URL, is taken as it is), or why they are not sent. */
+const base64Of = (data: string | Uint8Array): Result.Result<string, string> => {
+  const encoded = Predicate.isString(data) ? data.replace(/^data:[^,]*;base64,/, "") : Base64.encode(data)
+  const bytes = Predicate.isString(data) ? Math.floor(encoded.length * 3 / 4) : data.length
+  return bytes > OPENAI_COMPATIBLE_FILE_LIMIT
+    ? Result.fail(`a file of ${bytes} bytes cannot be sent: a file may hold at most ${OPENAI_COMPATIBLE_FILE_LIMIT} bytes (20 MiB)`)
+    : Result.succeed(encoded)
+}
+
+/**
+ * A user's file as the wire's part, or why it is not sent: an image (`image/*`, `image/*` itself as JPEG) by its
+ * address or as a `data:` URL of its bytes; a PDF as a `file` part with its bytes as a `data:` URL (chat completions
+ * take no PDF by address); any other type refused, since chat completions take images and PDFs alone.
+ */
+const fileContent = (part: Prompt.FilePart): Result.Result<WireContentPart, string> => {
+  if (part.mediaType.startsWith("image/")) {
+    const mediaType = part.mediaType === "image/*" ? "image/jpeg" : part.mediaType
+    return Option.match(addressOf(part.data), {
+      onSome: (url) => Result.succeed<WireContentPart>({ type: "image_url", image_url: { url } }),
+      onNone: () => Predicate.isString(part.data) || part.data instanceof Uint8Array
+        ? Result.map(base64Of(part.data), (data): WireContentPart => ({ type: "image_url", image_url: { url: `data:${mediaType};base64,${data}` } }))
+        : Result.fail("an image whose data is neither bytes nor an address cannot be sent"),
+    })
+  }
+  if (part.mediaType === "application/pdf") {
+    if (Option.isSome(addressOf(part.data))) return Result.fail("a PDF given by its address cannot be sent: chat completions take a PDF's bytes alone")
+    return Predicate.isString(part.data) || part.data instanceof Uint8Array
+      ? Result.map(base64Of(part.data), (data): WireContentPart => ({ type: "file", file: { filename: part.fileName ?? "file.pdf", file_data: `data:application/pdf;base64,${data}` } }))
+      : Result.fail("a PDF whose data is neither bytes nor an address cannot be sent")
+  }
+  return Result.fail(`this provider sends a user's images and PDFs: a file of type ${part.mediaType} cannot be sent`)
+}
+
+/** A user's message: its text as it is when it holds only text, else its parts in order, each file as the wire's part. */
+const userMessage = (message: Prompt.UserMessage): Result.Result<ReadonlyArray<WireMessage>, string> => {
+  if (message.content.every((part) => part.type === "text")) {
+    const content = textOf(message.content)
+    return Result.succeed(content.length > 0 ? [{ role: "user", content }] : [])
+  }
+  return Result.map(
+    Result.all(message.content.map((part): Result.Result<ReadonlyArray<WireContentPart>, string> => Match.value(part).pipe(
+      Match.discriminatorsExhaustive("type")({
+        text: (text) => Result.succeed<ReadonlyArray<WireContentPart>>(text.text.length > 0 ? [{ type: "text", text: text.text }] : []),
+        file: (file) => Result.map(fileContent(file), (content) => [content]),
+      }),
+    ))),
+    (parts): ReadonlyArray<WireMessage> => [{ role: "user", content: parts.flat() }],
+  )
 }
 
 const assistantMessage = (message: Prompt.AssistantMessage): ReadonlyArray<WireMessage> => {
@@ -30,13 +83,14 @@ const assistantMessage = (message: Prompt.AssistantMessage): ReadonlyArray<WireM
 }
 
 /**
- * A prompt as the wire's messages: system and user text, each call the assistant made with its id, each result
- * answering its call's id, a result that is no text as its JSON. Reasoning the model gave is not sent back. A user's
- * file is refused: the wire sends text, and nothing is sent in its place.
+ * A prompt as the wire's messages: system and user text, a user's image or PDF as a part beside the text, each call
+ * the assistant made with its id, each result answering its call's id, a result that is no text as its JSON.
+ * Reasoning the model gave is not sent back. A user's file the wire cannot carry fails with why, in words, and
+ * nothing is sent in its place.
  */
-export const wireMessages = (prompt: Prompt.Prompt): Result.Result<ReadonlyArray<WireMessage>, Unsendable> =>
+export const wireMessages = (prompt: Prompt.Prompt): Result.Result<ReadonlyArray<WireMessage>, string> =>
   Result.map(
-    Result.all(prompt.content.map((message): Result.Result<ReadonlyArray<WireMessage>, Unsendable> => Match.value(message).pipe(
+    Result.all(prompt.content.map((message): Result.Result<ReadonlyArray<WireMessage>, string> => Match.value(message).pipe(
       Match.discriminatorsExhaustive("role")({
         system: (system) => Result.succeed<ReadonlyArray<WireMessage>>(system.content.length > 0 ? [{ role: "system", content: system.content }] : []),
         user: userMessage,
@@ -70,8 +124,73 @@ export const toolFieldsOf = (tools: ReadonlyArray<Tool.Any>, choice: LanguageMod
 /** A JSON schema as the JSON value it is: decoded, so a body holds JSON alone. */
 const toJson = (value: unknown): Schema.Json => Option.getOrElse(Schema.decodeUnknownOption(Schema.Json)(value), () => ({}))
 
+/** A structured answer's name as the wire takes it: letters, digits, `_` and `-`, 1 to 64 of them. */
+const schemaNameOf = (objectName: string): string => {
+  const name = objectName.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64)
+  return name.length > 0 ? name : "answer"
+}
+
+/**
+ * The fields that ask for the answer's format: none for text; for a structured answer, its schema as a strict JSON
+ * schema (`response_format: { type: "json_schema", json_schema: { name, strict: true, schema } }`), made by Effect
+ * AI's OpenAI structured-output rules, the ones the answer is decoded by (`toCodecOpenAI`). A schema those rules
+ * cannot make one of (its root no object) is refused, in their words.
+ */
+export const responseFormatOf = (format: LanguageModel.ProviderOptions["responseFormat"]): Result.Result<Schema.JsonObject, string> => {
+  if (format.type === "text") return Result.succeed({})
+  return Result.map(
+    Result.try({
+      try: () => Tool.getJsonSchemaFromSchema(format.schema, { transformer: OpenAiStructuredOutput.toCodecOpenAI }),
+      catch: (error) => `the structured answer's schema cannot be sent as a strict JSON schema: ${wordsOf(error)}`,
+    }),
+    (schema) => ({ response_format: { type: "json_schema", json_schema: { name: schemaNameOf(format.objectName), strict: true, schema: toJson(schema) } } }),
+  )
+}
+
+/** The fields of `fields` that a request is made of, which a host may not give. */
+const reservedIn = (fields: Schema.JsonObject | undefined): ReadonlyArray<string> => Object.keys(fields ?? {}).filter((key) => REQUEST_FIELDS.includes(key))
+
+/**
+ * The body of one call, or why it is not sent: the model, the messages, the tools, the answer's format, the stream's
+ * fields when it streams, the output cap, then the layer's `extra` and this call's own `body` over it. A field a
+ * request is made of in either is refused, never replaced; a prompt or a format the wire cannot carry is refused in
+ * words.
+ */
+export const requestBody = (
+  options: OpenAiCompatibleOptions,
+  provider: LanguageModel.ProviderOptions,
+  bound: Option.Option<number>,
+  request: OpenAiCompatibleRequestOptions,
+  stream: boolean,
+): Result.Result<Schema.JsonObject, AiError.AiErrorReason> => {
+  const refused = (description: string) => Result.fail(new AiError.InvalidRequestError({ description }))
+  const layerClash = reservedIn(options.extra)
+  if (layerClash.length > 0) return refused(`the extra body fields ${layerClash.join(", ")} are fields a request is made of, and are not sent`)
+  const callClash = reservedIn(request.body)
+  if (callClash.length > 0) return refused(`the request's body fields ${callClash.join(", ")} are fields a request is made of, and are not sent`)
+  return Result.match(wireMessages(provider.prompt), {
+    onFailure: refused,
+    onSuccess: (messages) => Result.match(responseFormatOf(provider.responseFormat), {
+      onFailure: (description) => Result.fail(new AiError.UnsupportedSchemaError({ description })),
+      onSuccess: (format): Result.Result<Schema.JsonObject, AiError.AiErrorReason> => Result.succeed({
+        model: options.model,
+        messages: toJson(messages),
+        ...toolFieldsOf(provider.tools, provider.toolChoice),
+        ...format,
+        ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
+        ...Option.match(bound, { onNone: () => ({}), onSome: (cap) => ({ [options.outputField ?? "max_tokens"]: cap }) }),
+        ...options.extra,
+        ...request.body,
+      }),
+    }),
+  })
+}
+
 /** A `data:` line's chunk, decoded; none for a line that is no chunk. */
 export const chunkOf = (data: string): Option.Option<WireChunk> => Schema.decodeUnknownOption(Schema.fromJsonString(WireChunk))(data)
+
+/** An answer asked for whole, decoded; none for a body that is no answer. */
+export const completionOf = (body: string): Option.Option<WireCompletion> => Schema.decodeUnknownOption(Schema.fromJsonString(WireCompletion))(body)
 
 /** The words of an error chunk, when the line is one: the provider failed part way through the answer. */
 export const errorIn = (data: string): Option.Option<string> =>
@@ -81,8 +200,11 @@ export const errorIn = (data: string): Option.Option<string> =>
 export const startReading: Reading = { text: false, calls: new Map(), finish: undefined, usage: undefined }
 
 /**
- * One chunk read: the parts it hands on now (text as it comes) and what is kept for the end (a call's pieces, the
- * finish, the usage). A call is handed on whole at the end: its arguments arrive in pieces.
+ * One chunk read: the parts it hands on now and what is kept for the end (a call's arguments whole, the finish, the
+ * usage). Text is handed on as it comes. A call's parameters are too, for a host to show while they stream: once its
+ * name is known its `tool-params-start` (under its id, or `call_<index>` when the provider gave none, fixed from then
+ * on), with what came of its arguments so far as a first `tool-params-delta`, then each piece as one; an empty piece
+ * hands on nothing. The call itself is handed on whole at the end.
  */
 export const readChunk = (reading: Reading, chunk: WireChunk): { readonly reading: Reading; readonly parts: ReadonlyArray<Response.StreamPartEncoded> } => {
   const parts: Array<Response.StreamPartEncoded> = []
@@ -97,12 +219,20 @@ export const readChunk = (reading: Reading, chunk: WireChunk): { readonly readin
       parts.push({ type: "text-delta", id: "text", delta: content })
     }
     for (const call of choice.delta?.tool_calls ?? []) {
-      const known = calls.get(call.index) ?? { id: "", name: "", args: "" }
-      calls.set(call.index, {
-        id: known.id.length > 0 ? known.id : call.id ?? "",
-        name: known.name.length > 0 ? known.name : call.function?.name ?? "",
-        args: known.args + (call.function?.arguments ?? ""),
-      })
+      const known: ReadingCall = calls.get(call.index) ?? { id: "", name: "", args: "", started: false }
+      const piece = call.function?.arguments ?? ""
+      const name = known.name.length > 0 ? known.name : call.function?.name ?? ""
+      const id = known.started || known.id.length > 0 ? known.id : call.id ?? ""
+      const args = known.args + piece
+      if (!known.started && name.length > 0) {
+        const fixed = id.length > 0 ? id : `call_${call.index}`
+        parts.push({ type: "tool-params-start", id: fixed, name, providerExecuted: false })
+        if (args.length > 0) parts.push({ type: "tool-params-delta", id: fixed, delta: args })
+        calls.set(call.index, { id: fixed, name, args, started: true })
+      } else {
+        if (known.started && piece.length > 0) parts.push({ type: "tool-params-delta", id, delta: piece })
+        calls.set(call.index, { id, name, args, started: known.started })
+      }
     }
     if (choice.finish_reason !== undefined && choice.finish_reason !== null) finish = choice.finish_reason
   }
@@ -131,20 +261,50 @@ export const usageOf = (usage: WireUsage | undefined): typeof Response.Usage.Enc
   }
 }
 
-/** The stream's end: the text closed, each call whole in the order the model asked (a call with no id named by its place), then the finish with the usage. */
+/**
+ * The stream's end: the text closed, then each call in the order the model asked, its parameters' preview ended
+ * (`tool-params-end`) before the call whole under the same id (a call never previewed, which never had a name, named
+ * by its id or its place), then the finish with the usage.
+ */
 export const endReading = (reading: Reading): ReadonlyArray<Response.StreamPartEncoded> => [
   ...(reading.text ? [{ type: "text-end", id: "text" } as const] : []),
   ...[...reading.calls.entries()]
     .sort(([a], [b]) => a - b)
-    .map(([index, call]): Response.StreamPartEncoded => ({ type: "tool-call", id: call.id.length > 0 ? call.id : `call_${index}`, name: call.name, params: paramsOf(call.args), providerExecuted: false })),
+    .flatMap(([index, call]): ReadonlyArray<Response.StreamPartEncoded> => {
+      const id = call.id.length > 0 ? call.id : `call_${index}`
+      return [
+        ...(call.started ? [{ type: "tool-params-end", id } as const] : []),
+        { type: "tool-call", id, name: call.name, params: paramsOf(call.args), providerExecuted: false },
+      ]
+    }),
   { type: "finish", reason: finishReason(reading.finish), usage: usageOf(reading.usage) },
 ]
 
-/** A streamed answer's parts as one answer's: the text joined into one part, every other part as it came. */
-export const settled = (parts: ReadonlyArray<Response.StreamPartEncoded>): Array<Response.PartEncoded> => {
-  const text = parts.flatMap((part) => (part.type === "text-delta" ? [part.delta] : [])).join("")
-  const rest = parts.flatMap((part): Array<Response.PartEncoded> => (part.type === "tool-call" || part.type === "finish" || part.type === "response-metadata" ? [part] : []))
-  return [...(text.length > 0 ? [{ type: "text" as const, text }] : []), ...rest]
+/**
+ * An answer asked for whole as Effect AI's parts, or why it is no answer: its text, each call whole in the order the
+ * model asked (one with no id named by its place), then its finish with the usage. A body with no choice, and an
+ * answer cut by its output cap before any word or call, are no answer.
+ */
+export const wholeAnswer = (completion: WireCompletion): Result.Result<ReadonlyArray<Response.PartEncoded>, AiError.AiErrorReason> => {
+  const choice = completion.choices?.[0]
+  if (choice === undefined) return Result.fail(new AiError.InternalProviderError({ description: "the provider's answer held no choice" }))
+  const text = choice.message?.content ?? ""
+  const calls = choice.message?.tool_calls ?? []
+  const finish = choice.finish_reason ?? undefined
+  if (finish === "length" && text.length === 0 && calls.length === 0) {
+    return Result.fail(new AiError.UnknownError({ description: "the model used up its room for one answer before it wrote anything" }))
+  }
+  return Result.succeed([
+    ...(text.length > 0 ? [{ type: "text", text } as const] : []),
+    ...calls.map((call, index): Response.PartEncoded => ({
+      type: "tool-call",
+      id: call.id !== undefined && call.id !== null && call.id.length > 0 ? call.id : `call_${index}`,
+      name: call.function?.name ?? "",
+      params: paramsOf(call.function?.arguments ?? ""),
+      providerExecuted: false,
+    })),
+    { type: "finish", reason: finishReason(finish), usage: usageOf(completion.usage ?? undefined) },
+  ])
 }
 
 /** The words of a failed response's body: its error's message when it is the wire's error, else its start. */

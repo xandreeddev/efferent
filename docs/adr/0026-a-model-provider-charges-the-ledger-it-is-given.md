@@ -112,6 +112,31 @@ images and files in a prompt (the OpenAI-compatible provider refuses a file part
 output on the OpenAI-compatible wire (refused; ask for text and read it), the per-turn spend cap (ADR 0020), and the
 call recorder's `model.called` facts.
 
+*Amended 2026-11-26.* A host with several model roles needs each through `LanguageModel` as it is, so the
+OpenAI-compatible provider now carries what it refused, and the rest of this record stands:
+
+- `generateText` (and `generateObject` through it) sends one request with no `stream` and reads the
+  `chat.completion` whole, charged by `chargedEffect`; its headers come once the answer is made, so
+  `timeouts.response` is the wait for the whole answer there. A structured answer is asked for as
+  `response_format: { type: "json_schema", json_schema: { name, strict: true, schema } }`, the schema and the
+  answer's decoding both by Effect AI's `OpenAiStructuredOutput.toCodecOpenAI` (the layer's `codecTransformer`); a
+  schema it cannot make strict is refused before anything is sent. No fallback for an endpoint without
+  `json_schema`. The stream's body carries the field too, but Effect AI 4.0.7's `streamText` always asks for text,
+  so no host reaches a structured answer streamed through `LanguageModel`.
+- A user's image is an `image_url` part (its address, or its bytes as a `data:` URL) and a PDF's bytes a `file`
+  part, the one file type chat completions take; each file is at most 20 MiB (`OPENAI_COMPATIBLE_FILE_LIMIT`), and
+  another type, a PDF by address and a file over the bound are refused in words before anything is sent. A file's
+  bytes count in the hold as every byte of the body does; an image by address does not, and is billed by the
+  provider for what it fetched: the hold is no worst case for such a call.
+- `streamText` hands each call's parameters on as they come (`tool-params-start`, `-delta`, `-end`), the call's id
+  fixed at its start and the call then whole as before; `modelAnswer` gives the pieces to `onToolParams`. Under a
+  plan (`planned`), which holds every part before the first text or call, an answer of calls alone hands its
+  parameters on with its first call, not as they come: widening what counts as content would change what a plan
+  retries.
+- Effect AI's `ProviderOptions` carries no provider's option per call, and its Anthropic provider reads a context
+  service in its hooks for that; so does this one: `OpenAiCompatibleRequest`, a `Context.Reference` read as each call
+  is sent, whose `body` goes over the layer's `extra` one level deep, a field a request is made of refused in either.
+
 ## Consequences
 
 - A host on Node or Bun reaches OpenAI, Gemini, the gateway and Anthropic without the old engine, every call charged
@@ -149,3 +174,6 @@ call recorder's `model.called` facts.
 - The learn track charging a browser's calls to a ledger: the providers, or the charge alone, would join the browser
   entry.
 - A wire the OpenAI-compatible endpoints add that `@effect/ai-openai` speaks for all three.
+- (2026-11-26) An endpoint a host needs that refuses `json_schema` (a fallback would ask for JSON in words), Effect
+  AI asking `streamText` for a structured answer or carrying a provider's options per call, or chat completions
+  taking another file type.
