@@ -301,14 +301,14 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
 
   /**
    * Close the session's turn when it is past its claim (ADR 0044), before an `open`, a `turn` or a `note` goes on: as
-   * a cancel closes it, with `Abandoned` for `cancelled` (`expire`). Reads the journal and the store's clock only with a
+   * a cancel closes it, with `Abandoned` for `cancelled` (`closeExpired`). Reads the journal and the store's clock only with a
    * claim, and the clock only while a turn is open.
    */
   const expireDue = (id: SessionId): Effect.Effect<void, TurnFailure> => Option.match(holdFor, {
     onNone: () => Effect.void,
     onSome: (millis) => Effect.andThen(endAnnounced(id), Effect.flatMap(storage.read(id), (journal) => Option.match(claimedTurnOf(journal.events, millis), {
       onNone: () => Effect.void,
-      onSome: ({ turn, deadline }) => Effect.flatMap(storage.now, (now) => now < deadline ? Effect.void : Effect.asVoid(expire(id, turn))),
+      onSome: ({ turn, deadline }) => Effect.flatMap(storage.now, (now) => now < deadline ? Effect.void : Effect.asVoid(closeExpired(id, turn))),
     }))),
   })
 
@@ -786,7 +786,11 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     }))
   })
   const cancel = closeTurn("session.cancel", CANCELLED)
-  const expire = closeTurn("session.expire", ABANDONED)
+  /**
+   * Close an expired turn (ADR 0044) by storing its `Abandoned` end, whoever holds it: the one function the next open,
+   * turn or note of its session closes it with. It goes the cancel's way, its end announced as a cancel's is.
+   */
+  const closeExpired = closeTurn("session.expire", ABANDONED)
 
   /**
    * Announce a turn's start inside it, so a listener that fails it still closes it. Begun in one step with a cancel's
