@@ -27,7 +27,10 @@ export interface RunningTurn {
   readonly transact: <A, E, R>(decide: Decide<A, E, R>) => Effect.Effect<Noted<A>, E, R>
   /** Publish a live event about the turn: stored nowhere. */
   readonly publish: <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.Effect<void>
-  /** How the turn ended, once someone other than its own scope closed it (`OpenSession.closed`, ADR 0041): what work races. */
+  /**
+   * How the turn ended, once someone other than its own scope closed it (`OpenSession.closed`, ADR 0041): what work
+   * under `open`, or in a turn another writer closed, races; a body `turn` runs is interrupted by its own plugin's cancel.
+   */
   readonly closed: Effect.Effect<TurnOutcome>
 }
 

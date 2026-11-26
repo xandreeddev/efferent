@@ -232,7 +232,8 @@ describe("background tasks", () => {
           ended: childJournal.flatMap((event) => Option.toArray(dataOf(turnEndedEvent, event))).map((data) => data.outcome._tag),
           waiting,
         }
-      }).pipe(Effect.provide(Layer.mergeAll(taskHandlers, tasks(run).pipe(Layer.provide(sink.layer))).pipe(Layer.provideMerge(sessions()), Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel())))))
+        // The plugins outlive the turns they run: provided around the scope the turns close with.
+      })).pipe(Effect.provide(Layer.mergeAll(taskHandlers, tasks(run).pipe(Layer.provide(sink.layer))).pipe(Layer.provideMerge(sessions()), Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))))
     }).pipe(Effect.timeout("5 seconds")))
     expect(out.results.slice(1)).toEqual([
       ['No task "t1" is running: it ended, was cancelled, or never started. A task that ended sends its answer as a message of its own.', true],
@@ -257,7 +258,8 @@ describe("background tasks", () => {
         return [...calls, empty].map((record) => (record.message?._tag === "ToolResult" ? [record.message.isFailure, record.message.isFailure ? record.message.result : ""] : []))
       }).pipe(Effect.provide(Layer.mergeAll(taskHandlers, tasks((_session, task) => Effect.onInterrupt(Effect.never, () => Ref.update(ends, (now) => [...now, task])), { running: 2 }).pipe(Layer.provide((yield* collected).layer))))))
       return { results, ends: yield* Ref.get(ends) }
-    }).pipe(Effect.provide(sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))), Effect.timeout("5 seconds"))))
+      // The session plugin outlives the turn it runs: provided around the scope the parent turn closes with.
+    })).pipe(Effect.provide(sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))), Effect.timeout("5 seconds")))
     expect(out.results).toEqual([
       [false, ""],
       [false, ""],

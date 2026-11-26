@@ -6,7 +6,7 @@ export { SQLITE_APPLICATION_ID, SQLITE_SCHEMA } from "./journal-sqlite/sqlite-jo
 export type { SqliteJournalOptions } from "./journal-sqlite/sqlite-journal.entity.js"
 export { sqliteJournal } from "./journal-sqlite/sqlite-journal.adapter.js"
 export { POSTGRES_LAYOUT, POSTGRES_STORE, PostgresMarker } from "./journal-postgres/postgres-journal.entity.js"
-export type { PostgresJournalOptions } from "./journal-postgres/postgres-journal.entity.js"
+export type { PostgresJournalOptions, PostgresTimeouts } from "./journal-postgres/postgres-journal.entity.js"
 export { postgresJournal } from "./journal-postgres/postgres-journal.adapter.js"
 export { ModelPrice, SpendOptions } from "./model-spend/model-spend.entity.js"
 export type { Timeouts } from "./model-spend/model-spend.entity.js"

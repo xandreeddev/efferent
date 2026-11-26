@@ -140,10 +140,11 @@ the moment the plugin asks for it.
 
 ## Consequences
 
-- **Announcements across writers are not in journal order.** A note is announced after its own store, from its
-  writer's fiber. A note and a write of the turn made at once can reach a listener in another order than the
-  journal's, as two appends of one turn made at once already could. The ordering a session gives (busy until its
-  end was announced) is about turns.
+- **Announcements across writers are not in journal order.** A note is announced after its own store, on a fiber
+  of the plugin started in the step that stored it (so never lost), beside the session's line of announcements (ADR
+  0041), which holds a turn's own events in journal order. A note and a write of the turn made at once can reach a
+  listener in another order than the journal's. The ordering a session gives (busy until its end was announced,
+  and its turns' events in one line) is about turns: a note waits for no turn, and a listener of one holds up none.
 - **A listener still writes nothing to the journal of the turn it hears.** A note is a host's or a request's write,
   not a reaction to the turn's own events; the "do not add" of `kernel-architecture` stands.
 - **A turn's end waits out the notes taken at its place**, however many: `Contended` from a turn is about a write

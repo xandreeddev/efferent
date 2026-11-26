@@ -96,8 +96,10 @@ const turnStartedEvent
 const userMessage
 const userMessageEvent
 const vocabularyOf
+const waitingDelivery
 interface Admission
 interface AppendOptions
+interface CancelOptions
 interface ConformanceCheck
 interface Decided
 interface JournalStorageSubject

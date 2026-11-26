@@ -16,9 +16,10 @@ const calls = (made: ReadonlyArray<unknown>, files: Readonly<Record<string, stri
     const toolkit = yield* searchTools
     return yield* Effect.forEach(made, (params, index) =>
       Effect.map(callTool(toolkit, { id: `c${index}`, name: "searchFiles", params }, session), (record) => resultOf(record.message)), { concurrency: 1 })
-  }).pipe(Effect.provide(Layer.mergeAll(searchHandlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))).pipe(
+    // The turn closes with this scope, before the plugins it runs over close.
+  })).pipe(Effect.provide(Layer.mergeAll(searchHandlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))).pipe(
     Layer.provideMerge(filesSearch(options)), Layer.provideMerge(inMemoryFiles(files)),
-  )))))
+  ))))
 
 const resultOf = (message: Message | undefined) => (message?._tag === "ToolResult" ? [message.result, message.isFailure] : message)
 

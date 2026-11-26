@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema, Stream } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, SqlError, Statement } from "effect/sql"
@@ -23,8 +23,11 @@ import {
   TurnNumber,
   turnEndedEvent,
   turnStartedEvent,
+  userMessageEvent,
 } from "@xandreed/core"
-import type { JournalStorageSubject, SessionsSubject } from "@xandreed/core"
+import { enqueue, takeNext } from "../../contracts/queue/queue.usecase.js"
+import { QueueId, queuedEvent } from "../../contracts/queue/queue.entity.js"
+import type { JournalStorageSubject, OpenSession, SessionsSubject } from "@xandreed/core"
 import type { Scope } from "effect"
 import { sessions } from "../../plugins/session/sessions.adapter.js"
 import type { SessionsOptions } from "../../plugins/session/sessions.adapter.js"
@@ -193,6 +196,69 @@ describe("the Postgres journal", () => {
     expect(await failedChecks(sessionsConformance(sessionsSubject))).toEqual([])
   }, 60_000)
 
+  test.skipIf(off)("on Effect's clock (clock: effect), stamps, tells the time and holds a deadline by it, and passes the storage and sessions kits over it", async () => {
+    const effectIn = (schema: string) => Effect.map(Effect.orDie(Layer.build(postgresJournal({ schema, clock: "effect" }).pipe(Layer.provide(client())))), (built) => Context.get(built, JournalStorage))
+    // A host's reference clock, pinned at a fixed time: every time the journal says is its.
+    const pinned = await run(Effect.gen(function* () {
+      yield* TestClock.setTime(1_700_000_000_000)
+      const storage = yield* effectIn(yield* freshSchema)
+      yield* storage.create(header)
+      const appended = yield* storage.append(header.id, Seq.make(0), turn, stored(noted, { n: 1 }), { before: 1_700_000_000_001 })
+      const late = yield* Effect.flip(storage.append(header.id, Seq.make(1), turn, stored(noted, { n: 2 }), { before: 1_700_000_000_000 }))
+      return { at: appended.at, now: yield* storage.now, late: late.reason, kept: (yield* storage.read(header.id)).events.length }
+    }).pipe(Effect.provide(TestClock.layer())))
+    expect(pinned).toEqual({ at: 1_700_000_000_000, now: 1_700_000_000_000, late: "PastDeadline", kept: 1 })
+    const storageOnEffect: JournalStorageSubject = { open: Effect.flatMap(freshSchema, effectIn) }
+    const sessionsOnEffect: SessionsSubject = {
+      ...sessionsSubject,
+      open: (core, around, options) => Effect.gen(function* () {
+        const storage = yield* effectIn(yield* freshSchema)
+        const built = yield* Layer.build(sessions(options).pipe(Layer.provide(Layer.merge(Layer.succeed(Core, core), Layer.succeed(JournalStorage, around(storage))))))
+        return { sessions: Context.get(built, Sessions), storage }
+      }),
+    }
+    expect(await failedChecks(journalStorageConformance(storageOnEffect))).toEqual([])
+    expect(await failedChecks(sessionsConformance(sessionsOnEffect))).toEqual([])
+  }, 120_000)
+
+  test.skipIf(off)("bounds its own calls: an append waiting on another connection's lock past its bound fails as Unavailable and commits nothing", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      // Two journals over the schema: one bounded by its lock wait, one by its statement time, the other generous.
+      const bounded = (timeouts: { readonly statement?: Duration.Input; readonly lock?: Duration.Input }) =>
+        Effect.map(Effect.orDie(Layer.build(postgresJournal({ schema, timeouts }).pipe(Layer.provide(client())))), (built) => Context.get(built, JournalStorage))
+      const byLock = yield* bounded({ lock: "200 millis" })
+      const byStatement = yield* bounded({ statement: "300 millis", lock: "1 minute" })
+      yield* byLock.create(header)
+      yield* byLock.append(header.id, Seq.make(0), turn, stored(noted, { n: 1 }))
+      const theirs = yield* encodeEvent({ seq: Seq.make(2), at: 1, turn, ...stored(noted, { n: "theirs" }) })
+      const inserted = yield* Deferred.make<void>()
+      const rollBack = yield* Deferred.make<void>()
+      // Another connection holds the row at place 2, uncommitted, for as long as the test says: a stuck writer.
+      const other = yield* Effect.forkScoped(Effect.exit(onDatabase((sql) => sql.withTransaction(Effect.gen(function* () {
+        yield* sql`INSERT INTO ${sql(`${schema}.events`)} (session, seq, event) VALUES (${header.id}, 2, ${theirs})`
+        yield* Deferred.succeed(inserted, undefined)
+        yield* Deferred.await(rollBack)
+        return yield* Effect.fail("rolled back")
+      })))))
+      yield* Deferred.await(inserted)
+      const lockBound = yield* Effect.flip(byLock.append(header.id, Seq.make(1), turn, stored(noted, { n: "mine" })))
+      const statementBound = yield* Effect.flip(byStatement.append(header.id, Seq.make(1), turn, stored(noted, { n: "mine" })))
+      yield* Deferred.succeed(rollBack, undefined)
+      yield* Fiber.join(other)
+      const after = yield* byLock.read(header.id)
+      return { lock: lockBound.reason, statement: statementBound.reason, data: after.events.map((event) => event.data) }
+    }))
+    expect(result).toEqual({ lock: "Unavailable", statement: "Unavailable", data: [{ n: 1 }] })
+  }, 30_000)
+
+  test.skipIf(off)("refuses timeouts that are none where the layer is built", async () => {
+    const built = (timeouts: { readonly statement?: Duration.Input; readonly lock?: Duration.Input }) =>
+      Effect.runPromiseExit(Effect.scoped(Layer.build(postgresJournal({ timeouts }).pipe(Layer.provide(client())))))
+    const exits = await Promise.all([built({ statement: 0 }), built({ lock: Duration.infinity })])
+    expect(exits.map((exit) => Exit.isFailure(exit) && Exit.hasDies(exit))).toEqual([true, true])
+  }, 30_000)
+
   // The journal's transactions run at READ COMMITTED whatever the database's default is: under a stricter one, a race's
   // loser would be a serialization failure, and a layer that waited on the advisory lock would not see the tables.
   for (const isolation of DEFAULTS) {
@@ -305,10 +371,13 @@ describe("the Postgres journal", () => {
       yield* storage.create(header)
       /** What another connection reads of the session: only what is committed. */
       const seenElsewhere = onDatabase((other) => other<{ readonly n: number }>`SELECT count(*)::int AS n FROM ${other(`${schema}.events`)}`)
+      const setting = (name: string) => Effect.map(sql<{ readonly value: string }>`SELECT current_setting(${name}) AS value`, (rows) => rows[0]?.value)
       const kept = yield* sql.withTransaction(Effect.gen(function* () {
         const appended = yield* storage.append(header.id, Seq.make(0), turn, stored(noted, { n: "kept" }))
         const before = yield* seenElsewhere
-        return { seq: Number(appended.seq), before }
+        // The journal's own bounds are set for its own transactions alone: the host's keep the host's.
+        const bounds = [yield* setting("lock_timeout"), yield* setting("statement_timeout")]
+        return { seq: Number(appended.seq), before, bounds }
       }))
       const afterCommit = yield* seenElsewhere
       const undone = yield* Effect.flip(sql.withTransaction(Effect.gen(function* () {
@@ -319,7 +388,7 @@ describe("the Postgres journal", () => {
       return { kept, afterCommit, undone, data: journal.events.map((event) => event.data) }
     }))
     expect(result).toEqual({
-      kept: { seq: 1, before: [{ n: 0 }] },
+      kept: { seq: 1, before: [{ n: 0 }], bounds: ["0", "0"] },
       afterCommit: [{ n: 1 }],
       undone: "the host changed its mind",
       data: [{ n: "kept" }],
@@ -445,17 +514,19 @@ describe("several instances of a host over one database", () => {
    * A turn of `holder` that appends, waits until it is released, then tries to append again: what came of it and, for
    * a write that was refused, what its closed gave, which must have completed by then.
    */
-  const holding = (holder: SessionsShape, id: SessionId) => Effect.gen(function* () {
+  const holding = (holder: SessionsShape, id: SessionId, under: "turn" | "open" = "turn") => Effect.gen(function* () {
     const inside = yield* Deferred.make<void>()
     const go = yield* Deferred.make<void>()
-    const fiber = yield* Effect.forkScoped(holder.turn(id, (session) => Effect.gen(function* () {
+    const body = (session: OpenSession) => Effect.gen(function* () {
       yield* session.append(stored(noted, { n: "before" }))
       yield* Deferred.succeed(inside, undefined)
       yield* Deferred.await(go)
       const late = yield* session.append(stored(noted, { n: "after" })).pipe(Effect.as("stored"), Effect.catchTag("SessionRefused", (refused) => Effect.succeed(refused.reason)))
       const closed = late === "stored" ? "not asked" : yield* Effect.timeoutOrElse(session.closed, { duration: "5 seconds", orElse: () => Effect.succeed("pending" as const) })
       return { late, closed }
-    })), { startImmediately: true })
+    })
+    // Under `open` the holder is never interrupted: it learns what became of its turn from its writes and `closed`.
+    const fiber = yield* Effect.forkScoped(under === "turn" ? holder.turn(id, body) : Effect.scoped(Effect.flatMap(holder.open(id), body)), { startImmediately: true })
     yield* Effect.timeout(Deferred.await(inside), "10 seconds")
     return Effect.andThen(Deferred.succeed(go, undefined), Effect.timeout(Fiber.join(fiber), "10 seconds"))
   })
@@ -490,7 +561,7 @@ describe("several instances of a host over one database", () => {
       const a = yield* instance(schema, claimed)
       const b = yield* instance(schema, claimed)
       const id = yield* a.sessions.create({ owner: "host" })
-      const release = yield* holding(a.sessions, id)
+      const release = yield* holding(a.sessions, id, "open")
       // Within the claim the session is held; then wait, on the database's clock, until the claim has run out.
       const busy = yield* Effect.flip(b.sessions.turn(id, () => Effect.void))
       const started = (yield* b.storage.read(id)).events[0]
@@ -508,6 +579,46 @@ describe("several instances of a host over one database", () => {
     expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Abandoned" } })
     expect(result.pastClaim).toEqual([])
     expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
+  }, 30_000)
+
+  test.skipIf(off)("take notes and queued input across instances: a note and an input queued by one while the other's turn runs are stored beside it, and the next turn of the other takes the input once", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const a = yield* instance(schema)
+      const b = yield* instance(schema)
+      const id = yield* a.sessions.create({ owner: "host" })
+      const inside = yield* Deferred.make<void>()
+      const go = yield* Deferred.make<void>()
+      const held = yield* Effect.forkScoped(a.sessions.turn(id, (session) => Effect.andThen(
+        Effect.andThen(session.append(stored(noted, { n: "in the turn" })), Deferred.succeed(inside, undefined)),
+        Deferred.await(go),
+      )), { startImmediately: true })
+      yield* Effect.timeout(Deferred.await(inside), "10 seconds")
+      // Beside the turn A holds: B's note, and B's input queued for the next turn.
+      const noted_ = yield* b.sessions.note(id, () => Effect.succeed({ draft: Option.some(stored(noted, { n: "beside" })), result: "noted" }))
+      const queued = yield* Effect.provideService(enqueue(id, QueueId.make("input-1"), { text: "Is the archive open?", delivery: "next" }), Sessions, b.sessions)
+      const again = yield* Effect.provideService(enqueue(id, QueueId.make("input-1"), { text: "Is the archive open?", delivery: "next" }), Sessions, b.sessions)
+      yield* Deferred.succeed(go, undefined)
+      yield* Effect.timeout(Fiber.join(held), "10 seconds")
+      const taken = yield* a.sessions.turn(id, takeNext)
+      const none = yield* a.sessions.turn(id, takeNext)
+      const journal = yield* a.storage.read(id)
+      return {
+        noteTurn: Option.map(noted_.stored, (event): number => event.turn),
+        fresh: [queued.fresh, again.fresh],
+        taken: Option.map(taken, (input): string => input.id),
+        none: Option.isNone(none),
+        names: journal.events.map((event): string => event.name),
+      }
+    }))
+    expect(result.noteTurn).toEqual(Option.some(1))
+    expect(result.fresh).toEqual([true, false])
+    expect(result.taken).toEqual(Option.some("input-1"))
+    expect(result.none).toBe(true)
+    expect(result.names).toEqual([
+      turnStartedEvent.name, noted.name, noted.name, queuedEvent.name, turnEndedEvent.name,
+      turnStartedEvent.name, userMessageEvent.name, turnEndedEvent.name, turnStartedEvent.name, turnEndedEvent.name,
+    ])
   }, 30_000)
 
   test.skipIf(off)("follow a session on one instance's live feed while another writes it: the feed polls for records no announcement of its own brings", async () => {

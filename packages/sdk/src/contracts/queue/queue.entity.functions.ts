@@ -48,15 +48,16 @@ const sameInput = (one: QueueInput, other: QueueInput) =>
 export const enqueued = (id: QueueId, input: QueueInput, options: { readonly capacity?: number } = {}): Decide<QueueReceipt, QueueConflict | QueueFull | QueueRefused, never> => (events) => {
   const capacity = options.capacity ?? QUEUE_CAPACITY
   if (!Number.isInteger(capacity) || capacity < 1) return Effect.die(new Error(`a queue's capacity is a whole number of 1 or more, not ${capacity}`))
-  if (input.text.trim() === "") return Effect.fail(new QueueRefused({ id, message: `the input ${id} has no words: an input is the person's text, 1 to ${INPUT_LIMIT} characters` }))
-  if (input.text.length > INPUT_LIMIT) {
-    return Effect.fail(new QueueRefused({ id, message: `the input ${id} is ${input.text.length} characters long: an input is at most ${INPUT_LIMIT}` }))
-  }
+  // The id first: a retry, or other content under an id stored already, is told whatever the stored text's length.
   const before = queuedIn(events).find((queued) => queued.id === id)
   if (before !== undefined) {
     return sameInput(before.input, input)
       ? Effect.succeed({ draft: Option.none(), result: { id, fresh: false } })
       : Effect.fail(new QueueConflict({ id, message: `the input ${id} is queued already with other content: an id names one input` }))
+  }
+  if (input.text.trim() === "") return Effect.fail(new QueueRefused({ id, message: `the input ${id} has no words: an input is the person's text, 1 to ${INPUT_LIMIT} characters` }))
+  if (input.text.length > INPUT_LIMIT) {
+    return Effect.fail(new QueueRefused({ id, message: `the input ${id} is ${input.text.length} characters long: an input is at most ${INPUT_LIMIT}` }))
   }
   if (waitingOf(events).length >= capacity) {
     return Effect.fail(new QueueFull({ capacity, message: `${capacity} inputs wait in this session already, as many as it takes` }))

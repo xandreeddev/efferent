@@ -259,7 +259,12 @@ export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<
     yield* remember(id, lines.length - 1)
   })
 
-  /** A write: one at a time in the process, and whole once begun, so an interrupted caller never leaves it half done for the next. */
+  /**
+   * A write: one at a time in the process, and whole once begun, so an interrupted caller never leaves it half done for
+   * the next. The lane has no bound of its own: a write waits for the one before it however long the file system takes,
+   * and none gives up while the one before may still land (a store's error means the write did not happen,
+   * `JournalStorage`). A local disk that stops answering holds every write behind it.
+   */
   const write = <A, E>(work: Effect.Effect<A, E>) => writer.lane.withPermits(1)(Effect.uninterruptible(work))
 
   const headerLine = (header: SessionHeader) => Effect.map(Effect.orDie(encodeHeader(header)), lineOf)

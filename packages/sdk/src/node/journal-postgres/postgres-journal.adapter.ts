@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Layer, Option, Result, Schema } from "effect"
+import { Array as Arr, Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { SqlError } from "effect/sql"
 import { byCreation, JournalStorage, JournalStorageError, Seq, SessionHeader, StoredEvent } from "@xandreed/core"
@@ -85,9 +85,17 @@ const decodedRows = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => 
 export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Layer<JournalStorage, JournalOpenFailed, SqlClient.SqlClient> => Layer.effect(JournalStorage, Effect.gen(function* () {
   const schema = options.schema ?? DEFAULT_POSTGRES_SCHEMA
   yield* Option.match(schemaProblem(schema), { onNone: () => Effect.void, onSome: (problem) => Effect.die(new Error(problem)) })
+  /** The database's bounds on each of the journal's own transactions, in whole milliseconds (`PostgresTimeouts`). */
+  const statementMs = Math.ceil(Duration.toMillis(options.timeouts?.statement ?? "30 seconds"))
+  const lockMs = Math.ceil(Duration.toMillis(options.timeouts?.lock ?? "10 seconds"))
+  if (![statementMs, lockMs].every((millis) => Number.isFinite(millis) && millis > 0)) {
+    return yield* Effect.die(new Error(`a Postgres journal's timeouts are finite times above zero, not ${statementMs} and ${lockMs} milliseconds`))
+  }
   // The host's client may rename columns as it reads them; the journal's names are its own.
   const sql = (yield* SqlClient.SqlClient).withoutTransforms()
   const table = (name: string) => sql(`${schema}.${name}`)
+  /** The bounds, set for the transaction that runs this alone. Whole milliseconds, checked above: no text of the host's. */
+  const bounds = Effect.andThen(sql.unsafe(`SET LOCAL statement_timeout = ${statementMs}`), sql.unsafe(`SET LOCAL lock_timeout = ${lockMs}`))
   const store = table("store")
   const sessions = table("sessions")
   const events = table("events")
@@ -104,8 +112,11 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
    * waited on the advisory lock sees the tables the first made. Inside a transaction the host opened on the same
    * client, it is a savepoint of that transaction, at its isolation, committed or rolled back with it.
    */
-  const own = <A, E, R>(work: Effect.Effect<A, E, R>) =>
-    sql.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED"))
+  const own = <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.flatMap(Effect.serviceOption(sql.transactionService), (outer) =>
+    // Its own bounds, set by the database for this transaction alone (`SET LOCAL`), as it begins: a statement past
+    // them is cancelled, the transaction rolled back, and nothing it did committed. Inside the host's transaction, the
+    // host's bounds hold.
+    sql.withTransaction(Option.isSome(outer) ? work : Effect.andThen(bounds, work)).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED")))
 
   /**
    * Make the schema and its tables when they are not there, or check that what is there is a journal of this
@@ -172,10 +183,11 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
     (rows) => Effect.fromResult(Result.mapError(decodePlace(rows[0]), () => unreadable(`the place of ${id}`))),
   )
   /**
-   * The database's clock (ADR 0043), which every writer of the schema shares: `clock_timestamp()`, the time of the
-   * statement, never `now()`, which inside a transaction is the time it began.
+   * The journal's clock (ADR 0043): the database's, which every writer of the schema shares, `clock_timestamp()`, the
+   * time of the statement, never `now()`, which inside a transaction is the time it began; or, as the host asked,
+   * Effect's (`clock: "effect"`). `at`, `now` and an append's `before` all read this one.
    */
-  const clock = Effect.flatMap(
+  const clock: Effect.Effect<number, JournalStorageError | SqlError.SqlError> = options.clock === "effect" ? Clock.currentTimeMillis : Effect.flatMap(
     sql`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
     (rows) => Effect.fromResult(Result.mapBoth(decodeClock(rows[0]), { onFailure: () => unreadable("the database's clock"), onSuccess: (row) => row.now })),
   )
@@ -186,7 +198,7 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
   return JournalStorage.of({
     create: Effect.fn("journal_postgres.create")(function* (header) {
       const text = yield* Effect.orDie(encodeHeader(header))
-      yield* refused(`session ${header.id} could not be created`)(sql`INSERT INTO ${sessions} (id, header) VALUES (${header.id}, ${text})`)
+      yield* refused(`session ${header.id} could not be created`)(own(sql`INSERT INTO ${sessions} (id, header) VALUES (${header.id}, ${text})`))
     }),
     append: Effect.fn("journal_postgres.append")(function* (id, expectedSeq, turn, event, options) {
       return yield* refused(`an event could not be appended to ${id}`)(own(Effect.gen(function* () {
@@ -207,7 +219,7 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
       })))
     }),
     read: Effect.fn("journal_postgres.read")(function* (id, from) {
-      return yield* refused(`session ${id} could not be read`)(Effect.gen(function* () {
+      return yield* refused(`session ${id} could not be read`)(own(Effect.gen(function* () {
         const header = Arr.head(yield* sql`SELECT header FROM ${sessions} WHERE id = ${id}`)
         if (Option.isNone(header)) return yield* Effect.fail(missing(id))
         const sessionHeader = yield* Effect.fromResult(Result.flatMap(
@@ -225,9 +237,9 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
             (stored): Journal => ({ header: sessionHeader, events: stored }),
           ),
         ))
-      }))
+      })))
     }),
-    list: refused("the sessions could not be listed")(Effect.flatMap(
+    list: refused("the sessions could not be listed")(own(Effect.flatMap(
       sql`SELECT header FROM ${sessions}`,
       (rows) => Effect.fromResult(Result.flatMap(
         decodedRows(rows, decodeSessionRow, "a session row"),
@@ -236,7 +248,7 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
           (headers) => Arr.sort(headers, byCreation),
         ),
       )),
-    )).pipe(Effect.withSpan("journal_postgres.list")),
+    ))).pipe(Effect.withSpan("journal_postgres.list")),
     fork: Effect.fn("journal_postgres.fork")(function* (header) {
       const text = yield* Effect.orDie(encodeHeader(header))
       const { of, through } = header.branch
@@ -252,6 +264,6 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
         yield* sql`INSERT INTO ${events} (session, seq, event) SELECT ${header.id}, seq, event FROM ${events} WHERE session = ${of} AND seq <= ${through}`
       })))
     }),
-    now: refused("the database's clock could not be read")(clock).pipe(Effect.withSpan("journal_postgres.now")),
+    now: refused("the journal's clock could not be read")(options.clock === "effect" ? clock : own(clock)).pipe(Effect.withSpan("journal_postgres.now")),
   })
 }))

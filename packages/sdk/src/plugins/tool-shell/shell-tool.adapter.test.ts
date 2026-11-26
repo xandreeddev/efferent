@@ -11,7 +11,8 @@ import { RunCommand, shellHandlers, shellTools } from "./shell-tool.adapter.js"
 const calls = (made: ReadonlyArray<unknown>, script: ReadonlyArray<ScriptedRun>) =>
   Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const { shell, runs } = yield* scriptedShell(script)
-    return yield* Effect.gen(function* () {
+    // The turn closes in a scope of its own, before the plugins it runs over close.
+    return yield* Effect.scoped(Effect.gen(function* () {
       const all = yield* Sessions
       const session = yield* all.open(yield* all.create({ owner: "test" }))
       yield* session.append(userMessage("go"))
@@ -19,7 +20,7 @@ const calls = (made: ReadonlyArray<unknown>, script: ReadonlyArray<ScriptedRun>)
       const stored = yield* Effect.forEach(made, (params, index) =>
         Effect.map(callTool(toolkit, { id: `c${index}`, name: "runCommand", params }, session), (record) => record.message), { concurrency: 1 })
       return { stored: stored.map(resultOf), asked: yield* runs }
-    }).pipe(Effect.provide(Layer.mergeAll(shellHandlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))).pipe(Layer.provideMerge(shell))))
+    })).pipe(Effect.provide(Layer.mergeAll(shellHandlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))).pipe(Layer.provideMerge(shell))))
   })))
 
 const resultOf = (message: Message | undefined) => (message?._tag === "ToolResult" ? [message.result, message.isFailure] : message)

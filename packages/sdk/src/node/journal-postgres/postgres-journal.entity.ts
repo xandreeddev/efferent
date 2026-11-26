@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import type { Duration } from "effect"
 
 /**
  * What a journal schema of a Postgres database says it is, in the one row of
@@ -41,6 +42,32 @@ export interface PostgresJournalOptions {
    * digits and underscores, not starting with a digit or `pg_`; any other is a defect where the layer is built.
    */
   readonly schema?: string
+  /**
+   * How long each of the journal's own transactions may take, bounded by the database itself (`SET LOCAL
+   * statement_timeout` and `lock_timeout` as each begins): `statement`, any one statement, a wait for a lock included
+   * (30 seconds by default); `lock`, a wait for a lock another connection holds (10 seconds). A call past either fails as
+   * `Unavailable` and committed nothing, so a stuck connection holds no turn's write lock, and no close of the session
+   * plugin, past them: a store bounds its own calls. Inside a transaction the host opened on the same client, the host's
+   * own bounds hold, and these are not set. Finite durations above zero; any other is a defect where the layer is built.
+   */
+  readonly timeouts?: PostgresTimeouts
+  /**
+   * The clock the journal stamps `at` with, tells as `now` and compares an append's `before` with (ADR 0043, ADR 0044):
+   * `database`, its `clock_timestamp()`, the one clock every writer of the schema shares (the default); or `effect`,
+   * Effect's `Clock`, for a host with a reference clock of its own (a scripted evaluation under a fixed time), every
+   * writer of the schema then the host's to keep on one clock. All three read the same one.
+   */
+  readonly clock?: "database" | "effect"
+}
+
+/**
+ * The bounds the database puts on each of the Postgres journal's own transactions.
+ *
+ * @public
+ */
+export interface PostgresTimeouts {
+  readonly statement?: Duration.Input
+  readonly lock?: Duration.Input
 }
 
 /** The two keys whose violation a store reads as a refusal of the call, not as a failure of the database. */
