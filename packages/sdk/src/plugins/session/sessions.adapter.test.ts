@@ -417,6 +417,24 @@ describe("a place another writer's note took (ADR 0040)", () => {
     expect(result.next).toBe(2)
   })
 
+  test("refused as taken by a store whose journal holds nothing past the place, is the store's failure: the end does not try again, and the turn stays open", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], fault, names } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      // A conflict no writer made: the store refuses every end as taken and stores nothing.
+      yield* fault(failing(ENDED, "SeqConflict"))
+      const refused = yield* Effect.flip(turns.turn(id, (session) => session.append(stored(noted, {}))))
+      const open = yield* names(id)
+      yield* fault(through)
+      const closed = yield* turns.recover(id)
+      return { refused, open, closed }
+    }))
+    expect(result.refused).toMatchObject({ _tag: "JournalStorageError", reason: "SeqConflict" })
+    expect(result.open).toEqual([STARTED, noted.name])
+    expect(result.closed).toEqual(Option.some(TurnNumber.make(1)))
+  })
+
   test("has a recovery's end stored after it, the turn closed as abandoned", async () => {
     const result = await run(Effect.gen(function* () {
       const { plugins: [turns], taken, storage, names } = yield* over(1)

@@ -59,7 +59,9 @@ turn, as above. Nothing in between existed.
   bound: the body's records are stored, and a turn left open over them would hold the session until a recovery, and
   have a caller told that a write it made was not; so the end tries again for as long as the journal holds the turn
   open, yielding the fiber between tries, and is never `Contended`. It ends, since every try that fails follows a
-  record another writer stored, which is that writer's progress. A turn another writer closed is still `NoOpenTurn`.
+  record another writer stored, which is that writer's progress; a conflict after which the journal holds nothing
+  past the place tried is no writer's progress but the store's failure (`JournalStorageError`), and the turn stays
+  open, as with any end the store refused. A turn another writer closed is still `NoOpenTurn`.
   A `begin` whose claim finds its place taken reads the journal again: a turn open there is `SessionBusy`, as before;
   a free session is claimed after the note, under the number it now opens with. `recover`'s end, whose place a note
   took while the turn is still open, is stored after it: `recover` is the host's word that the turn's writer is gone,

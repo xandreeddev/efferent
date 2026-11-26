@@ -22,12 +22,13 @@ import {
   Sessions,
   sessionStateOf,
   JournalStorage,
+  JournalStorageError,
   taggedWith,
   turnEnded,
   turnEndedEvent,
   turnStarted,
 } from "@xandreed/core"
-import type { AnnouncedEvent, Decide, ListenerFailed, LiveDefinition, Noted, OpenSession, JournalStorageError, StoredDraft, StoredEvent, TurnFailure, TurnNumber } from "@xandreed/core"
+import type { AnnouncedEvent, Decide, ListenerFailed, LiveDefinition, Noted, OpenSession, StoredDraft, StoredEvent, TurnFailure, TurnNumber } from "@xandreed/core"
 import { CONVERSATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, SESSION_ATTRIBUTE, TURN_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 
 /**
@@ -183,7 +184,8 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * it. A write of the body whose place is taken every time it tries is `Contended`, and stored nothing. The end
    * (`ending`) tries until it is stored, with no bound: the body's records are stored already, and a turn left open
    * over them would hold the session until a recovery; every try that fails follows another writer's record, which is
-   * that writer's progress, and the fiber yields between tries.
+   * that writer's progress, and the fiber yields between tries. A conflict after which the journal holds nothing past
+   * the place tried is no writer's progress: the store's failure, which leaves the turn open.
    */
   const store = Effect.fnUntraced(function* (open: Turn, event: StoredDraft, ending: boolean) {
     for (let retried = 0; ; retried++) {
@@ -195,6 +197,12 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
         return stored.value
       }
       const now = yield* stillOpen(open)                            // closed by another writer: refused as closed
+      // The end tries again only after another writer's progress: a conflict over a journal that holds nothing past the
+      // place tried is the store's failure, not a note's, and leaves the turn open as any end the store refused does.
+      if (ending && placeOf(now) <= place) return yield* Effect.fail(new JournalStorageError({
+        reason: "SeqConflict",
+        message: `the store refused the end of turn ${open.turn} of session ${open.id} at place ${place} as taken, and holds nothing past it`,
+      }))
       if (!ending && retried >= RETRIES) return yield* Effect.fail(contended(open.id, `a write of turn ${open.turn}`))
       yield* Ref.set(open.place, Option.some(placeOf(now)))
       if (ending) yield* Effect.yieldNow

@@ -590,7 +590,9 @@ imports `node:path` and must be caught.
   the journal still holds the turn open; each tries eight times, then
   `Contended` (`RETRIES` after the first try), which stored nothing, but the
   end, which tries with no bound, yielding between tries, since the body's
-  records are stored. A turn's start is announced inside the
+  records are stored, while each conflict follows a record past the place it
+  tried (a conflict over a journal that holds nothing past it is the store's
+  failure, the turn left open). A turn's start is announced inside the
   turn; a turn interrupted as it opened, whose body never began, has its
   start announced by the end, before the end and within a `closeWait` of
   its own (`Opened.announcing`, set in the start's `beforeHandOver`), so
@@ -748,7 +750,8 @@ imports `node:path` and must be caught.
   hand-over to a background listener that opens the next turn; a place
   another writer's note took: a write of the turn, its claim, its end and a
   recovery's end stored after it, eight tries then `Contended`, an end
-  taken forty times still stored and the turn closed, and a note decided
+  taken forty times still stored and the turn closed, an end a store refuses
+  as taken with nothing past its place left open, and a note decided
   eight times;
   two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
