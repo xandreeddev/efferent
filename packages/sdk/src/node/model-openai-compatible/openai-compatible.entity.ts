@@ -1,3 +1,4 @@
+import { Duration } from "effect"
 import type { Redacted, Schema } from "effect"
 import type { SpendOptions, Timeouts } from "../model-spend/model-spend.entity.js"
 
@@ -16,10 +17,10 @@ import type { SpendOptions, Timeouts } from "../model-spend/model-spend.entity.j
  *   or `max_completion_tokens`, which OpenAI's reasoning models ask for.
  * - `extra`: body fields sent as given, opaque: the gateway's `providerOptions`, a `prompt_cache_key`, a
  *   `reasoning_effort`. A field a request is made of (`model`, `messages`, `tools`…) is refused, never replaced.
- * - `timeouts`: how long to wait for the headers and between two pieces of the answer. An answer asked for whole
- *   (`generateText`, `generateObject`) has its headers once the model has written it, so `response` (a minute by
- *   default) is its wait for the whole answer, and `idle` the read of its body: a host whose answers take longer
- *   gives a longer `response`.
+ * - `timeouts`: how long to wait. A streamed answer (`streamText`) waits `response` (a minute by default) for its
+ *   headers and `idle` (two minutes) between two of its pieces. An answer asked for whole (`generateText`,
+ *   `generateObject`) has its headers only once the model has written it, so it waits `whole` (five minutes by
+ *   default) for all of it, from the request sent to the body read; `response` and `idle` do not bound it.
  * - `spend`: how each call charges the `ModelSpend` ledger in context (ADR 0026).
  * - `provider`: the name a call's span gives the provider (`gen_ai.provider.name`, ADR 0030): `openai` by default;
  *   OpenTelemetry's names for the others are `gcp.gemini` and `deepseek`, and a gateway takes its own.
@@ -33,10 +34,23 @@ export interface OpenAiCompatibleOptions {
   readonly maxOutputTokens?: number
   readonly outputField?: "max_tokens" | "max_completion_tokens"
   readonly extra?: Schema.JsonObject
-  readonly timeouts?: Timeouts
+  readonly timeouts?: OpenAiCompatibleTimeouts
   readonly spend: SpendOptions
   readonly provider?: string
 }
+
+/**
+ * The waits of an `openAiCompatibleModel`: the providers' (`response`, `idle`) for a streamed answer, and `whole`, the
+ * most an answer asked for whole may take, sent to read.
+ *
+ * @public
+ */
+export interface OpenAiCompatibleTimeouts extends Timeouts {
+  readonly whole?: Duration.Input
+}
+
+/** The most an answer asked for whole may take when the host names no `whole`: five minutes. */
+export const WHOLE_TIMEOUT = Duration.minutes(5)
 
 /**
  * What one call of an `openAiCompatibleModel` adds to its request (`OpenAiCompatibleRequest`):

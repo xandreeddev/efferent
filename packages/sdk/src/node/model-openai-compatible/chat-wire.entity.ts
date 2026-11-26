@@ -48,6 +48,8 @@ export const WireCallId = Schema.String.pipe(Schema.brand("WireCallId"))
 
 const Delta = Schema.Struct({
   content: Schema.optional(Schema.NullOr(Schema.String)),
+  // A model that declines under a strict schema says why here, in place of the answer.
+  refusal: Schema.optional(Schema.NullOr(Schema.String)),
   tool_calls: Schema.optional(Schema.NullOr(Schema.Array(Schema.Struct({
     index: Schema.Finite,
     id: Schema.optional(Schema.NullOr(WireCallId)),
@@ -83,6 +85,7 @@ export const WireCompletion = Schema.Struct({
   choices: Schema.optional(Schema.NullOr(Schema.Array(Schema.Struct({
     message: Schema.optional(Schema.NullOr(Schema.Struct({
       content: Schema.optional(Schema.NullOr(Schema.String)),
+      refusal: Schema.optional(Schema.NullOr(Schema.String)),
       tool_calls: Schema.optional(Schema.NullOr(Schema.Array(Schema.Struct({
         id: Schema.optional(Schema.NullOr(WireCallId)),
         function: Schema.optional(Schema.NullOr(Schema.Struct({
@@ -111,15 +114,23 @@ export interface ReadingCall {
   readonly started: boolean
 }
 
-/** What one answer's stream has read so far: whether text started, its calls by index, how it finished and its usage. */
+/**
+ * What one answer's stream has read so far: whether text started, its calls by index, what the model said in refusal,
+ * how it finished and its usage.
+ */
 export interface Reading {
   readonly text: boolean
   readonly calls: ReadonlyMap<number, ReadingCall>
+  readonly refusal: string
   readonly finish: string | undefined
   readonly usage: WireUsage | undefined
 }
 
-/** The fields a request is made of, which a host's own body fields (`extra`) may not replace. */
+/**
+ * The fields a request is made of, which a host's own body fields (`extra`, a call's `body`) may not replace: those
+ * the provider builds, and those that would multiply what one call writes past the output cap it is held for (`n`,
+ * `best_of`: several answers billed for one).
+ */
 export const REQUEST_FIELDS: ReadonlyArray<string> = [
-  "model", "messages", "tools", "tool_choice", "stream", "stream_options", "max_tokens", "max_completion_tokens", "response_format",
+  "model", "messages", "tools", "tool_choice", "stream", "stream_options", "max_tokens", "max_completion_tokens", "response_format", "n", "best_of",
 ]

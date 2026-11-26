@@ -95,8 +95,15 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 - `@xandreed/sdk/node`: `openAiCompatibleModel`'s `generateText` sends one
   request with no `stream` and reads the `chat.completion` whole, where it
   collected the stream before; its usage settles the charge as the
-  stream's did. Its headers come once the answer is made, so
-  `timeouts.response` is the wait for the whole answer there.
+  stream's did. It waits `timeouts.whole` (`OpenAiCompatibleTimeouts`, five
+  minutes by default) for all of it; `response` and `idle` stay the
+  stream's. An answer asked for whole and cut at its output cap fails as an
+  `UnknownError`, not worth another try, whatever it holds; a refusal
+  (`refusal`) or a content filter fails as a `ContentPolicyError` on either
+  path. `n` and `best_of` are refused as fields a request is made of, a
+  body value that is no JSON is refused in words where it was sent as `{}`,
+  an `image/*` image is labelled by its own type, a `data:` URL that is not
+  base64 is refused, and an id made for a call never repeats another's.
 
 ## 0.24.0 — 2026-11-24
 

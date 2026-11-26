@@ -2597,7 +2597,10 @@ on Bun; a test gives its own with `FetchHttpClient.Fetch`.
 parameters as they are written (`tool-params-start`, `-delta`, `-end`, under
 the id the call then comes with whole), which `modelAnswer` hands to
 `onToolParams`. `generateText` sends one request that is not streamed and
-reads the answer whole, its usage settling the charge; `generateObject` asks
+reads the answer whole, its usage settling the charge, within a wait of its
+own (`timeouts.whole`, five minutes by default; a stream's `response` and
+`idle` do not bound it); an answer cut at its output cap, or refused by the
+model or a content filter, fails, not worth another try. `generateObject` asks
 for a structured answer by its schema, sent as a strict JSON schema
 (`response_format` of type `json_schema`) and decoded by the same rules
 (Effect AI's `OpenAiStructuredOutput`), and refuses a schema those rules
