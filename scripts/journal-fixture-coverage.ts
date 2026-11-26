@@ -21,6 +21,9 @@ export const REQUIRED: ReadonlyArray<Required> = [
   named("plugin.knowledge.entity"),
   named("plugin.knowledge.memory"),
   named("plugin.knowledge.ended"),
+  { name: "a cancelled turn (core.session.turn.ended, cancelled)", is: (event) => event.name === "core.session.turn.ended" && JSON.stringify(event.data).includes('"cancelled":true') },
+  named("plugin.queue.queued"),
+  { name: "a queued input taken (conversation.user.message with queued)", is: (event) => event.name === "conversation.user.message" && JSON.stringify(event.data).includes('"queued":') },
   named("plugin.knowledge.curated"),
 ]
 

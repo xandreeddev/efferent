@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
 import { JOURNAL_FORMAT, Journal, JournalStorage, kernel, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
 import {
-  Approval, approve, callTool, curate, Curator, CurrentTurn, factHandlers, factTools, knowledgeSession, Memory, modelAnswer, scriptedModel, sessions,
-  Summarizer, summaryMemory, turnSource, turnsOf, withFacts,
+  Approval, approve, callTool, curate, Curator, CurrentTurn, enqueue, factHandlers, factTools, knowledgeSession, Memory, modelAnswer, QueueId, scriptedModel,
+  sessions, Summarizer, summaryMemory, takeNext, turnSource, turnsOf, withFacts,
 } from "@xandreed/sdk"
 import type { ModelScript } from "@xandreed/sdk"
 import { directoryJournal } from "@xandreed/sdk/node"
@@ -42,7 +42,9 @@ import { missingRecords, SUMMARY_BUDGET, SUMMARY_PRESSURE, summaryPressure } fro
  * (`curate`) in the knowledge session: a source curated into entities and
  * memories, one memory ending another. A second conversation holds a turn
  * cancelled while it ran (`Sessions.cancel`, ADR 0041): its end interrupted
- * and marked `cancelled`.
+ * and marked `cancelled`. A third holds an input queued while it was free
+ * (`plugin.queue.queued`, ADR 0042) and taken as its next turn's message, a
+ * `conversation.user.message` naming it in `queued`.
  *
  * The recorder refuses to write a recording that misses any kind of record
  * of `REQUIRED` (scripts/journal-fixture-coverage.ts), naming each, or whose
@@ -184,6 +186,10 @@ const record = (directory: string) => Effect.gen(function* () {
       yield* session.append(userMessage("Read me the whole archive, every note."))
       yield* all.cancel(stopped, session.turn)
     }))
+    // An input queued for a conversation of its own while it is free (ADR 0042), then taken as its next turn's message.
+    const waiting = yield* all.create({ owner: "fixture-queued" })
+    yield* enqueue(waiting, QueueId.make("command-1"), { text: "Is the archive open on Sunday?", delivery: "next" })
+    yield* all.turn(waiting, takeNext)
     const storage = yield* JournalStorage
     const headers = yield* storage.list
     return yield* Effect.forEach(headers, (header) => storage.read(header.id), { concurrency: 1 })

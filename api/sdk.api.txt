@@ -22,6 +22,8 @@ class Memory
 class ModelAnswerFailed
 class OverBudget
 class PatternInvalid
+class QueueConflict
+class QueueFull
 class Search
 class SearchUnavailable
 class SentWhole
@@ -58,6 +60,7 @@ const DETAIL_LIMIT
 const DROPPED_SHOWN
 const DecidedData
 const Decision
+const Delivery
 const Dropped
 const EDIT_FILE
 const ENTITY_KINDS
@@ -121,7 +124,11 @@ const PATH_LIMIT
 const PATTERN_LIMIT
 const PatternProblem
 const ProgressData
+const QUEUE_CAPACITY
 const QUOTE_LIMIT
+const QueueId
+const QueueInput
+const QueuedData
 const Quote
 const READ_FILE
 const READ_RESULT
@@ -218,6 +225,8 @@ const defineSkill
 const draftsOf
 const embedderConformance
 const endedBy
+const enqueue
+const enqueued
 const entityEvent
 const estimateContext
 const estimateTokens
@@ -273,6 +282,7 @@ const pointed
 const progressEvent
 const promptMessage
 const questionOf
+const queuedEvent
 const readResult
 const recallKnowledge
 const recordedEmbedder
@@ -300,9 +310,13 @@ const sourceEvent
 const sourceText
 const staged
 const standing
+const steerable
 const summarizedEvent
 const summarizerConformance
 const summaryMemory
+const takeNext
+const takeSteers
+const takenDraft
 const taskHandlers
 const taskReport
 const taskTools
@@ -312,6 +326,7 @@ const turnsOf
 const vectorStoreConformance
 const viewEvent
 const viewsOf
+const waitingOf
 const webStorageJournal
 const withFacts
 const withKnowledge
@@ -358,6 +373,7 @@ interface MessageRead
 interface ModelToolCall
 interface NextIds
 interface PointerOptions
+interface QueueReceipt
 interface Queued
 interface ReadCuration
 interface RecallWeights
@@ -387,6 +403,7 @@ interface TurnRead
 interface TurnSource
 interface TurnSourceOptions
 interface VectorStoreSubject
+interface WaitingInput
 interface WalkedMemory
 interface WebStorageJournalOptions
 type About
@@ -403,6 +420,7 @@ type CurationOutcome
 type CurationRef
 type DecidedData
 type Decision
+type Delivery
 type Dropped
 type EmbedAs
 type EndedWhy
@@ -443,6 +461,9 @@ type OwnSkills
 type OwnTools
 type PatternProblem
 type ProgressData
+type QueueId
+type QueueInput
+type QueuedData
 type Quote
 type Ran
 type RecalledWhy

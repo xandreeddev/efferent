@@ -10,6 +10,23 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
+- `@xandreed/sdk`: a stored queue of input for a session, durable across
+  processes (ADR 0042, `contracts/queue`). `enqueue(session, id, { text,
+  delivery, from? })` notes `plugin.queue.queued` (tagged `ui`, so it is
+  taken beside an open turn) under a host's `QueueId`: a retry of the same
+  input stores nothing, other content under the id is `QueueConflict`, and a
+  session with `capacity` inputs waiting (64) refuses with `QueueFull`.
+  `takeSteers(session)` takes every waiting steer between a turn's steps,
+  none while a tool call waits for its result; `takeNext(session)` takes the
+  oldest waiting input as a turn's message. A turn takes an input by storing
+  the person's message as a `conversation.user.message` naming it, so every
+  memory and reader sends and reads it as the person's; `waitingOf`,
+  `enqueued`, `takenDraft` and `steerable` are the pure rules. Only an open
+  turn takes, so an input is taken once. A task's report can be queued as
+  `next` with `from`. The development journal fixture holds a queued input.
+- `@xandreed/core`: `conversation.user.message`'s data takes the optional
+  key `queued`, the id of the stored input the message took (ADR 0042). No
+  journal format change: a reader of 0.24.0 reads the message as before.
 - `@xandreed/core`: a turn is cancelled through its journal, whoever holds
   it (ADR 0041). `Sessions.cancel(id, turn)` stores the turn's end as
   `Interrupted` marked `cancelled: true`, announces it and gives true; a

@@ -1783,6 +1783,42 @@ places, or replies a caller waits for one by one. Its rules:
   fails with `SessionBusy`.
 - **In the process only.** Queued messages do not survive the process.
 
+### A stored queue: input that outlives the process
+
+When input must survive the process, or come from another one (a page that
+sends a message while the agent answers, a request served beside the one
+that runs the turn), it is stored in the session's journal instead (ADR
+0042). `enqueue(session, id, { text, delivery, from? })` takes a note
+(`Sessions.note`) of `plugin.queue.queued`, tagged `ui`, so it is stored
+whether a turn is open or not, by any `Sessions` over the store. `id` is
+the host's (`QueueId`: a command's id): the same input queued again under
+it stores nothing, so a caller that lost the answer, or got `Contended`,
+asks again; other content under it is `QueueConflict`, and a session with
+`capacity` inputs waiting (64 by default) refuses another (`QueueFull`).
+`delivery` says when a turn takes it: `steer`, between the open turn's
+steps (`takeSteers(session)`, which takes none while a tool call of the
+last answer waits for its result, so the message never lands between a
+call and its result), or `next`, as a turn's first record
+(`takeNext(session)`, the oldest waiting input of either delivery). A
+steer no turn took before its turn ended waits, and is the next turn's.
+
+A turn takes an input by storing the person's message: a
+`conversation.user.message`, as `userMessage(text)` makes it, whose
+`queued` names the input. That one record is the message every memory,
+`turnsOf`, `questionOf` and `askedOf` read, and the receipt `waitingOf`
+reads: an input waits while no user message names it. Only an open turn
+takes, so two processes draining one session cannot take one input twice:
+the second's turn is `SessionBusy`. A drainer reads `waitingOf` before it
+opens a turn, rather than opening one to look, which would store an empty
+turn each time. A background task's report (ADR 0018) is queued as `next`
+with `from`, the task's session: the message a turn takes is the one
+`taskReport` makes, which recall passes over.
+
+Use the inbox when the process that queues is the one that runs the turns
+and a lost message is acceptable; use the stored queue when input must
+outlive the process, come from another, or be retried without being taken
+twice.
+
 ## A store that outlives its process
 
 A store is a part like any other: `JournalStorage` is five calls

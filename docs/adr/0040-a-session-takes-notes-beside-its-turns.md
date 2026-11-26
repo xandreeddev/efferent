@@ -188,3 +188,8 @@ the moment the plugin asks for it.
 *Amended 26 November 2026 (ADR 0041).* A write of the turn that finds the journal closed by another writer now also
 completes the turn's `closed` with that writer's end: this is how a turn held by one process learns that another
 cancelled it. A cancel stores its end as `recover` does, after any note that took its place, eight tries at most.
+
+*Amended 26 November 2026 (ADR 0042).* The host that must note a person's message beside a running turn, named under
+"What would reopen this", is served without lifting `ConversationInTurn`: the message is noted as a queued input
+(`plugin.queue.queued`, tagged `ui`), and the turn takes it as its own `conversation.user.message` when no tool call of
+its last answer waits for a result, so the kernel decides where it lands.

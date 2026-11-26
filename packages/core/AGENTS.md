@@ -172,6 +172,11 @@ kernel's rules:
   is `NoOpenTurn` and its close stores nothing. The sessions kit checks
   `cancel`, `cancel-closed` and `cancel-other-turn`, each with a careless
   subject in `kits.test.ts`.
+- `conversation.user.message`'s data has two optional keys: `from`, the
+  session a report came from (ADR 0018), and `queued`, the id of the stored
+  input the message took (ADR 0042, the sdk's queue), so the person's
+  message is the input's receipt in one record. A reader that does not know
+  a key reads a person's message; neither changes the journal format.
 - A contract carries a plugin's own tagged error as it was raised
   (`PluginFailure`), so core names no plugin's error.
 - `Sessions.create` takes the input as a host writes it

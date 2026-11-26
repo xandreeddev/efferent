@@ -1315,6 +1315,77 @@
           ]
         }
       ]
+    },
+    {
+      "header": {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "owner": "fixture-queued",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "plugin.queue.queued",
+          "data": {
+            "id": "command-1",
+            "text": "Is the archive open on Sunday?",
+            "delivery": "next"
+          },
+          "skippable": false,
+          "tags": [
+            "ui"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 3,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.user.message",
+          "data": {
+            "queued": "command-1"
+          },
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "Is the archive open on Sunday?"
+          }
+        },
+        {
+          "seq": 4,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
     }
   ]
 }

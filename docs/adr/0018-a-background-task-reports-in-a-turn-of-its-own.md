@@ -78,3 +78,7 @@ words by everything that reads the person's words: a chat, a fold of what was as
 - A message from another sender than a task (a webhook, another agent): whether `from` stays a session.
 
 A change to this decision is a new record that supersedes this one; this one is not edited.
+
+*Amended 26 November 2026 (ADR 0042).* A report may also be delivered through the stored queue: queued as `next` with
+`from`, the task's session, it is taken by a turn as the message `taskReport` makes, its `queued` key beside `from`,
+and outlives the process that ran the task.
