@@ -35,7 +35,7 @@ const stock: JournalErasureSubject = careless(() => Effect.succeed({}))
 
 describe("the erasure kit", () => {
   test("has the checks its doc comment lists, and passes on the in-process journal that can erase", async () => {
-    expect(journalErasureConformance(stock).map((check) => check.id)).toEqual(["erase", "erase-missing", "erase-again", "redact", "redact-whole", "redact-missing"])
+    expect(journalErasureConformance(stock).map((check) => check.id)).toEqual(["erase", "erase-missing", "erase-again", "redact", "redact-whole", "redact-changed", "redact-missing"])
     expect(await failedChecks(journalErasureConformance(stock))).toEqual([])
   })
 
@@ -81,6 +81,15 @@ describe("the erasure kit", () => {
         erasure: { redact: (id, changes) => Effect.flatMap(storage.read(id), (journal) => erasure.redact(id, changes.filter((change) => change.place <= journal.events.length))) },
       })))),
       // Takes a redaction of a session it does not hold for one with nothing to redact.
+      // A store that redacts whatever is at a place now, not only the event the change was made from.
+      blind: await failedChecks(journalErasureConformance(careless(({ storage, erasure }) => Effect.succeed({
+        erasure: {
+          redact: (id, changes) => Effect.flatMap(storage.read(id), (journal) => erasure.redact(id, changes.map((change) => {
+            const now = journal.events.find((event) => event.seq === change.place)
+            return now === undefined ? change : { ...change, was: now }
+          }))),
+        },
+      })))),
       forgiving: await failedChecks(journalErasureConformance(careless(({ erasure }) => Effect.succeed({
         erasure: { redact: (id, changes) => erasure.redact(id, changes).pipe(Effect.catchIf((error) => error.reason === "SessionMissing", () => Effect.void)) },
       })))),
@@ -91,6 +100,7 @@ describe("the erasure kit", () => {
       hoarding: ["erase-again"],
       telling: ["redact"],
       partial: ["redact-whole"],
+      blind: ["redact-changed"],
       forgiving: ["redact-missing"],
     })
   })

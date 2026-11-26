@@ -17,7 +17,7 @@ export { KERNEL_VOCABULARY, ListenerFailedData, TurnEndedData, TurnOutcome, Turn
 export { outcomeOf, turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
 export { Journal, Vocabulary, JournalStorageError, UnknownRecord } from "./journal.entity.js"
 export { messageOf, readJournal, vocabularyOf } from "./journal.entity.functions.js"
-export { Branch, Free, Inspection, InvalidSession, JOURNAL_FORMAT, NewSession, SessionHeader, SessionRefused, SessionState, TurnOpen } from "./session.entity.js"
+export { Branch, Origin, Free, Inspection, InvalidSession, JOURNAL_FORMAT, NewSession, SessionHeader, SessionRefused, SessionState, TurnOpen } from "./session.entity.js"
 export type { NewSessionInput } from "./session.entity.js"
 export { abandonedTurn, beginTurn, branchable, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, isReservedOwner, newSession, noteTurn, RESERVED_OWNER_PREFIX, sessionStateOf } from "./session.entity.functions.js"
 export { Core } from "./core.port.js"

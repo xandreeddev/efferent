@@ -35,6 +35,12 @@ const filled = (storage: StorageShape, id: string) => Effect.gen(function* () {
 
 const names = (events: ReadonlyArray<StoredEvent>) => events.map((event) => `${event.seq}:${event.name}`)
 
+/** An event a redaction was made from, as the store gave it; one the journal of three always holds. */
+const at = (events: ReadonlyArray<StoredEvent>, place: number): StoredEvent => events[place - 1] ?? neverStored
+
+/** An event no store holds, for a redaction refused before it is compared. */
+const neverStored: StoredEvent = { seq: Seq.make(1), at: 0, turn, ...stored(noted, { n: 0 }) }
+
 const checks: ReadonlyArray<readonly [string, string, (subject: { readonly storage: StorageShape; readonly erasure: ErasureShape }) => Effect.Effect<void, ConformanceFailure>]> = [
   ["erase", "an erased session is gone from read and list, and the others are as they were", ({ storage, erasure }) => Effect.gen(function* () {
     const erased = yield* filled(storage, "kit-erased")
@@ -67,7 +73,10 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
   ["redact", "each redacted event is its draft at its place, with its turn and time; the others, and the next append, are as they were", ({ storage, erasure }) => Effect.gen(function* () {
     const id = yield* filled(storage, "kit-redacted")
     const before = yield* storage.read(id)
-    yield* erasure.redact(id, [{ place: Seq.make(2), draft: stored(stub, { erased: true }) }, { place: Seq.make(1), draft: stored(noted, { n: "one, rewritten" }) }])
+    yield* erasure.redact(id, [
+      { place: Seq.make(2), was: at(before.events, 2), draft: stored(stub, { erased: true }) },
+      { place: Seq.make(1), was: at(before.events, 1), draft: stored(noted, { n: "one, rewritten" }) },
+    ])
     const after = yield* storage.read(id)
     yield* expect("redact", show(names(after.events)) === show(["1:plugin.kit.erasure-noted", "2:plugin.kit.erasure-stub", "3:plugin.kit.erasure-noted"]), `after a redaction of places 1 and 2 the journal reads ${show(names(after.events))}`)
     const [one, two, three] = after.events
@@ -86,13 +95,30 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
     const id = yield* filled(storage, "kit-whole")
     const before = yield* storage.read(id)
     const erased = stored(stub, { erased: true })
-    yield* refuses("redact-whole", "a redaction of places 2 and 9 of a journal of three", erasure.redact(id, [{ place: Seq.make(2), draft: erased }, { place: Seq.make(9), draft: erased }]),
+    const two = at(before.events, 2)
+    yield* refuses("redact-whole", "a redaction of places 2 and 9 of a journal of three",
+      erasure.redact(id, [{ place: Seq.make(2), was: two, draft: erased }, { place: Seq.make(9), was: { ...two, seq: Seq.make(9) }, draft: erased }]),
       (error) => error._tag === "JournalStorageError" && error.reason === "SeqConflict")
     const after = yield* storage.read(id)
     yield* expect("redact-whole", show(after) === show(before), "a refused redaction changed the journal")
   }).pipe(unexpected("redact-whole"))],
+  ["redact-changed", "a redaction made from an event another redaction changed since is refused whole, and changes nothing", ({ storage, erasure }) => Effect.gen(function* () {
+    const id = yield* filled(storage, "kit-changed")
+    const read = yield* storage.read(id)
+    // Another writer takes the person's words out after this redaction read them.
+    yield* erasure.redact(id, [{ place: Seq.make(2), was: at(read.events, 2), draft: stored(stub, { erased: true }) }])
+    const between = yield* storage.read(id)
+    yield* refuses("redact-changed", "a redaction of places 1 and 2 made from the journal before the other",
+      erasure.redact(id, [
+        { place: Seq.make(1), was: at(read.events, 1), draft: stored(noted, { n: "one, rewritten" }) },
+        { place: Seq.make(2), was: at(read.events, 2), draft: stored(noted, { words: "the secret words of the person" }) },
+      ]),
+      (error) => error._tag === "JournalStorageError" && error.reason === "SeqConflict")
+    const after = yield* storage.read(id)
+    yield* expect("redact-changed", show(after) === show(between), `a redaction made from a changed event changed the journal: ${show(names(after.events))}`)
+  }).pipe(unexpected("redact-changed"))],
   ["redact-missing", "a redaction of a session the store does not hold is refused", ({ erasure }) =>
-    refuses("redact-missing", "a redaction of a session never created", erasure.redact(SessionId.make("kit-never"), [{ place: Seq.make(1), draft: stored(stub, { erased: true }) }]),
+    refuses("redact-missing", "a redaction of a session never created", erasure.redact(SessionId.make("kit-never"), [{ place: Seq.make(1), was: neverStored, draft: stored(stub, { erased: true }) }]),
       (error) => error._tag === "JournalStorageError" && error.reason === "SessionMissing")],
 ]
 
@@ -102,7 +128,8 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
  * false and changes nothing (`erase-missing`); a session created under an erased id starts again, empty
  * (`erase-again`); each redacted event is its own draft at its place, with its turn and time, the words it held
  * gone, the other events, the header and the next append as they were (`redact`); a redaction of a place the journal does not
- * hold is `SeqConflict`, and changes nothing (`redact-whole`); one of a session the store does not hold is
+ * hold is `SeqConflict`, and changes nothing (`redact-whole`); one made from an event another redaction changed since
+ * is `SeqConflict` too, and changes nothing (`redact-changed`, ADR 0048); one of a session the store does not hold is
  * `SessionMissing` (`redact-missing`).
  *
  * @public

@@ -135,12 +135,17 @@ export const branchable = (header: SessionHeader): Result.Result<SessionHeader, 
     ? Result.fail(new SessionRefused({ reason: "Unbranchable", message: `session ${header.id} is kept by a plugin (${header.owner}), and is not branched` }))
     : Result.succeed(header)
 
-/** The header of a branch of `from`, cut at `through`: its owner and parent, and where it was cut. */
+/**
+ * The header of a branch of `from`, cut at `through`: its owner and parent, where it was cut, and, when `from` was a
+ * branch, where each session before it was cut (`origins`, nearest first), so the branch names its origins itself.
+ */
 export const branchHeaderOf = (id: SessionId, from: SessionHeader, through: Seq, createdAt: number): SessionHeader & { readonly branch: Branch } => ({
   id,
   owner: from.owner,
   ...(from.parent === undefined ? {} : { parent: from.parent }),
-  branch: { of: from.id, through },
+  branch: from.branch === undefined
+    ? { of: from.id, through }
+    : { of: from.id, through, origins: [{ of: from.branch.of, through: from.branch.through }, ...(from.branch.origins ?? [])] },
   createdAt,
   format: JOURNAL_FORMAT,
 })

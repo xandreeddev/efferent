@@ -1,7 +1,7 @@
 import { Array as Arr, Clock, Context, Effect, Layer, Option, Ref } from "effect"
 import { byCreation, JournalStorage, JournalStorageError, Seq } from "@xandreed/core"
 import type { Journal, SessionId, StoredEvent } from "@xandreed/core"
-import { draftsByPlace, redactedEvent, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
+import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
 
 type Journals = ReadonlyMap<SessionId, Journal>
@@ -50,7 +50,9 @@ const erasureOver = (journals: Ref.Ref<Journals>) => JournalErasure.of({
   redact: (id, changes) => Ref.modify(journals, (all): Decided<void> => {
     const journal = all.get(id)
     if (journal === undefined) return [Effect.fail(missing(id)), all]
-    return Option.match(refusedPlaces(id, journal.events.length, changes), {
+    const refused = Option.orElse(refusedPlaces(id, journal.events.length, changes), () =>
+      refusedChanged(id, (place) => Option.fromNullishOr(journal.events[place - 1]), changes))
+    return Option.match(refused, {
       onSome: (refused): Decided<void> => [Effect.fail(refused), all],
       onNone: (): Decided<void> => {
         const drafts = draftsByPlace(changes)

@@ -4,7 +4,7 @@ import type { SqlError } from "effect/sql"
 import { JournalStorageError, StoredEvent } from "@xandreed/core"
 import type { JournalStorage } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
-import { draftsByPlace, redactedEvent, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
+import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
 import { postgresJournal } from "./postgres-journal.adapter.js"
@@ -33,8 +33,9 @@ const unreadable = (what: string) => new JournalStorageError({ reason: "Unreadab
  * - `erase(id)`: in one transaction, the session's row held (`FOR UPDATE`: an append, whose event's key checks that
  *   row, waits for it, and one under way is waited for and erased too), then its events and its header deleted.
  * - `redact(id, changes)`: in one transaction, the session's row held and its place checked, each event at a change's
- *   place read and written again as its draft at its place, with its turn and time (`redactedEvent`); a place the
- *   journal does not hold refuses the whole (`SeqConflict`) before anything is written.
+ *   place read and held (`FOR UPDATE`), each checked to be the one its change was made from (`refusedChanged`, ADR
+ *   0048), then written again as its draft at its place, with its turn and time (`redactedEvent`); a place the
+ *   journal does not hold, or an event changed since, refuses the whole (`SeqConflict`) before anything is written.
  *
  * Each runs at READ COMMITTED, and inside a transaction the host opened on the same client is a savepoint of it, as
  * the journal's own calls are (ADR 0038). Every `SqlError` is the journal's `storageErrorOf`. Each call is one span,
@@ -92,13 +93,19 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
         const drafts = draftsByPlace(changes)
         if (drafts.size === 0) return
         const rows = yield* sql`SELECT seq, event FROM ${events} WHERE session = ${id} AND seq IN ${sql.in([...drafts.keys()])} FOR UPDATE`
+        const current = new Map<number, StoredEvent>()
         for (const row of rows) {
           const read = yield* Effect.fromResult(Result.mapError(decodeEventRow(row), () => unreadable(`an event row of ${id}`)))
           const event = yield* Effect.fromResult(Result.mapError(decodeEvent(read.event), () => unreadable(`the event at place ${read.seq} of ${id}`)))
-          const draft = drafts.get(event.seq)
-          if (draft === undefined) continue
+          current.set(event.seq, event)
+        }
+        // Every event is checked against the one its change was made from, under the rows' locks, before any is written.
+        yield* Option.match(refusedChanged(id, (place) => Option.fromNullishOr(current.get(place)), changes), { onNone: () => Effect.void, onSome: Effect.fail })
+        for (const [place, draft] of drafts) {
+          const event = current.get(place)
+          if (event === undefined) continue
           const text = yield* Effect.orDie(encodeEvent(redactedEvent(event, draft)))
-          yield* sql`UPDATE ${events} SET event = ${text} WHERE session = ${id} AND seq = ${read.seq}`
+          yield* sql`UPDATE ${events} SET event = ${text} WHERE session = ${id} AND seq = ${place}`
         }
       })))
     }),

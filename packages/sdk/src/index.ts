@@ -107,7 +107,7 @@ export type {
   ReadCuration, ShownKnowledge, ShownLimits, Staged, TurnSource, TurnSourceOptions,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
-  AliasedData, aliasedEvent, CONTEXT_LIMIT, CuratedData, curatedEvent, Curation, CurationFailedData, curationFailedEvent, CurationRef, Dropped, DROPPED_SHOWN, EndedWhy,
+  AliasedData, aliasedEvent, CONTEXT_LIMIT, ConversationKey, TombstonedTurn, CuratedData, curatedEvent, Curation, CurationFailedData, curationFailedEvent, CurationRef, Dropped, DROPPED_SHOWN, EndedWhy,
   ENTITY_KINDS, ENTITY_NAME_LIMIT, EntityData, entityEvent, EntityId, EntityKind, EntityName, KNOWLEDGE_CHECKS, KNOWLEDGE_OWNER, KNOWLEDGE_PROMPT, KNOWLEDGE_SESSION,
   KNOWLEDGE_VOCABULARY, KnowledgeErasedData, knowledgeErasedEvent, KnowledgeTombstoneData, knowledgeTombstoneEvent, MEMORY_LIMIT, MemoryData, MemoryDay, MemoryEndedData, memoryEndedEvent, memoryEvent, MemoryId, MemoryKind,
   MemoryRestatedData, memoryRestatedEvent, MemoryText, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, Quote, QUOTE_LIMIT, SaidBy, SHOWN_LIMITS,
@@ -115,10 +115,11 @@ export {
   USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
-  contextHeld, endedBy, erasureOf, erasureOfAll, folded, keptFrom, knowledgeOf, nextIds, originOf, ownedKnowledgeId, ownLineage, sourceText, standing, tombstoned, tombstoneOf,
+  contextHeld, conversationKeyOf, endedBy, erasureOf, erasureOfAll, folded, keptFrom, knowledgeOf, nextIds, originOf, ownedKnowledgeId, ownLineage, sourceText, standing,
+  storedKnowledgeOf, tombstoned, tombstoneOf, unfinishedOf, wholeTombstoneOf,
 } from "./contracts/knowledge/knowledge.entity.functions.js"
 export {
-  conversationOwner, curate, curateAgain, eraseKnowledgeOf, eraseOwnedKnowledge, eraseOwnedSources, eraseSources, knowledgeJournal, knowledgeSession, ownedKnowledgeJournal,
+  conversationOwner, curate, curateAgain, eraseKnowledgeOf, finishErasures, eraseOwnedKnowledge, eraseOwnedSources, eraseSources, knowledgeJournal, knowledgeSession, ownedKnowledgeJournal,
   ownedKnowledgeSession,
 } from "./contracts/knowledge/knowledge.usecase.js"
 export type {

@@ -1,14 +1,17 @@
 import { Schema } from "effect"
-import type { Seq, StoredDraft } from "@xandreed/core"
+import type { Seq, StoredDraft, StoredEvent } from "@xandreed/core"
 
 /**
  * One change a redaction makes (ADR 0046): the event at `place` replaced by `draft` (its name, data, tags, skip flag
- * and message), at the same place, with the same turn and time.
+ * and message), at the same place, with the same turn and time, if the event there is still `was`, the event the
+ * redaction was made from (its name, data and message; ADR 0048). A change made from an event another writer has
+ * changed since would put back what that writer took out: the store refuses the whole redaction instead.
  *
  * @public
  */
 export interface Redaction {
   readonly place: Seq
+  readonly was: StoredEvent
   readonly draft: StoredDraft
 }
 

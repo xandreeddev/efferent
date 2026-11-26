@@ -32,12 +32,23 @@ export class InvalidSession extends Schema.TaggedError<InvalidSession>()("Invali
 }) {}
 
 /**
- * Where a branch was cut (ADR 0016): the session it was copied from, and the place of the last record copied, the
- * end of a closed turn. The branch's journal starts as those records, as they were stored.
+ * A session a branch's records were first copied from, and the place of the last of them (ADR 0048).
  *
  * @public
  */
-export const Branch = Schema.Struct({ of: SessionId, through: Seq })
+export const Origin = Schema.Struct({ of: SessionId, through: Seq })
+export type Origin = typeof Origin.Type
+
+/**
+ * Where a branch was cut (ADR 0016): the session it was copied from, and the place of the last record copied, the
+ * end of a closed turn. The branch's journal starts as those records, as they were stored. When the session it was
+ * cut from was a branch itself, `origins` names where that one was cut, and so on, nearest first (ADR 0048): a
+ * branch's records keep their places, so each origin's records are the branch's up to its `through`, and where a
+ * record was first said is known from the branch alone, whatever became of the sessions between.
+ *
+ * @public
+ */
+export const Branch = Schema.Struct({ of: SessionId, through: Seq, origins: Schema.optionalKey(Schema.Array(Origin)) })
 export type Branch = typeof Branch.Type
 
 /**

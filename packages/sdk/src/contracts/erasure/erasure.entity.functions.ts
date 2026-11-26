@@ -1,4 +1,4 @@
-import { Option, Result, Schema } from "effect"
+import { Option, Predicate, Result, Schema } from "effect"
 import { JournalStorageError } from "@xandreed/core"
 import type { Seq, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
 import { mediaHashOf } from "../media/media.entity.functions.js"
@@ -52,4 +52,28 @@ export const refusedPlaces = (id: SessionId, last: number, changes: ReadonlyArra
   return outside === undefined
     ? Option.none()
     : Option.some(new JournalStorageError({ reason: "SeqConflict", message: `the journal of ${id} holds no event at place ${outside}: it is at ${last}` }))
+}
+
+/** A JSON value as text with every object's keys in code-unit order: two values that are equal read the same. */
+const canonical = (value: unknown): string =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(",")}]`
+    : Predicate.isObject(value)
+    ? `{${Object.keys(value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((key) => `${JSON.stringify(key)}:${canonical(Reflect.get(value, key))}`).join(",")}}`
+    : JSON.stringify(value) ?? "null"
+
+/** Whether two events are the same record: their name, data and message. */
+export const sameRecord = (a: StoredEvent, b: StoredEvent): boolean =>
+  a.name === b.name && canonical(a.message) === canonical(b.message) && canonical(a.data) === canonical(b.data)
+
+/**
+ * Why a redaction is refused because an event it changes is no longer the one it was made from (ADR 0048), or none:
+ * `SeqConflict`, naming the place. `now` gives the event the journal holds at a place. A store calls it, with the
+ * events held for the redaction, before it changes anything.
+ */
+export const refusedChanged = (id: SessionId, now: (place: Seq) => Option.Option<StoredEvent>, changes: ReadonlyArray<Redaction>): Option.Option<JournalStorageError> => {
+  const moved = changes.find((change) => !Option.exists(now(change.place), (event) => sameRecord(event, change.was)))
+  return moved === undefined
+    ? Option.none()
+    : Option.some(new JournalStorageError({ reason: "SeqConflict", message: `the event at place ${moved.place} of ${id} is no longer the one the redaction was made from: nothing was redacted` }))
 }

@@ -219,6 +219,16 @@ describe("where a branch is cut", () => {
     })
   })
 
+  test("a branch of a branch names every session before it and where each was cut, nearest first", () => {
+    const a = SessionId.make("a")
+    const b: SessionHeader = { id: SessionId.make("b"), owner: Owner.make("learner"), branch: { of: a, through: Seq.make(4) }, createdAt: 5, format: JOURNAL_FORMAT }
+    const c = branchHeaderOf(SessionId.make("c"), b, Seq.make(7), 6)
+    expect(c.branch).toEqual({ of: SessionId.make("b"), through: Seq.make(7), origins: [{ of: a, through: Seq.make(4) }] })
+    expect(branchHeaderOf(SessionId.make("d"), c, Seq.make(9), 7).branch).toEqual({
+      of: SessionId.make("c"), through: Seq.make(9), origins: [{ of: SessionId.make("b"), through: Seq.make(7) }, { of: a, through: Seq.make(4) }],
+    })
+  })
+
   test("a header with a branch reads back; read by a reader that does not know branches it is a session of its own", () => {
     const text = JSON.stringify({ id: "b", owner: "learner", branch: { of: "s", through: 3 }, createdAt: 9, format: JOURNAL_FORMAT })
     expect(Result.getOrThrow(Schema.decodeUnknownResult(Schema.fromJsonString(SessionHeaderSchema))(text)).branch).toEqual({ of: id, through: Seq.make(3) })
