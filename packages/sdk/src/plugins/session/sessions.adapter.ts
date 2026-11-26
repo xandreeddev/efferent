@@ -28,7 +28,7 @@ import {
   turnEndedEvent,
   turnStarted,
 } from "@xandreed/core"
-import type { AnnouncedEvent, Decide, ListenerFailed, LiveDefinition, Noted, OpenSession, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome } from "@xandreed/core"
+import type { Admit, AnnouncedEvent, Decide, ListenerFailed, LiveDefinition, Noted, OpenSession, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome } from "@xandreed/core"
 import { CONVERSATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, SESSION_ATTRIBUTE, TURN_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 
 /**
@@ -54,6 +54,12 @@ export interface SessionsOptions {
    * have ids it can name.
    */
   readonly mintId?: Effect.Effect<SessionId>
+  /**
+   * The host's admission of a turn (ADR 0045), run around the append of the turn's start and nothing else, each time
+   * one is tried: a host runs it in its own transaction beside its own count, or refuses with `SessionRefused`
+   * `NotAdmitted`, and then nothing is stored, announced or held. Every turn is let through when left out.
+   */
+  readonly admit?: Admit
 }
 
 /**
@@ -388,6 +394,20 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
   })
 
   /**
+   * A turn's start stored at `place`, inside the host's admission (ADR 0045) when it gave one, or none when another
+   * writer took the place. The admission is around the store's own append, before a conflict is read as none: a start
+   * that lost its place fails inside it, so a host's transaction around it rolls back, and the next try is admitted
+   * again.
+   */
+  const admittedStart = (id: SessionId, place: Seq, turn: TurnNumber): Effect.Effect<Option.Option<StoredEvent>, JournalStorageError | SessionRefused> => {
+    const start = storage.append(id, place, turn, turnStarted(turn))
+    return (options.admit === undefined ? start : options.admit(start, { id, turn })).pipe(
+      Effect.map(Option.some),
+      Effect.catchTag("JournalStorageError", (error) => error.reason === "SeqConflict" ? Effect.succeed(Option.none<StoredEvent>()) : Effect.fail(error)),
+    )
+  }
+
+  /**
    * The claim on the journal: `core.session.turn.started` stored at the next place of a free session, read now (the
    * store is the truth). A conflict there is another writer's: a turn it opened is `SessionBusy`, not a storage
    * failure, and a note it took the place with (ADR 0040) is passed: the journal is read again, and the claim made
@@ -401,7 +421,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       const begun = beginTurn(state)                                // Free → TurnOpen, or SessionBusy
       if (Result.isFailure(begun)) return yield* Effect.fail(retried === 0 ? begun.failure : busy(id, "another writer opened a turn"))
       const { turn } = begun.success
-      const started = yield* appendAt(id, placeOf(journal.events), turn, turnStarted(turn))
+      const started = yield* admittedStart(id, placeOf(journal.events), turn)
       if (Option.isSome(started)) return { turn, started: started.value }
       if (retried >= RETRIES) return yield* Effect.fail(contended(id, "the start of a turn"))
     }

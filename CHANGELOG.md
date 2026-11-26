@@ -189,6 +189,15 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `Clock`; `postgresJournal` reads the database's `clock_timestamp()`, and
   stamps an append's `at` with it inside the append's transaction, so every
   writer of a schema stamps by one clock where each stamped by its own.
+- `@xandreed/core` and `@xandreed/sdk`: a host admits a turn around its
+  start (ADR 0045). `sessions({ admit })` takes an `Admit`, given the
+  append of a turn's start and its `Admission` (the session and the turn),
+  and runs it around that append alone, each time one is tried: a host over
+  Postgres runs the start in its own transaction beside its own count, so an
+  allowance is spent if and only if the turn opened. A refusal is
+  `SessionRefused` with the new reason `NotAdmitted` in the host's words,
+  storing, announcing and holding nothing. The sessions kit checks it
+  (`admit-refused`) for a subject that `admits`.
 
 ### Changed
 
@@ -216,6 +225,11 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 - **Breaking for a hand-written `JournalStorage`:** a store of a host's own
   must add `now`, the clock its appends stamp `at` with (over Effect's
   clock, `Clock.currentTimeMillis`).
+- **Breaking for a sessions kit subject and an exhaustive match of
+  `SessionRefused`:** a subject's `open` is handed a third argument, the
+  kit's options (`SessionsSubjectOptions`: `admit`), and a subject that sets
+  `admits` builds its plugin with it; a caller that matched every reason
+  must handle `NotAdmitted`.
 
 ## 0.24.0 — 2026-11-24
 

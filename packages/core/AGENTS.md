@@ -182,6 +182,14 @@ kernel's rules:
   after the record), `closed-pending` (a turn its own scope closed leaves
   `closed` pending, a cancel asked while its end is announced included) and
   `cancel-other-turn`, each with a careless subject in `kits.test.ts`.
+- A host may admit a turn (ADR 0045): `Admit`, given the append of a turn's
+  start and its `Admission` (the session and the turn it would open), runs
+  it or refuses with `SessionRefused` `NotAdmitted` in the host's words; a
+  plugin that takes one runs it around that append alone, each try, and
+  nothing else. `Admit` needs nothing. The sessions kit hands its own to
+  `SessionsSubject.open` as a third argument (`SessionsSubjectOptions`) and
+  checks it for a subject that `admits` (`admit-refused`), with the careless
+  `unadmitted` in `kits.test.ts`.
 - `conversation.user.message`'s data has two optional keys: `from`, the
   session a report came from (ADR 0018), and `queued`, the id of the stored
   input the message took (ADR 0042, the sdk's queue), so the person's

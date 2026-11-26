@@ -11,7 +11,8 @@ import type { JournalStorage } from "./journal-storage.port.js"
 import { byCreation } from "./session.entity.functions.js"
 import { assistantMessage, userMessage } from "./conversation.entity.functions.js"
 import { assistantMessageEvent, userMessageEvent } from "./conversation.entity.js"
-import type { Sessions } from "./sessions.port.js"
+import { SessionRefused } from "./session.entity.js"
+import type { Admission, Admit, Sessions } from "./sessions.port.js"
 import { turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
 import { listenerFailedEvent, turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
 import type { TurnOutcome } from "./vocabulary.entity.js"
@@ -29,13 +30,54 @@ type JournalStorageShape = Context.Service.Shape<typeof JournalStorage>
  * store as `around` gives it back, and gives the kit the store itself: the
  * kit uses `around` to have another writer take a place at the moment the
  * plugin asks for it (ADR 0040), and a check that needs it fails when the
- * plugin never asked through it.
+ * plugin never asked through it. A plugin built with the options the kit
+ * hands `open` says so: `admits`, built with the kit's `admit` (ADR 0045),
+ * whose check is then run (`admit-refused`).
  *
  * @public
  */
 export interface SessionsSubject {
-  readonly open: (core: CoreShape, around: (store: JournalStorageShape) => JournalStorageShape) => Effect.Effect<{ readonly sessions: SessionsShape; readonly storage: JournalStorageShape }, never, Scope.Scope>
+  readonly open: (core: CoreShape, around: (store: JournalStorageShape) => JournalStorageShape, options: SessionsSubjectOptions) => Effect.Effect<{ readonly sessions: SessionsShape; readonly storage: JournalStorageShape }, never, Scope.Scope>
+  /** Whether `open` builds the plugin with the `admit` the kit hands it, so the kit checks it (`admit-refused`). */
+  readonly admits?: boolean
 }
+
+/**
+ * What the kit hands a subject's `open` to build its plugin with: `admit`, the kit's own admission of a turn
+ * (ADR 0045), which lets every turn through unless the check refuses it.
+ *
+ * @public
+ */
+export interface SessionsSubjectOptions {
+  readonly admit: Admit
+}
+
+/**
+ * The kit's admission: every start let through, and the journal as the start left it read once it returned, until a
+ * check has it refuse with words of its own; each turn it was asked to admit, kept.
+ */
+const kitAdmission = Effect.map(
+  Effect.all([Ref.make(Option.none<string>()), Ref.make<ReadonlyArray<string>>([]), Ref.make(Option.none<JournalStorageShape>())], { concurrency: 1 }),
+  ([refusing, asked, reader]) => ({
+    admit: (<A, E>(start: Effect.Effect<A, E>, admission: Admission) => Effect.andThen(
+      Effect.flatMap(Ref.get(refusing), (refusal) => Option.match(refusal, {
+        onNone: () => Effect.void,
+        onSome: (message) => Effect.andThen(
+          Ref.update(asked, (all) => [...all, `turn ${admission.turn}: refused`]),
+          Effect.fail(new SessionRefused({ reason: "NotAdmitted", message })),
+        ),
+      })),
+      Effect.tap(start, () => Effect.flatMap(Ref.get(reader), (storage) => Option.match(storage, {
+        onNone: () => Effect.void,
+        onSome: (store) => Effect.flatMap(store.read(admission.id), (journal) =>
+          Ref.update(asked, (all) => [...all, `turn ${admission.turn}: ${journal.events.filter((event) => event.name === STARTED).length} started`])),
+      }))),
+    )) satisfies Admit,
+    refuse: (message: Option.Option<string>) => Ref.set(refusing, message),
+    readWith: (storage: JournalStorageShape) => Ref.set(reader, Option.some(storage)),
+    asked: Ref.get(asked),
+  }),
+)
 
 /**
  * Another writer at the store, as the kit arms it: before the plugin's next append of a record named `name`, it
@@ -149,7 +191,12 @@ const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, 
  * a cancel asked by a waiting listener of a record of the turn returns, and
  * the end is heard after that record (`cancel-ordered`); a turn its own
  * scope closed leaves its `closed` pending, a cancel asked while its end is
- * announced included (`closed-pending`).
+ * announced included (`closed-pending`). For a subject that `admits` (ADR
+ * 0045): a turn the kit's admission refuses fails with `SessionRefused`
+ * `NotAdmitted` in the kit's words, runs no body, stores, announces and
+ * holds nothing, the next turn opening as turn 1; the admission is asked once
+ * per turn, around its start (the start is stored when the start it was
+ * handed returns), and never for a note (`admit-refused`).
  *
  * @public
  */
@@ -166,6 +213,9 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       /** Have another writer take the place of the plugin's next append of `name`, and say whether it did. */
       readonly takeBefore: (name: string, draft: StoredDraft) => Effect.Effect<void>
       readonly taken: Effect.Effect<boolean>
+      /** Have the kit's admission refuse every turn with these words, or let them through again; and what it was asked. */
+      readonly refuseAdmission: (message: Option.Option<string>) => Effect.Effect<void>
+      readonly admitted: Effect.Effect<ReadonlyArray<string>>
     }) => Effect.Effect<void, { readonly _tag: string; readonly message: string }, Scope.Scope>,
   ): ConformanceCheck => ({
     id,
@@ -174,10 +224,12 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       const core = yield* makeCore()
       const seen = yield* Ref.make<ReadonlyArray<KernelEvent>>([])
       const writer = yield* anotherWriter
-      const { sessions, storage } = yield* subject.open(core, writer.around)
+      const admission = yield* kitAdmission
+      const { sessions, storage } = yield* subject.open(core, writer.around, { admit: admission.admit })
+      yield* admission.readWith(storage)
       yield* Effect.forEach(watched, (definition) =>
         core.on(definition, (event) => Ref.update(seen, (all) => [...all, event]), { wait: true, name: "kit-watch" }), { concurrency: 1, discard: true })
-      yield* body({ core, sessions, storage, seen: Ref.get(seen), takeBefore: writer.arm, taken: writer.fired })
+      yield* body({ core, sessions, storage, seen: Ref.get(seen), takeBefore: writer.arm, taken: writer.fired, refuseAdmission: admission.refuse, admitted: admission.asked })
     })).pipe(unexpected(id)),
   })
   const names = (events: ReadonlyArray<{ readonly name: string }>) => events.map((event) => event.name)
@@ -780,5 +832,28 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       yield* expect("cancel-other-turn", show(said(journal.events)) === show([STARTED, "one", ENDED, STARTED, "two", ENDED]) && outcomeOf(Option.fromNullishOr(journal.events.at(-1))) === "Completed",
         `cancels of turns not open left ${show(journal.events)}`)
     })),
+    ...(subject.admits !== true ? [] : [
+      check("a turn the host's admission refuses is refused as not admitted in the host's words, and stores, announces and holds nothing; the admission runs around the start alone", "admit-refused", ({ sessions, seen, refuseAdmission, admitted }) => Effect.gen(function* () {
+        const id = yield* sessions.create({ owner })
+        const words = "the kit's host has no turn left to give this session"
+        const ran = yield* Ref.make(false)
+        yield* refuseAdmission(Option.some(words))
+        const refusal = yield* sessions.turn(id, () => Ref.set(ran, true)).pipe(Effect.match({
+          onSuccess: () => "the turn opened",
+          onFailure: (error) => error._tag === "SessionRefused" ? `${error.reason}: ${error.message}` : `${error._tag}: ${error.message}`,
+        }))
+        yield* expect("admit-refused", refusal === `NotAdmitted: ${words}`, `a turn the admission refused gave ${refusal}`)
+        const refused = yield* sessions.read(id)
+        const heard = (yield* seen).filter((event) => event._tag === "Stored" && event.session === id)
+        yield* expect("admit-refused", !(yield* Ref.get(ran)) && refused.events.length === 0 && heard.length === 0,
+          `a turn the admission refused ran its body (${yield* Ref.get(ran)}), stored ${show(names(refused.events))} and was heard as ${show(names(heard))}`)
+        yield* refuseAdmission(Option.none())
+        const opened = yield* sessions.turn(id, (session) => Effect.as(session.append(note("admitted")), session.turn))
+        yield* sessions.note(id, noting(mark("beside, never admitted")))
+        const asked = yield* admitted
+        yield* expect("admit-refused", opened === 1 && show(asked) === show(["turn 1: refused", "turn 1: 1 started"]),
+          `the turn after a refused one was turn ${opened}, and the admission was asked ${show(asked)}: once per turn, around its start, never for a note`)
+      })),
+    ]),
   ]
 }

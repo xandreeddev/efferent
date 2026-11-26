@@ -655,7 +655,11 @@ imports `node:path` and must be caught.
   end, which tries with no bound, yielding between tries, since the body's
   records are stored, while each conflict follows a record past the place it
   tried (a conflict over a journal that holds nothing past it is the store's
-  failure, the turn left open). `cancel` (ADR 0041) decides in one
+  failure, the turn left open). `SessionsOptions.admit` (ADR 0045) runs
+  around the store's own append of a turn's start (`admittedStart`), before
+  a conflict is read as none, so a start that lost its place fails inside it
+  and the next try is admitted again; a refusal (`NotAdmitted`) stores and
+  holds nothing. `cancel` (ADR 0041) decides in one
   `Ref.modify` of the held sessions (each a `Hold`: the claim's own token,
   which alone releases it, and an `Option<Opened>`, none while a turn opens
   or a recovery or cancel runs) whether the turn is this plugin's (busy
@@ -874,7 +878,9 @@ imports `node:path` and must be caught.
   under several scheduler budgets; a recovery cut short at many points
   never leaving the session held; a cancel by the holding plugin of a turn
   another plugin closed completing `closed` at once; read back by `turnsOf`;
-  two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
+  two session plugins over one store; a host's admission run around each try
+  of a start, the try a note took failing inside it, and a refusal storing
+  nothing; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact
   over twenty, each context starting with the one before between them,
@@ -1261,7 +1267,13 @@ the package roots.
   SERIALIZABLE (each client's `default_transaction_isolation`, checked
   first); an append inside the host's transaction on the same client,
   unseen by another connection until the host commits, and gone when the
-  host rolls back; the schemas refused, left as they were; rows that do not decode; the region `docs/kernel.md` quotes; and,
+  host rolls back; the schemas refused, left as they were; rows that do not decode; the region `docs/kernel.md` quotes;
+  an append stamped with the database's clock under a writer's clock pinned
+  at 0 (ADR 0043); several instances of a host, each a pool, a `Core` and a
+  session plugin of its own over one schema (`instance`): turns counted in
+  the host's own table in the transaction of each start, the last allowance
+  spent and the next turn `NotAdmitted`, and a host that refuses after the
+  start rolling the start back with its transaction (ADR 0045); and,
   with no database, `storageErrorOf` as a table, the schema names and a
   client that is no Postgres client refused with nothing sent),
   `writer/*.test.ts` (the verdict table; on each store, a second process

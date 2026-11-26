@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Clock, Context, Deferred, Effect, Fiber, Layer, Option, Order, Ref, Scheduler, Schema, Stream } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Order, Ref, Scheduler, Schema, Stream } from "effect"
 import type { Scope } from "effect"
-import { Core, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, Owner, Seq, SessionId, Sessions, JournalStorage, JournalStorageError, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
-import type { StoredDraft, TurnOutcome } from "@xandreed/core"
+import { Core, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, Owner, Seq, SessionId, SessionRefused, Sessions, JournalStorage, JournalStorageError, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
+import type { Admit, StoredDraft, TurnOutcome } from "@xandreed/core"
 import { inProcessJournal } from "../journal-in-process/journal.adapter.js"
 import { sessions } from "./sessions.adapter.js"
 import { turnsOf } from "../../contracts/turn/turns.entity.functions.js"
@@ -887,6 +887,46 @@ describe("a cancelled turn (ADR 0041)", () => {
       return turnsOf((yield* storage.read(id)).events).map((turn) => Option.map(turn.closed, (closed) => closed.outcome))
     }))
     expect(result).toEqual([Option.some(CANCELLED)])
+  })
+})
+
+describe("a host's admission of a turn (ADR 0045)", () => {
+  const note = () => stored(noted, {})
+
+  test("runs around each try of the start: a try whose place a note took fails inside it, and the next try is admitted again", async () => {
+    const result = await run(Effect.gen(function* () {
+      const tries = yield* Ref.make<ReadonlyArray<string>>([])
+      const admit: Admit = (start, admission) => Effect.onExit(start, (exit) => Ref.update(tries, (all) => [...all, `turn ${admission.turn}: ${Exit.isSuccess(exit) ? "stored" : "failed"}`]))
+      const { plugins: [turns], taken, names } = yield* over(1, { admit })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      yield* taken(STARTED, 1, note)
+      const turn = yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      return { turn, tries: yield* Ref.get(tries), names: yield* names(id) }
+    }))
+    expect(result).toEqual({ turn: 1, tries: ["turn 1: failed", "turn 1: stored"], names: [noted.name, STARTED, ENDED] })
+  })
+
+  test("refused, refuses the turn as NotAdmitted in the host's words: its body never runs, nothing is stored, and the session is free", async () => {
+    const result = await run(Effect.gen(function* () {
+      const open = yield* Ref.make(false)
+      const admit: Admit = (start) => Effect.andThen(
+        Effect.flatMap(Ref.get(open), (yes) => yes ? Effect.void : Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: "no turn is left this month" }))),
+        start,
+      )
+      const { plugins: [turns], names } = yield* over(1, { admit })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const ran = yield* Ref.make(false)
+      const refused = yield* Effect.flip(turns.turn(id, () => Ref.set(ran, true)))
+      const after = yield* names(id)
+      yield* Ref.set(open, true)
+      return { refused, ran: yield* Ref.get(ran), after, next: yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn))) }
+    }))
+    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "NotAdmitted", message: "no turn is left this month" })
+    expect(result.ran).toBe(false)
+    expect(result.after).toEqual([])
+    expect(result.next).toBe(1)
   })
 })
 

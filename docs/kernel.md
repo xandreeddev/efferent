@@ -2176,6 +2176,19 @@ const over = (url: Redacted.Redacted, schema: string) => sessions().pipe(
 )
 ```
 
+A host that rations turns (an allowance a month, a cap per conversation)
+gives the session plugin an admission, `sessions({ admit })`
+([ADR 0045](adr/0045-a-host-admits-a-turn-around-its-start.md)): an `Admit`
+run around the append of a turn's start and nothing else, each time one is
+tried. Over Postgres, the host runs the start inside its own transaction on
+the client its journal is given, beside its own count, so the allowance is
+spent if and only if the turn's start is stored; a start whose place another
+writer took fails inside it and rolls the count back, and the next try is
+admitted again. A refusal is `SessionRefused` with the reason `NotAdmitted`
+and the host's words: nothing is stored or announced, and the body never
+runs. `Admit` needs nothing, so the stack's type does not change: the host
+builds it where it holds its client.
+
 What no process holds, no process can say is abandoned. A turn whose writer
 died stays open, and the session is busy, until the host closes it with
 `Sessions.recover`; which writers are gone is the host's to know (a request

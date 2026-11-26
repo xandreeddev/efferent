@@ -8,11 +8,13 @@ import {
   Core,
   JOURNAL_FORMAT,
   JournalStorage,
+  JournalStorageError,
   journalStorageConformance,
   kernel,
   Owner,
   Seq,
   SessionId,
+  SessionRefused,
   Sessions,
   sessionsConformance,
   stored,
@@ -25,6 +27,7 @@ import {
 import type { JournalStorageSubject, SessionsSubject } from "@xandreed/core"
 import type { Scope } from "effect"
 import { sessions } from "../../plugins/session/sessions.adapter.js"
+import type { SessionsOptions } from "../../plugins/session/sessions.adapter.js"
 import { failedChecks } from "../testing.js"
 import { postgresJournal } from "./postgres-journal.adapter.js"
 import { PLACE_KEY, POSTGRES_LAYOUT, POSTGRES_STORE, SESSION_KEY } from "./postgres-journal.entity.js"
@@ -94,9 +97,10 @@ const storageSubject: JournalStorageSubject = {
 }
 
 const sessionsSubject: SessionsSubject = {
-  open: (core, around) => Effect.gen(function* () {
+  admits: true,
+  open: (core, around, options) => Effect.gen(function* () {
     const storage = yield* storageIn(yield* freshSchema)
-    const built = yield* Layer.build(sessions().pipe(Layer.provide(Layer.merge(Layer.succeed(Core, core), Layer.succeed(JournalStorage, around(storage))))))
+    const built = yield* Layer.build(sessions(options).pipe(Layer.provide(Layer.merge(Layer.succeed(Core, core), Layer.succeed(JournalStorage, around(storage))))))
     return { sessions: Context.get(built, Sessions), storage }
   }),
 }
@@ -415,5 +419,79 @@ describe("the Postgres journal", () => {
       return [first, second]
     }))
     expect(result).toEqual([1, 2])
+  }, 30_000)
+})
+
+/**
+ * One instance of a host over a schema, as a process of its own would build it: a pool of its own, the journal over
+ * it, a `Core` and the session plugin with `options`. Its `sql` is the client its journal is given, so a host's
+ * transaction on it is the journal's too.
+ */
+const instance = (schema: string, options: (sql: SqlClient.SqlClient) => SessionsOptions = () => ({})) => Effect.gen(function* () {
+  const below = yield* Effect.orDie(Layer.build(postgresJournal({ schema }).pipe(Layer.provideMerge(client()), Layer.merge(kernel()))))
+  const sql = Context.get(below, SqlClient.SqlClient)
+  const built = yield* Layer.build(sessions(options(sql)).pipe(Layer.provide(Layer.succeedContext(below))))
+  return { sql, storage: Context.get(below, JournalStorage), core: Context.get(below, Core), sessions: Context.get(built, Sessions) }
+})
+
+describe("several instances of a host over one database", () => {
+  /**
+   * A host's admission (ADR 0045) that takes one of a table's allowances in its own transaction, around the start:
+   * none left is `NotAdmitted`, and a start that fails rolls its allowance back.
+   */
+  const allowances = (schema: string, after: Effect.Effect<void, SessionRefused> = Effect.void) => (sql: SqlClient.SqlClient): SessionsOptions => ({
+    admit: (start) => sql.withTransaction(Effect.gen(function* () {
+      const taken = yield* sql`UPDATE ${sql(`${schema}_host.allowance`)} SET remaining = remaining - 1 WHERE remaining > 0 RETURNING remaining`
+      if (taken.length === 0) return yield* Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: "the host has no turn left to give" }))
+      const value = yield* start
+      yield* after
+      return value
+    })).pipe(Effect.catchIf(SqlError.isSqlError, (cause) => Effect.fail(storageErrorOf("the allowance could not be taken", cause)))),
+  })
+  /** A schema of the host's own beside the journal's, holding `remaining` allowances, dropped with the scope. */
+  const hostTable = (schema: string, remaining: number) => Effect.acquireRelease(
+    Effect.orDie(onDatabase((sql) => Effect.all([
+      sql`CREATE SCHEMA ${sql(`${schema}_host`)}`,
+      sql`CREATE TABLE ${sql(`${schema}_host.allowance`)} (remaining integer NOT NULL)`,
+      sql`INSERT INTO ${sql(`${schema}_host.allowance`)} VALUES (${remaining})`,
+    ], { concurrency: 1 }))),
+    () => Effect.orDie(onDatabase((sql) => sql`DROP SCHEMA IF EXISTS ${sql(`${schema}_host`)} CASCADE`)),
+  )
+  const remainingIn = (schema: string) => Effect.orDie(onDatabase((sql) => sql<{ readonly remaining: number }>`SELECT remaining FROM ${sql(`${schema}_host.allowance`)}`))
+
+  test.skipIf(off)("count their turns in the host's own table, in the transaction of each turn's start: an allowance spent is a turn opened, and none left is NotAdmitted", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      yield* hostTable(schema, 1)
+      const a = yield* instance(schema, allowances(schema))
+      const b = yield* instance(schema, allowances(schema))
+      const id = yield* a.sessions.create({ owner: "host" })
+      const first = yield* a.sessions.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      const refused = yield* Effect.flip(b.sessions.turn(id, (session) => Effect.succeed(Number(session.turn))))
+      const journal = yield* b.sessions.read(id)
+      return { first, refused, names: journal.events.map((event) => event.name), remaining: yield* remainingIn(schema) }
+    }))
+    expect(result.first).toBe(1)
+    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "NotAdmitted", message: "the host has no turn left to give" })
+    expect(result.names).toEqual([turnStartedEvent.name, turnEndedEvent.name])
+    expect(result.remaining).toEqual([{ remaining: 0 }])
+  }, 30_000)
+
+  test.skipIf(off)("roll a start back with the host's transaction: a host that refuses after the start was stored leaves no start, and its allowance untouched", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      yield* hostTable(schema, 1)
+      const refusesLate = yield* instance(schema, allowances(schema, Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: "the host changed its mind" }))))
+      const id = yield* refusesLate.sessions.create({ owner: "host" })
+      const refused = yield* Effect.flip(refusesLate.sessions.turn(id, () => Effect.void))
+      const journal = yield* refusesLate.storage.read(id)
+      const other = yield* instance(schema)
+      const next = yield* other.sessions.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      return { refused, events: journal.events.length, remaining: yield* remainingIn(schema), next }
+    }))
+    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "NotAdmitted", message: "the host changed its mind" })
+    expect(result.events).toBe(0)
+    expect(result.remaining).toEqual([{ remaining: 1 }])
+    expect(result.next).toBe(1)
   }, 30_000)
 })

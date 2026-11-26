@@ -94,10 +94,11 @@ export type SessionState = typeof SessionState.Type
  * (`NoClosedTurn`), a write that found its place taken by other writers every time it tried, and stored nothing
  * (`Contended`, ADR 0040): a note, a turn's own write, its claim or a recovery's end, never a turn's end, which tries
  * until it is stored; or a note of a record of the conversation while a turn is open,
- * which could land between a tool call and its result (`ConversationInTurn`, ADR 0040).
+ * which could land between a tool call and its result (`ConversationInTurn`, ADR 0040); or a turn the host's
+ * admission refused around its start, in the host's own words, with nothing stored (`NotAdmitted`, ADR 0045).
  */
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()("SessionRefused", {
-  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn"]),
+  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn", "NotAdmitted"]),
   message: Schema.String,
 }) {}
 

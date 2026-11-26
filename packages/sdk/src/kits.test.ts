@@ -41,6 +41,7 @@ import { filesSearch, Search, searchConformance } from "./index.js"
 import { CurationFailed, curationOf, Curator, curatorConformance } from "./index.js"
 import { EmbedFailed, Embedder, embedderConformance, inMemoryVectors, recordedEmbedder, VectorsRefused, VectorStore, vectorStoreConformance } from "./index.js"
 import { FileChanged, Files, filesConformance, inMemoryFiles, flatMemory, inProcessJournal, messageText, paired, pointed, promptMessage, sessions, Summarizer, summarizerConformance, SummaryFailed, summaryMemory, webStorageJournal, flatMemoryWith } from "./index.js"
+import type { SessionsOptions } from "./index.js"
 
 /*
  * The contracts' kits: each passes on its stock plugin, and each
@@ -200,18 +201,21 @@ const redrafted = (event: { readonly data: Schema.Json; readonly skippable: bool
 
 describe("the sessions kit", () => {
   type Around = (store: StorageShape) => StorageShape
-  /** The stock session plugin over a store as the kit's `around` gives it back, and that store: the in-process one when none is given. */
-  const stockOver = (core: CoreShape, around: Around, store: Layer.Layer<JournalStorage> = inProcessJournal()) => Effect.gen(function* () {
+  /**
+   * The stock session plugin over a store as the kit's `around` gives it back, and that store: the in-process one when
+   * none is given; with the options the kit handed, when given.
+   */
+  const stockOver = (core: CoreShape, around: Around, store: Layer.Layer<JournalStorage> = inProcessJournal(), options: SessionsOptions = {}) => Effect.gen(function* () {
     const storage = yield* built(JournalStorage, store, Layer.empty)
-    const inner = yield* built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage))))
+    const inner = yield* built(Sessions, sessions(options), Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage))))
     return { sessions: inner, storage }
   })
-  const stock: SessionsSubject = { open: (core, around) => stockOver(core, around) }
+  const stock: SessionsSubject = { admits: true, open: (core, around, options) => stockOver(core, around, inProcessJournal(), options) }
   /** The stock plugin with something about it changed. */
   const changed = (change: (inner: SessionsShape, core: CoreShape, storage: StorageShape) => SessionsShape): SessionsSubject => ({
     open: (core, around) => Effect.map(stockOver(core, around), ({ sessions: inner, storage }) => ({ sessions: change(inner, core, storage), storage })),
   })
-  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation", "claim-note", "end-note", "recover-note", "cancel", "cancel-closed", "cancel-ordered", "closed-pending", "cancel-other-turn"]
+  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation", "claim-note", "end-note", "recover-note", "cancel", "cancel-closed", "cancel-ordered", "closed-pending", "cancel-other-turn", "admit-refused"]
   /** The stock plugin over the stock store with something about the store changed: what another writer, or the store, does. */
   const overStore = (change: (inner: StorageShape) => StorageShape): SessionsSubject => ({
     open: (core, around) => Effect.gen(function* () {
@@ -226,7 +230,7 @@ describe("the sessions kit", () => {
   }))
 
   test("passes on the stock session plugin over the web storage journal", async () => {
-    const overWeb: SessionsSubject = { open: (core, around) => stockOver(core, around, webStorageJournal(memoryStore(), { prefix: "kit:" })) }
+    const overWeb: SessionsSubject = { admits: true, open: (core, around, options) => stockOver(core, around, webStorageJournal(memoryStore(), { prefix: "kit:" }), options) }
     expect(await failedChecks(sessionsConformance(overWeb))).toEqual([])
   })
 
@@ -484,8 +488,10 @@ describe("the sessions kit", () => {
           ? Effect.succeed(value)
           : Effect.as(storage.append(id, Seq.make(journal.events.length), turn, turnEnded(turn, { _tag: "Completed" })), value))),
     })),
-    // It appends what a body gives it and announces it, with no start, no end, no phase and no check that the session exists.
+    // It appends what a body gives it and announces it, with no start, no end, no phase and no check that the session
+    // exists, and says it is built with the kit's admission, which it never asks.
     turnless: (): SessionsSubject => ({
+      admits: true,
       open: (core) => Effect.gen(function* () {
         const storage = yield* built(JournalStorage, inProcessJournal(), Layer.empty)
         const only = SessionId.make("the-only-session")
@@ -523,6 +529,8 @@ describe("the sessions kit", () => {
         }) }
       }),
     }),
+    // It says it is built with the kit's admission, and is built without it: every turn opens.
+    unadmitted: (): SessionsSubject => ({ admits: true, open: (core, around) => stockOver(core, around) }),
   }
 
   test("each careless session plugin fails the checks of what it is careless about, and between them every check", async () => {
@@ -559,6 +567,7 @@ describe("the sessions kit", () => {
       cancelWaitsForEnd: await failedChecks(sessionsConformance(careless.cancelWaitsForEnd())),
       closedOnOwnEnd: await failedChecks(sessionsConformance(careless.closedOnOwnEnd())),
       uncounted: await failedChecks(sessionsConformance(careless.uncounted())),
+      unadmitted: await failedChecks(sessionsConformance(careless.unadmitted())),
     }
     // Its events, a published live one included, go to a Core of its own.
     // The end a recovery stores, the end another writer stored, a note, a check-then-append's record and a cancel's end are announced there too.
@@ -580,6 +589,7 @@ describe("the sessions kit", () => {
     expect(failed.cancelWaitsForEnd).toEqual(["cancel-ordered"])
     expect(failed.closedOnOwnEnd).toEqual(["closed-pending"])
     expect(failed.uncounted).toEqual(["cancel-ordered"])
+    expect(failed.unadmitted).toEqual(["admit-refused"])
     // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too.
     expect(failed.detached).toEqual(["fork", "open"])
     expect(failed.oneFlag).toEqual(["isolated"])

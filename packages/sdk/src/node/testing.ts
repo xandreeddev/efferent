@@ -35,12 +35,16 @@ export const storageSubject = (store: StoreAt, file: string): JournalStorageSubj
   pair: Effect.flatMap(scratch, (directory) => Effect.all([storageAt(store, join(directory, file)), storageAt(store, join(directory, file))], { concurrency: 1 })),
 })
 
-/** The sessions kit's subject over a store: the stock session plugin over a fresh one, as the kit's `around` gives it back. */
+/**
+ * The sessions kit's subject over a store: the stock session plugin over a fresh one, as the kit's `around` gives it
+ * back, with the options the kit hands it.
+ */
 export const sessionsSubject = (store: StoreAt, file: string): SessionsSubject => ({
-  open: (core, around) => Effect.gen(function* () {
+  admits: true,
+  open: (core, around, options) => Effect.gen(function* () {
     const directory = yield* scratch
     const storage = yield* storageAt(store, join(directory, file))
-    const built = yield* Layer.build(sessions().pipe(Layer.provide(Layer.merge(Layer.succeed(Core, core), Layer.succeed(JournalStorage, around(storage))))))
+    const built = yield* Layer.build(sessions(options).pipe(Layer.provide(Layer.merge(Layer.succeed(Core, core), Layer.succeed(JournalStorage, around(storage))))))
     return { sessions: Context.get(built, Sessions), storage }
   }),
 })

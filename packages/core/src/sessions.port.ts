@@ -35,6 +35,29 @@ export interface Noted<A> {
  */
 export type Decide<A, E, R> = (events: ReadonlyArray<StoredEvent>) => Effect.Effect<Decided<A>, E, R>
 
+/**
+ * The turn a host is asked to admit (ADR 0045): the session, and the number the turn opens with if its start is
+ * stored.
+ *
+ * @public
+ */
+export interface Admission {
+  readonly id: SessionId
+  readonly turn: TurnNumber
+}
+
+/**
+ * A host's admission of a turn (ADR 0045), run around the append of the turn's start and nothing else, each time the
+ * session plugin tries one: given that append as `start`, it runs it (inside the host's own transaction, next to its
+ * own count, say) or refuses with `SessionRefused` `NotAdmitted` in its own words, and nothing is stored. It fails
+ * with whatever `start` fails with, untouched: a start whose place another writer took (`SeqConflict`) is read again
+ * and admitted again by the plugin. A database's failure of the host's own is a `JournalStorageError`
+ * (`Unavailable`). It needs nothing: a host builds it where it has what it needs.
+ *
+ * @public
+ */
+export type Admit = <A, E>(start: Effect.Effect<A, E>, admission: Admission) => Effect.Effect<A, E | SessionRefused | JournalStorageError>
+
 /** A session with its turn open: what a turn reads and writes. */
 export interface OpenSession {
   readonly id: SessionId

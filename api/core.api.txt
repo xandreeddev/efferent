@@ -96,6 +96,7 @@ const turnStartedEvent
 const userMessage
 const userMessageEvent
 const vocabularyOf
+interface Admission
 interface ConformanceCheck
 interface Decided
 interface JournalStorageSubject
@@ -108,7 +109,9 @@ interface OpenSession
 interface PluginFailure
 interface PublishOptions
 interface SessionsSubject
+interface SessionsSubjectOptions
 interface StoredDefinition
+type Admit
 type AnnouncedEvent
 type AssistantMessage
 type AssistantMessageData
