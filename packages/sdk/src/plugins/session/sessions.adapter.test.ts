@@ -685,6 +685,129 @@ describe("a cancelled turn (ADR 0041)", () => {
     expect(result).toEqual({ next: 2, last: [STARTED, ENDED, STARTED, ENDED] })
   })
 
+  test("cancelled by a waiting listener of a record of its body, has its end handed over after that record, and frees its session only then", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], core } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const order = yield* Ref.make<ReadonlyArray<string>>([])
+      const handed = yield* Effect.forkScoped(Stream.runCollect(Stream.take(Stream.filter(core.events, (event) => event.session === id), 3)), { startImmediately: true })
+      yield* core.on(noted, (record) => Effect.asVoid(turns.cancel(id, record.turn)), { name: "canceller", wait: true })
+      const body = yield* Effect.exit(turns.turn(id, (session) => session.append(stored(noted, {}))))
+      yield* Ref.set(order, Array.from(yield* Fiber.join(handed), (event): string => event.name))
+      return { order: yield* Ref.get(order), body: body._tag, next: yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn))) }
+    }))
+    expect(result).toEqual({ order: [STARTED, noted.name, ENDED], body: "Success", next: 2 })
+  })
+
+  test("cancelled by a caller cut short at any point, never leaves the session held, wherever the plugin is preempted", async () => {
+    const budgets = [3, 5, 8, 13, 21, 34]
+    const points = Array.from({ length: 12 }, (_, index) => index)
+    const results = await run(Effect.forEach(budgets.flatMap((budget) => points.map((point) => [budget, point] as const)), ([budget, point]) => Effect.scoped(Effect.gen(function* () {
+      const { plugins: [turns], core, storage } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      // Another writer's turn, open in the store: a cancel of it claims the session here while it runs.
+      yield* storage.append(id, Seq.make(0), TurnNumber.make(1), turnStarted(TurnNumber.make(1)))
+      const ended = yield* Effect.forkScoped(Stream.runHead(Stream.filter(core.events, (event) => event.name === ENDED)), { startImmediately: true })
+      const cancelling = yield* Effect.forkScoped(turns.cancel(id, TurnNumber.make(1)))
+      for (let step = 0; step < point; step++) yield* Effect.yieldNow
+      yield* Fiber.interrupt(cancelling)
+      const stored = (yield* storage.read(id)).events.some((event) => event.name === ENDED)
+      if (stored) yield* Effect.timeoutOption(Fiber.join(ended), "1 second")
+      const recovered = yield* Effect.exit(turns.recover(id))
+      return recovered._tag === "Success" ? "free" : `held after point ${point} under budget ${budget}`
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }).pipe(Effect.timeout("20 seconds")))
+    expect(results.filter((one) => one !== "free")).toEqual([])
+  })
+
+  test("cancelled while it opens, at any point, has its start heard once at most and its end once, wherever the plugin is preempted", async () => {
+    const budgets = [3, 5, 8, 13, 21, 34]
+    const points = Array.from({ length: 12 }, (_, index) => index)
+    const results = await run(Effect.forEach(budgets.flatMap((budget) => points.map((point) => [budget, point] as const)), ([budget, point]) => Effect.scoped(Effect.gen(function* () {
+      const { plugins: [turns], core } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const heard = yield* Ref.make<ReadonlyArray<string>>([])
+      yield* Effect.forEach([turnStartedEvent, turnEndedEvent], (definition) => core.on(definition, (event) => Ref.update(heard, (all) => [...all, event.name]), { name: "heard", wait: true }), { concurrency: 1, discard: true })
+      const go = yield* Deferred.make<void>()
+      const turn = yield* Effect.forkScoped(turns.turn(id, () => Deferred.await(go)))
+      for (let step = 0; step < point; step++) yield* Effect.yieldNow
+      yield* Effect.exit(turns.cancel(id, TurnNumber.make(1)))
+      yield* Deferred.succeed(go, undefined)
+      yield* Fiber.await(turn)
+      const all = yield* Ref.get(heard)
+      const starts = all.filter((name) => name === STARTED).length
+      const ends = all.filter((name) => name === ENDED).length
+      return starts <= 1 && ends === starts ? "once" : `${starts} starts and ${ends} ends after point ${point} under budget ${budget}`
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }).pipe(Effect.timeout("20 seconds")))
+    expect(results.filter((one) => one !== "once")).toEqual([])
+  })
+
+  test("cancelled while its body waits on closed, returns from its turn with the session free: the host's next turn on the same fiber opens, wherever the plugin is preempted", async () => {
+    const budgets = [3, 5, 8, 13, 21, 34, 55]
+    const results = await run(Effect.forEach(budgets, (budget) => Effect.scoped(Effect.gen(function* () {
+      const { plugins: [turns] } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const inside = yield* Deferred.make<void>()
+      const host = yield* Effect.forkScoped(Effect.gen(function* () {
+        const outcome = yield* turns.turn(id, (session) => Effect.andThen(Deferred.succeed(inside, undefined), session.closed))
+        const next = yield* Effect.exit(turns.turn(id, (session) => Effect.succeed(Number(session.turn))))
+        return { outcome: outcome._tag, next: next._tag === "Success" ? next.value : "refused" }
+      }), { startImmediately: true })
+      yield* Deferred.await(inside)
+      yield* Effect.forkScoped(turns.cancel(id, TurnNumber.make(1)), { startImmediately: true })
+      return { budget, ...(yield* Fiber.join(host)) }
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }))
+    expect(results).toEqual(budgets.map((budget) => ({ budget, outcome: "Interrupted", next: 2 })))
+  })
+
+  test("recovered by a caller cut short at any point, never leaves the session held, wherever the plugin is preempted", async () => {
+    const budgets = [3, 5, 8, 13, 21, 34]
+    const points = Array.from({ length: 12 }, (_, index) => index)
+    const results = await run(Effect.forEach(budgets.flatMap((budget) => points.map((point) => [budget, point] as const)), ([budget, point]) => Effect.scoped(Effect.gen(function* () {
+      const { plugins: [turns], storage } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      yield* storage.append(id, Seq.make(0), TurnNumber.make(1), turnStarted(TurnNumber.make(1)))
+      const recovering = yield* Effect.forkScoped(turns.recover(id))
+      for (let step = 0; step < point; step++) yield* Effect.yieldNow
+      yield* Fiber.interrupt(recovering)
+      // A recovery gives its claim back on every way out: one asked again is never refused as busy here.
+      const again = yield* Effect.exit(turns.recover(id))
+      return again._tag === "Success" ? "free" : `held after point ${point} under budget ${budget}`
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }).pipe(Effect.timeout("20 seconds")))
+    expect(results.filter((one) => one !== "free")).toEqual([])
+  })
+
+  test("cancelled by its own plugin after another plugin over the store closed it, completes its closed with that end at once, with no write", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [writer, other] } = yield* over(2)
+      if (writer === undefined || other === undefined) return yield* Effect.die("no session plugins")
+      const id = yield* writer.create({ owner })
+      return yield* writer.turn(id, (session) => Effect.gen(function* () {
+        const theirs = yield* other.cancel(id, session.turn)
+        const mine = yield* writer.cancel(id, session.turn)
+        return { theirs, mine, closed: yield* Effect.timeoutOption(session.closed, "1 second") }
+      }))
+    }))
+    expect(result).toEqual({ theirs: true, mine: false, closed: Option.some({ _tag: "Interrupted", cancelled: true }) })
+  })
+
+  test("cancelled by a check-then-append's decision of its own, is refused as busy rather than waiting for itself", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns] } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      return yield* turns.turn(id, (session) => session.transact(() => Effect.map(
+        Effect.flip(turns.cancel(id, session.turn)),
+        (refused) => ({ draft: Option.none(), result: refused._tag === "SessionRefused" ? refused.reason : refused._tag }),
+      )))
+    }).pipe(Effect.timeout("2 seconds")))
+    expect(result.result).toBe("SessionBusy")
+  })
+
   test("is read back by turnsOf as closed by a cancel", async () => {
     const result = await run(Effect.gen(function* () {
       const { plugins: [turns], storage } = yield* over(1)

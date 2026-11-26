@@ -38,8 +38,11 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   refused (`NoOpenTurn`) and the turn's close stores nothing. `TurnOutcome`'s
   `Interrupted` member takes the optional key `cancelled`, written only when
   true: no journal format change, since a reader of 0.24.0 reads the end as
-  an interrupted turn. The sessions kit has `cancel`, `cancel-closed` and
-  `cancel-other-turn`.
+  an interrupted turn. A turn's end, a cancel's included, is heard after
+  every record of the turn stored before it; a cancel while the turn's start
+  is being announced, or while a `transact` of it decides, is `SessionBusy`.
+  The sessions kit has `cancel`, `cancel-closed`, `cancel-ordered`,
+  `closed-pending` and `cancel-other-turn`.
 - `@xandreed/sdk`: the session plugin implements both; `RunningTurn` has
   `closed`, and `turnsOf`'s `ClosedRead` carries the mark. The development
   journal fixture holds a cancelled turn.

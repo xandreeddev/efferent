@@ -994,12 +994,15 @@ session, a tool or a memory, publishes a live fact about its turn with
 ```ts
 const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
   yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
-  const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
-    if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
-    return yield* store(open, event, false)                       // in the journal first, after any note stored before it
-  }))
-  yield* core.publish(announced(open, stored))                    // then announced, same name
-  return stored
+  const counted = yield* Ref.make(false)
+  return yield* Effect.gen(function* () {
+    const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
+      if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
+      return yield* Effect.tap(store(open, event, false), () => countedOn(open, counted))   // in the journal first, after any note before it
+    }))
+    yield* core.publish(announced(open, stored))                  // then announced, same name, before the turn's end
+    return stored
+  }).pipe(Effect.ensuring(countedOff(open, counted)))
 })
 ```
 
@@ -1070,7 +1073,13 @@ by then. It does not refuse a turn this plugin holds. The turn's
 once for a cancel of the same plugin, and for another writer's end (a
 cancel or a recovery of another process or another `Sessions`) at the
 turn's next write, which is refused (`NoOpenTurn`). A host races its
-answer against `closed`; the turn's close stores nothing. Inside a turn, the same check-then-append
+answer against `closed`; the turn's close stores nothing. Every record of
+a turn is counted from its store until its announcement ends (`append`
+above), and a turn's end, a cancel's included, is announced once none is
+left, within a `closeWait`: a waiting listener of a record may cancel its
+turn, its cancel returns at once, and the end is heard after the record. A
+cancel while the turn's start is still being announced, or while a
+`transact` of it decides, is `SessionBusy`. Inside a turn, the same check-then-append
 is `session.transact(decide)`, under the turn's write lock, so no write of
 that turn comes between the read and the store; `decide` must not append to
 the turn itself. A record a note writes is read by every fold as any record

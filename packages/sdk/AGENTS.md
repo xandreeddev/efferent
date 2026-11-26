@@ -620,7 +620,15 @@ imports `node:path` and must be caught.
   here, it claims it, stores the end and announces it as `recover` does;
   while busy here it is `SessionBusy` for a turn the journal holds open.
   A write that finds its turn closed by another writer completes
-  `closedBy` with that writer's end (`stillOpen`). A turn's start is announced inside the
+  `closedBy` with that writer's end (`stillOpen`). Each record of a turn is
+  counted (`Turn.unannounced`) from its store under the lock until its
+  announcement ends, and `announceEnd` waits, within `closeWait`, for none
+  to be left, so a cancel asked by a waiting listener of a record returns
+  once the end is stored and the end follows that record; the start's
+  announcement state (`StartState`) is one `Ref` the start and a cancel
+  each move in one step; a cancel while a `transact` decides is busy; the
+  claims of `cancel` and `recover` and their releases run under
+  `uninterruptibleMask`, only the waits interruptible. A turn's start is announced inside the
   turn; a turn interrupted as it opened, whose body never began, has its
   start announced by the end, before the end and within a `closeWait` of
   its own (`Opened.announcing`, set in the start's `beforeHandOver`), so
@@ -796,7 +804,15 @@ imports `node:path` and must be caught.
   opened, cancelled by its plugin wherever the end's publisher is preempted;
   a publish after the cancel refused; a waiting listener of the start
   refused its cancel, the start heard once; a cancel cut short while a
-  listener holds the end leaving no session held; read back by `turnsOf`;
+  listener holds the end leaving no session held; a waiting listener of a
+  body's record cancelling its turn, the end handed over after the record;
+  a cancel cut short at many points under several scheduler budgets, never
+  leaving the session held; a cancel while the turn opens, its start heard
+  once at most; a `decide` cancelling its own turn refused as busy; a body
+  that returned on `closed` and the host's next turn on its fiber opening,
+  under several scheduler budgets; a recovery cut short at many points
+  never leaving the session held; a cancel by the holding plugin of a turn
+  another plugin closed completing `closed` at once; read back by `turnsOf`;
   two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact

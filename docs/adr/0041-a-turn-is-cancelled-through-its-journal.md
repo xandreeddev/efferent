@@ -3,7 +3,8 @@
 - **Status:** accepted, 26 November 2026
 - **Applies to:** `@xandreed/core` (new: `Sessions.cancel`, `OpenSession.closed`, the optional key `cancelled` of the
   `Interrupted` outcome, the sessions kit's `cancel`, `cancel-closed` and `cancel-other-turn`), the session plugin,
-  `RunningTurn` (`closed`) and the development journal fixture of `@xandreed/sdk`
+  `RunningTurn` (`closed`) and the development journal fixture of `@xandreed/sdk`; the sessions kit's
+  `cancel-ordered` and `closed-pending`
 - **Amends:** ADR 0010 (a turn whose writer lives can be closed by another writer, on purpose), ADR 0040 (an end
   another writer stores is how a turn learns it was closed)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
@@ -56,15 +57,28 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   session for the next turn in between, which a release by session alone would then drop, routing a cancel of that
   next turn as another writer's.
 - **A start is announced once.** A cancel of a turn of this plugin announces the end as the turn's own close would,
-  the start first when its announcement never began; the start's own announcement then announces nothing. A cancel
-  made while the start's waiting listeners still hear it (one of them cancelling its turn) is `SessionBusy`, since the
-  start is not handed over yet and an end announced then would announce it twice.
+  the start first when its announcement never began; the start's own announcement then announces nothing. Where the
+  start is (not begun, being announced, handed over, left to the end) is one value the start's announcement and the
+  cancel each move in one step, so only one of them announces it. A cancel made while the start's waiting listeners
+  still hear it (one of them cancelling its turn) is `SessionBusy`, since the start is not handed over yet and an end
+  announced then would announce it twice. A cancel that takes a start not begun and then fails to store its end
+  (`Contended`, a storage failure) leaves the start to the turn's own end: that turn's records are heard before its
+  start, a narrow case left as it is.
+- **The end is heard after the turn's records.** Each record of the turn is counted from its store, under the write
+  lock, until its announcement ends, however it ends; a turn's end, a cancel's included, is announced once none is
+  left, within a `closeWait`. A waiting listener of a record may cancel its turn: its cancel returns once the end is
+  stored (it would otherwise wait for the announcement the record's own announcement waits for), and the end is heard
+  after the record, the session freed only then. The turn's own close, which stores nothing after such a cancel,
+  waits for that announcement, so a host whose body returned on `closed` finds the session free for its next turn.
 - **A cancel of a turn of this plugin takes the turn's write lock.** Storing the end, marking the turn and starting
   the announcement are one step no interrupt cuts, under that lock, so no write of the turn comes between and the
-  turn's close, which takes the lock too, sees the mark. The cancel waits for a write under way, a `transact`'s
-  decision included, so a `decide` that cancels its own turn waits for itself. The announcement runs on a fiber of the
-  plugin, so a cancel cut short never leaves a closed turn holding its session: the session is free once the end is
-  handed over, after `closeWait` at most.
+  turn's close, which takes the lock too, sees the mark. The cancel waits for a write under way; while a `transact`'s
+  decision runs it is `SessionBusy`, so a `decide` that cancels its own turn is refused rather than waiting for
+  itself. The claim of a free session and every step that gives it back run where no interrupt comes between (the
+  waits alone are interruptible), as `recover`'s do, and the announcement runs on a fiber of the plugin, so a cancel
+  cut short never leaves a session held: it is free once the end is handed over, after `closeWait` at most.
+- **A cancel that races a body that returned** records the turn as cancelled when its end is stored before the
+  turn's own; the turn's close then stores nothing.
 
 ## The holder's view, by where the cancel comes from
 
@@ -75,7 +89,11 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
 
 Two `Sessions` over one store in one process share one `Core`: a cancel through the one that does not hold the turn
 is announced by it and again by the holder's close. Processes have a `Core` each, so between processes each hears it
-once. The sessions kit's careless `pooled` subject shows the first case.
+once. So a request handler beside the runner in one process cancels through the same `Sessions` instance the runner
+uses. The holder's close keeps announcing an end it adopts: a holder whose turn another process closed hears of it
+only so, and the sessions kit's `recovered-writer` holds that. The kit's careless `pooled` subject shows the twice-heard
+case. A turn whose holder is a cancel of this plugin that found it closed by another writer has its `closed` completed
+with that writer's end at once.
 
 ## Consequences
 

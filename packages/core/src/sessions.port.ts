@@ -156,8 +156,17 @@ export class Sessions extends Context.Service<Sessions, {
    * the session under way, is `SessionBusy`; a place taken by other writers
    * every time it is tried is `Contended`, and nothing is stored; a journal
    * of another format is `FormatMismatch`. A cancel of a turn of this plugin
-   * waits for a write of the turn under way, a `transact`'s decision
-   * included: a `decide` that cancels its own turn waits for itself.
+   * waits for a write of the turn under way, and is `SessionBusy` while a
+   * `transact` of it decides, so a `decide` that cancels its own turn is
+   * refused rather than waiting for itself. The end is heard after every
+   * record of the turn stored before it: a cancel asked by a waiting listener
+   * of such a record returns once the end is stored, and the end is announced
+   * once that record's announcement ended. A cancel that races a body that
+   * returned records the turn as cancelled when its end is stored first.
+   * Two `Sessions` over one store in one process share a `Core`: a cancel
+   * through the one that does not hold the turn is announced by it and again
+   * by the holder's close, so a host cancels through the `Sessions` that runs
+   * its turns.
    */
   readonly cancel: (id: SessionId, turn: TurnNumber) => Effect.Effect<boolean, TurnFailure>
   /**
