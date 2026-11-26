@@ -53,8 +53,10 @@ alone.
   the step that would store it, by the clock it stamps with: Postgres compares `clock_timestamp()` in the insert's
   transaction, the stores one process writes compare Effect's `Clock` under their lock or in their one synchronous
   step. At or past it the append is refused (`PastDeadline`) and stores nothing. So no record of the turn but its end is
-  stamped at or past the deadline, however long a `transact`'s decision took or a write waited at the store. The start,
-  notes and an `Abandoned` end carry no deadline.
+  stamped at or past the deadline, however long a `transact`'s decision took or a write waited at the store. A record
+  stamped before the deadline may commit a moment after it (Postgres takes the row's lock after the stamp): it is
+  still stored before the end, at the place before it, since whoever stores the end conflicts with it on that place and
+  reads the journal again. The start, notes and an `Abandoned` end carry no deadline.
 - **The holder learns it at its next write.** A write of a turn the store refused as past the deadline is refused
   (`NoOpenTurn`) and its `closed` completes with `Abandoned`. When no one closed the turn yet, the holder stores the end
   itself and closes the turn as a cancel of its plugin would: the end announced at once on a fiber of the plugin, the

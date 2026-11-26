@@ -1,9 +1,9 @@
-import { Clock, Effect, Layer, Option, Ref, Schema } from "effect"
+import { Clock, Context, Effect, Layer, Option, Ref, Schema } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
-import { JOURNAL_FORMAT, Journal, JournalStorage, kernel, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
+import { Core, JOURNAL_FORMAT, Journal, JournalStorage, kernel, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
 import {
   Approval, approve, callTool, curate, Curator, CurrentTurn, enqueue, factHandlers, factTools, knowledgeSession, Memory, modelAnswer, QueueId, scriptedModel,
   sessions, Summarizer, summaryMemory, takeNext, turnSource, turnsOf, withFacts,
@@ -44,7 +44,8 @@ import { missingRecords, SUMMARY_BUDGET, SUMMARY_PRESSURE, summaryPressure } fro
  * cancelled while it ran (`Sessions.cancel`, ADR 0041): its end interrupted
  * and marked `cancelled`. A third holds an input queued while it was free
  * (`plugin.queue.queued`, ADR 0042) and taken as its next turn's message, a
- * `conversation.user.message` naming it in `queued`.
+ * `conversation.user.message` naming it in `queued`. A fourth holds a turn
+ * run under a claim (ADR 0044): its start records the hold, `holdFor`.
  *
  * The recorder refuses to write a recording that misses any kind of record
  * of `REQUIRED` (scripts/journal-fixture-coverage.ts), naming each, or whose
@@ -190,6 +191,10 @@ const record = (directory: string) => Effect.gen(function* () {
     const waiting = yield* all.create({ owner: "fixture-queued" })
     yield* enqueue(waiting, QueueId.make("command-1"), { text: "Is the archive open on Sunday?", delivery: "next" })
     yield* all.turn(waiting, takeNext)
+    // A turn run under a claim of ten minutes (ADR 0044), in a conversation of its own: its start records the hold.
+    const claimed = Context.get(yield* Layer.build(sessions({ mintId, claim: { holdFor: "10 minutes" } }).pipe(Layer.provide(Layer.succeedContext(yield* Effect.context<Core | JournalStorage>())))), Sessions)
+    const held = yield* claimed.create({ owner: "fixture-claimed" })
+    yield* claimed.turn(held, (session) => session.append(userMessage("Keep this turn to ten minutes.")))
     const storage = yield* JournalStorage
     const headers = yield* storage.list
     return yield* Effect.forEach(headers, (header) => storage.read(header.id), { concurrency: 1 })

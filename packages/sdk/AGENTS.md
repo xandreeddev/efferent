@@ -914,7 +914,8 @@ imports `node:path` and must be caught.
   claim and by one beside a turn opened with none, a holder whose turn
   another plugin took and ran on to its end opening its own next turn, a
   holder's expiry losing the end's place to another writer and freeing its
-  session all the same, a waiting listener of the end taking a note that
+  session all the same, a turn that opened while a note of the same plugin
+  read the journal free never taken from it, a waiting listener of the end taking a note that
   never waits for that end, a writer interrupted while the store keeps the
   end still completing `closed`, and a claim of no time or of no end refused
   where the layer is built;
@@ -1343,7 +1344,8 @@ the package roots.
   without asking for a new one; the development fixture's cancelled end
   (ADR 0041) is read by a copy of 0.24.0's schema as an interrupted turn,
   and 0.24.0's interrupted end by today's, and its taken input's user
-  message (ADR 0042) by a copy of 0.24.0's as the person's message; a journal of another format is refused where
+  message (ADR 0042) by a copy of 0.24.0's as the person's message, and its claimed turn's start (ADR 0044, its
+  `holdFor`) by a copy of 0.24.0's as a start, 0.24.0's start read by today's as one that never expires; a journal of another format is refused where
   a turn would open (`FormatMismatch`), passed over by `recoverTurns`, and
   left byte for byte, never migrated. Keep released fixtures byte-identical
   to their release tags. The engine of earlier releases kept its own journals

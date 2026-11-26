@@ -39,7 +39,8 @@ is a place where the host's code runs around that append and nothing else.
   session busy until a recovery. The plugin reads the journal: a start of its own still there (the place, turn and
   stamp the store reported) is closed with its end, `Abandoned`, stored after it, and both are announced, so the session
   is free; one the host's transaction rolled back is not there, and nothing is done. The caller gets the admission's
-  own failure.
+  own failure. The start is told by its place, turn and stamp: another writer's start that took the same place, of the
+  same turn, in the same millisecond after a rollback would be taken for it, which the journal cannot tell apart.
 - **The admission runs where the turn is acquired**, which no interrupt cuts: a host whose admission waits (on a lock,
   a row, a remote count) bounds that wait itself, and refuses or fails when it runs out. A slow admission inside the
   host's transaction holds that transaction's locks, the row of the start's place among them, while it runs, so every

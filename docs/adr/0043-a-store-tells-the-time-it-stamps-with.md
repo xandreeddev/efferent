@@ -31,7 +31,8 @@ store shares is the store's.
 - **The other stores read Effect's `Clock`**, as their appends already did: one process (or one tab) writes them, and
   its clock is the store's. A test that moves Effect's clock (`TestClock`) moves theirs.
 - **The storage kit checks it (`clock`):** an append's `at`, as returned and as read back, lies between `now` read
-  before it and `now` read after it. A careless store whose `now` is another clock than its stamps fails it alone.
+  before it and `now` read after it. A careless store whose `now` is another clock than its stamps fails it, and
+  the kit's `deadline` (ADR 0044), which reads a deadline by `now`.
 
 ## Consequences
 

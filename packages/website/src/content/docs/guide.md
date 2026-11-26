@@ -1092,7 +1092,8 @@ const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
   return yield* Effect.gen(function* () {
     const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
       if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
-      return yield* Effect.tap(store(open, event, false), () => countedOn(open, counted))   // in the journal first, after any note before it
+      // In the journal first, after any note before it, and before the turn's claim runs out (ADR 0044).
+      return yield* Effect.tap(withinClaim(open, store(open, event, false, open.deadline)), () => countedOn(open, counted))
     }))
     yield* announceRecord(open, stored)                           // then announced, same name, before the turn's end
     return stored
@@ -2111,8 +2112,13 @@ spent if and only if the turn's start is stored; a start whose place another
 writer took fails inside it and rolls the count back, and the next try is
 admitted again. A refusal is `SessionRefused` with the reason `NotAdmitted`
 and the host's words: nothing is stored or announced, and the body never
-runs. `Admit` needs nothing, so the stack's type does not change: the host
-builds it where it holds its client.
+runs. An admission that refuses or breaks after a store outside its
+transaction kept the start (any store but the host's own Postgres
+transaction) has that start closed as `Abandoned`, both announced, so the
+session is free. A slow admission holds its transaction's locks as long as
+it runs: the host bounds it with its own timeout. `Admit` needs nothing, so
+the stack's type does not change: the host builds it where it holds its
+client.
 
 What no process holds, no process can say is abandoned. A turn whose writer
 died stays open, and the session is busy, until the host closes it with
@@ -2125,14 +2131,20 @@ A host that cannot know which writers died gives its turns a claim that
 expires, `sessions({ claim: { holdFor } })`
 ([ADR 0044](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0044-a-turn-s-claim-expires.md)): a turn holds its session
 for `holdFor`, counted from its start's `at` by the store's clock, the
-database's for Postgres. Past it, the next `open`, `turn` or `note` of the
-session, on any instance, closes the turn as `Abandoned`, announced as any
-end, and goes on. The holder learns it at its next write, which is refused
-(`NoOpenTurn`) while its `closed` completes with `Abandoned`; a body that
-returns past it is ended `Abandoned` too. A turn's writes do not renew it:
-the journal cannot tell whose write would, so `holdFor` is the run's whole
-deadline, as long as the host's longest run. With a claim, each write of a
-turn reads the store's clock first.
+database's for Postgres. The start records the hold (`holdFor`, an optional
+key of `core.session.turn.started`), and every instance judges the turn by
+it, whatever claim it was built with; a start with no hold, written with no
+claim, never expires. Past it, the next `open`, `turn` or `note` of the
+session, on any instance built with a claim, closes the turn as
+`Abandoned`, announced as any end, and goes on. The holder learns it at its
+next write, which is refused (`NoOpenTurn`) while its `closed` completes
+with `Abandoned`; a body that returns past it is ended `Abandoned` too. Each
+write of a turn asks the store to keep it only before the deadline
+(`JournalStorage.append`'s `before`), and the store decides in the step that
+would store it, by the clock it stamps with: a `transact` that decided for
+minutes, or a write that waited at the store, stores nothing past it. A
+turn's writes do not renew it: the journal cannot tell whose write would, so
+`holdFor` is the run's whole deadline, as long as the host's longest run.
 
 ## Branches
 
@@ -2916,7 +2928,7 @@ fail on a careless plugin written for it.
 
 | Contract | Kit | Or why none |
 |---|---|---|
-| `JournalStorage` | `journalStorageConformance`; its `clock` check holds an append's `at` between the store's `now` read before and after it (ADR 0043); with the subject's `pair` (two handles on one medium) it also checks that a second handle reads what the first wrote, which a store kept in the process has no way to show | |
+| `JournalStorage` | `journalStorageConformance`; its `clock` check holds an append's `at` between the store's `now` read before and after it (ADR 0043), and its `deadline` check an append asked to be stored `before` a time to be refused, storing nothing, at or past it (ADR 0044); with the subject's `pair` (two handles on one medium) it also checks that a second handle reads what the first wrote, which a store kept in the process has no way to show | |
 | `Sessions` | `sessionsConformance`, over the plugin and the store it runs on, the plugin built over the store as the kit's `around` gives it back | |
 | `Memory` | `memoryConformance`; a wrapper of it, `memoryWrapperConformance` | |
 | `Summarizer` | `summarizerConformance` | |

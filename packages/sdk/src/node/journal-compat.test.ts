@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { Effect, Layer, Option, Schema } from "effect"
 import {
   assistantMessageEvent, dataOf, JOURNAL_FORMAT, Journal, JournalStorage, kernel, listenerFailedEvent, SessionHeader, SessionId, Sessions, toolResultEvent, turnEndedEvent, TurnNumber,
-  turnStarted, turnStartedEvent, userMessageEvent,
+  turnStartedEvent, userMessageEvent,
 } from "@xandreed/core"
 import type { StoredDefinition } from "@xandreed/core"
 import {
@@ -194,9 +194,13 @@ test("a taken input's message adds an optional key and no format: a reader of 0.
 const TurnStartedBefore = Schema.Struct({ turn: TurnNumber })
 
 test("a claimed turn's start adds an optional key and no format: a reader of 0.24.0 reads it as the start of its turn, and today's reads 0.24.0's start as one that never expires", () => {
-  const claimed = turnStarted(TurnNumber.make(3), 600_000)
-  expect(claimed.data).toEqual({ turn: 3, holdFor: 600_000 })
-  expect(Schema.decodeUnknownOption(TurnStartedBefore)(claimed.data)).toEqual(Option.some({ turn: TurnNumber.make(3) }))
+  const current = fixtures.find(({ file }) => file === "journal-unreleased.json")!.fixture
+  const journals = Effect.runSync(Schema.decodeUnknownEffect(Schema.Array(Journal))(current.sessions))
+  const claimed = journals.flatMap((journal) => journal.events).filter((event) =>
+    Option.exists(dataOf(turnStartedEvent, event), (data) => data.holdFor !== undefined))
+  // The development journals hold one, as the stock session plugin stores it under a claim of ten minutes.
+  expect(claimed.map((event) => event.data)).toEqual([{ turn: 1, holdFor: 600_000 }])
+  expect(claimed.map((event) => Schema.decodeUnknownOption(TurnStartedBefore)(event.data))).toEqual([Option.some({ turn: TurnNumber.make(1) })])
   // A start as 0.24.0 stored it, with no key, reads as today's start with no hold: its turn never expires.
   expect(dataOf(turnStartedEvent, { name: turnStartedEvent.name, data: { turn: 2 } })).toEqual(Option.some({ turn: TurnNumber.make(2) }))
   expect(JOURNAL_FORMAT).toBe(2)

@@ -316,8 +316,10 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    */
   const expireDue = (id: SessionId, beside: boolean): Effect.Effect<void, TurnFailure> => Effect.gen(function* () {
     if (!beside) yield* endAnnounced(id)
-    const journal = yield* storage.read(id)
+    // This plugin's turn first, the journal after: a turn is registered once its start is stored, so the journal read
+    // next holds that start, and a turn it does not hold open was closed, never one that opened after a stale read.
     const mine = Option.flatMap(Option.fromNullishOr((yield* Ref.get(held)).get(id)), (hold) => hold.opened)
+    const journal = yield* storage.read(id)
     if (Option.isSome(mine) &&!holdsOpen(journal.events, mine.value.turn.turn) && !(yield* Ref.get(mine.value.turn.closed))) {
       yield* closeExpired(id, mine.value.turn.turn)
     }

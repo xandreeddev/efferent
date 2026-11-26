@@ -50,8 +50,11 @@ const over = (count: number, options: SessionsOptions = {}, each: ReadonlyArray<
   const pause = yield* Ref.make<Pause>(atOnce)
   const after = yield* Ref.make<After>(acknowledged)
   const before = yield* Ref.make<Before>(alone)
+  /** What a storage double does once a read has the journal, before it hands it back: nothing, or keep its reader waiting. */
+  const reading = yield* Ref.make<Effect.Effect<void>>(Effect.void)
   const storage = JournalStorage.of({
     ...real,
+    read: (id, from) => Effect.flatMap(real.read(id, from), (journal) => Effect.as(Effect.flatten(Ref.get(reading)), journal)),
     append: (id, expectedSeq, turn, event, options) => Effect.flatMap(Ref.get(fault), (decide) => Option.getOrElse(decide(event), () =>
       Effect.andThen(Effect.flatMap(Ref.get(pause), (wait) => wait(event)), Effect.andThen(Effect.flatMap(Ref.get(before), (other) => other(id, expectedSeq, turn, event)), real.append(id, expectedSeq, turn, event, options))).pipe(
         Effect.tap(() => Effect.flatMap(Ref.get(after), (then) => then(event)))))),
@@ -63,7 +66,7 @@ const over = (count: number, options: SessionsOptions = {}, each: ReadonlyArray<
   const plugins = yield* Effect.forEach(Array.from({ length: count }), (_, index) =>
     Effect.map(Layer.build(Layer.provide(sessions(each[index] ?? options), parts)), (built) => Context.get(built, Sessions)), { concurrency: 1 })
   const names = (id: Parameters<typeof real.read>[0]) => Effect.map(real.read(id), (journal) => journal.events.map((event): string => event.name))
-  return { plugins, core: Context.get(below, Core), storage: real, fault: (next: Fault) => Ref.set(fault, next), pause: (next: Pause) => Ref.set(pause, next), after: (next: After) => Ref.set(after, next), before: (next: Before) => Ref.set(before, next), taken, names }
+  return { plugins, core: Context.get(below, Core), storage: real, fault: (next: Fault) => Ref.set(fault, next), pause: (next: Pause) => Ref.set(pause, next), after: (next: After) => Ref.set(after, next), before: (next: Before) => Ref.set(before, next), reading: (next: Effect.Effect<void>) => Ref.set(reading, next), taken, names }
 })
 
 /** Every test gives itself five seconds: code that waits on what never comes fails here and does not hang the run. */
@@ -1175,6 +1178,37 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
     expect(result.next).toBe(2)
     expect(result.held).toEqual({ closed: { _tag: "Abandoned" }, late: "NoOpenTurn" })
     expect(result.names).toEqual([STARTED, ENDED, STARTED, ENDED])
+  })
+
+  test("is never taken from a turn of the plugin that opened while a note of it read the journal free: the turn's writes are stored and it ends as its body did", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], reading, names, storage } = yield* over(1, { claim })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      // The note's read of the free journal is held until the turn has opened.
+      const read = yield* Deferred.make<void>()
+      const go = yield* Deferred.make<void>()
+      yield* reading(Effect.andThen(Effect.andThen(Deferred.succeed(read, undefined), reading(Effect.void)), Deferred.await(go)))
+      const noting = yield* Effect.forkScoped(turns.note(id, () => Effect.succeed({ draft: Option.some(stored(noted, {})), result: "noted" })), { startImmediately: true })
+      yield* Deferred.await(read)
+      const inside = yield* Deferred.make<void>()
+      const carryOn = yield* Deferred.make<void>()
+      const turn = yield* Effect.forkScoped(turns.turn(id, (session) => Effect.gen(function* () {
+        yield* Deferred.succeed(inside, undefined)
+        yield* Deferred.await(carryOn)
+        return yield* session.append(stored(noted, {})).pipe(Effect.as("stored"), Effect.catchTag("SessionRefused", (refused) => Effect.succeed(refused.reason)))
+      })), { startImmediately: true })
+      yield* Deferred.await(inside)
+      yield* Deferred.succeed(go, undefined)
+      yield* Fiber.join(noting)
+      yield* Deferred.succeed(carryOn, undefined)
+      const late = yield* Fiber.join(turn)
+      const ends = (yield* storage.read(id)).events.filter((event) => event.name === ENDED).map((event) => event.data)
+      return { late, ends, names: yield* names(id) }
+    }).pipe(Effect.provide(TestClock.layer())))
+    expect(result.late).toBe("stored")
+    expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Completed" } }])
+    expect(result.names).toEqual([STARTED, noted.name, noted.name, ENDED])
   })
 
   test("found past it by its holder's write, has its end heard by a waiting listener that takes a note: the note is stored, never waiting for the end it hears", async () => {
