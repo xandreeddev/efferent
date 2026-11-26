@@ -1623,7 +1623,7 @@ model.
 
 The host's program calls the kernel's curation step after each turn's
 answer, `curate(session, source, options?)`, with the knowledge session
-(`knowledgeSession`, the first whose owner is `KNOWLEDGE_OWNER`, created when
+(`knowledgeSession`, the session at `KNOWLEDGE_SESSION`, created there when
 there is none) and the turn as a source:
 
 <!-- pinned: packages/sdk/src/knowledge.test.ts#curate -->
@@ -1895,10 +1895,13 @@ ADR 0022 has the measurements and their limits.
 
 A host that serves many people from one store keeps each person's knowledge
 in a session of its own, read by its id (`ownedKnowledgeId(owner)`: the
-prefix `plugin.knowledge/` and the owner), never looked for in a list
-(ADR 0046). A conversation's owner is its root's (`conversationOwner`: a
-task's session or a helper's is its caller's person's), and the host curates
-each turn into that owner's session:
+prefix `plugin.knowledge/` and the SHA-256 of the owner), never looked for in
+a list (ADRs 0046 and 0048). An owner is an `OwnerId`: not blank, at most 200
+code units of well-formed Unicode, and never a plugin's owner (`plugin.`),
+whose sessions are not branched and no feed serves. A conversation's owner is
+its root's (`conversationOwner`: a task's session is its caller's person's,
+and a session of another person under the root is refused, so it recalls
+nothing), and the host curates each turn into that owner's session:
 
 <!-- pinned: packages/sdk/src/knowledge-owners.test.ts#owned-curate -->
 
@@ -1919,18 +1922,24 @@ the owner's vectors, kept in the space of `VectorSpaces` named after the
 owner's session; no option names the owner, so recall cannot be pointed at
 another's. A store that can erase gives `JournalErasure` beside
 `JournalStorage` (`erasableInProcessJournal`, and `erasablePostgresJournal`
-on the Node entry): `eraseKnowledgeOf(owner)` removes the owner's session,
-and `eraseSources(session, sources)` replaces, at their places, every record
-that holds what the sources said or what was made of it with
-`plugin.knowledge.erased`, and rewrites each later source without its
-context, which held the turns before it; a memory a source ended stands
-again. The owner's vectors are an index of the journal: a host that recalls
-by meaning erases with `eraseOwnedKnowledge` and `eraseOwnedSources`, which
-also drop the owner's space, and the next request embeds what stands again.
-Documents a person
-brought are a `PassageStore`'s, by source (`indexPassages`,
-`findPassages`), erased by source or by owner (ADR 0047); on the Node entry
-`postgresVectors` and `postgresPassages` keep both in Postgres with pgvector.
+on the Node entry): `eraseKnowledgeOf(owner)` replaces every record of the
+owner's session with `plugin.knowledge.erased`, leaving the session with no
+word of what it held, so a curation asked before finds its source gone; and
+`eraseSources(session, sources)` replaces, at their places, every record
+that holds what the sources said or what was made of it, and rewrites
+without its context every source of the same conversation after an erased
+turn, whatever order they were stored in; a memory a source ended stands
+again, and a source curated later is stored without a context that may hold
+an erased turn. The owner's vectors are an index of the journal: a host that
+recalls by meaning erases with `eraseOwnedKnowledge` and
+`eraseOwnedSources`, which also drop the owner's space. A drop counts one
+more generation of the space, and a request that read the knowledge before
+it has its put refused, so nothing erased is put back; the next request
+embeds what stands again. Documents a person brought are a `PassageStore`'s,
+by source (`indexPassages`, `findPassages`), erased by source or by owner
+with a generation of their own (ADR 0047); on the Node entry
+`postgresVectors` and `postgresPassages` keep both in Postgres with
+pgvector.
 
 ## The inbox: queueing messages for a turn
 

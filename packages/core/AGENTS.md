@@ -239,7 +239,11 @@ kernel's rules:
   `parent` keeps meaning a sub-agent's caller, and the format is the same.
   A fork announces nothing and claims nothing. The storage kit's `fork` and
   the sessions kit's `fork` hold both; a branch of a journal of another
-  format is refused in the sessions kit's `format`.
+  format is refused in the sessions kit's `format`. A session a plugin keeps
+  is not branched (ADR 0048): every owner under `RESERVED_OWNER_PREFIX`
+  (`plugin.`) is a plugin's (`isReservedOwner`), and `branchable(header)`
+  refuses its session with `SessionRefused` `Unbranchable`, which the sdk's
+  session plugin checks before it forks; no host owner takes the prefix.
 - The spend ledger (ADR 0020) is the one contract here that no turn needs:
   `ModelSpend` (`model-spend.port.ts`), its data and pure transitions
   (`model-spend.entity.ts` and its functions), the ledger in memory

@@ -12,6 +12,10 @@
   items that must be deleted), ADR 0036's "document retrieval and its Postgres store" (returned as a kernel
   contract), ADR 0046's owner and erasure
 - **Leaves as they are:** `VectorStore` and its kit (ADR 0021), recall's lists and weights (ADRs 0023 and 0025)
+- **Amended:** 26 November 2026 by ADR 0048: a space and an owner's passages count their erasures as a generation,
+  which a put carries and is refused by once it moved; in Postgres a put, a drop and an erasure take one lock per
+  space or owner, a search reads its length and scores under it shared, and each schema keeps a `generations`
+  table; a number past a 32-bit float is no vector.
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context

@@ -195,7 +195,7 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   replaces events at their places with a draft each (`Redaction`), whole or
   nothing, with `journalErasureConformance`, `redactedEvent` and
   `erasableInProcessJournal`. `eraseKnowledgeOf(owner)` erases an owner's
-  knowledge; `eraseSources` redacts every record that holds what sources
+  knowledge, leaving their session as stubs; `eraseSources` redacts every record that holds what sources
   said or what was made of it as `plugin.knowledge.erased`
   (`knowledgeErasedEvent`, skippable) and rewrites later sources without
   their context (`erasureOf`), a memory a source ended standing again and
@@ -217,13 +217,39 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `POSTGRES_INDEX_LAYOUT`); and `erasablePostgresJournal`, the Postgres
   journal with its `JournalErasure`. CI's Postgres service is pgvector's
   image, Postgres 17.
+- `@xandreed/core`: a plugin's sessions (ADR 0048). Every owner under
+  `RESERVED_OWNER_PREFIX` (`plugin.`) is a plugin's (`isReservedOwner`), and
+  `Sessions.fork` refuses its session with `SessionRefused`'s new reason
+  `Unbranchable` (`branchable`).
+- `@xandreed/sdk`: erasure by identity, generation and lock (ADR 0048).
+  `OwnerId` (`OWNER_LIMIT`, `ownerIdOf`) is what every owned knowledge
+  function takes, and an owner's session id is the SHA-256 of it;
+  `conversationOwner` refuses a chain holding another person
+  (`OwnerRefused`), which then recalls nothing; erasing an owner leaves
+  their session as stubs (`erasureOfAll`); an erasure decides a later
+  source's context by conversation and turn (`ErasedTurn`, `ErasedSource`,
+  `SourceFrom`, `contextErased`), and `curate` stores a source without a
+  context an erased turn may be in; `Generation`, which
+  `VectorSpaces.generation` and `PassageStore.generation` read and a put
+  carries, refused as `erased` once an erasure moved it. A feed never
+  serves a plugin's session.
+- `@xandreed/sdk/node`: `postgresVectors` and `postgresPassages` keep a
+  `generations` table, and take one lock per space or owner for puts,
+  drops, erasures and, shared, searches.
 
 ### Changed
 
-- `@xandreed/sdk`: `Knowledge` has a field, `erased` (the ids of the sources
-  an erasure took out), and `NOT_CURATED` a reason, `erased`;
+- `@xandreed/sdk`: `Knowledge` has a field, `erased` (the sources an erasure
+  took out, with their turns), and `NOT_CURATED` a reason, `erased`;
   `KNOWLEDGE_VOCABULARY` knows `plugin.knowledge.erased`. A `Knowledge` built
   by hand adds `erased: []`.
+- `@xandreed/sdk`: the knowledge session is the one at `KNOWLEDGE_SESSION`
+  (ADR 0048), no longer the first session of `KNOWLEDGE_OWNER`, and
+  `knowledgeSession` needs `JournalStorage`, not `Sessions`. Knowledge an
+  earlier release kept in a session under a minted id is no longer found;
+  a host carries its records over itself.
+- `@xandreed/sdk`: a vector holding a number past a 32-bit float is no
+  vector, refused by every store and embedder.
 
 - `@xandreed/sdk/node`: `openAiCompatibleModel`'s `generateText` sends one
   request with no `stream` and reads the `chat.completion` whole, where it

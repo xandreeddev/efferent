@@ -12,6 +12,10 @@
   removed items that must be deleted, which ADR 0047 answers for the store of vectors)
 - **Amends:** ADR 0022 and ADR 0023 (the knowledge session is the first of `KNOWLEDGE_OWNER` but never an owner's),
   ADR 0010 (a store may be given a way to erase, beside `JournalStorage`)
+- **Amended:** 26 November 2026 by ADR 0048: the shared knowledge session is the one at `KNOWLEDGE_SESSION`; an
+  owner is an `OwnerId` and their session's id is the SHA-256 of it; a plugin's sessions are not branched or fed;
+  erasing an owner leaves their session as stubs; an erasure decides a later source's context by conversation and
+  turn; vectors and passages carry a generation.
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context

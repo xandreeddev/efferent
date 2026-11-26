@@ -51,3 +51,4 @@ record it amends or supersedes. The guide,
 | [0042](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0042-a-session-keeps-a-stored-queue-of-input.md) | A session keeps a stored queue of input, built on notes | accepted |
 | [0046](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0046-what-an-agent-knows-is-kept-per-owner-and-can-be-erased.md) | What an agent knows is kept per owner, and can be erased | accepted |
 | [0047](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0047-vectors-and-passages-can-be-kept-in-postgres-per-owner.md) | Vectors and passages can be kept in Postgres, per owner | accepted |
+| [0048](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0048-an-erasure-holds-by-identity-generation-and-lock.md) | An erasure holds by identity, generation and lock | accepted |

@@ -25,6 +25,7 @@ class MediaUnavailable
 class Memory
 class ModelAnswerFailed
 class OverBudget
+class OwnerRefused
 class PassageStore
 class PassagesRefused
 class PassagesUnavailable
@@ -81,6 +82,7 @@ const EntityData
 const EntityId
 const EntityKind
 const EntityName
+const ErasedTurn
 const Expected
 const FACTS_OWNER
 const FACT_LIMIT
@@ -107,6 +109,7 @@ const ForgetFact
 const ForgottenData
 const Found
 const FoundPassage
+const Generation
 const INPUT_LIMIT
 const InboxQueuedData
 const KEY_LIMIT
@@ -115,6 +118,7 @@ const KNOWLEDGE_CHECKS
 const KNOWLEDGE_OWNER
 const KNOWLEDGE_PROMPT
 const KNOWLEDGE_RECALL
+const KNOWLEDGE_SESSION
 const KNOWLEDGE_SHOWN
 const KNOWLEDGE_VOCABULARY
 const KnowledgeErasedData
@@ -145,6 +149,8 @@ const MemoryText
 const ModelScript
 const NOT_CURATED
 const OWNED_KNOWLEDGE_PREFIX
+const OWNER_LIMIT
+const OwnerId
 const PASSAGE_LIMIT
 const PATH_LIMIT
 const PATTERN_LIMIT
@@ -196,6 +202,7 @@ const SkillId
 const SourceCall
 const SourceContext
 const SourceData
+const SourceFrom
 const SourceId
 const SourcePart
 const SourceState
@@ -244,6 +251,7 @@ const checkedKnowledgeOptions
 const checkedMeaningOptions
 const clipTo
 const clippedMarker
+const contextErased
 const conversationOwner
 const cosine
 const curate
@@ -268,6 +276,7 @@ const eraseOwnedKnowledge
 const eraseOwnedSources
 const eraseSources
 const erasureOf
+const erasureOfAll
 const estimateContext
 const estimateTokens
 const factHandlers
@@ -328,6 +337,7 @@ const ownedJournal
 const ownedKnowledgeId
 const ownedKnowledgeJournal
 const ownedKnowledgeSession
+const ownerIdOf
 const paired
 const passageOrder
 const passageStoreConformance
@@ -408,6 +418,7 @@ interface CurationOptions
 interface CuratorSubject
 interface EmbedderSubject
 interface Ended
+interface ErasedSource
 interface ErasedSources
 interface FactsOptions
 interface FeedFramesOptions
@@ -506,6 +517,7 @@ type EntityData
 type EntityId
 type EntityKind
 type EntityName
+type ErasedTurn
 type Expected
 type Fact
 type FactId
@@ -528,6 +540,7 @@ type FileWritten
 type ForgottenData
 type Found
 type FoundPassage
+type Generation
 type InboxQueuedData
 type InboxTurn
 type InboxTurnFailure
@@ -550,6 +563,7 @@ type NewSource
 type Offered
 type OwnSkills
 type OwnTools
+type OwnerId
 type PassageEntry
 type PassageSource
 type PassageText
@@ -582,6 +596,7 @@ type SkillTools
 type SourceCall
 type SourceContext
 type SourceData
+type SourceFrom
 type SourceId
 type SourcePart
 type SourceState
