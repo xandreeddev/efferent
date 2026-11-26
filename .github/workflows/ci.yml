@@ -26,10 +26,11 @@ jobs:
     runs-on: ubuntu-latest
     # The Postgres journal's tests (packages/sdk/src/node/journal-postgres) and its kits in the packed consumer run
     # against this database: each check in a fresh schema of its own. They skip on a workstation with no
-    # EFFERENT_TEST_POSTGRES_URL, and fail in CI without it.
+    # EFFERENT_TEST_POSTGRES_URL, and fail in CI without it (bun test and verify:packages alike; release.yml's
+    # publish job, which verifies the packages, has the same service).
     services:
       journal-postgres:
-        image: postgres@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+        image: postgres@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8 # postgres:16
         env:
           POSTGRES_PASSWORD: efferent_test
           POSTGRES_DB: efferent_test

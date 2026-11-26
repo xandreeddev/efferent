@@ -47,8 +47,18 @@ const off = url.length === 0 && process.env["CI"] === undefined
 type StorageShape = Context.Service.Shape<typeof JournalStorage>
 type SessionsShape = Context.Service.Shape<typeof Sessions>
 
-/** A client of its own, a pool as another process would have. */
-const client = () => PgClient.layer({ url: Redacted.make(url), maxConnections: 4 })
+/** An isolation level a database may set as its default for every transaction (`default_transaction_isolation`). */
+type Isolation = "read committed" | "repeatable read" | "serializable"
+
+/**
+ * A client of its own, a pool as another process would have; with `isolation`, every connection's sessions start
+ * with it as their default, as a database or a role set to it would.
+ */
+const client = (isolation?: Isolation) => PgClient.layer({
+  url: Redacted.make(url),
+  maxConnections: 4,
+  ...(isolation === undefined ? {} : { startupParameters: { default_transaction_isolation: isolation } }),
+})
 
 /** Run statements on a client of their own. */
 const onDatabase = <A, E>(work: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
@@ -61,11 +71,21 @@ const freshSchema = Effect.acquireRelease(
 )
 
 /** The journal's layer over a schema, on a client of its own. */
-const journalIn = (schema: string) => postgresJournal({ schema }).pipe(Layer.provide(client()))
+const journalIn = (schema: string, isolation?: Isolation) => postgresJournal({ schema }).pipe(Layer.provide(client(isolation)))
+
+/** The defaults the races and the build run under: the database's own (read committed), and the two stricter ones. */
+const DEFAULTS: ReadonlyArray<Isolation | undefined> = [undefined, "repeatable read", "serializable"]
+const named = (isolation?: Isolation) => isolation === undefined ? "the database's own default" : `a default of ${isolation}`
 
 /** Build the journal over a schema in the scope and take its `JournalStorage`; one that does not open is the test's defect. */
-const storageIn = (schema: string): Effect.Effect<StorageShape, never, Scope.Scope> =>
-  Effect.map(Effect.orDie(Layer.build(journalIn(schema))), (built) => Context.get(built, JournalStorage))
+const storageIn = (schema: string, isolation?: Isolation): Effect.Effect<StorageShape, never, Scope.Scope> =>
+  Effect.map(Effect.orDie(Layer.build(journalIn(schema, isolation))), (built) => Context.get(built, JournalStorage))
+
+/** The isolation a client's transactions start with, as the database says it: what a test under a default checks first. */
+const defaultOf = (isolation?: Isolation) => Effect.scoped(Effect.flatMap(Effect.orDie(Layer.build(client(isolation))), (built) => {
+  const sql = Context.get(built, SqlClient.SqlClient)
+  return Effect.map(Effect.orDie(sql<{ readonly level: string }>`SELECT current_setting('default_transaction_isolation') AS level`), (rows) => rows[0]?.level)
+}))
 
 const storageSubject: JournalStorageSubject = {
   open: Effect.flatMap(freshSchema, storageIn),
@@ -113,7 +133,8 @@ describe("the Postgres journal", () => {
 
   test("a schema's name is 1 to 63 lower-case letters, digits and underscores, not starting with a digit", () => {
     expect(["efferent", "_journal_2", "a".repeat(63)].map(schemaProblem).every(Option.isNone)).toBe(true)
-    expect(["", "Efferent", "2journals", "my-journal", "a.b", "a".repeat(64)].map(schemaProblem).every(Option.isSome)).toBe(true)
+    expect(["", "Efferent", "2journals", "my-journal", "a.b", "a".repeat(64), "pg_journal"].map(schemaProblem).every(Option.isSome)).toBe(true)
+    expect(schemaProblem("pg_journal")).toEqual(Option.some(`the journal's schema "pg_journal" starts with pg_, which Postgres keeps for its own schemas`))
   })
 
   test("a schema's name it does not take dies where the layer is built", async () => {
@@ -143,10 +164,14 @@ describe("the Postgres journal", () => {
     expect(await failedChecks(sessionsConformance(sessionsSubject))).toEqual([])
   }, 60_000)
 
-  test.skipIf(off)("an append whose place another writer took while it was being checked is a conflict, and writes nothing", async () => {
+  // The journal's transactions run at READ COMMITTED whatever the database's default is: under a stricter one, a race's
+  // loser would be a serialization failure, and a layer that waited on the advisory lock would not see the tables.
+  for (const isolation of DEFAULTS) {
+  test.skipIf(off)(`an append whose place another writer took while it was being checked is a conflict, and writes nothing, under ${named(isolation)}`, async () => {
+    expect(await Effect.runPromise(defaultOf(isolation))).toBe(isolation ?? "read committed")
     const result = await run(Effect.gen(function* () {
       const schema = yield* freshSchema
-      const storage = yield* storageIn(schema)
+      const storage = yield* storageIn(schema, isolation)
       yield* storage.create(header)
       yield* storage.append(header.id, Seq.make(0), turn, stored(noted, { n: 1 }))
       const theirs = yield* encodeEvent({ seq: Seq.make(2), at: 1, turn, ...stored(noted, { n: "theirs" }) })
@@ -176,13 +201,14 @@ describe("the Postgres journal", () => {
     expect(result).toEqual({ reason: "SeqConflict", message: "an event could not be appended to s-1: an event is stored at that place", data: [{ n: 1 }, { n: "theirs" }] })
   }, 30_000)
 
-  test.skipIf(off)("of two processes that race to open a turn of one session, one opens it and the other is refused as busy", async () => {
+  test.skipIf(off)(`of two processes that race to open a turn of one session, one opens it and the other is refused as busy, under ${named(isolation)}`, async () => {
+    expect(await Effect.runPromise(defaultOf(isolation))).toBe(isolation ?? "read committed")
     const result = await run(Effect.gen(function* () {
       const schema = yield* freshSchema
       const go = yield* Deferred.make<void>()
       /** A process's stack, its own pool and `Core`, whose next read of a journal waits, once armed, until both have read. */
       const processOf = Effect.gen(function* () {
-        const storage = yield* storageIn(schema)
+        const storage = yield* storageIn(schema, isolation)
         const armed = yield* Ref.make(false)
         const arrived = yield* Deferred.make<void>()
         const latched: StorageShape = {
@@ -226,10 +252,11 @@ describe("the Postgres journal", () => {
     expect(result.names).toEqual([turnStartedEvent.name, turnEndedEvent.name])
   }, 30_000)
 
-  test.skipIf(off)("layers built at once over a new schema make it once, and all open", async () => {
+  test.skipIf(off)(`layers built at once over a new schema make it once, and all open, under ${named(isolation)}`, async () => {
+    expect(await Effect.runPromise(defaultOf(isolation))).toBe(isolation ?? "read committed")
     const result = await run(Effect.gen(function* () {
       const schema = yield* freshSchema
-      const storages = yield* Effect.forEach([1, 2, 3, 4], () => storageIn(schema), { concurrency: 4 })
+      const storages = yield* Effect.forEach([1, 2, 3, 4], () => storageIn(schema, isolation), { concurrency: 4 })
       yield* storages[0]!.create(header)
       const listed = yield* Effect.forEach(storages, (storage) => storage.list, { concurrency: 4 })
       const markers = yield* onDatabase((sql) => sql`SELECT store, layout FROM ${sql(`${schema}.store`)}`)
@@ -237,12 +264,45 @@ describe("the Postgres journal", () => {
     }))
     expect(result).toEqual({ listed: [["s-1"], ["s-1"], ["s-1"], ["s-1"]], markers: [{ store: POSTGRES_STORE, layout: POSTGRES_LAYOUT }] })
   }, 30_000)
+  }
 
-  test.skipIf(off)("a schema at another layout, another store's and one holding other tables are refused, and left as they were", async () => {
+  test.skipIf(off)("an append inside the host's own transaction on the same client commits with it, and rolls back with it", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      // The host's client is the journal's: the journal and the host's own statements share its transactions.
+      const built = yield* Effect.orDie(Layer.build(postgresJournal({ schema }).pipe(Layer.provideMerge(client()))))
+      const storage = Context.get(built, JournalStorage)
+      const sql = Context.get(built, SqlClient.SqlClient)
+      yield* storage.create(header)
+      /** What another connection reads of the session: only what is committed. */
+      const seenElsewhere = onDatabase((other) => other<{ readonly n: number }>`SELECT count(*)::int AS n FROM ${other(`${schema}.events`)}`)
+      const kept = yield* sql.withTransaction(Effect.gen(function* () {
+        const appended = yield* storage.append(header.id, Seq.make(0), turn, stored(noted, { n: "kept" }))
+        const before = yield* seenElsewhere
+        return { seq: Number(appended.seq), before }
+      }))
+      const afterCommit = yield* seenElsewhere
+      const undone = yield* Effect.flip(sql.withTransaction(Effect.gen(function* () {
+        yield* storage.append(header.id, Seq.make(1), turn, stored(noted, { n: "undone" }))
+        return yield* Effect.fail("the host changed its mind" as const)
+      })))
+      const journal = yield* storage.read(header.id)
+      return { kept, afterCommit, undone, data: journal.events.map((event) => event.data) }
+    }))
+    expect(result).toEqual({
+      kept: { seq: 1, before: [{ n: 0 }] },
+      afterCommit: [{ n: 1 }],
+      undone: "the host changed its mind",
+      data: [{ n: "kept" }],
+    })
+  }, 30_000)
+
+  test.skipIf(off)("a schema at another layout, another store's, one holding other tables and one whose store table has other columns are refused, and left as they were", async () => {
     const result = await run(Effect.gen(function* () {
       const later = yield* freshSchema
       const theirs = yield* freshSchema
       const notes = yield* freshSchema
+      const shop = yield* freshSchema
       yield* Effect.scoped(storageIn(later))
       yield* onDatabase((sql) => Effect.all([
         sql`UPDATE ${sql(`${later}.store`)} SET layout = ${POSTGRES_LAYOUT + 1}`,
@@ -252,23 +312,31 @@ describe("the Postgres journal", () => {
         sql`CREATE SCHEMA ${sql(notes)}`,
         sql`CREATE TABLE ${sql(`${notes}.notes`)} (text text)`,
         sql`INSERT INTO ${sql(`${notes}.notes`)} VALUES ('mine')`,
+        // Another application's table that happens to be called `store`.
+        sql`CREATE SCHEMA ${sql(shop)}`,
+        sql`CREATE TABLE ${sql(`${shop}.store`)} (name text, city text)`,
+        sql`INSERT INTO ${sql(`${shop}.store`)} VALUES ('corner', 'Porto')`,
       ], { concurrency: 1 }))
-      const refusals = yield* Effect.forEach([later, theirs, notes], (schema) => Effect.flip(Layer.build(journalIn(schema))), { concurrency: 1 })
+      const refusals = yield* Effect.forEach([later, theirs, notes, shop], (schema) => Effect.flip(Layer.build(journalIn(schema))), { concurrency: 1 })
       const kept = yield* onDatabase((sql) => sql`SELECT text FROM ${sql(`${notes}.notes`)}`)
       const tables = yield* onDatabase((sql) => sql`SELECT count(*)::int AS tables FROM pg_catalog.pg_tables WHERE schemaname = ${notes}`)
+      const shops = yield* onDatabase((sql) => sql`SELECT name, city FROM ${sql(`${shop}.store`)}`)
       return {
         refusals: refusals.map((refusal) => refusal._tag === "JournalOpenFailed" ? [refusal.reason, refusal.store, refusal.message] : [refusal._tag]),
         kept,
         tables,
+        shops,
       }
     }))
     expect(result.refusals).toEqual([
       ["Format", expect.any(String), expect.stringMatching(new RegExp(`is at layout ${POSTGRES_LAYOUT + 1}; this release reads layout ${POSTGRES_LAYOUT} only, and does not migrate$`))],
       ["Format", expect.any(String), expect.stringMatching(/is another store's \(another\.store\), not a journal's$/)],
       ["Format", expect.any(String), expect.stringMatching(/holds other tables and no journal's store row: it is not a journal's schema$/)],
+      ["Format", expect.any(String), expect.stringMatching(/holds a store table that is not a journal's: it is not a journal's schema$/)],
     ])
     expect(result.kept).toEqual([{ text: "mine" }])
     expect(result.tables).toEqual([{ tables: 1 }])
+    expect(result.shops).toEqual([{ name: "corner", city: "Porto" }])
   }, 30_000)
 
   test.skipIf(off)("a row that is not a journal's is unreadable, never passed over", async () => {

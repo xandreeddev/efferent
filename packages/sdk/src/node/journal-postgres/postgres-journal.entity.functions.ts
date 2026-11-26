@@ -6,12 +6,15 @@ import { PLACE_KEY, SESSION_KEY } from "./postgres-journal.entity.js"
 /**
  * Why a schema name is not one the journal takes, or none: 1 to 63 lower-case letters, digits and underscores, not
  * starting with a digit. Postgres cuts a longer name to 63 bytes without a word, so two names a host told apart
- * would be one schema; a name of these characters means the same quoted or not.
+ * would be one schema; a name of these characters means the same quoted or not. A name that starts with `pg_` is
+ * Postgres's own, which it refuses to make.
  */
 export const schemaProblem = (name: string): Option.Option<string> =>
-  /^[a-z_][a-z0-9_]{0,62}$/.test(name)
-    ? Option.none()
-    : Option.some(`the journal's schema "${name}" is not 1 to 63 lower-case letters, digits and underscores, starting with a letter or an underscore`)
+  !/^[a-z_][a-z0-9_]{0,62}$/.test(name)
+    ? Option.some(`the journal's schema "${name}" is not 1 to 63 lower-case letters, digits and underscores, starting with a letter or an underscore`)
+    : name.startsWith("pg_")
+      ? Option.some(`the journal's schema "${name}" starts with pg_, which Postgres keeps for its own schemas`)
+      : Option.none()
 
 /** What a database's failure says: the client's words, and the server's when the client wrapped them. */
 export const sqlMessageOf = (error: SqlError.SqlError): string => {

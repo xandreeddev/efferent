@@ -843,17 +843,25 @@ the package roots.
   `SqlClient` (`effect/sql`, read without its name transforms); it names no
   driver, and `@effect/sql-pg` is the sdk's dev dependency for the tests and
   the packed consumer alone. Three tables in the schema (`efferent` by
-  default; 1 to 63 lower-case letters, digits and underscores, any other name
-  a defect where the layer is built, `schemaProblem`): `store` (one
+  default; 1 to 63 lower-case letters, digits and underscores, not `pg_` at
+  the start, any other name a defect where the layer is built,
+  `schemaProblem`): `store` (one
   `PostgresMarker` row, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), `sessions` and
   `events`, a header and an event each JSON text through the core schemas.
   Made, or checked, as the layer is built in one transaction under
   `pg_advisory_xact_lock` of the schema's name, so layers built at once make
-  it once; a schema of another layout or store, one with other tables and no
-  store row, and a client that is no Postgres client are `Format`, left as
-  they were. An append is one transaction (the session there, the last place
-  the one expected, the insert); a branch one too, with the SQLite store's
-  errors in its order; `list` sorts by `byCreation` in code. Every `SqlError`
+  it once; a schema of another layout or store, a `store` table of other
+  columns (read before its rows), one with other tables and no store row, and
+  a client that is no Postgres client are `Format`, left as they were. An
+  append is one transaction (the session there, the last place the one
+  expected, the insert); a branch one too, with the SQLite store's errors in
+  its order; each of the journal's transactions (`own`) begins with
+  `BEGIN ISOLATION LEVEL READ COMMITTED` (`SqlClient.BeginTransaction`),
+  whatever the database's default, and inside the host's own transaction on
+  the same client is a savepoint of it, committed or rolled back with it;
+  `list` sorts by `byCreation` in code. `SeqConflict` and `SessionExists`
+  need a client that names the constraint a unique violation broke, as
+  `@effect/sql-pg` does. Every `SqlError`
   becomes a `JournalStorageError` in `storageErrorOf`: a violation of
   `journal_place` is `SeqConflict`, of `journal_session` `SessionExists`,
   anything else `Unavailable` (`sqlMessageOf`, the server's words too). Many
@@ -1019,8 +1027,12 @@ the package roots.
   `SeqConflict` once that commits; two stacks, each on its own pool, whose
   reads are held until both read the journal free, racing to open a turn of
   one session: one opens it, the other is `SessionBusy`, one start stored;
-  four layers built at once over a new schema; the schemas refused, left as
-  they were; rows that do not decode; the region `docs/kernel.md` quotes; and,
+  four layers built at once over a new schema; those three under the
+  database's default and under a default of REPEATABLE READ and of
+  SERIALIZABLE (each client's `default_transaction_isolation`, checked
+  first); an append inside the host's transaction on the same client,
+  unseen by another connection until the host commits, and gone when the
+  host rolls back; the schemas refused, left as they were; rows that do not decode; the region `docs/kernel.md` quotes; and,
   with no database, `storageErrorOf` as a table, the schema names and a
   client that is no Postgres client refused with nothing sent),
   `writer/*.test.ts` (the verdict table; on each store, a second process

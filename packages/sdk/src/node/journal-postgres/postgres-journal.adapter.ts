@@ -15,6 +15,7 @@ import {
   PostgresMarker,
   SESSION_KEY,
   SessionRow,
+  StoreColumns,
 } from "./postgres-journal.entity.js"
 import type { PostgresJournalOptions } from "./postgres-journal.entity.js"
 import { schemaProblem, sqlMessageOf, storageErrorOf } from "./postgres-journal.entity.functions.js"
@@ -26,6 +27,7 @@ const decodeEvent = Schema.decodeUnknownResult(eventJson)
 const encodeHeader = Schema.encodeUnknownEffect(headerJson)
 const encodeEvent = Schema.encodeUnknownEffect(eventJson)
 const decodeFound = Schema.decodeUnknownResult(FoundSchema)
+const decodeColumns = Schema.decodeUnknownResult(StoreColumns)
 const decodeMarker = Schema.decodeUnknownResult(PostgresMarker)
 const decodeSessionRow = Schema.decodeUnknownResult(SessionRow)
 const decodeEventRow = Schema.decodeUnknownResult(EventRow)
@@ -47,21 +49,30 @@ const decodedRows = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => 
  * - Three tables in the schema (`efferent` unless the host names another):
  *   `store`, `sessions` and `events`, a header and an event each a row of JSON
  *   text, the core schemas' encoding. An append is one transaction that checks
- *   the place and inserts the event; a branch is one transaction too. What a
- *   call returns is committed.
+ *   the place and inserts the event; a branch is one transaction too. Each of
+ *   the journal's transactions runs at READ COMMITTED, whatever the host's or
+ *   the database's default. What a call returns is committed when it returns,
+ *   unless it was called inside a transaction the host opened on the same
+ *   client: then it is a savepoint of that transaction, at its isolation, and
+ *   commits or rolls back with it (a host may put a turn's claim inside its
+ *   own transaction).
  * - Many writers: several processes may write one schema at once, and no
  *   process takes it. Two appends at one place are refused by the events'
  *   primary key (`journal_place`): the second is `SeqConflict` and writes
  *   nothing, so of two writers that race to open a turn of one session, one
- *   gets `SessionBusy`. A turn whose writer died stays open until the host
- *   closes it (`Sessions.recover`): which writers are gone is the host's to
- *   know (ADR 0038).
+ *   gets `SessionBusy`. That needs a client that reports a unique violation
+ *   with the constraint's name, as `@effect/sql-pg` does; with one that does
+ *   not, the race's loser is `Unavailable`. A turn whose writer died stays
+ *   open until the host closes it (`Sessions.recover`): which writers are
+ *   gone is the host's to know (ADR 0038). An event's `at` is its writer's
+ *   clock: across writers it may go down while `seq` goes up.
  * - The schema and its tables are made as the layer is built, when they are
  *   not there, under an advisory lock, so layers built at once agree. The
  *   `store` table's one row (`POSTGRES_STORE`, `POSTGRES_LAYOUT`) is checked
- *   as it opens: another layout, or a schema that holds other tables and no
- *   such row, is refused (`JournalOpenFailed`, `Format`), left as it was. A
- *   client that is no Postgres client is refused too.
+ *   as it opens: another layout or store, a `store` table of other columns, or
+ *   a schema that holds other tables and no such row, is refused
+ *   (`JournalOpenFailed`, `Format`), left as it was. A client that is no
+ *   Postgres client is refused too.
  *
  * A row that does not decode is `Unreadable`; a database that fails is
  * `Unavailable`. Each call is one span, `journal_postgres.<call>`.
@@ -82,6 +93,16 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
   if (!sql.onDialectOrElse({ pg: () => true, orElse: () => false })) {
     return yield* Effect.fail(format(`the client of the journal's schema ${schema} is not a Postgres client`))
   }
+
+  /**
+   * One of the journal's own transactions, at READ COMMITTED whatever the host's client or the database sets as the
+   * default: each statement sees what other writers committed before it, so the second of two appends at one place
+   * meets the first's key (a unique violation, `SeqConflict`) rather than a serialization failure, and a layer that
+   * waited on the advisory lock sees the tables the first made. Inside a transaction the host opened on the same
+   * client, it is a savepoint of that transaction, at its isolation, committed or rolled back with it.
+   */
+  const own = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+    sql.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED"))
 
   /**
    * Make the schema and its tables when they are not there, or check that what is there is a journal of this
@@ -114,6 +135,15 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
     if (!found.marked) {
       return yield* Effect.fail(format(`the schema ${schema} holds other tables and no journal's store row: it is not a journal's schema`))
     }
+    // A `store` table of another's, with other columns, is no journal's: its columns are read before its rows.
+    const columns = yield* sql`
+      SELECT count(*)::int AS columns, count(*) FILTER (WHERE attname IN ('store', 'layout'))::int AS ours
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = to_regclass(${`${schema}.store`}) AND attnum > 0 AND NOT attisdropped`
+    const shape = yield* Effect.mapError(Effect.fromResult(decodeColumns(columns[0])), () => format(`what the store table of the schema ${schema} holds could not be read`))
+    if (shape.columns !== 2 || shape.ours !== 2) {
+      return yield* Effect.fail(format(`the schema ${schema} holds a store table that is not a journal's: it is not a journal's schema`))
+    }
     const markers = yield* sql`SELECT store, layout FROM ${store}`
     const marker = Arr.match(markers, {
       onEmpty: () => Result.fail("it has no row"),
@@ -129,7 +159,7 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
       return yield* Effect.fail(format(`the schema ${schema} is at layout ${marker.success.layout}; this release reads layout ${POSTGRES_LAYOUT} only, and does not migrate`))
     }
   })
-  yield* sql.withTransaction(opened).pipe(
+  yield* own(opened).pipe(
     Effect.catchTag("SqlError", (cause) => Effect.fail(new JournalOpenFailed({ reason: "Unavailable", store: schema, message: `the journal's schema ${schema} could not be opened: ${sqlMessageOf(cause)}`, cause }))),
   )
 
@@ -151,7 +181,7 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
       const at = yield* Clock.currentTimeMillis
       const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
       const text = yield* Effect.orDie(encodeEvent(stored))
-      return yield* refused(`an event could not be appended to ${id}`)(sql.withTransaction(Effect.gen(function* () {
+      return yield* refused(`an event could not be appended to ${id}`)(own(Effect.gen(function* () {
         const place = yield* placeOf(id)
         if (!place.there) return yield* Effect.fail(missing(id))
         const last = place.last ?? 0
@@ -194,7 +224,7 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
     fork: Effect.fn("journal_postgres.fork")(function* (header) {
       const text = yield* Effect.orDie(encodeHeader(header))
       const { of, through } = header.branch
-      yield* refused(`a branch of ${of} could not be made`)(sql.withTransaction(Effect.gen(function* () {
+      yield* refused(`a branch of ${of} could not be made`)(own(Effect.gen(function* () {
         const own = yield* placeOf(header.id)
         if (own.there) return yield* Effect.fail(exists(header.id))
         const source = yield* placeOf(of)

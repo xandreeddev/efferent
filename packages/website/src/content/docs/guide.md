@@ -1850,7 +1850,15 @@ never store two events at one place: an append checks the place and inserts
 in one transaction, and the events' primary key refuses the second of two
 that race (`SeqConflict`, nothing written). So the turn's claim holds across
 processes, as it does in one: of two that race to open a turn of one
-session, one opens it and the other is refused (`SessionBusy`).
+session, one opens it and the other is refused (`SessionBusy`). The
+journal's own transactions run at READ COMMITTED whatever the database's
+default is, and reading the key's refusal needs a client that names the
+constraint a unique violation broke, as `@effect/sql-pg` does. What a call
+returns is committed, unless it was called inside a transaction the host
+opened on the same client: then it commits or rolls back with that
+transaction, so a host can put a turn's claim beside its own writes. An
+event's `at` is its writer's clock, so across writers it may go down while
+its place goes up.
 
 ```ts
 import { Layer } from "effect"

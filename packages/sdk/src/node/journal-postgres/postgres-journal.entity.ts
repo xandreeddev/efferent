@@ -38,7 +38,7 @@ export interface PostgresJournalOptions {
   /**
    * The Postgres schema the journal's tables are kept in (`efferent` by default): made when it is not there; one
    * that holds other tables, or a journal of another layout, is refused. A name of 1 to 63 lower-case letters,
-   * digits and underscores, not starting with a digit.
+   * digits and underscores, not starting with a digit or `pg_`; any other is a defect where the layer is built.
    */
   readonly schema?: string
 }
@@ -53,6 +53,9 @@ export const PLACE_KEY = "journal_place"
  */
 export const FoundSchema = Schema.Struct({ there: Schema.Boolean, tables: Schema.Int, marked: Schema.Boolean })
 export type FoundSchema = typeof FoundSchema.Type
+
+/** The columns of a schema's `store` table: how many, and how many of them are the marker's (`store`, `layout`). */
+export const StoreColumns = Schema.Struct({ columns: Schema.Int, ours: Schema.Int })
 
 /** A `sessions` row as it is read. */
 export const SessionRow = Schema.Struct({ header: Schema.String })

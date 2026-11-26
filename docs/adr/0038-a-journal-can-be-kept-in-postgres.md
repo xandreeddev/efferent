@@ -29,17 +29,31 @@ case its tests hold. What is missing is a store whose refusal of that append hol
   credentials are the host's, and the store names no driver. `@effect/sql-pg` is the sdk's dev dependency, for its
   tests and the packed consumer, never a dependency. It reads the client without its name transforms.
 - **Three tables in a schema** (`efferent` unless the host names another: 1 to 63 lower-case letters, digits and
-  underscores, any other name a defect where the layer is built): `store`, one row saying what the schema holds
+  underscores, not starting with `pg_`, any other name a defect where the layer is built): `store`, one row saying what the schema holds
   (`POSTGRES_STORE`, `POSTGRES_LAYOUT`), `sessions` (an id and its header as JSON text) and `events` (an event as
   JSON text by its session and place). Text, not `jsonb`: an envelope reads back as it was written, through the core
   schemas (`Schema.fromJsonString`), and a row that does not decode is `Unreadable`, never passed over.
 - **The layer makes or checks its schema as it is built**, in one transaction under an advisory lock of the schema's
-  name, so layers built at once make the tables once. A schema of another layout or store, or one that holds other
-  tables and no store row, is refused (`JournalOpenFailed`, `Format`, `store` the schema) and left as it was; a client
+  name, so layers built at once make the tables once. A schema of another layout or store, one whose `store` table
+  has other columns, or one that holds other tables and no store row, is refused (`JournalOpenFailed`, `Format`, `store` the schema) and left as it was; a client
   that is no Postgres client too. Nothing is migrated.
 - **An append is one transaction**: the session must be there, the last place must be the one expected, and the
   event is inserted. Of two that race, the events' primary key (`journal_place`) refuses the second, which is
-  `SeqConflict` with nothing written; `at` is Effect's `Clock`. A branch is one transaction with the storage
+  `SeqConflict` with nothing written. That reading of the error needs a client that reports a unique violation with
+  the constraint's name, as `@effect/sql-pg` does; with one that does not, the race's loser is `Unavailable`. `at` is
+  Effect's `Clock` of the writer that appends, so across writers it may go down while `seq` goes up; claims that
+  expire will take the database's clock.
+- **The journal's own transactions run at READ COMMITTED** (opening, append, branch), whatever the host's client or
+  the database sets as its default (`SqlClient.BeginTransaction`). Under REPEATABLE READ or SERIALIZABLE the loser of
+  a race would be a serialization failure (`Unavailable`, not `SeqConflict`), and a layer that waited on the advisory
+  lock would read a snapshot taken before the first layer made the tables. Tests run the race, the turn's claim and a
+  build of layers at once under each default. A serialization failure that still reaches the store (a host's
+  transaction, below) stays `Unavailable`: it says the database refused the transaction, not that the place was
+  taken.
+- **A call made inside the host's own transaction joins it.** On the same client, an append or a branch inside the
+  host's `sql.withTransaction` is a savepoint of it, at the host's isolation: not committed when it returns, and
+  committed or rolled back with the host's transaction, so a host may put a turn's claim beside its own writes.
+  Outside one, what a call returns is committed. A branch is one transaction with the storage
   contract's errors in the SQLite store's order. `list` sorts by `byCreation` in code, never by a collation. Every
   `SqlError` becomes a `JournalStorageError` in one function (`storageErrorOf`): the two keys' violations are
   `SeqConflict` and `SessionExists`, anything else `Unavailable`.
@@ -60,8 +74,9 @@ case its tests hold. What is missing is a store whose refusal of that append hol
 - A host's request that loses the race gets `SessionBusy` and decides whether to wait, retry or refuse its caller.
 - A writer that dies inside a turn leaves its session busy until the host recovers it: a host without a way to know
   its writers are gone keeps a list of open turns it started, or waits for claims that expire.
-- CI runs a Postgres service again (ADR 0036 had removed the old one) and sets `EFFERENT_TEST_POSTGRES_URL`; the tests
-  skip without it on a workstation, never in CI, and the packed consumer runs the store's kits on Node and on Bun.
+- CI runs a Postgres service again (ADR 0036 had removed the old one) and sets `EFFERENT_TEST_POSTGRES_URL`, and so
+  does the release's publish job, which verifies the packages; the tests and `verify:packages` skip without it on a
+  workstation and fail without it in CI, and the packed consumer runs the store's kits on Node and on Bun.
 - `JournalStorage` and the kits do not change: the store passes `journalStorageConformance` (with `reopens`, two
   pools over one schema) and `sessionsConformance` as they are.
 

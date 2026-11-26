@@ -17,6 +17,10 @@ const rootManifest = JSON.parse(await readFile(join(root, "package.json"), "utf8
 const sdkManifest = JSON.parse(await readFile(join(root, "packages/sdk/package.json"), "utf8")) as { readonly devDependencies: { readonly "@effect/sql-pg": string } }
 /** The database CI's Postgres service gives: with it, the packed Postgres journal must pass its kits on Node and on Bun. */
 const postgresUrl = process.env["EFFERENT_TEST_POSTGRES_URL"] ?? ""
+if (postgresUrl === "" && process.env["CI"] !== undefined) {
+  console.error("EFFERENT_TEST_POSTGRES_URL is not set: in CI the packed Postgres journal must run its kits, so a job that verifies the packages gives it a Postgres service")
+  process.exit(1)
+}
 const packages = join(root, ".artifacts/packages")
 /**
  * Only the build of HEAD is checked, so a build left over from other sources cannot pass:
