@@ -14,6 +14,7 @@ import { assistantMessageEvent, userMessageEvent } from "./conversation.entity.j
 import type { Sessions } from "./sessions.port.js"
 import { turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
 import { listenerFailedEvent, turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
+import type { TurnOutcome } from "./vocabulary.entity.js"
 
 type CoreShape = Context.Service.Shape<typeof Core>
 type SessionsShape = Context.Service.Shape<typeof Sessions>
@@ -147,7 +148,8 @@ const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, 
  * another turn's number gives false and stores nothing (`cancel-other-turn`);
  * a cancel asked by a waiting listener of a record of the turn returns, and
  * the end is heard after that record (`cancel-ordered`); a turn its own
- * scope closed leaves its `closed` pending (`closed-pending`).
+ * scope closed leaves its `closed` pending, a cancel asked while its end is
+ * announced included (`closed-pending`).
  *
  * @public
  */
@@ -739,15 +741,27 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       const next = yield* sessions.turn(id, (session) => Effect.succeed(session.turn))
       yield* expect("cancel-ordered", next === 2, `the turn after one cancelled by a listener was turn ${next}`)
     })),
-    check("a turn that closes on its own scope's exit leaves its closed pending: no one else closed it", "closed-pending", ({ core, sessions }) => Effect.gen(function* () {
+    check("a turn that closes on its own scope's exit leaves its closed pending, a cancel asked while its end is announced included: no one else closed it", "closed-pending", ({ core, sessions }) => Effect.gen(function* () {
       const id = yield* sessions.create({ owner })
+      const scope = yield* Effect.scope
+      const closedOf = yield* Deferred.make<Effect.Effect<TurnOutcome>>()
+      const during = yield* Deferred.make<Fiber.Fiber<TurnOutcome>>()
+      // A waiting listener of the end, while the end is announced: a cancel of the turn, late, then a wait on closed.
+      yield* core.on(turnEndedEvent, (ended) => ended.session !== id || ended.data.turn !== 1 ? Effect.void : Effect.gen(function* () {
+        const closed = yield* Deferred.await(closedOf)
+        yield* Effect.exit(Effect.timeoutOption(sessions.cancel(id, ended.data.turn), "2 seconds"))
+        yield* Deferred.succeed(during, yield* Effect.forkIn(closed, scope, { startImmediately: true }))
+      }), { name: "kit-late-canceller", wait: true })
       const handedOver = yield* endOnStream(core)
-      const session = yield* sessions.turn(id, (open) => Effect.succeed(open))
+      const session = yield* sessions.turn(id, (open) => Effect.as(Deferred.succeed(closedOf, open.closed), open))
       yield* handedOver
-      // A wait on it, started once the end was handed over, runs until it suspends: a closed that completed has ended it.
-      const waiting = yield* Effect.forkScoped(session.closed, { startImmediately: true })
-      const now = yield* Effect.sync(() => Option.fromNullishOr(waiting.pollUnsafe()))
-      yield* expect("closed-pending", Option.isNone(now), `the closed of a turn its own scope closed gave ${show(Option.getOrNull(now))}`)
+      const after = yield* Effect.forkScoped(session.closed, { startImmediately: true })
+      // A probe: whatever would complete closed has run by the end of a whole turn after this one, and so have both waits.
+      yield* sessions.turn(id, () => Effect.void)
+      const whileAnnounced = Option.flatMap(yield* within(during), (waiting) => Option.fromNullishOr(waiting.pollUnsafe()))
+      const once = Option.fromNullishOr(after.pollUnsafe())
+      yield* expect("closed-pending", Option.isNone(whileAnnounced), `the closed of a turn its own scope closed, waited on after a cancel asked while its end was announced, gave ${show(Option.getOrNull(whileAnnounced))}`)
+      yield* expect("closed-pending", Option.isNone(once), `the closed of a turn its own scope closed gave ${show(Option.getOrNull(once))}`)
     })),
     check("a cancel of a turn not open, a free session, a closed turn or another turn's number, gives false and stores nothing", "cancel-other-turn", ({ sessions }) => Effect.gen(function* () {
       const id = yield* sessions.create({ owner })

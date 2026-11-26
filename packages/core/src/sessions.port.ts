@@ -87,7 +87,8 @@ export interface OpenSession {
    * (ADR 0041): at once for a `Sessions.cancel` of this plugin, and, for an
    * end another writer stored (a cancel or a recovery of another process
    * or another `Sessions`), when a write of this turn finds the journal
-   * closed. It never completes for a turn its own scope closes. A host races
+   * closed. It never completes for a turn its own scope closes, a cancel
+   * asked while that close is under way included. A host races
    * its answer against it: once it completes, every write of the turn is
    * refused (`NoOpenTurn`) and its close stores nothing.
    */
@@ -149,7 +150,8 @@ export class Sessions extends Context.Service<Sessions, {
    * `recover`, it does not refuse a turn this plugin holds: that turn's
    * `closed` completes at once, its next write is refused (`NoOpenTurn`),
    * its close stores and announces nothing, and the session is free by the
-   * time the cancel's end reaches a background listener. A turn another
+   * time the cancel's end reaches a background listener and by the time the
+   * cancel returns, so the host's next turn opens. A turn another
    * writer holds learns of it at its next write. A turn of this plugin
    * still opening or whose start is still being announced (a waiting
    * listener of its start that cancels it), or another recovery or cancel of
@@ -159,10 +161,17 @@ export class Sessions extends Context.Service<Sessions, {
    * waits for a write of the turn under way, and is `SessionBusy` while a
    * `transact` of it decides, so a `decide` that cancels its own turn is
    * refused rather than waiting for itself. The end is heard after every
-   * record of the turn stored before it: a cancel asked by a waiting listener
-   * of such a record returns once the end is stored, and the end is announced
-   * once that record's announcement ended. A cancel that races a body that
-   * returned records the turn as cancelled when its end is stored first.
+   * record of the turn stored before it (the turn's own appends and
+   * `transact`s; notes beside it are not counted), within the plugin's one
+   * bound on a turn's close: a listener slower than that may hear a record
+   * after the end. The only cancel that returns before the session is free
+   * is one asked inside the announcement of such a record, still under way
+   * (by a waiting listener of it, or a fiber that listener forked): that
+   * announcement is what the end waits for, so the cancel returns once the
+   * end is stored, and the end is announced once that record's announcement
+   * ended. A cancel asked once the turn's own end is stored gives false and
+   * leaves its `closed` pending. A cancel that races a body that returned
+   * records the turn as cancelled when its end is stored first.
    * Two `Sessions` over one store in one process share a `Core`: a cancel
    * through the one that does not hold the turn is announced by it and again
    * by the holder's close, so a host cancels through the `Sessions` that runs

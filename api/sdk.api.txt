@@ -27,6 +27,7 @@ class OverBudget
 class PatternInvalid
 class QueueConflict
 class QueueFull
+class QueueRefused
 class Search
 class SearchUnavailable
 class SentWhole
@@ -100,6 +101,7 @@ const FileWritten
 const ForgetFact
 const ForgottenData
 const Found
+const INPUT_LIMIT
 const InboxQueuedData
 const KEY_LIMIT
 const KNOWLEDGE_BY_MEANING

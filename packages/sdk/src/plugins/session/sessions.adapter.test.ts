@@ -578,6 +578,32 @@ describe("a turn whose writer is taken for gone", () => {
   })
 })
 
+describe("the close of a turn whose listeners hold a record and its end", () => {
+  test("is bounded by one closeWait for the whole close, not one for each wait: the end is handed over, the session freed and the next turn opens", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], core } = yield* over(1, { closeWait: "500 millis" })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const scope = yield* Effect.scope
+      const holding = yield* Deferred.make<void>()
+      // Waiting listeners that never let go: one of a record of the body, still being announced when the turn closes, and one of the end.
+      yield* core.on(noted, () => Effect.andThen(Deferred.succeed(holding, undefined), Effect.never), { name: "record holder", wait: true })
+      yield* core.on(turnEndedEvent, () => Effect.never, { name: "end holder", wait: true })
+      const handed = yield* Effect.forkScoped(Stream.runHead(Stream.filter(core.events, (event) => event.name === ENDED)), { startImmediately: true })
+      const took = yield* Effect.scoped(Effect.gen(function* () {
+        const session = yield* turns.open(id)
+        yield* Effect.forkIn(session.append(stored(noted, {})), scope, { startImmediately: true })
+        yield* Deferred.await(holding)
+        return yield* Clock.currentTimeMillis
+      })).pipe(Effect.flatMap((closing) => Effect.map(Clock.currentTimeMillis, (closed) => closed - closing)))
+      const ended = yield* Effect.timeoutOption(Fiber.join(handed), "1 second")
+      const next = yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      return { within: took < 800, ended: Option.isSome(Option.flatten(ended)), next }
+    }))
+    expect(result).toEqual({ within: true, ended: true, next: 2 })
+  })
+})
+
 describe("a cancelled turn (ADR 0041)", () => {
   const CANCELLED: TurnOutcome = { _tag: "Interrupted", cancelled: true }
   const ends = (core: Context.Service.Shape<typeof Core>) => Effect.flatMap(Ref.make<ReadonlyArray<unknown>>([]), (heard) => Effect.as(
@@ -698,6 +724,50 @@ describe("a cancelled turn (ADR 0041)", () => {
       return { order: yield* Ref.get(order), body: body._tag, next: yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn))) }
     }))
     expect(result).toEqual({ order: [STARTED, noted.name, ENDED], body: "Success", next: 2 })
+  })
+
+  test("cancelled by the host while a waiting listener holds a record of its body, returns only once the end is handed over: the next turn opens at once", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], core } = yield* over(1, { closeWait: "100 millis" })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const holding = yield* Deferred.make<void>()
+      // A waiting listener of the record that never lets it go: the end waits for it, at most `closeWait`.
+      yield* core.on(noted, () => Effect.andThen(Deferred.succeed(holding, undefined), Effect.never), { name: "holder", wait: true })
+      yield* Effect.forkScoped(turns.turn(id, (session) => session.append(stored(noted, {}))), { startImmediately: true })
+      yield* Deferred.await(holding)
+      const cancelled = yield* turns.cancel(id, TurnNumber.make(1))
+      const next = yield* Effect.match(turns.turn(id, (session) => Effect.succeed(Number(session.turn))), {
+        onSuccess: (turn): unknown => turn,
+        onFailure: (error) => error._tag === "SessionRefused" ? error.reason : error._tag,
+      })
+      return { cancelled, next }
+    }))
+    expect(result).toEqual({ cancelled: true, next: 2 })
+  })
+
+  test("cancelled while it opens by a cancel whose end the store refuses, keeps its start: heard before the body's record, once, at any point, wherever the plugin is preempted", async () => {
+    const budgets = [3, 5, 8, 13, 21, 34]
+    const points = Array.from({ length: 12 }, (_, index) => index)
+    const results = await run(Effect.forEach(budgets.flatMap((budget) => points.map((point) => [budget, point] as const)), ([budget, point]) => Effect.scoped(Effect.gen(function* () {
+      const { plugins: [turns], core, fault } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const heard = yield* Ref.make<ReadonlyArray<string>>([])
+      yield* Effect.forEach([turnStartedEvent, noted, turnEndedEvent], (definition) => core.on(definition, (event) => Ref.update(heard, (all) => [...all, event.name]), { name: "heard", wait: true }), { concurrency: 1, discard: true })
+      const go = yield* Deferred.make<void>()
+      const turn = yield* Effect.forkScoped(turns.turn(id, (session) => Effect.andThen(Deferred.await(go), session.append(stored(noted, {})))))
+      for (let step = 0; step < point; step++) yield* Effect.yieldNow
+      yield* fault(failing(ENDED, "Unavailable"))
+      yield* Effect.exit(turns.cancel(id, TurnNumber.make(1)))
+      yield* fault(through)
+      yield* Deferred.succeed(go, undefined)
+      // A turn that found the session claimed by the cancel did not open, and nothing of it is heard.
+      const opened = (yield* Fiber.await(turn))._tag === "Success"
+      const all = yield* Ref.get(heard)
+      return all.join(", ") === (opened ? [STARTED, noted.name, ENDED] : []).join(", ") ? "kept" : `${all.join(", ")} after point ${point} under budget ${budget}`
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }).pipe(Effect.timeout("20 seconds")))
+    expect(results.filter((one) => one !== "kept")).toEqual([])
   })
 
   test("cancelled by a caller cut short at any point, never leaves the session held, wherever the plugin is preempted", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Array as Arr, Context, Effect, Layer, Option, Order, Scheduler, Schema } from "effect"
 import type { Scope } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { assistantMessage, Core, dataOf, JournalStorage, kernel, SessionId, Sessions, toolResult, userMessage, userMessageEvent } from "@xandreed/core"
@@ -117,6 +117,32 @@ describe("a stored queue of input for a session", () => {
       return { first: first.fresh, again: again.fresh, conflict: conflict._tag, full: full._tag, waiting: waitingOf((yield* all.read(conversation)).events).map((one) => String(one.id)) }
     }))
     expect(result.value).toEqual({ first: true, again: false, conflict: "QueueConflict", full: "QueueFull", waiting: ["cmd-1", "cmd-2"] })
+  })
+
+  test("two plugins queueing under one id at once store it once: the same input is fresh for one and a retry for the other, other content a conflict, wherever they are preempted", async () => {
+    const budgets = [3, 5, 8, 13, 21]
+    const result = await ran(Effect.forEach(budgets, (budget) => Effect.gen(function* () {
+      const all = yield* Sessions
+      const other = yield* another
+      const conversation = yield* all.create({ owner: "host" })
+      const queue = (input: QueueInput, by: typeof all) => Effect.match(Effect.provideService(enqueue(conversation, id("cmd-1"), input), Sessions, by), {
+        onFailure: (error) => error._tag,
+        onSuccess: (receipt) => receipt.fresh ? "fresh" : "retry",
+      })
+      const same = yield* Effect.all([queue(next("Hello."), all), queue(next("Hello."), other)], { concurrency: "unbounded" })
+      const otherConversation = yield* all.create({ owner: "host" })
+      const clash = yield* Effect.all([
+        Effect.provideService(Effect.match(enqueue(otherConversation, id("cmd-1"), next("Hello.")), { onFailure: (error) => error._tag, onSuccess: () => "stored" }), Sessions, all),
+        Effect.provideService(Effect.match(enqueue(otherConversation, id("cmd-1"), next("Goodbye.")), { onFailure: (error) => error._tag, onSuccess: () => "stored" }), Sessions, other),
+      ], { concurrency: "unbounded" })
+      const queued = (events: ReadonlyArray<StoredEvent>) => events.filter((event) => event.name === "plugin.queue.queued").length
+      return {
+        same: Arr.sort(same, Order.String),
+        clash: Arr.sort(clash, Order.String),
+        stored: [queued((yield* all.read(conversation)).events), queued((yield* all.read(otherConversation)).events)],
+      }
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget)), { concurrency: 1 }))
+    expect(result.value).toEqual(budgets.map(() => ({ same: ["fresh", "retry"], clash: ["QueueConflict", "stored"], stored: [1, 1] })))
   })
 
   test("a steer queued between turns waits, and is taken as the next turn's message; a retry after it was taken stores nothing", async () => {

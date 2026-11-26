@@ -2,7 +2,7 @@ import { Effect, Option } from "effect"
 import { dataOf, messageOf, stored, turnStartedEvent, userMessage, userMessageEvent } from "@xandreed/core"
 import type { Decide, StoredDraft, StoredEvent } from "@xandreed/core"
 import { callAt, pairsOf } from "../memory/memory.entity.functions.js"
-import { QUEUE_CAPACITY, QueueConflict, queuedEvent, QueueFull } from "./queue.entity.js"
+import { INPUT_LIMIT, QUEUE_CAPACITY, QueueConflict, queuedEvent, QueueFull, QueueRefused } from "./queue.entity.js"
 import type { QueueId, QueueInput, QueueReceipt, WaitingInput } from "./queue.entity.js"
 
 /** Every input queued in a journal, in the order stored, each id once (the first): a record that does not decode is passed over. */
@@ -38,15 +38,20 @@ const sameInput = (one: QueueInput, other: QueueInput) =>
 
 /**
  * Queue an input, as a `decide` for `Sessions.note` (ADR 0042): decided on the journal as it stands where the record
- * is stored. An id already queued, waiting or taken, with the same input is a retry and stores nothing
- * (`fresh: false`); with another input, `QueueConflict`. When `capacity` inputs wait already (`QUEUE_CAPACITY` when
- * left out), `QueueFull`. Otherwise the `plugin.queue.queued` record.
+ * is stored. A text that is blank, or longer than `INPUT_LIMIT`, is `QueueRefused`. An id already queued, waiting or
+ * taken, with the same input is a retry and stores nothing (`fresh: false`); with another input, `QueueConflict`. When
+ * `capacity` inputs wait already (`QUEUE_CAPACITY` when left out), `QueueFull`. Otherwise the `plugin.queue.queued`
+ * record.
  *
  * @public
  */
-export const enqueued = (id: QueueId, input: QueueInput, options: { readonly capacity?: number } = {}): Decide<QueueReceipt, QueueConflict | QueueFull, never> => (events) => {
+export const enqueued = (id: QueueId, input: QueueInput, options: { readonly capacity?: number } = {}): Decide<QueueReceipt, QueueConflict | QueueFull | QueueRefused, never> => (events) => {
   const capacity = options.capacity ?? QUEUE_CAPACITY
   if (!Number.isInteger(capacity) || capacity < 1) return Effect.die(new Error(`a queue's capacity is a whole number of 1 or more, not ${capacity}`))
+  if (input.text.trim() === "") return Effect.fail(new QueueRefused({ id, message: `the input ${id} has no words: an input is the person's text, 1 to ${INPUT_LIMIT} characters` }))
+  if (input.text.length > INPUT_LIMIT) {
+    return Effect.fail(new QueueRefused({ id, message: `the input ${id} is ${input.text.length} characters long: an input is at most ${INPUT_LIMIT}` }))
+  }
   const before = queuedIn(events).find((queued) => queued.id === id)
   if (before !== undefined) {
     return sameInput(before.input, input)
