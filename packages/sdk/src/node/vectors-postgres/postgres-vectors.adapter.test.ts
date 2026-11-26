@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, Statement } from "effect/sql"
 import type { Scope } from "effect"
@@ -10,7 +10,7 @@ import { postgresPassages } from "./postgres-passages.adapter.js"
 import { POSTGRES_INDEX_LAYOUT, POSTGRES_VECTORS_STORE } from "./postgres-index.entity.js"
 import { indexSchemaProblem, vectorText } from "./postgres-index.entity.functions.js"
 import { postgresVectors } from "./postgres-vectors.adapter.js"
-import { freshSchema, onDatabase, pgClient, postgresOff, rowsHolding } from "./postgres.testing.js"
+import { freshSchema, hostClient, onDatabase, pgClient, postgresOff, repeatableRead, rowsHolding, someoneWaits } from "./postgres.testing.js"
 
 /*
  * Vectors in Postgres with pgvector (ADR 0047), over `@effect/sql-pg`, against the database `EFFERENT_TEST_POSTGRES_URL`
@@ -23,6 +23,9 @@ type SpacesShape = Context.Service.Shape<typeof VectorSpaces>
 /** The layer over a schema, on a client of its own, built in the scope. */
 const builtIn = (schema: string) => Effect.orDie(Layer.build(postgresVectors({ schema }).pipe(Layer.provide(pgClient()))))
 const spacesIn = (schema: string): Effect.Effect<SpacesShape, never, Scope.Scope> => Effect.map(builtIn(schema), (built) => Context.get(built, VectorSpaces))
+/** The layer's spaces over a host's client, whose transactions it joins. */
+const spacesOn = (schema: string, host: SqlClient.SqlClient): Effect.Effect<SpacesShape, never, Scope.Scope> =>
+  Effect.map(Effect.orDie(Layer.build(postgresVectors({ schema }).pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, host))))), (built) => Context.get(built, VectorSpaces))
 
 const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect))
 
@@ -45,35 +48,78 @@ describe("vectors in Postgres", () => {
     expect([refusal.reason, refusal.schema, refusal.message, sent.statements]).toEqual(["Format", "efferent_vectors", "the client of the index's schema efferent_vectors is not a Postgres client", 0])
   })
 
-  test.skipIf(postgresOff)("a drop while another connection's put into the space is not yet committed waits for it, and drops what it put", async () => {
+  test.skipIf(postgresOff)("a drop while a host's transaction holds a put into the space, not yet committed, waits for it, and drops what it put", async () => {
     const result = await run(Effect.gen(function* () {
       const schema = yield* freshSchema
-      const spaces = yield* spacesIn(schema)
+      const host = yield* hostClient
+      const mine = yield* spacesOn(schema, host)
+      const other = yield* spacesIn(schema)
       const space = SpaceName.make("plugin.knowledge/owner-a")
-      const inserted = yield* Deferred.make<void>()
+      const put = yield* Deferred.make<void>()
       const commit = yield* Deferred.make<void>()
-      // Another writer's put holds the space's lock, as a put does, and its row is not yet committed.
-      const other = yield* Effect.forkScoped(onDatabase((sql) => sql.withTransaction(Effect.gen(function* () {
-        yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_VECTORS_STORE}:${schema}:${space}`}))`
-        yield* sql`INSERT INTO ${sql(`${schema}.vectors`)} (space, key, dims, vector) VALUES (${space}, 'a late vector', 2, '[1,0]'::vector)`
-        yield* Deferred.succeed(inserted, undefined)
+      // The store's own put, in a transaction of the host's that is not yet committed.
+      const holding = yield* Effect.forkScoped(host.withTransaction(Effect.gen(function* () {
+        yield* mine.space(space, Generation.make(0)).put([{ key: VectorKey.make("a late vector"), vector: [1, 0] }])
+        yield* Deferred.succeed(put, undefined)
         yield* Deferred.await(commit)
-      }))))
-      yield* Deferred.await(inserted)
-      const dropping = yield* Effect.forkScoped(spaces.drop(space))
-      // The drop waits on the space's lock, which the put holds.
-      yield* onDatabase((sql) => sql<{ readonly waiting: number }>`
-        SELECT count(*)::int AS waiting FROM pg_stat_activity
-        WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' AND query LIKE 'SELECT pg_advisory_xact_lock%'`.pipe(
-        Effect.repeat({ until: (rows) => (rows[0]?.waiting ?? 0) > 0, schedule: Schedule.spaced("20 millis") }),
-        Effect.timeout("10 seconds"),
-      ))
+      })))
+      yield* Deferred.await(put)
+      // Another connection's drop waits on what the put holds.
+      const dropping = yield* Effect.forkScoped(other.drop(space))
+      yield* someoneWaits
       yield* Deferred.succeed(commit, undefined)
-      yield* Fiber.join(other)
+      yield* Fiber.join(holding)
       yield* Fiber.join(dropping)
-      return { left: yield* rowsHolding(schema, "vectors", "key", "late vector"), generation: yield* spaces.generation(space) }
+      return { left: yield* rowsHolding(schema, "vectors", "key", "late vector"), generation: yield* other.generation(space) }
     }))
     expect<unknown>(result).toEqual({ left: 0, generation: 1 })
+  }, 30_000)
+
+  test.skipIf(postgresOff)("a put in a host's REPEATABLE READ transaction, the space dropped by another connection since it began, is refused: at the first drop and a later one", async () => {
+    const outcomes = await run(Effect.forEach([0, 1], (droppedBefore) => Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* spacesOn(schema, host)
+      const other = yield* spacesIn(schema)
+      const space = SpaceName.make("plugin.knowledge/owner-a")
+      for (let at = 0; at < droppedBefore; at += 1) yield* other.drop(space)
+      const put = yield* repeatableRead(host, Effect.gen(function* () {
+        // The host's transaction reads the generation, so its snapshot is taken before the drop.
+        const at = yield* mine.generation(space)
+        yield* other.drop(space)
+        return yield* Effect.result(mine.space(space, at).put([{ key: VectorKey.make("a vector read before the drop"), vector: [1, 0] }]))
+      }))
+      return { put: put._tag === "Failure" ? (put.failure._tag === "VectorsRefused" ? put.failure.reason : put.failure.message) : "put", left: yield* rowsHolding(schema, "vectors", "key", "before the drop") }
+    }), { concurrency: 1 }))
+    expect<unknown>(outcomes).toEqual([{ put: "erased", left: 0 }, { put: "erased", left: 0 }])
+  }, 30_000)
+
+  test.skipIf(postgresOff)("puts in a host's REPEATABLE READ transaction with no drop are kept, and a vector of numbers near a float's limit scores a finite cosine", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* spacesOn(schema, host)
+      const space = SpaceName.make("plugin.knowledge/owner-a")
+      yield* repeatableRead(host, Effect.gen(function* () {
+        const at = yield* mine.generation(space)
+        yield* mine.space(space, at).put([{ key: VectorKey.make("large"), vector: [1e20, 1e20] }])
+        yield* mine.space(space, at).put([{ key: VectorKey.make("opposite"), vector: [1e20, -1e20] }])
+      }))
+      const found = yield* mine.space(space, Generation.make(0)).search([3e38, 0], { limit: 5 })
+      return found.map((one) => [one.key, Number(one.score.toFixed(6))])
+    }))
+    expect<unknown>(result).toEqual([["large", 0.707107], ["opposite", 0.707107]])
+  }, 30_000)
+
+  test.skipIf(postgresOff)("a schema of an earlier layout is refused, never migrated", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      yield* builtIn(schema)
+      yield* onDatabase((sql) => sql`UPDATE ${sql(`${schema}.store`)} SET layout = 1`)
+      const refused = yield* Effect.flip(Layer.build(postgresVectors({ schema }).pipe(Layer.provide(pgClient()))))
+      return [refused.reason, refused.message]
+    }))
+    expect<unknown>(result).toEqual(["Format", expect.stringContaining(`is at layout 1; this release reads layout ${POSTGRES_INDEX_LAYOUT} only`)])
   }, 30_000)
 
   test.skipIf(postgresOff)("its VectorStore passes the store's kit", async () => {

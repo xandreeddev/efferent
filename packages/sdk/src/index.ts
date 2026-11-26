@@ -55,7 +55,7 @@ export type { FilesSearchOptions } from "./plugins/search-files/files-search.ent
 export { SearchFiles, searchHandlers, searchTools } from "./plugins/tool-search/search-tool.adapter.js"
 export { Embedder } from "./contracts/embedder/embedder.port.js"
 export { EmbedAs, EmbedFailed, Vector } from "./contracts/embedder/embedder.entity.js"
-export { cosine } from "./contracts/embedder/embedder.entity.functions.js"
+export { cosine, unitVector } from "./contracts/embedder/embedder.entity.functions.js"
 export { embedderConformance } from "./contracts/embedder/embedder.conformance.js"
 export type { EmbedderSubject } from "./contracts/embedder/embedder.conformance.js"
 export { recordedEmbedder } from "./plugins/embedder-recorded/recorded-embedder.adapter.js"

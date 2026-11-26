@@ -1,5 +1,7 @@
 import { Array as Arr, Effect, Layer, Option, Order, Result, Schema } from "effect"
 import type { SqlClient, SqlError } from "effect/sql"
+import { unitVector } from "../../contracts/embedder/embedder.entity.functions.js"
+import { ownerKeyOf } from "../../contracts/erasure/erasure.entity.functions.js"
 import { Generation } from "../../contracts/erasure/erasure.entity.js"
 import { FoundPassage, PassageSource, PassagesRefused, PassagesUnavailable } from "../../contracts/passages/passages.entity.js"
 import type { PassageSearch } from "../../contracts/passages/passages.entity.js"
@@ -31,13 +33,16 @@ const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Resu
  * `PassageStore`. Node 24 and Bun alike: it imports no driver.
  *
  * - Two tables in the schema (`efferent_passages` unless the host names another): `store`, its one row
- *   (`POSTGRES_PASSAGES_STORE`, `POSTGRES_INDEX_LAYOUT`), and `passages`, a row a passage (its owner, source, place,
- *   model, text and vector, the vector's length, and the text's words as a `tsvector` of Postgres's `simple`
- *   configuration, kept beside it). Made as `postgresVectors` makes its own, under the same rules.
- * - A put is one transaction at READ COMMITTED under a lock of its owner: the owner's generation (`generations`, as
- *   `postgresVectors` counts a space's) checked against the one the put carries, the length of the owner's other
- *   vectors of the model checked, the source's rows deleted, its passages inserted; whole or nothing. An erasure
- *   deletes the rows and counts one more generation in one transaction under the same lock.
+ *   (`POSTGRES_PASSAGES_STORE`, `POSTGRES_INDEX_LAYOUT`), and `passages`, a row a passage (its owner's hash, source,
+ *   place, model, text and vector, the vector's length, and the text's words as a `tsvector` of Postgres's `simple`
+ *   configuration, kept beside it). Made as `postgresVectors` makes its own, under the same rules. An owner is keyed
+ *   by their hash (`ownerKeyOf`) in every row, lock and generation: no owner's name is stored.
+ * - A put is one transaction at READ COMMITTED (a savepoint of the host's, when it is in one) under a lock of its
+ *   owner: the owner's generation row (`generations`, as `postgresVectors` counts a space's) locked and checked, as
+ *   the database holds it now, against the one the put carries (ADR 0048), the length of the owner's other vectors of
+ *   the model checked, the source's rows deleted, its passages inserted at length 1 (`unitVector`); whole or nothing.
+ *   An erasure counts one more generation, locking its row, and deletes the rows, in one transaction under the same
+ *   lock.
  * - A search by meaning is exact, as `postgresVectors`' is, among the owner's rows of the model, its length checked
  *   and its rows scored in one transaction under a shared lock of the owner; a search by words is
  *   one `OR` of the words (`plainto_tsquery` of `simple`, its `&`s made `|`), the rows it matches ranked by
@@ -73,27 +78,34 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
     /** The rows at or above the `limit`-th score of `scored`, ordered here, the first `limit`. */
     const best = (rows: ReadonlyArray<unknown>, search: PassageSearch) =>
       Effect.map(decoded(rows, decodeFound, "a found passage"), (found) => Arr.sort(found, passageOrder).slice(0, search.limit))
+    // Every row, lock and generation of an owner is keyed by the owner's hash (`ownerKeyOf`): no owner's name is stored.
     const store = PassageStore.of({
-      generation: (owner) => medium(`the generation of ${owner}'s passages could not be read`)(Effect.map(index.generationOf(owner), Generation.make)),
-      put: (owner, source, model, entries, at) => unavailable(`the passages of ${source} could not be put`)(own(Effect.gen(function* () {
-        // An erasure of the owner takes the same lock, so the generation read here holds until the put commits.
+      generation: (owner) => medium("the generation of the owner's passages could not be read")(Effect.map(index.generationOf(ownerKeyOf(owner)), Generation.make)),
+      put: (named, source, model, entries, at) => unavailable(`the passages of ${source} could not be put`)(own(Effect.gen(function* () {
+        const owner = ownerKeyOf(named)
         yield* index.lock(owner, true)
-        const now = yield* index.generationOf(owner)
-        if (now !== at) return yield* Effect.fail(new PassagesRefused({ reason: "erased", message: `The passages of ${owner} were erased since generation ${at} was read: nothing of this put was kept.` }))
+        // The owner's generation row is locked until the put commits, and read as the database holds it now (ADR
+        // 0048): an erasure waits for the put, and one committed since a host's transaction began is seen.
+        const now = yield* index.holdGeneration(owner)
+        if (!Option.contains(now, at)) {
+          return yield* Effect.fail(new PassagesRefused({ reason: "erased", message: `The owner's passages were erased since generation ${at} was read: nothing of this put was kept.` }))
+        }
         yield* Option.match(refusedPassagePut(model, yield* dimensionOf(owner, model, source), entries), { onNone: () => Effect.void, onSome: Effect.fail })
         yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
+        // Each vector is kept at length 1 (or as the zeros it is), so pgvector's cosine never meets a square past a float.
         for (const [place, entry] of entries.entries()) {
           yield* sql`INSERT INTO ${passages} (owner, source, place, model, text, dims, vector)
-            VALUES (${owner}, ${source}, ${place}, ${model}, ${entry.text}, ${entry.vector.length}, ${vectorText(entry.vector)}::${vector})`
+            VALUES (${owner}, ${source}, ${place}, ${model}, ${entry.text}, ${entry.vector.length}, ${vectorText(unitVector(entry.vector))}::${vector})`
         }
       }))),
       // The length is checked and the passages scored in one transaction under a shared lock of the owner: no put
       // commits between the two statements, so the length checked is the length scored.
-      nearest: (owner, model, searched, search) => unavailable(`the passages of ${owner} could not be searched`)(own(Effect.gen(function* () {
+      nearest: (named, model, searched, search) => unavailable("the owner's passages could not be searched")(own(Effect.gen(function* () {
+        const owner = ownerKeyOf(named)
         yield* index.lock(owner, false)
         yield* Option.match(refusedNearest(yield* dimensionOf(owner, model, null), searched, search), { onNone: () => Effect.void, onSome: Effect.fail })
         if (search.sources !== undefined && search.sources.length === 0) return []
-        const asked = vectorText(searched)
+        const asked = vectorText(unitVector(searched))
         const rows = yield* sql`
           WITH scored AS (
             SELECT source, place, text, CASE WHEN ${norm}(vector) = 0 OR ${norm}(${asked}::${vector}) = 0 THEN 0::float8
@@ -104,7 +116,8 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
           WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
         return yield* best(rows, search)
       }))),
-      matching: (owner, words, search) => unavailable(`the passages of ${owner} could not be searched`)(Effect.gen(function* () {
+      matching: (named, words, search) => unavailable("the owner's passages could not be searched")(Effect.gen(function* () {
+        const owner = ownerKeyOf(named)
         yield* Option.match(refusedLimit(search), { onNone: () => Effect.void, onSome: Effect.fail })
         if (search.sources !== undefined && search.sources.length === 0) return []
         const rows = yield* sql`
@@ -117,18 +130,19 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
           WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
         return yield* best(rows, search)
       })),
-      sources: (owner) => medium(`the sources of ${owner} could not be listed`)(Effect.flatMap(
-        sql`SELECT DISTINCT source FROM ${passages} WHERE owner = ${owner}`,
+      sources: (named) => medium("the owner's sources could not be listed")(Effect.flatMap(
+        sql`SELECT DISTINCT source FROM ${passages} WHERE owner = ${ownerKeyOf(named)}`,
         (rows) => Effect.map(decoded(rows, decodeSource, "a source"), (read) => Arr.sort(read.map((row) => row.source), Order.String)),
       )),
-      // Under the lock every put of the owner takes: a put not yet committed is erased with the rest, or waits for the
-      // erasure and then finds the generation moved.
-      erase: (owner, source) => medium(`the passages of ${owner} could not be erased`)(own(Effect.gen(function* () {
+      // Under the locks every put of the owner takes, the generation row first: a put not yet committed is erased with
+      // the rest, or waits for the erasure and then finds the generation moved.
+      erase: (named, source) => medium("the owner's passages could not be erased")(own(Effect.gen(function* () {
+        const owner = ownerKeyOf(named)
         yield* index.lock(owner, true)
+        yield* index.countErased(owner)
         yield* source === undefined
           ? sql`DELETE FROM ${passages} WHERE owner = ${owner}`
           : sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
-        yield* index.countErased(owner)
       }))),
     })
     // Each call is one span, `postgres_passages.<call>`.

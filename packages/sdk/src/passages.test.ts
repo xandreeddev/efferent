@@ -1,14 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
-import { Owner } from "@xandreed/core"
-import { Embedder, findPassages, indexPassages, inMemoryPassages, PassageSource, PassageStore, recordedEmbedder } from "./index.js"
+import { Embedder, findPassages, indexPassages, inMemoryPassages, OwnerId, PassageSource, PassageStore, recordedEmbedder } from "./index.js"
 
 /*
  * A document's passages (ADR 0047), as a host indexes and finds them: cut, embedded and put in one step, then found by
  * meaning and by words, fused by rank, and by words alone when the embedder fails.
  */
 
-const ana = Owner.make("owner-a")
+const ana = OwnerId.make("owner-a")
 const manual = PassageSource.make("house-manual")
 const TEXT = "The boiler is serviced every October. The spare key is under the blue pot."
 

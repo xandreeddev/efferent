@@ -1,14 +1,14 @@
 import { Context } from "effect"
 import type { Effect } from "effect"
-import type { Owner } from "@xandreed/core"
 import type { Vector } from "../embedder/embedder.entity.js"
-import type { Generation } from "../erasure/erasure.entity.js"
+import type { Generation, OwnerId } from "../erasure/erasure.entity.js"
 import type { FoundPassage, PassageEntry, PassageSearch, PassageSource, PassagesRefused, PassagesUnavailable } from "./passages.entity.js"
 
 /**
  * Passages of documents a host keeps for its owners (ADR 0047), found by meaning and by words: an index of documents
  * (attachments, pages), made again from them, never the agent's state. No owner's passages are found, listed or
- * erased through another's.
+ * erased through another's. An owner is an `OwnerId` (well-formed, so no two owners are stored as one), and a store
+ * keys what it keeps of an owner's erasures by the owner's hash (`ownerKeyOf`), never by the owner's name.
  *
  * - `generation(owner)`: how many times an erasure took passages of the owner out (`Generation`, 0 before the first).
  * - `put(owner, source, model, entries, at)`: the source's passages, in order (places from 0), replacing every
@@ -34,10 +34,10 @@ import type { FoundPassage, PassageEntry, PassageSearch, PassageSource, Passages
  * @public
  */
 export class PassageStore extends Context.Service<PassageStore, {
-  readonly generation: (owner: Owner) => Effect.Effect<Generation, PassagesUnavailable>
-  readonly put: (owner: Owner, source: PassageSource, model: string, entries: ReadonlyArray<PassageEntry>, at: Generation) => Effect.Effect<void, PassagesRefused | PassagesUnavailable>
-  readonly nearest: (owner: Owner, model: string, vector: Vector, search: PassageSearch) => Effect.Effect<ReadonlyArray<FoundPassage>, PassagesRefused | PassagesUnavailable>
-  readonly matching: (owner: Owner, words: string, search: PassageSearch) => Effect.Effect<ReadonlyArray<FoundPassage>, PassagesRefused | PassagesUnavailable>
-  readonly sources: (owner: Owner) => Effect.Effect<ReadonlyArray<PassageSource>, PassagesUnavailable>
-  readonly erase: (owner: Owner, source?: PassageSource) => Effect.Effect<void, PassagesUnavailable>
+  readonly generation: (owner: OwnerId) => Effect.Effect<Generation, PassagesUnavailable>
+  readonly put: (owner: OwnerId, source: PassageSource, model: string, entries: ReadonlyArray<PassageEntry>, at: Generation) => Effect.Effect<void, PassagesRefused | PassagesUnavailable>
+  readonly nearest: (owner: OwnerId, model: string, vector: Vector, search: PassageSearch) => Effect.Effect<ReadonlyArray<FoundPassage>, PassagesRefused | PassagesUnavailable>
+  readonly matching: (owner: OwnerId, words: string, search: PassageSearch) => Effect.Effect<ReadonlyArray<FoundPassage>, PassagesRefused | PassagesUnavailable>
+  readonly sources: (owner: OwnerId) => Effect.Effect<ReadonlyArray<PassageSource>, PassagesUnavailable>
+  readonly erase: (owner: OwnerId, source?: PassageSource) => Effect.Effect<void, PassagesUnavailable>
 }>()("@xandreed/sdk/PassageStore") {}

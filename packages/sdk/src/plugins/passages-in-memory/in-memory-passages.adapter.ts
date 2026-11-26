@@ -1,8 +1,9 @@
 import { Array as Arr, Effect, Layer, Option, Order, Ref } from "effect"
-import type { Owner } from "@xandreed/core"
 import type { Vector } from "../../contracts/embedder/embedder.entity.js"
 import { cosine } from "../../contracts/embedder/embedder.entity.functions.js"
+import { ownerKeyOf } from "../../contracts/erasure/erasure.entity.functions.js"
 import { Generation } from "../../contracts/erasure/erasure.entity.js"
+import type { OwnerId } from "../../contracts/erasure/erasure.entity.js"
 import { PassagesRefused } from "../../contracts/passages/passages.entity.js"
 import type { FoundPassage, PassageSource, PassageText } from "../../contracts/passages/passages.entity.js"
 import { amongSources, passageOrder, refusedLimit, refusedNearest, refusedPassagePut, wordsOf } from "../../contracts/passages/passages.entity.functions.js"
@@ -10,7 +11,7 @@ import { PassageStore } from "../../contracts/passages/passages.port.js"
 
 /** A passage as the store keeps it. */
 interface Row {
-  readonly owner: Owner
+  readonly owner: OwnerId
   readonly source: PassageSource
   readonly place: number
   readonly model: string
@@ -18,16 +19,19 @@ interface Row {
   readonly vector: Vector
 }
 
-/** What the store holds: its rows, and how many times each owner's passages were erased. */
+/**
+ * What the store holds: its rows, and how many times each owner's passages were erased, by the owner's hash
+ * (`ownerKeyOf`): an erased owner's name is kept nowhere.
+ */
 interface Held {
   readonly rows: ReadonlyArray<Row>
-  readonly generations: ReadonlyMap<Owner, Generation>
+  readonly generations: ReadonlyMap<string, Generation>
 }
 
 const FIRST = Generation.make(0)
 
 /** The length of an owner's vectors of a model, among the rows of sources other than `except`. */
-const dimensionOf = (rows: ReadonlyArray<Row>, owner: Owner, model: string, except?: PassageSource): Option.Option<number> =>
+const dimensionOf = (rows: ReadonlyArray<Row>, owner: OwnerId, model: string, except?: PassageSource): Option.Option<number> =>
   Option.map(Option.fromNullishOr(rows.find((row) => row.owner === owner && row.model === model && row.source !== except)), (row) => row.vector.length)
 
 /**
@@ -39,10 +43,10 @@ const dimensionOf = (rows: ReadonlyArray<Row>, owner: Owner, model: string, exce
  * @public
  */
 export const inMemoryPassages = (): Layer.Layer<PassageStore> => Layer.effect(PassageStore, Effect.map(Ref.make<Held>({ rows: [], generations: new Map() }), (held) => PassageStore.of({
-  generation: (owner) => Effect.map(Ref.get(held), (now) => now.generations.get(owner) ?? FIRST),
+  generation: (owner) => Effect.map(Ref.get(held), (now) => now.generations.get(ownerKeyOf(owner)) ?? FIRST),
   put: (owner, source, model, entries, at) => Effect.flatten(Ref.modify(held, (now): readonly [Effect.Effect<void, PassagesRefused>, Held] => {
-    if ((now.generations.get(owner) ?? FIRST) !== at) {
-      return [Effect.fail(new PassagesRefused({ reason: "erased", message: `The passages of ${owner} were erased since generation ${at} was read: nothing of this put was kept.` })), now]
+    if ((now.generations.get(ownerKeyOf(owner)) ?? FIRST) !== at) {
+      return [Effect.fail(new PassagesRefused({ reason: "erased", message: `The owner's passages were erased since generation ${at} was read: nothing of this put was kept.` })), now]
     }
     return Option.match(refusedPassagePut(model, dimensionOf(now.rows, owner, model, source), entries), {
       onSome: (refused) => [Effect.fail(refused), now],
@@ -79,6 +83,6 @@ export const inMemoryPassages = (): Layer.Layer<PassageStore> => Layer.effect(Pa
   sources: (owner) => Effect.map(Ref.get(held), ({ rows }) => Arr.sort(Arr.dedupe(rows.filter((row) => row.owner === owner).map((row) => row.source)), Order.String)),
   erase: (owner, source) => Ref.update(held, (now) => ({
     rows: now.rows.filter((row) => !(row.owner === owner && (source === undefined || row.source === source))),
-    generations: new Map([...now.generations, [owner, Generation.make((now.generations.get(owner) ?? FIRST) + 1)]]),
+    generations: new Map([...now.generations, [ownerKeyOf(owner), Generation.make((now.generations.get(ownerKeyOf(owner)) ?? FIRST) + 1)]]),
   })),
 })))

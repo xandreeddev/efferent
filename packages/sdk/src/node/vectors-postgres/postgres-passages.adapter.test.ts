@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Effect, Fiber, Layer, Schedule } from "effect"
-import { Owner } from "@xandreed/core"
+import { Context, Deferred, Effect, Fiber, Layer } from "effect"
+import { SqlClient } from "effect/sql"
 import type { Scope } from "effect"
-import { findPassages, indexPassages, PassageSource, PassageStore, passageStoreConformance, recordedEmbedder } from "../../index.js"
+import {
+  findPassages, Generation, indexPassages, OwnerId, ownerKeyOf, PassageSource, PassageStore, passageStoreConformance, PassageText, recordedEmbedder,
+} from "../../index.js"
 import { failedChecks } from "../testing.js"
-import { POSTGRES_PASSAGES_STORE } from "./postgres-index.entity.js"
 import { postgresPassages } from "./postgres-passages.adapter.js"
-import { freshSchema, onDatabase, pgClient, postgresOff, rowsHolding } from "./postgres.testing.js"
+import { freshSchema, hostClient, pgClient, postgresOff, repeatableRead, rowsHolding, someoneWaits } from "./postgres.testing.js"
 
 /*
  * Passages in Postgres (ADR 0047), over `@effect/sql-pg` and pgvector, against the database
@@ -18,9 +19,12 @@ type StoreShape = Context.Service.Shape<typeof PassageStore>
 
 const storeIn = (schema: string): Effect.Effect<StoreShape, never, Scope.Scope> =>
   Effect.map(Effect.orDie(Layer.build(postgresPassages({ schema }).pipe(Layer.provide(pgClient())))), (built) => Context.get(built, PassageStore))
+/** The store over a host's client, whose transactions it joins. */
+const storeOn = (schema: string, host: SqlClient.SqlClient): Effect.Effect<StoreShape, never, Scope.Scope> =>
+  Effect.map(Effect.orDie(Layer.build(postgresPassages({ schema }).pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, host))))), (built) => Context.get(built, PassageStore))
 
-const ana = Owner.make("owner-a")
-const bruno = Owner.make("owner-b")
+const ana = OwnerId.make("owner-a")
+const bruno = OwnerId.make("owner-b")
 const manual = PassageSource.make("house-manual")
 const TEXT = "The boiler is serviced every October. The spare key is under the blue pot."
 const embedder = recordedEmbedder({
@@ -61,34 +65,61 @@ describe("passages in Postgres", () => {
     })
   }, 30_000)
 
-  test.skipIf(postgresOff)("an erasure while another connection's put of the owner is not yet committed waits for it, and erases what it put", async () => {
+  test.skipIf(postgresOff)("an erasure while a host's transaction holds a put of the owner, not yet committed, waits for it, and erases what it put", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* storeOn(schema, host)
+      const other = yield* storeIn(schema)
+      const put = yield* Deferred.make<void>()
+      const commit = yield* Deferred.make<void>()
+      // The store's own put, in a transaction of the host's that is not yet committed.
+      const holding = yield* Effect.forkScoped(host.withTransaction(Effect.gen(function* () {
+        yield* mine.put(ana, PassageSource.make("late-doc"), "passages-model", [{ text: PassageText.make("a late passage"), vector: [1, 0] }], Generation.make(0))
+        yield* Deferred.succeed(put, undefined)
+        yield* Deferred.await(commit)
+      })))
+      yield* Deferred.await(put)
+      // Another connection's erasure waits on what the put holds.
+      const erasing = yield* Effect.forkScoped(other.erase(ana))
+      yield* someoneWaits
+      yield* Deferred.succeed(commit, undefined)
+      yield* Fiber.join(holding)
+      yield* Fiber.join(erasing)
+      return { left: yield* rowsHolding(schema, "passages", "text", "late passage"), generation: yield* other.generation(ana) }
+    })))
+    expect<unknown>(result).toEqual({ left: 0, generation: 1 })
+  }, 30_000)
+
+  test.skipIf(postgresOff)("a put in a host's REPEATABLE READ transaction, the owner erased by another connection since it began, is refused: at the first erasure and a later one", async () => {
+    const outcomes = await Effect.runPromise(Effect.scoped(Effect.forEach([0, 1], (erasedBefore) => Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* storeOn(schema, host)
+      const other = yield* storeIn(schema)
+      for (let at = 0; at < erasedBefore; at += 1) yield* other.erase(ana)
+      const put = yield* repeatableRead(host, Effect.gen(function* () {
+        // The host's transaction reads the generation, so its snapshot is taken before the erasure.
+        const at = yield* mine.generation(ana)
+        yield* other.erase(ana)
+        return yield* Effect.result(mine.put(ana, manual, "passages-model", [{ text: PassageText.make("a passage read before the erasure"), vector: [1, 0] }], at))
+      }))
+      return { put: put._tag === "Failure" ? (put.failure._tag === "PassagesRefused" ? put.failure.reason : put.failure.message) : "put", left: yield* rowsHolding(schema, "passages", "text", "before the erasure") }
+    }), { concurrency: 1 })))
+    expect<unknown>(outcomes).toEqual([{ put: "erased", left: 0 }, { put: "erased", left: 0 }])
+  }, 30_000)
+
+  test.skipIf(postgresOff)("an owner is kept by their hash: no row or generation of the store holds their name, before or after an erasure", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const schema = yield* freshSchema
       const store = yield* storeIn(schema)
-      const inserted = yield* Deferred.make<void>()
-      const commit = yield* Deferred.make<void>()
-      // Another writer's put holds the owner's lock, as a put does, and its row is not yet committed.
-      const other = yield* Effect.forkScoped(onDatabase((sql) => sql.withTransaction(Effect.gen(function* () {
-        yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_PASSAGES_STORE}:${schema}:${ana}`}))`
-        yield* sql`INSERT INTO ${sql(`${schema}.passages`)} (owner, source, place, model, text, dims, vector)
-          VALUES (${ana}, 'late-doc', 0, 'passages-model', 'a late passage', 2, '[1,0]'::vector)`
-        yield* Deferred.succeed(inserted, undefined)
-        yield* Deferred.await(commit)
-      }))))
-      yield* Deferred.await(inserted)
-      const erasing = yield* Effect.forkScoped(store.erase(ana))
-      // The erasure waits on the owner's lock, which the put holds.
-      yield* onDatabase((sql) => sql<{ readonly waiting: number }>`
-        SELECT count(*)::int AS waiting FROM pg_stat_activity
-        WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' AND query LIKE 'SELECT pg_advisory_xact_lock%'`.pipe(
-        Effect.repeat({ until: (rows) => (rows[0]?.waiting ?? 0) > 0, schedule: Schedule.spaced("20 millis") }),
-        Effect.timeout("10 seconds"),
-      ))
-      yield* Deferred.succeed(commit, undefined)
-      yield* Fiber.join(other)
-      yield* Fiber.join(erasing)
-      return { left: yield* rowsHolding(schema, "passages", "text", "late passage"), generation: yield* store.generation(ana) }
+      const named = (table: string, column: string) => rowsHolding(schema, table, column, "owner-a")
+      yield* store.put(ana, manual, "passages-model", [{ text: PassageText.make("The spare key is under the blue pot."), vector: [0, 1] }], yield* store.generation(ana))
+      const before = [yield* named("passages", "owner"), yield* rowsHolding(schema, "passages", "owner", ownerKeyOf(ana))]
+      yield* store.erase(ana)
+      const after = [yield* named("passages", "owner"), yield* named("generations", "name"), yield* rowsHolding(schema, "generations", "name", ownerKeyOf(ana))]
+      return { before, after, generation: yield* store.generation(ana) }
     })))
-    expect<unknown>(result).toEqual({ left: 0, generation: 1 })
+    expect<unknown>(result).toEqual({ before: [0, 1], after: [0, 0, 1], generation: 1 })
   }, 30_000)
 })

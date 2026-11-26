@@ -1,7 +1,7 @@
 import { Array as Arr, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { SqlError, Statement } from "effect/sql"
-import { ExtensionRow, FoundSchema, GenerationRow, IndexMarker, IndexOpenFailed, POSTGRES_INDEX_LAYOUT, StoreColumns } from "./postgres-index.entity.js"
+import { ExtensionRow, FoundSchema, GenerationRow, INDEX_LOCK_NAMESPACE, IndexMarker, IndexOpenFailed, POSTGRES_INDEX_LAYOUT, StoreColumns } from "./postgres-index.entity.js"
 import { indexSchemaProblem, indexSqlMessageOf, quotedIdentifier } from "./postgres-index.entity.functions.js"
 
 const decodeGeneration = Schema.decodeUnknownResult(GenerationRow)
@@ -12,6 +12,12 @@ const decodeExtension = Schema.decodeUnknownResult(ExtensionRow)
 
 /** The lock every index layer takes while it makes sure pgvector's extension is there: one for the whole database. */
 const EXTENSION_LOCK = "efferent.kernel:extension:vector"
+
+/** A generation's row read back, or the store's defect. */
+const generationIn = (rows: ReadonlyArray<unknown>) => Arr.match(rows, {
+  onEmpty: () => Effect.succeed(0),
+  onNonEmpty: ([row]) => Effect.orDie(Effect.map(Effect.fromResult(decodeGeneration(row)), (read) => read.generation)),
+})
 
 /** An index schema, opened: its client, its tables, and pgvector's type, operator and norm, qualified by their schema. */
 export interface OpenedIndex {
@@ -27,13 +33,22 @@ export interface OpenedIndex {
   /** One of the index's own transactions, at READ COMMITTED whatever the database's default, as the journal's are. */
   readonly own: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SqlError.SqlError, R>
   /**
-   * The lock of a name (a space, an owner) in the open transaction, held until it ends: `exclusive` for a write or an
-   * erasure, shared for a read that must not see a write between two of its statements.
+   * The advisory lock of a name (a space, an owner's hash) in the open transaction, held until it ends, under the
+   * index's own namespace of locks (`INDEX_LOCK_NAMESPACE`): `exclusive` for a write or an erasure, shared for a read
+   * that must not see a write between two of its statements.
    */
   readonly lock: (name: string, exclusive: boolean) => Effect.Effect<void, SqlError.SqlError>
-  /** How many times a name was erased (0 before the first), read in the open transaction. */
+  /** How many times a name was erased (0 before the first), as a plain read: what a writer reads before it works. */
   readonly generationOf: (name: string) => Effect.Effect<number, SqlError.SqlError>
-  /** One more erasure of a name counted, in the open transaction, under its lock. */
+  /**
+   * The name's generation row locked in the open transaction until it ends (made at 0 when there is none) and its
+   * generation, read as the database holds it now (ADR 0048): an erasure that changed it since a host's transaction
+   * began fails the statement at REPEATABLE READ or above, which is none (`Option.none`), and is the latest at READ
+   * COMMITTED. A writer checks the generation it carries against this, in the transaction it writes in, never against
+   * a read of its snapshot.
+   */
+  readonly holdGeneration: (name: string) => Effect.Effect<Option.Option<number>, SqlError.SqlError>
+  /** One more erasure of a name counted, its generation row locked until the open transaction ends. */
   readonly countErased: (name: string) => Effect.Effect<void, SqlError.SqlError>
 }
 
@@ -60,7 +75,7 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
     sql.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED"))
   const table = (name: string) => sql(`${schema}.${name}`)
   const opened = Effect.gen(function* () {
-    yield* sql`SELECT pg_advisory_xact_lock(hashtext(${EXTENSION_LOCK}))`
+    yield* sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${EXTENSION_LOCK}))`
     yield* sql`CREATE EXTENSION IF NOT EXISTS vector`
     const extension = yield* sql`SELECT n.nspname AS schema FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`
     const where = yield* Effect.mapError(Effect.fromResult(decodeExtension(extension[0])), () => format("where pgvector's extension lives could not be read"))
@@ -75,16 +90,20 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
       norm: sql.literal(`${qualified}.vector_norm`),
       own,
       lock: (name, exclusive) => Effect.asVoid(exclusive
-        ? sql`SELECT pg_advisory_xact_lock(hashtext(${`${store}:${schema}:${name}`}))`
-        : sql`SELECT pg_advisory_xact_lock_shared(hashtext(${`${store}:${schema}:${name}`}))`),
-      generationOf: (name) => Effect.flatMap(sql`SELECT generation FROM ${generations} WHERE name = ${name}`, (rows) => Arr.match(rows, {
-        onEmpty: () => Effect.succeed(0),
-        onNonEmpty: ([row]) => Effect.orDie(Effect.map(Effect.fromResult(decodeGeneration(row)), (read) => read.generation)),
-      })),
+        ? sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}:${name}`}))`
+        : sql`SELECT pg_advisory_xact_lock_shared(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}:${name}`}))`),
+      generationOf: (name) => Effect.flatMap(sql`SELECT generation FROM ${generations} WHERE name = ${name}`, generationIn),
+      // One statement takes the row's lock whether or not the row was there: an insert, or an update that keeps it.
+      holdGeneration: (name) => sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 0)
+        ON CONFLICT (name) DO UPDATE SET generation = ${generations}.generation RETURNING generation`.pipe(
+        Effect.flatMap(generationIn),
+        Effect.map(Option.some),
+        Effect.catchIf((error) => error.reason._tag === "SerializationError", () => Effect.succeed(Option.none<number>())),
+      ),
       countErased: (name) => Effect.asVoid(sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 1)
         ON CONFLICT (name) DO UPDATE SET generation = ${generations}.generation + 1`),
     }
-    yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${store}:${schema}`}))`
+    yield* sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}`}))`
     const read = yield* sql`
       SELECT
         EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ${schema}) AS there,

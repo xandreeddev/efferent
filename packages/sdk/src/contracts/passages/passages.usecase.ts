@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, Option, Result } from "effect"
-import type { Owner } from "@xandreed/core"
 import { Embedder } from "../embedder/embedder.port.js"
+import type { OwnerId } from "../erasure/erasure.entity.js"
 import type { FindPassagesOptions, FoundPassage, FoundPassages, PassageSource, PassageSplit } from "./passages.entity.js"
 import { checkedFind, fusedPassages, passagesOf } from "./passages.entity.functions.js"
 import { PassageStore } from "./passages.port.js"
@@ -21,7 +21,7 @@ const unavailable = { PassagesUnavailable: Effect.die } as const
  *
  * @public
  */
-export const indexPassages = Effect.fn("passages.index")(function* (owner: Owner, source: PassageSource, text: string, split: PassageSplit = {}) {
+export const indexPassages = Effect.fn("passages.index")(function* (owner: OwnerId, source: PassageSource, text: string, split: PassageSplit = {}) {
   const embedder = yield* Embedder
   const store = yield* PassageStore
   const at = yield* store.generation(owner).pipe(Effect.catchTags(unavailable))
@@ -43,7 +43,7 @@ export const indexPassages = Effect.fn("passages.index")(function* (owner: Owner
  *
  * @public
  */
-export const findPassages = Effect.fn("passages.find")(function* (owner: Owner, query: string, options: FindPassagesOptions = {}) {
+export const findPassages = Effect.fn("passages.find")(function* (owner: OwnerId, query: string, options: FindPassagesOptions = {}) {
   const checked = yield* Result.match(checkedFind(options), { onFailure: (problem) => Effect.die(new Error(problem)), onSuccess: Effect.succeed })
   if (query.trim().length === 0) return { found: [], skipped: Option.none() } satisfies FoundPassages
   const embedder = yield* Embedder

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Redacted } from "effect"
+import { Context, Effect, Layer, Redacted, Schedule } from "effect"
 import { SqlClient } from "effect/sql"
 import { PgClient } from "@effect/sql-pg"
 
@@ -14,6 +14,20 @@ export const postgresOff = postgresUrl.length === 0 && process.env["CI"] === und
 
 /** A client of its own, a pool as another process would have. */
 export const pgClient = () => PgClient.layer({ url: Redacted.make(postgresUrl), maxConnections: 4 })
+
+/** A host's client, built in the scope: a layer built over it joins the transaction the host has open. */
+export const hostClient = Effect.map(Effect.orDie(Layer.build(pgClient())), (built) => Context.get(built, SqlClient.SqlClient))
+
+/** Run `work` in a transaction of the host's client at REPEATABLE READ, as a host whose transactions are that would. */
+export const repeatableRead = <A, E, R>(host: SqlClient.SqlClient, work: Effect.Effect<A, E, R>) =>
+  host.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL REPEATABLE READ"))
+
+/** Wait until some statement of the database waits on a lock: what a test of a lock waits for, never a sleep. */
+export const someoneWaits = Effect.suspend(() => onDatabase((sql) => sql<{ readonly waiting: number }>`
+  SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid()`.pipe(
+  Effect.repeat({ until: (rows) => (rows[0]?.waiting ?? 0) > 0, schedule: Schedule.spaced("20 millis") }),
+  Effect.timeout("10 seconds"),
+)))
 
 /** Run statements on a client of their own. */
 export const onDatabase = <A, E>(work: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>

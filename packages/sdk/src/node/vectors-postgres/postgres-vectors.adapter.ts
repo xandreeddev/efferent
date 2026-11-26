@@ -1,5 +1,6 @@
 import { Array as Arr, Context, Effect, Layer, Option, Result, Schema } from "effect"
 import type { SqlClient, SqlError } from "effect/sql"
+import { unitVector } from "../../contracts/embedder/embedder.entity.functions.js"
 import { Generation } from "../../contracts/erasure/erasure.entity.js"
 import { Scored, VectorKey, VectorsRefused, VectorsUnavailable } from "../../contracts/vector-store/vector-store.entity.js"
 import type { SpaceName } from "../../contracts/vector-store/vector-store.entity.js"
@@ -40,16 +41,20 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
     (rows) => Effect.map(decoded(rows, decodeDims, "a vector's length"), (read) => Option.map(Arr.head(read), (row) => row.dims)))
   const store = VectorStore.of({
     put: (entries) => unavailable(`vectors could not be put in the space ${space}`)(own(Effect.gen(function* () {
-      // One put of a space at a time, so the first vector of a space sets its length once; a drop takes the same lock,
-      // so the generation read here holds until the put commits.
+      // One put of a space at a time, so the first vector of a space sets its length once.
       yield* lock(space, true)
+      // The space's generation row is locked until the put commits, and read as the database holds it now (ADR 0048):
+      // a drop waits for the put, and a drop committed since a host's transaction began is seen, whatever its isolation.
       if (Option.isSome(at)) {
-        const now = yield* index.generationOf(space)
-        if (now !== at.value) return yield* Effect.fail(new VectorsRefused({ reason: "erased", message: `The space ${space} was dropped since generation ${at.value} was read: nothing of this put was kept.` }))
+        const now = yield* index.holdGeneration(space)
+        if (!Option.contains(now, at.value)) {
+          return yield* Effect.fail(new VectorsRefused({ reason: "erased", message: `The space ${space} was dropped since generation ${at.value} was read: nothing of this put was kept.` }))
+        }
       }
       yield* Option.match(refusedPut(yield* dimensionOf, entries), { onNone: () => Effect.void, onSome: Effect.fail })
+      // Each vector is kept at length 1 (or as the zeros it is), so pgvector's cosine never meets a square past a float.
       for (const entry of entries) {
-        yield* sql`INSERT INTO ${vectors} (space, key, dims, vector) VALUES (${space}, ${entry.key}, ${entry.vector.length}, ${vectorText(entry.vector)}::${vector})
+        yield* sql`INSERT INTO ${vectors} (space, key, dims, vector) VALUES (${space}, ${entry.key}, ${entry.vector.length}, ${vectorText(unitVector(entry.vector))}::${vector})
           ON CONFLICT (space, key) DO UPDATE SET dims = EXCLUDED.dims, vector = EXCLUDED.vector`
       }
     }))),
@@ -59,7 +64,7 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
       yield* lock(space, false)
       yield* Option.match(refusedSearch(yield* dimensionOf, searched, options), { onNone: () => Effect.void, onSome: Effect.fail })
       if (options.among !== undefined && options.among.length === 0) return []
-      const asked = vectorText(searched)
+      const asked = vectorText(unitVector(searched))
       const among = options.among === undefined ? sql.literal("TRUE") : sql.in("key", Arr.dedupe(options.among))
       // Every candidate's cosine, worked out by the database (0 for a vector of zeros, which pgvector gives none for);
       // the rows at or above the `limit`-th score are read, and ordered here, so ties are in code-unit order.
@@ -99,12 +104,15 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
  *   `vector`, passed as text. Made under advisory locks as the layer is built, with pgvector's extension when the
  *   database has none; a schema of anything else is refused (`IndexOpenFailed`, `Format`), left as it was.
  * - A third table, `generations`, counts each space's drops.
- * - A put is one transaction at READ COMMITTED under a lock of its space, so the first vector of a space sets its
- *   length once and a space's generation holds until it commits; whole or nothing. A search is exact, its length
- *   checked and its rows scored in one transaction under a shared lock of the space: every candidate row's cosine
- *   (`1 - <=>`, 0 for a vector of zeros), the rows at or above the `limit`-th score read and ordered in code, ties by
- *   key in code-unit order. A drop deletes the space's rows and counts one more generation, in one transaction under
- *   the space's lock.
+ * - A put is one transaction at READ COMMITTED (a savepoint of the host's transaction, when it is in one) under an
+ *   advisory lock of its space, so the first vector of a space sets its length once; a put of a space of
+ *   `VectorSpaces` locks the space's generation row and checks it, as the database holds it now, against the one it
+ *   carries (ADR 0048), so a drop committed since the host's transaction began is seen whatever its isolation; whole
+ *   or nothing. Each vector is kept at length 1 (`unitVector`), so a cosine is always finite. A search is exact, its
+ *   length checked and its rows scored in one transaction under a shared lock of the space: every candidate row's
+ *   cosine (`1 - <=>`, 0 for a vector of zeros), the rows at or above the `limit`-th score read and ordered in code,
+ *   ties by key in code-unit order. A drop counts one more generation, locking its row, then deletes the space's rows,
+ *   in one transaction under the space's lock.
  *
  * A database that fails is `VectorsUnavailable`, with its words.
  *
@@ -128,8 +136,9 @@ export const postgresVectors = (options: PostgresVectorsOptions = {}): Layer.Lay
       // drop and then finds the generation moved.
       drop: (name) => medium(`the space ${name} could not be dropped`)(index.own(Effect.gen(function* () {
         yield* index.lock(name, true)
-        yield* index.sql`DELETE FROM ${index.table("vectors")} WHERE space = ${name}`
+        // The generation row first: a put that holds it is waited for, and then finds the generation moved.
         yield* index.countErased(name)
+        yield* index.sql`DELETE FROM ${index.table("vectors")} WHERE space = ${name}`
       }))).pipe(Effect.withSpan("postgres_vectors.drop")),
     })
     return Context.make(VectorSpaces, spaces).pipe(Context.add(VectorStore, spaceOf(index, options.space ?? DEFAULT_SPACE, Option.none())))

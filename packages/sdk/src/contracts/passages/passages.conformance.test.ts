@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Context, Effect, Layer, Order } from "effect"
-import { Owner } from "@xandreed/core"
 import type { ConformanceCheck } from "@xandreed/core"
+import { OwnerId } from "../erasure/erasure.entity.js"
 import { inMemoryPassages } from "../../plugins/passages-in-memory/in-memory-passages.adapter.js"
 import { passageStoreConformance } from "./passages.conformance.js"
 import type { PassageStoreSubject } from "./passages.conformance.js"
@@ -27,9 +27,9 @@ const careless = (change: (stock: StoreShape) => Partial<StoreShape>): PassageSt
   }),
 })
 
-const scratch = Owner.make("kit-scratch")
-const ana = Owner.make("kit-ana")
-const bruno = Owner.make("kit-bruno")
+const scratch = OwnerId.make("kit-scratch")
+const ana = OwnerId.make("kit-ana")
+const bruno = OwnerId.make("kit-bruno")
 
 describe("the passage store kit", () => {
   test("has the checks its doc comment lists, and passes on the store in memory", async () => {

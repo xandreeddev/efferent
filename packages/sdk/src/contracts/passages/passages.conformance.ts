@@ -1,10 +1,10 @@
 import { Effect } from "effect"
 import type { Context, Scope } from "effect"
-import { Owner } from "@xandreed/core"
 import type { ConformanceCheck, ConformanceFailure } from "@xandreed/core"
 import { expect, refuses, show, unexpected } from "../conformance.entity.functions.js"
 import type { Vector } from "../embedder/embedder.entity.js"
 import { cosine } from "../embedder/embedder.entity.functions.js"
+import { OwnerId } from "../erasure/erasure.entity.js"
 import { PASSAGE_LIMIT, PassageSource, PassageText } from "./passages.entity.js"
 import type { FoundPassage, PassageEntry, PassagesRefusedBecause } from "./passages.entity.js"
 import type { PassageStore } from "./passages.port.js"
@@ -23,8 +23,8 @@ export interface PassageStoreSubject {
 /** How far a score may be from the cosine it stands for: a store may keep its numbers in single precision. */
 const CLOSE = 1e-6
 const MODEL = "kit-model"
-const ana = Owner.make("kit-ana")
-const bruno = Owner.make("kit-bruno")
+const ana = OwnerId.make("kit-ana")
+const bruno = OwnerId.make("kit-bruno")
 const source = (name: string): PassageSource => PassageSource.make(name)
 const passage = (text: string, vector: Vector = [1, 0, 0]): PassageEntry => ({ text: PassageText.make(text), vector })
 /** A text the kit hands a store as it is, to see it refused: a store checks what it is given. */
@@ -32,7 +32,7 @@ const unchecked = (text: string): PassageText => text as PassageText
 const places = (found: ReadonlyArray<FoundPassage>) => found.map((one) => `${one.source}#${one.place}`)
 const isRefused = (reason: PassagesRefusedBecause) => (error: { readonly _tag: string }) => error._tag === "PassagesRefused" && "reason" in error && error.reason === reason
 /** A put at the owner's generation as it is now: what a writer that read it just before does. */
-const putNow = (store: StoreShape, owner: Owner, at: PassageSource, model: string, entries: ReadonlyArray<PassageEntry>) =>
+const putNow = (store: StoreShape, owner: OwnerId, at: PassageSource, model: string, entries: ReadonlyArray<PassageEntry>) =>
   Effect.flatMap(store.generation(owner), (generation) => store.put(owner, at, model, entries, generation))
 
 const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Effect.Effect<void, ConformanceFailure>]> = [
