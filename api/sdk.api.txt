@@ -82,7 +82,6 @@ const EntityData
 const EntityId
 const EntityKind
 const EntityName
-const ErasedTurn
 const Expected
 const FACTS_OWNER
 const FACT_LIMIT
@@ -123,6 +122,7 @@ const KNOWLEDGE_SHOWN
 const KNOWLEDGE_VOCABULARY
 const KnowledgeErasedData
 const KnowledgeRecalledData
+const KnowledgeTombstoneData
 const LINE_BEFORE
 const LINE_SHOWN
 const LIST_FILES
@@ -251,7 +251,7 @@ const checkedKnowledgeOptions
 const checkedMeaningOptions
 const clipTo
 const clippedMarker
-const contextErased
+const contextHeld
 const conversationOwner
 const cosine
 const curate
@@ -318,6 +318,7 @@ const knowledgeOf
 const knowledgeRecalledEvent
 const knowledgeRecalledOf
 const knowledgeSession
+const knowledgeTombstoneEvent
 const learnedEvent
 const loadedOf
 const meaningKey
@@ -333,11 +334,14 @@ const memoryWrapperConformance
 const messageText
 const modelAnswer
 const nextIds
+const originOf
+const ownLineage
 const ownedJournal
 const ownedKnowledgeId
 const ownedKnowledgeJournal
 const ownedKnowledgeSession
 const ownerIdOf
+const ownerKeyOf
 const paired
 const passageOrder
 const passageStoreConformance
@@ -391,8 +395,11 @@ const taskHandlers
 const taskReport
 const taskTools
 const tasks
+const tombstoneOf
+const tombstoned
 const turnSource
 const turnsOf
+const unitVector
 const vectorSpacesConformance
 const vectorStoreConformance
 const viewEvent
@@ -418,8 +425,8 @@ interface CurationOptions
 interface CuratorSubject
 interface EmbedderSubject
 interface Ended
-interface ErasedSource
 interface ErasedSources
+interface Erasures
 interface FactsOptions
 interface FeedFramesOptions
 interface FeedOptions
@@ -517,7 +524,6 @@ type EntityData
 type EntityId
 type EntityKind
 type EntityName
-type ErasedTurn
 type Expected
 type Fact
 type FactId
@@ -546,7 +552,9 @@ type InboxTurn
 type InboxTurnFailure
 type KnowledgeErasedData
 type KnowledgeRecalledData
+type KnowledgeTombstoneData
 type LearnedData
+type Lineage
 type LoadedSkill
 type MediaHash
 type MediaRefusedBecause

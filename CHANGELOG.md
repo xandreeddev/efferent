@@ -222,27 +222,45 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `Sessions.fork` refuses its session with `SessionRefused`'s new reason
   `Unbranchable` (`branchable`).
 - `@xandreed/sdk`: erasure by identity, generation and lock (ADR 0048).
-  `OwnerId` (`OWNER_LIMIT`, `ownerIdOf`) is what every owned knowledge
-  function takes, and an owner's session id is the SHA-256 of it;
-  `conversationOwner` refuses a chain holding another person
-  (`OwnerRefused`), which then recalls nothing; erasing an owner leaves
-  their session as stubs (`erasureOfAll`); an erasure decides a later
-  source's context by conversation and turn (`ErasedTurn`, `ErasedSource`,
-  `SourceFrom`, `contextErased`), and `curate` stores a source without a
-  context an erased turn may be in; `Generation`, which
-  `VectorSpaces.generation` and `PassageStore.generation` read and a put
-  carries, refused as `erased` once an erasure moved it. A feed never
-  serves a plugin's session.
+  `OwnerId` (`OWNER_LIMIT`, `ownerIdOf`, `ownerKeyOf`) is what every owned
+  knowledge function and every `PassageStore` call takes, and what is kept
+  per owner is keyed by its SHA-256; `conversationOwner` refuses a chain
+  holding another person (`OwnerRefused`), which then recalls nothing;
+  erasing an owner leaves their session as stubs, failed turns' reasons
+  too (`erasureOfAll`). Every erasure appends `plugin.knowledge.tombstone`
+  (`knowledgeTombstoneEvent`, `KnowledgeTombstoneData`, skippable), the
+  turns it took out named where they were first said (`Lineage`,
+  `ownLineage`, `originOf`, `tombstoneOf`); its count is the knowledge's
+  generation (`Knowledge.erasures`, `Erasures`). A curation that overlaps
+  an erasure stores nothing (`NOT_CURATED.stale`), an erased turn is never
+  curated again under any id (`tombstoned`, `NOT_CURATED.tombstoned`) nor
+  kept as context (`contextHeld`, `SourceFrom`), and `curate` refuses
+  another person's conversation into an owner's knowledge
+  (`NOT_CURATED.otherOwner`). `Generation`, which `VectorSpaces.generation`
+  and `PassageStore.generation` read and a put carries, refused as `erased`
+  once an erasure moved it. `unitVector`. A feed never serves a plugin's
+  session.
 - `@xandreed/sdk/node`: `postgresVectors` and `postgresPassages` keep a
-  `generations` table, and take one lock per space or owner for puts,
-  drops, erasures and, shared, searches.
+  `generations` table at index layout 2; a put locks its name's generation
+  row and checks it there, so a drop since a host's REPEATABLE READ
+  transaction began refuses the put; locks are in the index's own
+  namespace; passages are keyed by the owner's hash, and vectors kept at
+  length 1.
 
 ### Changed
 
-- `@xandreed/sdk`: `Knowledge` has a field, `erased` (the sources an erasure
-  took out, with their turns), and `NOT_CURATED` a reason, `erased`;
-  `KNOWLEDGE_VOCABULARY` knows `plugin.knowledge.erased`. A `Knowledge` built
-  by hand adds `erased: []`.
+- `@xandreed/sdk`: `Knowledge` has two fields, `erased` (the ids of the
+  sources an erasure took out) and `erasures` (what the tombstones left),
+  and `NOT_CURATED` four reasons, `erased`, `stale`, `tombstoned` and
+  `otherOwner`; `KNOWLEDGE_VOCABULARY` knows `plugin.knowledge.erased` and
+  `plugin.knowledge.tombstone`. A `Knowledge` built by hand adds
+  `erased: []` and `erasures: { generation: 0, turns: [], unplaced: false }`.
+  `eraseSources` answers among `sources` every other source of an erased
+  turn it took with them.
+- `@xandreed/sdk`: `PassageStore`, `indexPassages` and `findPassages` take
+  an `OwnerId`, no longer core's `Owner`.
+- `@xandreed/sdk`: `cosine` divides each vector by its largest number
+  before it squares, so it is finite for every vector.
 - `@xandreed/sdk`: the knowledge session is the one at `KNOWLEDGE_SESSION`
   (ADR 0048), no longer the first session of `KNOWLEDGE_OWNER`, and
   `knowledgeSession` needs `JournalStorage`, not `Sessions`. Knowledge an
