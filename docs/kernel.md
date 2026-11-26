@@ -922,12 +922,15 @@ waiting listeners and the publisher's own step.
 The end of a turn is announced that way, and so is a message the inbox
 queues. The session plugin stores `core.session.turn.ended`, announces
 it, and frees the session once the listeners the announcement waits for are
-done or cut short after `closeWait` (5 seconds when left out), just before
-the end is handed to the background and the stream. A turn interrupted as
-it opened, its start stored but its body never begun, has its start
-announced there first, so no listener hears an end without its start; that
-announcement has a `closeWait` of its own, so a listener that holds it
-cannot keep the end from being announced. So the events of one
+done or cut short, just before the end is handed to the background and the
+stream. A turn interrupted as it opened, its start stored but its body
+never begun, has its start announced there first, so no listener hears an
+end without its start. The whole close, the wait for the turn's own records
+still being announced, that start and the end, shares one `closeWait` (5
+seconds when left out), counted from the end's store: what is left when it
+runs out is cut short and handed over at once, so the session is held at
+most that long, and a listener slower than it may hear a turn's record after
+the turn's end. So the events of one
 session, appended one after another, arrive in journal order, and whoever
 hears of the end in the background finds the session free. Until then the session is busy, and a
 turn asked for it is refused with `SessionBusy`.
@@ -1031,7 +1034,7 @@ const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
       if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
       return yield* Effect.tap(store(open, event, false), () => countedOn(open, counted))   // in the journal first, after any note before it
     }))
-    yield* core.publish(announced(open, stored))                  // then announced, same name, before the turn's end
+    yield* announceRecord(open, stored)                           // then announced, same name, before the turn's end
     return stored
   }).pipe(Effect.ensuring(countedOff(open, counted)))
 })
@@ -1108,13 +1111,19 @@ by then. It does not refuse a turn this plugin holds. The turn's
 once for a cancel of the same plugin, and for another writer's end (a
 cancel or a recovery of another process or another `Sessions`) at the
 turn's next write, which is refused (`NoOpenTurn`). A host races its
-answer against `closed`; the turn's close stores nothing. Every record of
-a turn is counted from its store until its announcement ends (`append`
-above), and a turn's end, a cancel's included, is announced once none is
-left, within a `closeWait`: a waiting listener of a record may cancel its
-turn, its cancel returns at once, and the end is heard after the record. A
-cancel while the turn's start is still being announced, or while a
-`transact` of it decides, is `SessionBusy`. Inside a turn, the same check-then-append
+answer against `closed`; the turn's close stores nothing. A cancel returns
+once the end was handed over and the session is free, so a host that stops a
+turn and then sends the next message opens the next turn. Every record of a
+turn (its own appends and `transact`s; a note beside it is not the turn's)
+is counted from its store until its announcement ends (`append` above), and
+a turn's end, a cancel's included, is announced once none is left, within
+the close's one `closeWait`. So a waiting listener of a record may cancel
+its turn: asked inside that record's announcement (by the listener, or a
+fiber it forked), its cancel returns once the end is stored, without waiting
+for the announcement that waits for it, and the end is heard after the
+record. A cancel asked once the turn's own end is stored gives false and
+leaves `closed` pending. A cancel while the turn's start is still being
+announced, or while a `transact` of it decides, is `SessionBusy`. Inside a turn, the same check-then-append
 is `session.transact(decide)`, under the turn's write lock, so no write of
 that turn comes between the read and the store; `decide` must not append to
 the turn itself. A record a note writes is read by every fold as any record
@@ -1872,7 +1881,9 @@ whether a turn is open or not, by any `Sessions` over the store. `id` is
 the host's (`QueueId`: a command's id): the same input queued again under
 it stores nothing, so a caller that lost the answer, or got `Contended`,
 asks again; other content under it is `QueueConflict`, and a session with
-`capacity` inputs waiting (64 by default) refuses another (`QueueFull`).
+`capacity` inputs waiting (64 by default) refuses another (`QueueFull`). A
+text that is blank, or longer than `INPUT_LIMIT` (24,000 characters), is
+refused in words (`QueueRefused`), and nothing is stored.
 `delivery` says when a turn takes it: `steer`, between the open turn's
 steps (`takeSteers(session)`, which takes none while a tool call of the
 last answer waits for its result, so the message never lands between a

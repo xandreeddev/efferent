@@ -3,7 +3,7 @@ import { Effect, Exit, Option } from "effect"
 import { assistantMessage, Seq, SessionId, toolResult, TurnNumber, turnStarted, userMessage } from "@xandreed/core"
 import type { StoredDraft, StoredEvent } from "@xandreed/core"
 import { enqueued, steerable, takenDraft, waitingOf } from "./queue.entity.functions.js"
-import { QueueId } from "./queue.entity.js"
+import { INPUT_LIMIT, QueueId } from "./queue.entity.js"
 import type { QueueInput } from "./queue.entity.js"
 
 /** A journal of drafts, stored one after another in one turn. */
@@ -27,7 +27,7 @@ const task = SessionId.make("task-session")
 /** What `enqueued` decides over a journal: the draft's data, or the failure's tag, or `retry` for a no-op. */
 const decided = (events: ReadonlyArray<StoredEvent>, key: string, input: QueueInput, capacity?: number) =>
   Exit.match(Effect.runSyncExit(enqueued(id(key), input, capacity === undefined ? {} : { capacity })(events)), {
-    onFailure: (cause) => String(cause).includes("QueueConflict") ? "QueueConflict" : String(cause).includes("QueueFull") ? "QueueFull" : "defect",
+    onFailure: (cause) => ["QueueConflict", "QueueFull", "QueueRefused"].find((tag) => String(cause).includes(tag)) ?? "defect",
     onSuccess: (done) => Option.match(done.draft, { onNone: () => (done.result.fresh ? "fresh, no draft" : "retry"), onSome: (draft) => draft.data }),
   })
 
@@ -67,8 +67,19 @@ describe("enqueued", () => {
       ["as many waiting as the capacity", full, "c", steer("C"), 2, "QueueFull"],
       ["one taken frees a place", journal(queued("a", steer("A")), queued("b", steer("B")), takenOf("a", steer("A"))), "c", steer("C"), 2, { id: "c", text: "C", delivery: "steer" }],
       ["a capacity that is no whole number of 1 or more", [], "a", steer("A"), 0, "defect"],
+      ["no text", [], "a", steer(""), undefined, "QueueRefused"],
+      ["blank text", [], "a", steer(" \n\t"), undefined, "QueueRefused"],
+      ["text of the limit", [], "a", steer("x".repeat(INPUT_LIMIT)), undefined, { id: "a", text: "x".repeat(INPUT_LIMIT), delivery: "steer" }],
+      ["text over the limit", [], "a", steer("x".repeat(INPUT_LIMIT + 1)), undefined, "QueueRefused"],
+      ["blank text under an id already queued", one, "a", steer(" "), undefined, "QueueRefused"],
     ]
     for (const [name, events, key, input, capacity, expected] of cases) expect<unknown>([name, decided(events, key, input, capacity)]).toEqual([name, expected])
+  })
+
+  test("a refused text is said in words: which input, and why", () => {
+    const refusal = (input: QueueInput) => Effect.runSync(Effect.flip(enqueued(id("cmd-1"), input)([])))
+    expect(refusal(steer(" "))).toMatchObject({ _tag: "QueueRefused", id: "cmd-1", message: "the input cmd-1 has no words: an input is the person's text, 1 to 24000 characters" })
+    expect(refusal(next("x".repeat(INPUT_LIMIT + 5)))).toMatchObject({ _tag: "QueueRefused", id: "cmd-1", message: "the input cmd-1 is 24005 characters long: an input is at most 24000" })
   })
 })
 

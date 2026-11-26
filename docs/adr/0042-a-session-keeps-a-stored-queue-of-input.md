@@ -3,7 +3,8 @@
 - **Status:** accepted, 26 November 2026
 - **Applies to:** `@xandreed/core` (the optional key `queued` of `conversation.user.message`'s data), `@xandreed/sdk`
   (new: `contracts/queue`: `QueueId`, `Delivery`, `QueueInput`, `queuedEvent`, `QueuedData`, `WaitingInput`,
-  `QueueReceipt`, `QueueConflict`, `QueueFull`, `QUEUE_CAPACITY`, `waitingOf`, `enqueued`, `takenDraft`, `steerable`,
+  `QueueReceipt`, `QueueConflict`, `QueueFull`, `QueueRefused`, `QUEUE_CAPACITY`, `INPUT_LIMIT`, `waitingOf`,
+  `enqueued`, `takenDraft`, `steerable`,
   `enqueue`, `takeSteers`, `takeNext`), the development journal fixture and its recorder
 - **Amends:** ADR 0018 (a task's report may be delivered through the stored queue), ADR 0040 (the kernel decides where
   a person's message beside a running turn lands)
@@ -25,6 +26,9 @@ Notes (ADR 0040) are a check-then-append any `Sessions` over the store makes, be
   `ui`, not `conversation`: no memory sends it, and a note of it is taken while a turn is open (`ConversationInTurn`
   refuses only the conversation's records). Not skippable: what waits is rebuilt from it. `enqueued(id, input, {
   capacity })` is the `decide` (`enqueue` the note around it, as the span `queue.enqueue`):
+  - a text that is blank, or longer than `INPUT_LIMIT` (24,000 characters), is `QueueRefused`, its message saying
+    which: a host's type says nothing of either, so the decision checks; the record that takes the input holds the
+    text whole, and every later prompt sends it;
   - an id already queued, waiting or taken, with the same input (text, delivery and `from` alike) is a retry: nothing
     is stored, and the receipt says `fresh: false`;
   - with other content, `QueueConflict`: an id names one input;

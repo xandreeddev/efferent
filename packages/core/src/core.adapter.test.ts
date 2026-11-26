@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Scope, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Scheduler, Schema, Scope, Stream } from "effect"
 import { kernel, makeCore } from "./core.adapter.js"
 import { Core } from "./core.port.js"
 import { announced, live, liveEvent, stored, storedEvent } from "./event.entity.functions.js"
@@ -543,5 +543,17 @@ describe("the publisher's own step, beforeHandOver", () => {
       expect(order.slice(0, 2)).toEqual(["the waiting listener", "the publisher's step"])
       expect(order).toContain("the background listener")
     }
+  })
+
+  // The session plugin's close relies on it: the time left of its one `closeWait` may be none by the end's publish.
+  test("runs, and the event is handed over, when the publish is cut by a limit that ran out before it began, wherever its fiber is preempted", async () => {
+    const budgets = [3, 5, 8, 13, 2048]
+    const results = await run(Effect.forEach(budgets, (budget) => Effect.scoped(Effect.gen(function* () {
+      const hanging = yield* ordered(Effect.never)
+      yield* hanging.core.publish(tick(1), { beforeHandOver: hanging.note("the publisher's step") }).pipe(Effect.timeoutOption("0 millis"))
+      const order = yield* Effect.timeoutOption(hanging.order, "1 second")
+      return Option.exists(order, (all) => all.includes("the publisher's step") && all.includes("the background listener")) ? "handed over" : `lost under budget ${budget}`
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }).pipe(Effect.timeout("4 seconds")))
+    expect(results.filter((one) => one !== "handed over")).toEqual([])
   })
 })

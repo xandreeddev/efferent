@@ -14,8 +14,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   processes (ADR 0042, `contracts/queue`). `enqueue(session, id, { text,
   delivery, from? })` notes `plugin.queue.queued` (tagged `ui`, so it is
   taken beside an open turn) under a host's `QueueId`: a retry of the same
-  input stores nothing, other content under the id is `QueueConflict`, and a
-  session with `capacity` inputs waiting (64) refuses with `QueueFull`.
+  input stores nothing, other content under the id is `QueueConflict`, a
+  session with `capacity` inputs waiting (64) refuses with `QueueFull`, and a
+  text that is blank or over `INPUT_LIMIT` (24,000 characters) is
+  `QueueRefused`, in words.
   `takeSteers(session)` takes every waiting steer between a turn's steps,
   none while a tool call waits for its result; `takeNext(session)` takes the
   oldest waiting input as a turn's message. A turn takes an input by storing
@@ -38,9 +40,15 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   refused (`NoOpenTurn`) and the turn's close stores nothing. `TurnOutcome`'s
   `Interrupted` member takes the optional key `cancelled`, written only when
   true: no journal format change, since a reader of 0.24.0 reads the end as
-  an interrupted turn. A turn's end, a cancel's included, is heard after
-  every record of the turn stored before it; a cancel while the turn's start
-  is being announced, or while a `transact` of it decides, is `SessionBusy`.
+  an interrupted turn. A cancel returns once the session is free, so the
+  host's next turn opens; only one asked inside the announcement of one of
+  the turn's records returns once the end is stored. A turn's end, a
+  cancel's included, is heard after every record of the turn stored before
+  it (its own, not the notes beside it); a cancel while the turn's start is
+  being announced, or while a `transact` of it decides, is `SessionBusy`.
+  The session plugin's `closeWait` now bounds a turn's whole close (the wait
+  for its records, a start announced late and the end) rather than each
+  wait: a listener slower than it may hear a record after the end.
   The sessions kit has `cancel`, `cancel-closed`, `cancel-ordered`,
   `closed-pending` and `cancel-other-turn`.
 - `@xandreed/sdk`: the session plugin implements both; `RunningTurn` has

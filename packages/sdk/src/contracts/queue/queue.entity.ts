@@ -21,14 +21,27 @@ export const Delivery = Schema.Literals(["steer", "next"])
 export type Delivery = typeof Delivery.Type
 
 /**
- * An input as a host queues it: the person's words, how they reach the turns, and the session they came from, when
- * another session sent them (a background task's report, ADR 0018). A user message holds text alone, so an input does
- * too.
+ * How long an input's text may be, in characters (ADR 0042): what one record of the journal holds of the person's
+ * words, which every later prompt of the conversation sends. A report a background task delivers (`REPORT_LIMIT` and
+ * its frame) fits.
+ *
+ * @public
+ */
+export const INPUT_LIMIT = 24_000
+
+/** An input's text: some words, at most `INPUT_LIMIT` characters. */
+const InputText = Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(INPUT_LIMIT))
+
+/**
+ * An input as a host queues it: the person's words (1 to `INPUT_LIMIT` characters, not all blank), how they reach
+ * the turns, and the session they came from, when another session sent them (a background task's report, ADR 0018).
+ * A user message holds text alone, so an input does too. `enqueued` checks the text, whatever the caller's type
+ * says (`QueueRefused`).
  *
  * @public
  */
 export const QueueInput = Schema.Struct({
-  text: Schema.String,
+  text: InputText,
   delivery: Delivery,
   from: Schema.optionalKey(SessionId),
 })
@@ -41,7 +54,7 @@ export type QueueInput = typeof QueueInput.Type
  */
 export const QueuedData = Schema.Struct({
   id: QueueId,
-  text: Schema.String,
+  text: InputText,
   delivery: Delivery,
   from: Schema.optionalKey(SessionId),
 })
@@ -92,6 +105,17 @@ export interface QueueReceipt {
  * @public
  */
 export class QueueConflict extends Schema.TaggedError<QueueConflict>()("QueueConflict", {
+  id: QueueId,
+  message: Schema.String,
+}) {}
+
+/**
+ * An input refused for its text: blank, or longer than `INPUT_LIMIT` characters. Nothing is stored, and the message
+ * says which.
+ *
+ * @public
+ */
+export class QueueRefused extends Schema.TaggedError<QueueRefused>()("QueueRefused", {
   id: QueueId,
   message: Schema.String,
 }) {}
