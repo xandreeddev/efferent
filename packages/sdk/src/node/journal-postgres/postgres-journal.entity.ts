@@ -1,0 +1,62 @@
+import { Schema } from "effect"
+
+/**
+ * What a journal schema of a Postgres database says it is, in the one row of
+ * its `store` table: whose store it is (`POSTGRES_STORE`) and the layout of its
+ * tables (`POSTGRES_LAYOUT`). A schema whose row says anything else, or that
+ * holds tables and no such row, is refused (`Format`), never read or written:
+ * there is no migration.
+ *
+ * @public
+ */
+export const PostgresMarker = Schema.Struct({ store: Schema.String, layout: Schema.Int })
+export type PostgresMarker = typeof PostgresMarker.Type
+
+/** @public */
+export const POSTGRES_STORE = "efferent.kernel.journal-postgres"
+
+/**
+ * The layout of a journal schema this release reads and writes: `store`, the
+ * marker's one row; `sessions` (each session's id and its header as JSON text,
+ * the key `journal_session`); and `events` (each event as JSON text, by its
+ * session and place, the key `journal_place`).
+ *
+ * @public
+ */
+export const POSTGRES_LAYOUT = 1
+
+/** The schema a journal is kept in when the host names none. */
+export const DEFAULT_POSTGRES_SCHEMA = "efferent"
+
+/**
+ * How the Postgres journal is set up. The connection is the host's: the layer
+ * needs Effect's `SqlClient`, which a Postgres client's layer provides.
+ *
+ * @public
+ */
+export interface PostgresJournalOptions {
+  /**
+   * The Postgres schema the journal's tables are kept in (`efferent` by default): made when it is not there; one
+   * that holds other tables, or a journal of another layout, is refused. A name of 1 to 63 lower-case letters,
+   * digits and underscores, not starting with a digit.
+   */
+  readonly schema?: string
+}
+
+/** The two keys whose violation a store reads as a refusal of the call, not as a failure of the database. */
+export const SESSION_KEY = "journal_session"
+export const PLACE_KEY = "journal_place"
+
+/**
+ * What the layer finds of its schema as it opens: whether it is there, how many tables (and views) it holds, and
+ * whether one is the `store` table.
+ */
+export const FoundSchema = Schema.Struct({ there: Schema.Boolean, tables: Schema.Int, marked: Schema.Boolean })
+export type FoundSchema = typeof FoundSchema.Type
+
+/** A `sessions` row as it is read. */
+export const SessionRow = Schema.Struct({ header: Schema.String })
+/** An `events` row as it is read. */
+export const EventRow = Schema.Struct({ seq: Schema.Int, event: Schema.String })
+/** Where a session's journal is: whether the session is there, and the place of its last event (none for no events). */
+export const PlaceRow = Schema.Struct({ there: Schema.Boolean, last: Schema.NullOr(Schema.Int) })

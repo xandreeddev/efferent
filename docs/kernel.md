@@ -1840,11 +1840,11 @@ holds for its own. A turn this process holds is never recovered by it
 (`SessionBusy`). The session a header names as its parent is not checked
 to exist: the parent may be in another store.
 
-### On Node and Bun: a directory or a SQLite file
+### On Node and Bun: a directory, a SQLite file or a Postgres schema
 
 `@xandreed/sdk/node` holds the ports that need a runtime's modules,
 which Node 24 and Bun both provide ([ADR 0024](adr/0024-the-kernel-s-node-ports-live-on-an-entry-of-their-own.md)).
-The browser entry imports none of it. Two stores pass the storage and
+The browser entry imports none of it. Three stores pass the storage and
 sessions kits there:
 
 - `directoryJournal({ directory })`: one file per session, its header on the
@@ -1856,10 +1856,16 @@ sessions kits there:
 - `sqliteJournal({ path })`: one SQLite file in WAL mode with
   `synchronous = FULL`, an append one transaction. On Bun it opens the file
   with `bun:sqlite`, on Node with `node:sqlite`.
+- `postgresJournal({ schema? })`: three tables in a schema of a Postgres
+  database (`efferent` by default), over the `SqlClient` the host provides
+  ([ADR 0038](adr/0038-a-journal-can-be-kept-in-postgres.md)). An append is one
+  transaction, a header and an event each a row of JSON text. Many processes
+  may write one schema at once; it is described below.
 
-Each records its format (`store.json`, or the database's `user_version` and
-`application_id`) and refuses one it does not know, never migrating it. Each
-has one writer, a process: the layer takes the store as it is built, fails
+Each records its format (`store.json`, the database's `user_version` and
+`application_id`, or the row of the schema's `store` table) and refuses one it
+does not know, never migrating it. The first two have one writer, a process:
+the layer takes the store as it is built, fails
 with `JournalOpenFailed` (`Held`) while another live process holds it, takes
 it over from one whose process is gone, and lets it go when its scope
 closes. So a host that has built the layer knows what `Sessions.recover`
@@ -1905,8 +1911,51 @@ const goOn = (directory: string, conversation: SessionId) => Effect.gen(function
 
 Run it once, before any turn: a turn of this process that is open is
 refused (`SessionBusy`). Two layers of one process over one store share its
-hold. A store shared by several machines, or by processes that come and go,
-needs claims that expire, which a later cut brings.
+hold.
+
+A Postgres schema has many writers: a host on several processes, or on
+serverless instances that come and go, builds the layer in each, and no
+process takes the store. The schema and its tables are made the first time,
+under an advisory lock, so layers built at once make them once. Two writers
+never store two events at one place: an append checks the place and inserts
+in one transaction, and the events' primary key refuses the second of two
+that race (`SeqConflict`, nothing written). So the turn's claim holds across
+processes, as it does in one: of two that race to open a turn of one
+session, one opens it and the other is refused (`SessionBusy`).
+
+<!-- pinned: packages/sdk/src/node/journal-postgres/postgres-journal.adapter.test.ts#postgres -->
+
+```ts
+import { Layer } from "effect"
+import type { Redacted } from "effect"
+import { PgClient } from "@effect/sql-pg"
+import { kernel } from "@xandreed/core"
+import { sessions } from "@xandreed/sdk"
+import { postgresJournal } from "@xandreed/sdk/node"
+
+/**
+ * A host's stack over a Postgres schema, on a pool of its own. Several
+ * processes may build it over one database at once: the schema is made
+ * once, and of two that race to open a turn of one session, the second is
+ * refused (`SessionBusy`). No process holds the store, so a turn a writer
+ * that died left open is closed by the host (`Sessions.recover`) once it
+ * knows that writer is gone.
+ */
+const over = (url: Redacted.Redacted, schema: string) => sessions().pipe(
+  Layer.provideMerge(postgresJournal({ schema })),
+  Layer.provide(PgClient.layer({ url })),
+  Layer.provideMerge(kernel()),
+)
+```
+
+What no process holds, no process can say is abandoned. A turn whose writer
+died stays open, and the session is busy, until the host closes it with
+`Sessions.recover`; which writers are gone is the host's to know (a request
+that timed out, an instance it saw stop). `recoverTurns` at a process's
+start is wrong here: it would close the turns other live processes hold
+open, whose next write is then refused (`NoOpenTurn`). Claims that expire,
+so a turn's writer can be told dead from the journal alone, are a later
+change.
 
 ## Branches
 
@@ -2739,7 +2788,7 @@ fail on a careless plugin written for it.
 
 ## What the first cut leaves out, and the order it returns
 
-This cut keeps journals in the process, in a browser's storage, in a directory or in a SQLite file, and has one
+This cut keeps journals in the process, in a browser's storage, in a directory, in a SQLite file or in a Postgres schema, and has one
 session plugin and two memories, flat (with or without pointers) and summary. A host's turn runs tools itself, through Effect AI's `Toolkit`
 (see "Tools: the turn becomes a loop"). What follows returns in this order.
 
@@ -2747,10 +2796,12 @@ session plugin and two memories, flat (with or without pointers) and summary. A 
    and `Card`; a richer vocabulary, or one a host extends, returns when a
    client needs it. (What the UI shows has returned: a record tagged `ui`,
    `viewsOf`.)
-2. **Stores that several processes write**, with claims that expire.
-   (Stores on a disk and in a database have returned, with one writer each:
+2. **Claims that expire**, so a turn whose writer died can be told from
+   the journal alone on a store that several processes write. (Stores on a
+   disk and in a database have returned, with one writer each:
    `directoryJournal` and `sqliteJournal` on `@xandreed/sdk/node`, and
-   `recoverTurns`. So have a store that outlives its process and the close
+   `recoverTurns`; and a store that several processes write,
+   `postgresJournal`, whose dead writers' turns the host closes. So have a store that outlives its process and the close
    of a turn its writer left open, `webStorageJournal` and
    `Sessions.recover`; a summary of old turns, `summaryMemory`; and results
    sent as pointers with a tool that reads them back, `pointed` and

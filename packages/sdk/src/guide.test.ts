@@ -154,6 +154,7 @@ describe("docs/kernel.md", () => {
       "packages/sdk/src/contracts/inbox/inbox.port.ts#",
       "packages/sdk/src/durable.test.ts#resume",
       "packages/sdk/src/node/durable.test.ts#durable",
+      "packages/sdk/src/node/journal-postgres/postgres-journal.adapter.test.ts#postgres",
       "packages/sdk/src/branches.test.ts#branch",
       "packages/sdk/src/branches.test.ts#test",
       "packages/sdk/src/files.test.ts#stack",
