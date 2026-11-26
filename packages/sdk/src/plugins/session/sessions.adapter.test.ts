@@ -147,6 +147,28 @@ describe("the end of a turn", () => {
     }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }))
     expect(results).toEqual(budgets.map((budget) => ({ budget, turn: 2 })))
   })
+
+  test("leaves the next turn, opened by such a listener, the plugin's own to cancel, wherever the publisher is preempted: the end's late release frees no later claim", async () => {
+    const results = await run(Effect.forEach(budgets, (budget) => Effect.scoped(Effect.gen(function* () {
+      const { plugins: [turns], core } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const opened = yield* Deferred.make<void>()
+      const closed = yield* Deferred.make<Option.Option<unknown>, unknown>()
+      const ends = yield* Ref.make(0)
+      yield* core.on(turnEndedEvent, (ended) => ended.data.turn === 2 ? Ref.update(ends, (count) => count + 1) : Effect.void, { name: "ends", wait: true })
+      // A background listener opens turn 2 on hearing turn 1's end, and waits in it for a cancel.
+      yield* core.on(turnEndedEvent, (ended) => ended.data.turn === 1
+        ? Effect.exit(turns.turn(id, (session) => Effect.andThen(Deferred.succeed(opened, undefined), Effect.timeoutOption(session.closed, "1 second")))).pipe(Effect.flatMap((exit) => Deferred.done(closed, exit)))
+        : Effect.void, { name: "follower" })
+      yield* turns.turn(id, () => Effect.void)
+      yield* Deferred.await(opened)
+      const cancelled = yield* turns.cancel(id, TurnNumber.make(2))
+      const outcome = yield* Deferred.await(closed)
+      return { budget, cancelled, outcome, ends: yield* Ref.get(ends) }
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }))
+    expect(results).toEqual(budgets.map((budget) => ({ budget, cancelled: true, outcome: Option.some({ _tag: "Interrupted", cancelled: true }), ends: 1 })))
+  })
 })
 
 describe("a turn whose end cannot be stored", () => {
@@ -609,6 +631,58 @@ describe("a cancelled turn (ADR 0041)", () => {
     expect(result.third).toBe("SessionBusy")
     expect(result.heard).toEqual([{ turn: 1, outcome: CANCELLED }])
     expect(result.after).toEqual([STARTED, ENDED, STARTED])
+  })
+
+  test("publishes nothing more once its own plugin cancelled it", async () => {
+    const progress = liveEvent("notes", "progress", { data: Schema.Struct({}), tags: ["trace"] })
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns] } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      return yield* turns.turn(id, (session) => Effect.andThen(turns.cancel(id, session.turn), Effect.flip(session.publish(progress, {}))))
+    }))
+    expect(result).toMatchObject({ _tag: "SessionRefused", reason: "NoOpenTurn" })
+  })
+
+  test("is not cancelled by a waiting listener of its start, which the start's announcement still holds: busy, and the start is heard once", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], core, names } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const starts = yield* Ref.make(0)
+      const refused = yield* Deferred.make<string>()
+      yield* core.on(turnStartedEvent, () => Ref.update(starts, (count) => count + 1), { name: "starts", wait: true })
+      yield* core.on(turnStartedEvent, (started) => Effect.flatMap(Effect.flip(turns.cancel(id, started.data.turn)), (error) =>
+        Deferred.succeed(refused, error._tag === "SessionRefused" ? error.reason : error._tag)), { name: "canceller", wait: true })
+      const value = yield* turns.turn(id, (session) => Effect.as(session.append(stored(noted, {})), "done"))
+      return { value, refused: yield* Deferred.await(refused), starts: yield* Ref.get(starts), after: yield* names(id) }
+    }))
+    expect(result).toEqual({ value: "done", refused: "SessionBusy", starts: 1, after: [STARTED, noted.name, ENDED] })
+  })
+
+  test("cancelled by a caller cut short while a listener holds the end, leaves no session held: the next turn opens once the end is handed over", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], core } = yield* over(1, { closeWait: "100 millis" })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const hearing = yield* Deferred.make<void>()
+      // A waiting listener of the end that never lets it go: the end is handed over after `closeWait`.
+      yield* core.on(turnEndedEvent, () => Effect.andThen(Deferred.succeed(hearing, undefined), Effect.never), { name: "holder", wait: true })
+      const inside = yield* Deferred.make<void>()
+      const go = yield* Deferred.make<void>()
+      const first = yield* Effect.forkScoped(turns.turn(id, () => Effect.andThen(Deferred.succeed(inside, undefined), Deferred.await(go))), { startImmediately: true })
+      yield* Deferred.await(inside)
+      const handedOver = yield* Effect.forkScoped(Stream.runHead(Stream.filter(core.events, (event) => event.name === ENDED)), { startImmediately: true })
+      const cancelling = yield* Effect.forkScoped(turns.cancel(id, TurnNumber.make(1)), { startImmediately: true })
+      yield* Deferred.await(hearing)
+      yield* Fiber.interrupt(cancelling)
+      yield* Fiber.join(handedOver)
+      const next = yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      yield* Deferred.succeed(go, undefined)
+      yield* Fiber.join(first)
+      return { next, last: (yield* turns.read(id)).events.map((event): string => event.name) }
+    }))
+    expect(result).toEqual({ next: 2, last: [STARTED, ENDED, STARTED, ENDED] })
   })
 
   test("is read back by turnsOf as closed by a cancel", async () => {

@@ -593,9 +593,11 @@ imports `node:path` and must be caught.
   records are stored, while each conflict follows a record past the place it
   tried (a conflict over a journal that holds nothing past it is the store's
   failure, the turn left open). `cancel` (ADR 0041) decides in one
-  `Ref.modify` of the held sessions (each `Option<Opened>`: none while a
-  turn opens or a recovery or cancel runs) whether the turn is this
-  plugin's: if so, under the turn's write lock and uninterruptibly, it
+  `Ref.modify` of the held sessions (each a `Hold`: the claim's own token,
+  which alone releases it, and an `Option<Opened>`, none while a turn opens
+  or a recovery or cancel runs) whether the turn is this plugin's (busy
+  while its start's waiting listeners still hear it, so the start is
+  announced once): if so, under the turn's write lock and uninterruptibly, it
   stores the end, marks the turn (`cancelledHere`, `closed`), completes its
   `closedBy` and forks the turn's own end announcement, which frees the
   session, so the turn's later close does nothing; if the session is free
@@ -765,7 +767,11 @@ imports `node:path` and must be caught.
   eight times; a cancelled turn: held by another plugin over the store,
   learning of it at its next write, its close adopting the cancel's end;
   cancelled by its own plugin, the next turn opening while its close stores,
-  announces and frees nothing; read back by `turnsOf`;
+  announces and frees nothing; a turn a background listener of the end
+  opened, cancelled by its plugin wherever the end's publisher is preempted;
+  a publish after the cancel refused; a waiting listener of the start
+  refused its cancel, the start heard once; a cancel cut short while a
+  listener holds the end leaving no session held; read back by `turnsOf`;
   two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact

@@ -50,12 +50,21 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
 - **One step decides who holds the turn.** The plugin's map of held sessions says, in one `Ref.modify`, whether the
   session is free here (the cancel claims it while it runs, as `recover` does), held by a turn of this plugin of that
   number, or busy here (a turn opening or closing, a recovery or a cancel running). A cancel of a turn still opening,
-  in that window, is `SessionBusy` when the journal holds the turn open, and false otherwise.
+  in that window, is `SessionBusy` when the journal holds the turn open, and false otherwise. Each claim of the map
+  carries a token of its own, and only that token gives the session back: the end of a turn releases twice (as it
+  hands over, and whatever became of the announcement), and a background listener that hears the end may claim the
+  session for the next turn in between, which a release by session alone would then drop, routing a cancel of that
+  next turn as another writer's.
+- **A start is announced once.** A cancel of a turn of this plugin announces the end as the turn's own close would,
+  the start first when its announcement never began; the start's own announcement then announces nothing. A cancel
+  made while the start's waiting listeners still hear it (one of them cancelling its turn) is `SessionBusy`, since the
+  start is not handed over yet and an end announced then would announce it twice.
 - **A cancel of a turn of this plugin takes the turn's write lock.** Storing the end, marking the turn and starting
   the announcement are one step no interrupt cuts, under that lock, so no write of the turn comes between and the
   turn's close, which takes the lock too, sees the mark. The cancel waits for a write under way, a `transact`'s
-  decision included. The announcement runs on a fiber of the plugin, so a cancel cut short never leaves a closed turn
-  holding its session.
+  decision included, so a `decide` that cancels its own turn waits for itself. The announcement runs on a fiber of the
+  plugin, so a cancel cut short never leaves a closed turn holding its session: the session is free once the end is
+  handed over, after `closeWait` at most.
 
 ## The holder's view, by where the cancel comes from
 

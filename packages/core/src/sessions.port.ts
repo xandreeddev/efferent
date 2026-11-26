@@ -151,11 +151,13 @@ export class Sessions extends Context.Service<Sessions, {
    * its close stores and announces nothing, and the session is free by the
    * time the cancel's end reaches a background listener. A turn another
    * writer holds learns of it at its next write. A turn of this plugin
-   * still opening, or another recovery or cancel of the session under way,
-   * is `SessionBusy`; a place taken by other writers every time it is tried
-   * is `Contended`, and nothing is stored. A cancel of a turn of this plugin
+   * still opening or whose start is still being announced (a waiting
+   * listener of its start that cancels it), or another recovery or cancel of
+   * the session under way, is `SessionBusy`; a place taken by other writers
+   * every time it is tried is `Contended`, and nothing is stored; a journal
+   * of another format is `FormatMismatch`. A cancel of a turn of this plugin
    * waits for a write of the turn under way, a `transact`'s decision
-   * included.
+   * included: a `decide` that cancels its own turn waits for itself.
    */
   readonly cancel: (id: SessionId, turn: TurnNumber) => Effect.Effect<boolean, TurnFailure>
   /**
