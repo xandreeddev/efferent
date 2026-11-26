@@ -26,6 +26,7 @@ const ListenerFailedData
 const LiveEvent
 const Message
 const NewSession
+const Origin
 const Owner
 const PluginName
 const RESERVED_OWNER_PREFIX
@@ -132,6 +133,7 @@ type LiveEvent
 type Message
 type NewSession
 type NewSessionInput
+type Origin
 type Owner
 type PluginName
 type ReservedTag

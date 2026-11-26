@@ -1934,9 +1934,16 @@ that holds what the sources said or what was made of it, and rewrites
 without its context every later source whose conversation holds an erased
 turn, whatever order they were stored in; a memory a source ended stands
 again. Each erasure first appends a tombstone
-(`plugin.knowledge.tombstone`) naming the turns it took out where each was
-first said, a branch's copied turn as the turn it copies. The tombstones
-count the knowledge's generation: a curation that overlaps any erasure
+(`plugin.knowledge.tombstone`) naming the turns it takes out where each was
+first said, a branch's copied turn as the turn it copies (a branch's header
+names every session it came from), each conversation by a key, never its
+id. The tombstone decides at once: every read of the knowledge leaves out
+what it erases, so a redaction that fails after it exposes nothing, and the
+next erasure, or `finishErasures(session)`, carries it out. A redaction is a
+compare and set: it changes a record only while it is the one it was made
+from, so an erasure cut short never writes back what a later one took out.
+A failure is stored in the kernel's words, never the curator's. The
+tombstones count the knowledge's generation: a curation that overlaps any erasure
 stores nothing and waits for `curateAgain` (`NOT_CURATED.stale`), since what
 its curator was shown may hold the erased words; an erased turn is never
 curated again, whatever source id or branch it comes under
@@ -1950,9 +1957,9 @@ embeds what stands again. Documents a person brought are a `PassageStore`'s,
 by an `OwnerId` and a source (`indexPassages`, `findPassages`), erased by
 source or by owner with a generation of their own (ADR 0047); on the Node
 entry `postgresVectors` and `postgresPassages` keep both in Postgres with
-pgvector, an owner by their hash, and a put checks the generation under its
-row's lock, so a drop is seen even inside a host's REPEATABLE READ
-transaction.
+pgvector, an owner by their hash, and a put checks the generation and the
+vectors' length under its row's lock, so a drop, or another length, is seen
+even inside a host's REPEATABLE READ transaction.
 
 ## The inbox: queueing messages for a turn
 

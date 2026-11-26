@@ -16,8 +16,9 @@
   which a put carries and is refused by once it moved; in Postgres a put locks the generation row and checks it
   there, a drop and an erasure count first, then delete, a put, a drop and an erasure take one advisory lock per
   space or owner in the index's own namespace, a search reads its length and scores under it shared, each schema
-  keeps a `generations` table at layout 2, passages are keyed by the owner's hash and take an `OwnerId`, and vectors
-  are kept at length 1; a number past a 32-bit float is no vector.
+  keeps a `generations` table, with the vectors' lengths, at layout 3, passages are keyed by the owner's hash and take
+  an `OwnerId`, an owner's vectors of a model keep their length until none of that model is left, and vectors are kept
+  at length 1; a number past a 32-bit float is no vector.
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context

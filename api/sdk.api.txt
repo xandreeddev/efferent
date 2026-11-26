@@ -60,6 +60,7 @@ const CONTEXT_LIMIT
 const CancelTask
 const CardView
 const CommandRun
+const ConversationKey
 const CuratedData
 const Curation
 const CurationFailedData
@@ -222,6 +223,7 @@ const TaskReport
 const TextView
 const Ticket
 const Tokens
+const TombstonedTurn
 const USER_ALIASES
 const USER_ENTITY
 const USER_NAME
@@ -252,6 +254,7 @@ const checkedMeaningOptions
 const clipTo
 const clippedMarker
 const contextHeld
+const conversationKeyOf
 const conversationOwner
 const cosine
 const curate
@@ -290,6 +293,7 @@ const fileTools
 const filesConformance
 const filesSearch
 const findPassages
+const finishErasures
 const flatMemory
 const flatMemoryWith
 const folded
@@ -385,6 +389,7 @@ const staged
 const standing
 const statusOf
 const steerable
+const storedKnowledgeOf
 const summarizedEvent
 const summarizerConformance
 const summaryMemory
@@ -399,6 +404,7 @@ const tombstoneOf
 const tombstoned
 const turnSource
 const turnsOf
+const unfinishedOf
 const unitVector
 const vectorSpacesConformance
 const vectorStoreConformance
@@ -406,6 +412,7 @@ const viewEvent
 const viewsOf
 const waitingOf
 const webStorageJournal
+const wholeTombstoneOf
 const withFacts
 const withKnowledge
 const withKnowledgeByMeaning
@@ -508,6 +515,7 @@ type ApprovalRefusal
 type ApprovalRequest
 type AttemptData
 type CommandRun
+type ConversationKey
 type CuratedData
 type Curation
 type CurationFailedData
@@ -618,6 +626,7 @@ type TaskReport
 type TaskRun
 type Ticket
 type Tokens
+type TombstonedTurn
 type ToolNeeds
 type UnreadableSession
 type Vector

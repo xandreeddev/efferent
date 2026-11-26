@@ -3,6 +3,9 @@
 - **Status:** accepted, 15 November 2026
 - **Applies to:** `@xandreed/core` (`SessionHeader.branch`, `JournalStorage.fork`, `Sessions.fork`, both
   kits), the stock stores and the session plugin of `@xandreed/sdk`
+- **Amended:** 26 November 2026 by ADR 0048: a branch of a branch also names every session before the one it is cut
+  from and where each was cut (`Branch.origins`, nearest first), so where a record was first said is known from the
+  branch alone; the storage kit's `fork` check holds it.
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context

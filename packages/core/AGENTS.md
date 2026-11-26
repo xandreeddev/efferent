@@ -235,7 +235,11 @@ kernel's rules:
   copies the events as stored, in one step, and `Sessions.fork(id, {
   through })` finds the cut (`cutOf`, the first end of the turn asked for,
   or of the last closed one) and makes the header (`branchHeaderOf`). The
-  header's optional `branch: { of, through }` says where it was cut;
+  header's optional `branch: { of, through, origins? }` says where it was
+  cut, and, for a branch of a branch, every session before and where each
+  was cut (`origins`, `Origin`, nearest first, ADR 0048), so where a record
+  was first said is read from the branch alone (the storage kit's `fork`
+  check holds it);
   `parent` keeps meaning a sub-agent's caller, and the format is the same.
   A fork announces nothing and claims nothing. The storage kit's `fork` and
   the sessions kit's `fork` hold both; a branch of a journal of another

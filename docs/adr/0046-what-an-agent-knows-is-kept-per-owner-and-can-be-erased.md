@@ -14,10 +14,12 @@
   ADR 0010 (a store may be given a way to erase, beside `JournalStorage`)
 - **Amended:** 26 November 2026 by ADR 0048: the shared knowledge session is the one at `KNOWLEDGE_SESSION`; an
   owner is an `OwnerId` and their session's id is the SHA-256 of it; a plugin's sessions are not branched or fed;
-  erasing an owner leaves their session as stubs; every erasure appends a tombstone of the turns it took out, named
-  where they were first said, whose count is the knowledge's generation: a curation that overlaps an erasure stores
-  nothing, an erased turn is never curated again nor kept as context, and an owner's knowledge refuses another
-  person's conversation; vectors and passages carry a generation, and passages take an `OwnerId`.
+  erasing an owner leaves their session as stubs; every erasure appends a tombstone of what it decides, which every
+  fold reads at once, the turns named where they were first said by a key of their conversation, and whose count is
+  the knowledge's generation: a curation that overlaps an erasure stores nothing, an erased turn is never curated
+  again nor kept as context, and an owner's knowledge refuses another person's conversation; a redaction is a compare
+  and set, finished later when it failed (`finishErasures`); a failure is stored in the kernel's words; vectors and
+  passages carry a generation, and passages take an `OwnerId`.
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context
