@@ -417,7 +417,7 @@ export const ConversationKey = Schema.String.check(Schema.isPattern(/^[0-9a-f]{6
 export type ConversationKey = typeof ConversationKey.Type
 
 /**
- * A turn an erasure took out, as the conversation it was first said in (by its key) and its number.
+ * A turn an erasure took out: its conversation, by its key, and its number.
  *
  * @public
  */
@@ -426,29 +426,29 @@ export type TombstonedTurn = typeof TombstonedTurn.Type
 
 /**
  * The data of `plugin.knowledge.tombstone` (ADR 0048), what one erasure decided, before any record is redacted: the
- * turns it took out, each where it was first said (`turns`: a branch's copied turn named as the turn it copies), and
- * whether it took out a source that was no turn (`unplaced`); the sources it erases (`sources`) and the kept sources
- * whose context it takes out (`contexts`); and whether it erases the whole knowledge (`whole`). No words of what was
- * erased. Read at once by every fold, whatever the redaction has done yet.
+ * turns it took out (`turns`) and the whole conversations (`conversations`), each conversation by its key; the sources
+ * it erases (`sources`); the later sources of the same conversations whose curations it takes back (`reset`: their
+ * context and everything their curations made go, and they wait to be curated again); and whether it erases the whole
+ * knowledge (`whole`). No words of what was erased. Read at once by every reader, whatever the redaction has done yet.
  *
  * @public
  */
 export const KnowledgeTombstoneData = Schema.Struct({
   turns: Schema.Array(TombstonedTurn),
-  unplaced: Schema.Boolean,
+  conversations: Schema.Array(ConversationKey),
   sources: Schema.Array(SourceId),
-  contexts: Schema.Array(SourceId),
+  reset: Schema.Array(SourceId),
   whole: Schema.Boolean,
 })
 export type KnowledgeTombstoneData = typeof KnowledgeTombstoneData.Type
 
 /**
  * `plugin.knowledge.tombstone` (ADR 0048): one for each erasure, appended before it redacts. It is what decides: every
- * fold (`knowledgeOf`) leaves out what its sources said and what was made of it, and the contexts it names, whether
- * the redaction has run yet or not, and the next erasure, or `finishErasures`, redacts what one left. Their count is
- * the knowledge's generation, which a curation reads as it begins and finds moved if an erasure came after (it then
- * stores nothing); their turns are never curated again, whatever source id they come under, and no source holding one
- * of them in its context keeps that context. Tagged `memory`, skippable.
+ * reader (`visibleRecords`, `knowledgeOf`, `keptFrom`) leaves out what its sources said and what was made of it, and
+ * what the curations of the sources it resets made, whether the redaction has run yet or not, and the next erasure,
+ * or `finishErasures`, redacts what one left. Their count is the knowledge's generation, which a curation reads as it
+ * begins and finds moved if an erasure came after (it then stores nothing); its turns and conversations are never
+ * curated again, whatever source id they come under. Tagged `memory`, skippable.
  *
  * @public
  */
@@ -602,25 +602,16 @@ export interface KnownSource {
 
 /**
  * What the erasures of a knowledge session left (ADR 0048): how many there were (`generation`, the count of
- * `plugin.knowledge.tombstone`), the turns they took out, each named by the conversation it was first said in
- * (`turns`), and whether one took out a source that was no turn (`unplaced`).
+ * `plugin.knowledge.tombstone`), the turns they took out (`turns`) and the conversations they took out whole
+ * (`conversations`), each conversation by its key.
  *
  * @public
  */
 export interface Erasures {
   readonly generation: number
   readonly turns: ReadonlyArray<TombstonedTurn>
-  readonly unplaced: boolean
+  readonly conversations: ReadonlyArray<ConversationKey>
 }
-
-/**
- * Where a conversation's turns were first said (ADR 0048), each conversation by its key: the conversation itself,
- * then, for a branch, each conversation it was cut from, nearest first, with the last turn it copied from it. A turn
- * `t` of the conversation is the turn `t` of the last entry whose `through` holds it.
- *
- * @public
- */
-export type Lineage = ReadonlyArray<{ readonly conversation: ConversationKey; readonly through: number }>
 
 /**
  * What a knowledge session's journal holds, as `knowledgeOf` folds it: the entities (the user's first), every
@@ -887,12 +878,15 @@ export type CurationOutcome =
   }
 
 /**
- * What `eraseSources` did: the sources it erased (those the session held), and how many records it took out.
+ * What `eraseSources` or `eraseConversation` did: the sources it erased (those the session held), the later sources of
+ * the same conversations whose curations it took back (`reset`: each waits for `curateAgain`), and how many records
+ * the redaction changed.
  *
  * @public
  */
 export interface ErasedSources {
   readonly sources: ReadonlyArray<SourceId>
+  readonly reset: ReadonlyArray<SourceId>
   readonly records: number
 }
 
@@ -901,7 +895,7 @@ export interface ErasedSources {
  * these are what `plugin.knowledge.failed` stores. And why a curation stored nothing, not even its failure (ADRs 0046
  * and 0048): its source was erased while the curator was asked (`erased`); something else of the knowledge was erased
  * meanwhile (`stale`: the source stays, and a later `curateAgain` takes it up); the source is a turn an erasure took
- * out (`tombstoned`: it was not stored); the source's conversation is not the owned knowledge's owner's, or cannot be
+ * out, or a turn of a conversation one took out (`tombstoned`: it was not stored); the source's conversation is not the owned knowledge's owner's, or cannot be
  * told (`otherOwner`: it was not stored). A failed call's own words, the curator's, are in the outcome it answers
  * (`CurationOutcome`), never stored.
  *
@@ -913,6 +907,6 @@ export const NOT_CURATED = {
   review: "The review's reply holds no JSON object.",
   erased: "The source was erased while the curator was asked, so nothing was stored.",
   stale: "Something of this knowledge was erased while the curator was asked, so nothing was stored: the source waits to be curated again.",
-  tombstoned: "The source is a turn that was erased, so it is not kept again.",
+  tombstoned: "The source is a turn that was erased, or a turn of a conversation that was, so it is not kept again.",
   otherOwner: "The source is a turn of a conversation that is not this knowledge's owner's, so it is not kept here.",
 } as const

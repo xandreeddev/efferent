@@ -3,6 +3,7 @@ import type { SqlClient, SqlError } from "effect/sql"
 import { unitVector } from "../../contracts/embedder/embedder.entity.functions.js"
 import { ownerKeyOf } from "../../contracts/erasure/erasure.entity.functions.js"
 import { Generation } from "../../contracts/erasure/erasure.entity.js"
+import type { ErasureRefused } from "../../contracts/erasure/erasure.entity.js"
 import { FoundPassage, PassageSource, PassagesRefused, PassagesUnavailable } from "../../contracts/passages/passages.entity.js"
 import type { PassageSearch } from "../../contracts/passages/passages.entity.js"
 import { passageOrder, refusedLimit, refusedNearest, refusedPassagePut } from "../../contracts/passages/passages.entity.functions.js"
@@ -15,6 +16,7 @@ import { indexSqlMessageOf, isSqlError, vectorText } from "./postgres-index.enti
 const decodeDims = Schema.decodeUnknownResult(DimsRow)
 const decodeFound = Schema.decodeUnknownResult(FoundPassage)
 const decodeSource = Schema.decodeUnknownResult(Schema.Struct({ source: PassageSource }))
+const decodeModel = Schema.decodeUnknownResult(Schema.Struct({ model: Schema.String }))
 
 /** A database's failure as the store's contract says it: the medium failed. */
 const unavailableOf = (what: string, error: SqlError.SqlError) => new PassagesUnavailable({ message: `${what}: ${indexSqlMessageOf(error)}`, cause: error })
@@ -23,6 +25,9 @@ const unavailable = (what: string) => <A, R>(call: Effect.Effect<A, PassagesRefu
 /** The same, for a call the store refuses nothing of. */
 const medium = (what: string) => <A, R>(call: Effect.Effect<A, SqlError.SqlError, R>): Effect.Effect<A, PassagesUnavailable, R> =>
   Effect.mapError(call, (error) => unavailableOf(what, error))
+/** The same, for an erasure, which may be refused where it is asked (ADR 0048). */
+const erasing = (what: string) => <A, R>(call: Effect.Effect<A, ErasureRefused | SqlError.SqlError, R>): Effect.Effect<A, ErasureRefused | PassagesUnavailable, R> =>
+  Effect.mapError(call, (error) => (isSqlError(error) ? unavailableOf(what, error) : error))
 
 /** Rows decoded, or the store's defect: a row the store wrote that does not read back is no medium's failure. */
 const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Result.Result<A, unknown>, what: string) =>
@@ -42,7 +47,10 @@ const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Resu
  *   the database holds it now, against the one the put carries (ADR 0048), the length of the owner's other vectors of
  *   the model checked, the source's rows deleted, its passages inserted at length 1 (`unitVector`); whole or nothing.
  *   An erasure counts one more generation, locking its row, and deletes the rows, in one transaction under the same
- *   lock.
+ *   lock; inside a host's transaction above READ COMMITTED it is refused, with nothing changed (`ErasureRefused`, ADR
+ *   0048), since its delete could not see a row put since the snapshot. A model none of whose rows the owner holds
+ *   after an erasure, or after a put replaced a source's, takes any length again (a put inside a host's transaction
+ *   above READ COMMITTED keeps the lengths it replaced: its snapshot may not see another connection's rows).
  * - A search by meaning is exact, as `postgresVectors`' is, among the owner's rows of the model, its length checked
  *   and its rows scored in one transaction under a shared lock of the owner; a search by words is
  *   one `OR` of the words (`plainto_tsquery` of `simple`, its `&`s made `|`), the rows it matches ranked by
@@ -74,6 +82,10 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
       sql`SELECT dims FROM ${passages} WHERE owner = ${owner} AND model = ${model} AND (${except}::text IS NULL OR source <> ${except}) LIMIT 1`,
       (rows) => Effect.map(decoded(rows, decodeDims, "a vector's length"), (read) => Option.map(Arr.head(read), (row) => row.dims)),
     )
+    /** The lengths of the models the owner still holds vectors of kept; a model none is left of takes any again. */
+    const releaseLengths = (owner: string) => sql`UPDATE ${index.table("generations")} SET dims = coalesce(
+      (SELECT jsonb_object_agg(model, dims) FROM (SELECT DISTINCT ON (model) model, dims FROM ${passages} WHERE owner = ${owner}) AS held),
+      '{}'::jsonb) WHERE name = ${owner}`
     const sourcesOf = (search: PassageSearch) => (search.sources === undefined ? sql.literal("TRUE") : sql.in("source", Arr.dedupe(search.sources)))
     /** The rows at or above the `limit`-th score of `scored`, ordered here, the first `limit`. */
     const best = (rows: ReadonlyArray<unknown>, search: PassageSearch) =>
@@ -95,7 +107,12 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         yield* Option.match(refusedPassagePut(model, length, entries), { onNone: () => Effect.void, onSome: Effect.fail })
         const first = entries[0]
         if (Option.isNone(length) && first !== undefined) yield* index.claimLength(owner, model, first.vector.length)
-        yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
+        const replaced = yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source} RETURNING model`
+        // A model none of whose vectors the owner holds once these are gone takes any length again, as the store in
+        // memory measures it (ADR 0048). Read at READ COMMITTED alone: a host's snapshot may not see another
+        // connection's rows of that model, so there the length is kept, which refuses more and never keeps two.
+        const gone = Arr.dedupe((yield* decoded(replaced, decodeModel, "a replaced passage's model")).map((row) => row.model)).filter((one) => one !== model)
+        if (gone.length > 0 && (yield* index.readCommitted)) yield* releaseLengths(owner)
         // Each vector is kept at length 1 (or as the zeros it is), so pgvector's cosine never meets a square past a float.
         for (const [place, entry] of entries.entries()) {
           yield* sql`INSERT INTO ${passages} (owner, source, place, model, text, dims, vector)
@@ -140,8 +157,11 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
       )),
       // Under the locks every put of the owner takes, the generation row first: a put not yet committed is erased with
       // the rest, or waits for the erasure and then finds the generation moved.
-      erase: (named, source) => medium("the owner's passages could not be erased")(own(Effect.gen(function* () {
+      erase: (named, source) => erasing("the owner's passages could not be erased")(own(Effect.gen(function* () {
         const owner = ownerKeyOf(named)
+        // In a host's transaction that reads from a snapshot, the delete could not see a passage another connection
+        // put since it began: refused, before anything is changed (ADR 0048).
+        yield* index.refuseSnapshot("The erasure of the owner's passages")
         yield* index.lock(owner, true)
         yield* index.countErased(owner)
         if (source === undefined) {
@@ -149,10 +169,7 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
           return
         }
         yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
-        // The lengths of the models the owner still holds vectors of stay; a model none is left of takes any again.
-        yield* sql`UPDATE ${index.table("generations")} SET dims = coalesce(
-          (SELECT jsonb_object_agg(model, dims) FROM (SELECT DISTINCT ON (model) model, dims FROM ${passages} WHERE owner = ${owner}) AS held),
-          '{}'::jsonb) WHERE name = ${owner}`
+        yield* releaseLengths(owner)
       }))),
     })
     // Each call is one span, `postgres_passages.<call>`.

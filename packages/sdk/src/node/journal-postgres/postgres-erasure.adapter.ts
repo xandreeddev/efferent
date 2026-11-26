@@ -1,10 +1,11 @@
-import { Effect, Layer, Option, Result, Schema } from "effect"
+import { Array as Arr, Effect, Layer, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { SqlError } from "effect/sql"
 import { JournalStorageError, StoredEvent } from "@xandreed/core"
 import type { JournalStorage } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
+import { ErasureRefused } from "../../contracts/erasure/erasure.entity.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
 import { postgresJournal } from "./postgres-journal.adapter.js"
@@ -19,6 +20,10 @@ const decodeMarker = Schema.decodeUnknownResult(PostgresMarker)
 const decodeEventRow = Schema.decodeUnknownResult(EventRow)
 const decodePlace = Schema.decodeUnknownResult(PlaceRow)
 const decodeThere = Schema.decodeUnknownResult(Schema.Struct({ there: Schema.Boolean }))
+const decodeIsolation = Schema.decodeUnknownResult(Schema.Struct({ isolation: Schema.String }))
+
+/** How many places a redaction reads in one statement: Postgres takes at most 65,535 parameters in one. */
+const REDACT_CHUNK = 10_000
 
 const missing = (id: SessionId) => new JournalStorageError({ reason: "SessionMissing", message: `no session ${id}` })
 const unreadable = (what: string) => new JournalStorageError({ reason: "Unreadable", message: `${what} is not a journal's` })
@@ -38,8 +43,10 @@ const unreadable = (what: string) => new JournalStorageError({ reason: "Unreadab
  *   journal does not hold, or an event changed since, refuses the whole (`SeqConflict`) before anything is written.
  *
  * Each runs at READ COMMITTED, and inside a transaction the host opened on the same client is a savepoint of it, as
- * the journal's own calls are (ADR 0038). Every `SqlError` is the journal's `storageErrorOf`. Each call is one span,
- * `journal_postgres.<call>`.
+ * the journal's own calls are (ADR 0038); inside a host's transaction above READ COMMITTED each is refused, with
+ * nothing changed (`ErasureRefused`, ADR 0048), since its snapshot could not see an event appended since it began. A
+ * redaction reads its places 10,000 at a time, under the limit of parameters of one statement, in its one
+ * transaction. Every `SqlError` is the journal's `storageErrorOf`. Each call is one span, `journal_postgres.<call>`.
  */
 export const postgresJournalErasure = (options: PostgresJournalOptions = {}): Layer.Layer<JournalErasure, JournalOpenFailed, SqlClient.SqlClient> => Layer.effect(JournalErasure, Effect.gen(function* () {
   const schema = options.schema ?? DEFAULT_POSTGRES_SCHEMA
@@ -69,12 +76,27 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
   }
 
   /** A call's database failure as the contract says it. */
-  const refused = (what: string) => <A, R>(call: Effect.Effect<A, JournalStorageError | SqlError.SqlError, R>) =>
+  const refused = (what: string) => <A, R>(call: Effect.Effect<A, JournalStorageError | ErasureRefused | SqlError.SqlError, R>) =>
     Effect.catchTag(call, "SqlError", (error) => Effect.fail(storageErrorOf(what, error)))
+
+  /**
+   * An erasure refused before it changes anything when the open transaction reads from a snapshot (ADR 0048): a host's
+   * at REPEATABLE READ or SERIALIZABLE, whose delete could not see an event another connection appended since it began.
+   */
+  const refuseSnapshot = (what: string) => Effect.flatMap(sql`SELECT current_setting('transaction_isolation') AS isolation`, (rows) => Effect.flatMap(
+    Effect.orDie(Effect.fromResult(decodeIsolation(rows[0]))),
+    ({ isolation }) => isolation === "read committed"
+      ? Effect.void
+      : Effect.fail(new ErasureRefused({
+        reason: "isolation",
+        message: `${what} was refused: it was asked inside a transaction at ${isolation.toUpperCase()}, which could not see an event another connection appended since it began. Erase outside the transaction, or in one at READ COMMITTED.`,
+      })),
+  ))
 
   return JournalErasure.of({
     erase: Effect.fn("journal_postgres.erase")(function* (id) {
       return yield* refused(`session ${id} could not be erased`)(own(Effect.gen(function* () {
+        yield* refuseSnapshot(`The erasure of session ${id}`)
         // The session's row is held first: an append, whose event's key checks that row, waits for the erase, and one
         // under way when the erase began is waited for and erased with the rest.
         yield* sql`SELECT id FROM ${sessions} WHERE id = ${id} FOR UPDATE`
@@ -85,6 +107,7 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
     }),
     redact: Effect.fn("journal_postgres.redact")(function* (id, changes) {
       return yield* refused(`events of ${id} could not be redacted`)(own(Effect.gen(function* () {
+        yield* refuseSnapshot(`The redaction of session ${id}`)
         // The session's row is held for the transaction, so its place does not move under the check.
         const held = yield* sql`SELECT id FROM ${sessions} WHERE id = ${id} FOR UPDATE`
         if (held.length === 0) return yield* Effect.fail(missing(id))
@@ -92,7 +115,9 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
         yield* Option.match(refusedPlaces(id, place.last ?? 0, changes), { onNone: () => Effect.void, onSome: Effect.fail })
         const drafts = draftsByPlace(changes)
         if (drafts.size === 0) return
-        const rows = yield* sql`SELECT seq, event FROM ${events} WHERE session = ${id} AND seq IN ${sql.in([...drafts.keys()])} FOR UPDATE`
+        // Read a chunk of places at a time, under the limit of parameters one statement takes, all in this transaction.
+        const rows = (yield* Effect.forEach(Arr.chunksOf([...drafts.keys()], REDACT_CHUNK), (chunk) =>
+          sql`SELECT seq, event FROM ${events} WHERE session = ${id} AND seq IN ${sql.in(chunk)} FOR UPDATE`, { concurrency: 1 })).flat()
         const current = new Map<number, StoredEvent>()
         for (const row of rows) {
           const read = yield* Effect.fromResult(Result.mapError(decodeEventRow(row), () => unreadable(`an event row of ${id}`)))

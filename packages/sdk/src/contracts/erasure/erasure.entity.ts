@@ -27,6 +27,19 @@ export const Generation = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pip
 export type Generation = typeof Generation.Type
 
 /**
+ * An erasure a store refuses to run, with nothing changed (ADR 0048): `isolation`, asked inside a host's transaction
+ * that reads from a snapshot (REPEATABLE READ or SERIALIZABLE), where its delete could not see a row another connection
+ * put since the snapshot, which would survive it. The host erases outside such a transaction, or in one at READ
+ * COMMITTED.
+ *
+ * @public
+ */
+export class ErasureRefused extends Schema.TaggedError<ErasureRefused>()("ErasureRefused", {
+  reason: Schema.Literals(["isolation"]),
+  message: Schema.String,
+}) {}
+
+/**
  * The longest owner's id what is kept per owner takes, in UTF-16 code units.
  *
  * @public

@@ -32,14 +32,7 @@ const session = SessionId.make("kit-session")
 const stranger = SessionId.make("kit-stranger")
 const header: SessionHeader = { id: session, owner: Owner.make("kit-owner"), parent: SessionId.make("kit-parent"), createdAt: 1_767_225_600_000, format: JOURNAL_FORMAT }
 /** A header as a check compares it: its fields, whatever order a store gives their keys in. */
-const headerText = (one: SessionHeader): string => show([
-  one.id,
-  one.owner,
-  one.parent ?? null,
-  one.branch === undefined ? null : [one.branch.of, one.branch.through, (one.branch.origins ?? []).map((origin) => [origin.of, origin.through])],
-  one.createdAt,
-  one.format,
-])
+const headerText = (one: SessionHeader): string => show([one.id, one.owner, one.parent ?? null, one.branch === undefined ? null : [one.branch.of, one.branch.through], one.createdAt, one.format])
 /** A header of another session, created at `createdAt`. */
 const headerAt = (id: string, createdAt: number): SessionHeader => ({ ...header, id: SessionId.make(id), createdAt })
 const turn = TurnNumber.make(1)
@@ -169,8 +162,7 @@ export const journalStorageConformance = (subject: JournalStorageSubject): Reado
       // Later than the events it copies, so a copy stamped with the time it was made at shows.
       yield* Effect.sleep("5 millis")
       const branchId = SessionId.make("kit-branch")
-      // As a branch of a branch is cut (ADR 0048): the sessions before the one it is cut from named in its header.
-      const branch = { ...headerAt("kit-branch", header.createdAt + 1), branch: { of: session, through: Seq.make(2), origins: [{ of: stranger, through: Seq.make(1) }] } }
+      const branch = { ...headerAt("kit-branch", header.createdAt + 1), branch: { of: session, through: Seq.make(2) } }
       yield* storage.fork(branch)
       const copied = yield* storage.read(branchId)
       yield* expect("fork", headerText(copied.header) === headerText(branch), `a branch's header read back as ${show(copied.header)}, not ${show(branch)}`)

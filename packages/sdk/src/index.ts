@@ -73,7 +73,7 @@ export type { VectorSpacesSubject } from "./contracts/vector-store/vector-spaces
 export { JournalErasure } from "./contracts/erasure/erasure.port.js"
 export { ownerIdOf, ownerKeyOf, redactedEvent } from "./contracts/erasure/erasure.entity.functions.js"
 export type { Redaction } from "./contracts/erasure/erasure.entity.js"
-export { Generation, OWNER_LIMIT, OwnerId } from "./contracts/erasure/erasure.entity.js"
+export { ErasureRefused, Generation, OWNER_LIMIT, OwnerId } from "./contracts/erasure/erasure.entity.js"
 export { journalErasureConformance } from "./contracts/erasure/erasure.conformance.js"
 export type { JournalErasureSubject } from "./contracts/erasure/erasure.conformance.js"
 export { PassageStore } from "./contracts/passages/passages.port.js"
@@ -103,7 +103,7 @@ export type { FeedSubject } from "./contracts/feed/feed.conformance.js"
 export { FEED_TIMING, feed } from "./plugins/feed/feed.adapter.js"
 export type { FeedOptions } from "./plugins/feed/feed.adapter.js"
 export type {
-  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSources, Erasures, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, Lineage, NewSource, NextIds,
+  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSources, Erasures, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds,
   ReadCuration, ShownKnowledge, ShownLimits, Staged, TurnSource, TurnSourceOptions,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
@@ -115,12 +115,12 @@ export {
   USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
-  contextHeld, conversationKeyOf, endedBy, erasureOf, erasureOfAll, folded, keptFrom, knowledgeOf, nextIds, originOf, ownedKnowledgeId, ownLineage, sourceText, standing,
-  storedKnowledgeOf, tombstoned, tombstoneOf, unfinishedOf, wholeTombstoneOf,
+  conversationKeyOf, conversationTombstoneOf, endedBy, erasureOf, folded, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, sourceText, standing, tombstoneOf, visibleRecords,
+  wholeTombstoneOf,
 } from "./contracts/knowledge/knowledge.entity.functions.js"
 export {
-  conversationOwner, curate, curateAgain, eraseKnowledgeOf, finishErasures, eraseOwnedKnowledge, eraseOwnedSources, eraseSources, knowledgeJournal, knowledgeSession, ownedKnowledgeJournal,
-  ownedKnowledgeSession,
+  conversationOwner, curate, curateAgain, eraseConversation, eraseKnowledgeOf, finishErasures, eraseOwnedConversation, eraseOwnedKnowledge, eraseOwnedSources, eraseSources, knowledgeJournal,
+  knowledgeSession, ownedKnowledgeJournal, ownedKnowledgeSession,
 } from "./contracts/knowledge/knowledge.usecase.js"
 export type {
   Asked, Bridge, ByMeaning, FoundText, FusedMemory, KnowledgeOptions, KnowledgeRecall, KnowledgeRecallOptions, ListPlace, MeaningOptions, MeaningPlace, MeaningRecallOptions, RecallWeights, ScoredMemory, Seed,

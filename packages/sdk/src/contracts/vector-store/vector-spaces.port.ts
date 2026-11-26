@@ -1,6 +1,6 @@
 import { Context } from "effect"
 import type { Effect } from "effect"
-import type { Generation } from "../erasure/erasure.entity.js"
+import type { ErasureRefused, Generation } from "../erasure/erasure.entity.js"
 import type { SpaceName, VectorsUnavailable } from "./vector-store.entity.js"
 import type { VectorStore } from "./vector-store.port.js"
 
@@ -18,7 +18,9 @@ import type { VectorStore } from "./vector-store.port.js"
  *   space is decided across; so it finds and has nothing and takes a vector of any length again; every other space is
  *   as it was. A space that holds nothing is dropped as well.
  *
- * A medium that fails is `VectorsUnavailable`, a defect of the caller's call, as `VectorStore` says.
+ * A medium that fails is `VectorsUnavailable`, a defect of the caller's call, as `VectorStore` says. A store that
+ * cannot drop where it is asked refuses with nothing changed (`ErasureRefused`, ADR 0048: Postgres inside a host's
+ * transaction above READ COMMITTED).
  * `vectorSpacesConformance` is the contract as runnable checks.
  *
  * @public
@@ -26,5 +28,5 @@ import type { VectorStore } from "./vector-store.port.js"
 export class VectorSpaces extends Context.Service<VectorSpaces, {
   readonly generation: (name: SpaceName) => Effect.Effect<Generation, VectorsUnavailable>
   readonly space: (name: SpaceName, at: Generation) => Context.Service.Shape<typeof VectorStore>
-  readonly drop: (name: SpaceName) => Effect.Effect<void, VectorsUnavailable>
+  readonly drop: (name: SpaceName) => Effect.Effect<void, VectorsUnavailable | ErasureRefused>
 }>()("@xandreed/sdk/VectorSpaces") {}

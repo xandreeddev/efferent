@@ -2,6 +2,7 @@ import { Array as Arr, Context, Effect, Layer, Option, Result, Schema } from "ef
 import type { SqlClient, SqlError } from "effect/sql"
 import { unitVector } from "../../contracts/embedder/embedder.entity.functions.js"
 import { Generation } from "../../contracts/erasure/erasure.entity.js"
+import type { ErasureRefused } from "../../contracts/erasure/erasure.entity.js"
 import { Scored, VectorKey, VectorsRefused, VectorsUnavailable } from "../../contracts/vector-store/vector-store.entity.js"
 import type { SpaceName } from "../../contracts/vector-store/vector-store.entity.js"
 import { bestFirst, refusedPut, refusedSearch } from "../../contracts/vector-store/vector-store.entity.functions.js"
@@ -24,6 +25,9 @@ const unavailable = (what: string) => <A, R>(call: Effect.Effect<A, VectorsRefus
 /** The same, for a call the store refuses nothing of. */
 const medium = (what: string) => <A, R>(call: Effect.Effect<A, SqlError.SqlError, R>): Effect.Effect<A, VectorsUnavailable, R> =>
   Effect.mapError(call, (error) => unavailableOf(what, error))
+/** The same, for a drop, which may be refused where it is asked (ADR 0048). */
+const erasing = (what: string) => <A, R>(call: Effect.Effect<A, ErasureRefused | SqlError.SqlError, R>): Effect.Effect<A, ErasureRefused | VectorsUnavailable, R> =>
+  Effect.mapError(call, (error) => (isSqlError(error) ? unavailableOf(what, error) : error))
 
 /** The name a space's vectors' length is kept under in its generation row: a space has one model. */
 const SPACE_LENGTH = ""
@@ -119,7 +123,8 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
  *   length checked and its rows scored in one transaction under a shared lock of the space: every candidate row's
  *   cosine (`1 - <=>`, 0 for a vector of zeros), the rows at or above the `limit`-th score read and ordered in code,
  *   ties by key in code-unit order. A drop counts one more generation, locking its row, then deletes the space's rows,
- *   in one transaction under the space's lock.
+ *   in one transaction under the space's lock; inside a host's transaction above READ COMMITTED it is refused, with
+ *   nothing changed (`ErasureRefused`, ADR 0048), since its delete could not see a row put since the snapshot.
  *
  * A database that fails is `VectorsUnavailable`, with its words.
  *
@@ -141,7 +146,10 @@ export const postgresVectors = (options: PostgresVectorsOptions = {}): Layer.Lay
       space: (name, at) => spaceOf(index, name, Option.some(at)),
       // Under the lock every put of the space takes: a put not yet committed is erased with the rest, or waits for the
       // drop and then finds the generation moved.
-      drop: (name) => medium(`the space ${name} could not be dropped`)(index.own(Effect.gen(function* () {
+      drop: (name) => erasing(`the space ${name} could not be dropped`)(index.own(Effect.gen(function* () {
+        // In a host's transaction that reads from a snapshot, the delete could not see a vector another connection put
+        // since it began: refused, before anything is changed (ADR 0048).
+        yield* index.refuseSnapshot(`The drop of the space ${name}`)
         yield* index.lock(name, true)
         // The generation row first: a put that holds it is waited for, and then finds the generation moved.
         yield* index.countErased(name)

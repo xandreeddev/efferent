@@ -110,6 +110,27 @@ describe("passages in Postgres", () => {
     expect<unknown>(outcomes).toEqual([{ put: "erased", left: 0 }, { put: "erased", left: 0 }])
   }, 30_000)
 
+  test.skipIf(postgresOff)("an erasure inside a host's REPEATABLE READ transaction is refused, with nothing changed: its delete could not see a passage put since the snapshot", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* storeOn(schema, host)
+      const other = yield* storeIn(schema)
+      yield* other.put(ana, PassageSource.make("doc-1"), "passages-model", [{ text: PassageText.make("an early passage"), vector: [1, 0] }], yield* other.generation(ana))
+      const erased = yield* repeatableRead(host, Effect.gen(function* () {
+        // The host's snapshot is taken; another connection then puts a passage.
+        const at = yield* mine.generation(ana)
+        yield* other.put(ana, PassageSource.make("doc-2"), "passages-model", [{ text: PassageText.make("a passage put since"), vector: [0, 1] }], at)
+        return yield* Effect.result(mine.erase(ana))
+      }))
+      const kept = { generation: yield* other.generation(ana), left: yield* rowsHolding(schema, "passages", "text", "passage") }
+      // At READ COMMITTED, the host's own transaction erases, the passage put since included.
+      yield* host.withTransaction(mine.erase(ana))
+      return { refused: erased._tag === "Failure" && erased.failure._tag === "ErasureRefused" ? erased.failure.reason : erased._tag, kept, after: yield* rowsHolding(schema, "passages", "text", "passage") }
+    })))
+    expect<unknown>(result).toEqual({ refused: "isolation", kept: { generation: 0, left: 2 }, after: 0 })
+  }, 30_000)
+
   test.skipIf(postgresOff)("a host's REPEATABLE READ transaction never keeps a second length of a model: another connection's first passage, put since its snapshot, refuses its own of another length", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const schema = yield* freshSchema

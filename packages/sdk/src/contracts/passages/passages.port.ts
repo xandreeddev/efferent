@@ -1,7 +1,7 @@
 import { Context } from "effect"
 import type { Effect } from "effect"
 import type { Vector } from "../embedder/embedder.entity.js"
-import type { Generation, OwnerId } from "../erasure/erasure.entity.js"
+import type { ErasureRefused, Generation, OwnerId } from "../erasure/erasure.entity.js"
 import type { FoundPassage, PassageEntry, PassageSearch, PassageSource, PassagesRefused, PassagesUnavailable } from "./passages.entity.js"
 
 /**
@@ -29,6 +29,8 @@ import type { FoundPassage, PassageEntry, PassageSearch, PassageSource, Passages
  * - `erase(owner, source?)`: the source's passages removed, or, with no source, every passage of the owner, and the
  *   owner's generation one more, in one step no put of the owner is decided across.
  *
+ * A store that cannot erase where it is asked refuses with nothing changed (`ErasureRefused`, ADR 0048: Postgres
+ * inside a host's transaction above READ COMMITTED).
  * A medium that fails is `PassagesUnavailable`, a defect of the caller's call. `passageStoreConformance` is the
  * contract as runnable checks.
  *
@@ -40,5 +42,5 @@ export class PassageStore extends Context.Service<PassageStore, {
   readonly nearest: (owner: OwnerId, model: string, vector: Vector, search: PassageSearch) => Effect.Effect<ReadonlyArray<FoundPassage>, PassagesRefused | PassagesUnavailable>
   readonly matching: (owner: OwnerId, words: string, search: PassageSearch) => Effect.Effect<ReadonlyArray<FoundPassage>, PassagesRefused | PassagesUnavailable>
   readonly sources: (owner: OwnerId) => Effect.Effect<ReadonlyArray<PassageSource>, PassagesUnavailable>
-  readonly erase: (owner: OwnerId, source?: PassageSource) => Effect.Effect<void, PassagesUnavailable>
+  readonly erase: (owner: OwnerId, source?: PassageSource) => Effect.Effect<void, PassagesUnavailable | ErasureRefused>
 }>()("@xandreed/sdk/PassageStore") {}

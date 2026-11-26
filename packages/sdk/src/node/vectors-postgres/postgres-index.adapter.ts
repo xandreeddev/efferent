@@ -1,9 +1,11 @@
 import { Array as Arr, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { SqlError, Statement } from "effect/sql"
+import { ErasureRefused } from "../../contracts/erasure/erasure.entity.js"
 import { ExtensionRow, FoundSchema, GenerationRow, INDEX_LOCK_NAMESPACE, IndexMarker, IndexOpenFailed, POSTGRES_INDEX_LAYOUT, StoreColumns } from "./postgres-index.entity.js"
 import { indexSchemaProblem, indexSqlMessageOf, quotedIdentifier } from "./postgres-index.entity.functions.js"
 
+const decodeIsolation = Schema.decodeUnknownResult(Schema.Struct({ isolation: Schema.String }))
 const decodeGeneration = Schema.decodeUnknownResult(GenerationRow)
 const decodeFound = Schema.decodeUnknownResult(FoundSchema)
 const decodeColumns = Schema.decodeUnknownResult(StoreColumns)
@@ -55,7 +57,18 @@ export interface OpenedIndex {
   readonly claimLength: (name: string, model: string, length: number) => Effect.Effect<void, SqlError.SqlError>
   /** One more erasure of a name counted and its lengths forgotten, its generation row locked until the open transaction ends. */
   readonly countErased: (name: string) => Effect.Effect<void, SqlError.SqlError>
+  /** Whether the open transaction is at READ COMMITTED, as the index's own are: a host's may read from a snapshot. */
+  readonly readCommitted: Effect.Effect<boolean, SqlError.SqlError>
+  /**
+   * An erasure refused before it changes anything when the open transaction reads from a snapshot (ADR 0048): a host's
+   * at REPEATABLE READ or SERIALIZABLE, whose delete could not see a row another connection put since it began.
+   */
+  readonly refuseSnapshot: (what: string) => Effect.Effect<void, ErasureRefused | SqlError.SqlError>
 }
+
+/** The isolation of the open transaction, as Postgres names it (`read committed`, `repeatable read`, `serializable`). */
+const isolationOf = (sql: SqlClient.SqlClient) =>
+  Effect.flatMap(sql`SELECT current_setting('transaction_isolation') AS isolation`, (rows) => Effect.orDie(Effect.fromResult(decodeIsolation(rows[0]))))
 
 /**
  * Open an index schema (ADR 0047): the client checked to be Postgres's; under a database-wide advisory lock, pgvector's
@@ -115,6 +128,13 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
       claimLength: (name, model, length) => Effect.asVoid(sql`UPDATE ${generations} SET dims = dims || jsonb_build_object(${model}::text, ${length}::int) WHERE name = ${name}`),
       countErased: (name) => Effect.asVoid(sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 1)
         ON CONFLICT (name) DO UPDATE SET generation = ${generations}.generation + 1, dims = '{}'::jsonb`),
+      readCommitted: Effect.map(isolationOf(sql), (row) => row.isolation === "read committed"),
+      refuseSnapshot: (what) => Effect.flatMap(isolationOf(sql), ({ isolation }) => isolation === "read committed"
+        ? Effect.void
+        : Effect.fail(new ErasureRefused({
+          reason: "isolation",
+          message: `${what} was refused: it was asked inside a transaction at ${isolation.toUpperCase()}, whose delete could not see a row another connection put since it began. Erase outside the transaction, or in one at READ COMMITTED.`,
+        }))),
     }
     yield* sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}`}))`
     const read = yield* sql`

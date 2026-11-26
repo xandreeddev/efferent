@@ -113,6 +113,11 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
     const listed = yield* store.sources(ana)
     yield* expect("dimension", show(listed) === show(["doc-1"]), `after three refused puts, the owner lists ${show(listed)}`)
     yield* refuses("dimension", "a search by a vector of two numbers where the owner's are three", store.nearest(ana, MODEL, [1, 0], { limit: 5 }), isRefused("dimension"))
+    // Once the last vector of the model goes, here as doc-1 is put again by another model, the model takes any length.
+    yield* putNow(store, ana, source("doc-1"), "kit-model-two", [passage("made by the second model", [0, 1])])
+    yield* putNow(store, ana, source("doc-2"), MODEL, [passage("two numbers long", [1, 0])])
+    const found = yield* store.nearest(ana, MODEL, [1, 0], { limit: 5 })
+    yield* expect("dimension", show(places(found)) === show(["doc-2#0"]), `once no vector of the model was left, a vector of two numbers was put and searched for, and found ${show(places(found))}`)
   }).pipe(unexpected("dimension"))],
   ["erase", "an erased source, or owner, is found and listed no more; the rest is as it was", (store) => Effect.gen(function* () {
     yield* putNow(store,ana, source("doc-1"), MODEL, [passage("the erased words here", [1, 0, 0])])

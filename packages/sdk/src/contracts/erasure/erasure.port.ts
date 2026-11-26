@@ -1,7 +1,7 @@
 import { Context } from "effect"
 import type { Effect } from "effect"
 import type { JournalStorageError, SessionId } from "@xandreed/core"
-import type { Redaction } from "./erasure.entity.js"
+import type { ErasureRefused, Redaction } from "./erasure.entity.js"
 
 /**
  * What a store gives, beside `JournalStorage`, to erase what it keeps (ADR 0046): a person's right to erasure. A
@@ -17,11 +17,13 @@ import type { Redaction } from "./erasure.entity.js"
  *   session not there `SessionMissing`, with nothing changed; the caller reads again and makes its changes anew. Of
  *   two changes of one place, the last is kept.
  *
- * Nothing is announced: what listeners heard was heard. `journalErasureConformance` is the contract as runnable checks.
+ * Nothing is announced: what listeners heard was heard. A store that cannot erase where it is asked refuses either
+ * with nothing changed (`ErasureRefused`, ADR 0048: Postgres inside a host's transaction above READ COMMITTED).
+ * `journalErasureConformance` is the contract as runnable checks.
  *
  * @public
  */
 export class JournalErasure extends Context.Service<JournalErasure, {
-  readonly erase: (id: SessionId) => Effect.Effect<boolean, JournalStorageError>
-  readonly redact: (id: SessionId, changes: ReadonlyArray<Redaction>) => Effect.Effect<void, JournalStorageError>
+  readonly erase: (id: SessionId) => Effect.Effect<boolean, JournalStorageError | ErasureRefused>
+  readonly redact: (id: SessionId, changes: ReadonlyArray<Redaction>) => Effect.Effect<void, JournalStorageError | ErasureRefused>
 }>()("@xandreed/sdk/JournalErasure") {}

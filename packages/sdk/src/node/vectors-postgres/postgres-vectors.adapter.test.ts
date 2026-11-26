@@ -94,6 +94,28 @@ describe("vectors in Postgres", () => {
     expect<unknown>(outcomes).toEqual([{ put: "erased", left: 0 }, { put: "erased", left: 0 }])
   }, 30_000)
 
+  test.skipIf(postgresOff)("a drop inside a host's REPEATABLE READ transaction is refused, with nothing changed: its delete could not see a vector put since the snapshot", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* spacesOn(schema, host)
+      const other = yield* spacesIn(schema)
+      const space = SpaceName.make("plugin.knowledge/owner-a")
+      yield* other.space(space, Generation.make(0)).put([{ key: VectorKey.make("an early vector"), vector: [1, 0] }])
+      const dropped = yield* repeatableRead(host, Effect.gen(function* () {
+        // The host's snapshot is taken; another connection then puts a vector.
+        yield* mine.generation(space)
+        yield* other.space(space, Generation.make(0)).put([{ key: VectorKey.make("a vector put since"), vector: [0, 1] }])
+        return yield* Effect.result(mine.drop(space))
+      }))
+      const kept = { generation: yield* other.generation(space), left: yield* rowsHolding(schema, "vectors", "key", "vector") }
+      // At READ COMMITTED, the host's own transaction drops, the vector put since included.
+      yield* host.withTransaction(mine.drop(space))
+      return { refused: dropped._tag === "Failure" && dropped.failure._tag === "ErasureRefused" ? dropped.failure.reason : dropped._tag, kept, after: yield* rowsHolding(schema, "vectors", "key", "vector") }
+    }))
+    expect<unknown>(result).toEqual({ refused: "isolation", kept: { generation: 0, left: 2 }, after: 0 })
+  }, 30_000)
+
   test.skipIf(postgresOff)("a put in a host's REPEATABLE READ transaction after another connection's put into the space, and no drop, is kept", async () => {
     const outcomes = await run(Effect.forEach([0, 1], (droppedBefore) => Effect.gen(function* () {
       const schema = yield* freshSchema
