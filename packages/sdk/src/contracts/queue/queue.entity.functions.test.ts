@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit, Option } from "effect"
-import { assistantMessage, Seq, SessionId, toolResult, TurnNumber, turnStarted, userMessage } from "@xandreed/core"
+import { assistantMessage, Seq, SessionId, stored, toolResult, TurnNumber, turnStarted, userMessage } from "@xandreed/core"
 import type { StoredDraft, StoredEvent } from "@xandreed/core"
 import { enqueued, steerable, takenDraft, waitingOf } from "./queue.entity.functions.js"
-import { INPUT_LIMIT, QueueId } from "./queue.entity.js"
+import { INPUT_LIMIT, queuedEvent, QueueId } from "./queue.entity.js"
 import type { QueueInput } from "./queue.entity.js"
 
 /** A journal of drafts, stored one after another in one turn. */
@@ -34,6 +34,9 @@ const decided = (events: ReadonlyArray<StoredEvent>, key: string, input: QueueIn
 /** A queued record as `enqueued` makes it, for a journal. */
 const queued = (key: string, input: QueueInput) => Option.getOrThrow(Effect.runSync(enqueued(id(key), input)([])).draft)
 const takenOf = (key: string, input: QueueInput) => takenDraft({ id: id(key), input, seq: 0 })
+/** A text one character over what `enqueued` takes, and a record holding it, as another writer or a later limit stores it. */
+const OVER = "x".repeat(INPUT_LIMIT + 1)
+const storedOver = (key: string): StoredDraft => stored(queuedEvent, { id: id(key), text: OVER, delivery: "steer" })
 
 describe("waitingOf", () => {
   test("the inputs queued and taken by no user message, in the order queued", () => {
@@ -45,6 +48,7 @@ describe("waitingOf", () => {
       ["a message naming an id never queued takes nothing", journal(queued("a", steer("A")), userMessage("Z", { queued: "z" })), ["a"]],
       ["a queued record that does not decode is passed over", journal({ ...queued("a", steer("A")), data: { id: "a" } } as StoredDraft, queued("b", next("B"))), ["b"]],
       ["one queued twice under one id waits once", journal(queued("a", steer("A")), queued("a", steer("A"))), ["a"]],
+      ["a record whose text is over the limit enqueued takes still waits", journal(storedOver("a")), ["a"]],
     ]
     for (const [, events, ids] of cases) expect(waitingOf(events).map((one) => String(one.id))).toEqual([...ids])
   })
@@ -71,7 +75,9 @@ describe("enqueued", () => {
       ["blank text", [], "a", steer(" \n\t"), undefined, "QueueRefused"],
       ["text of the limit", [], "a", steer("x".repeat(INPUT_LIMIT)), undefined, { id: "a", text: "x".repeat(INPUT_LIMIT), delivery: "steer" }],
       ["text over the limit", [], "a", steer("x".repeat(INPUT_LIMIT + 1)), undefined, "QueueRefused"],
-      ["blank text under an id already queued", one, "a", steer(" "), undefined, "QueueRefused"],
+      ["blank text under an id already queued", one, "a", steer(" "), undefined, "QueueConflict"],
+      ["other text under the id of a stored record over the limit", journal(storedOver("a")), "a", steer("A"), undefined, "QueueConflict"],
+      ["the same text again under the id of a stored record over the limit", journal(storedOver("a")), "a", steer(OVER), undefined, "retry"],
     ]
     for (const [name, events, key, input, capacity, expected] of cases) expect<unknown>([name, decided(events, key, input, capacity)]).toEqual([name, expected])
   })

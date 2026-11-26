@@ -48,13 +48,15 @@ export const QueueInput = Schema.Struct({
 export type QueueInput = typeof QueueInput.Type
 
 /**
- * The data of `plugin.queue.queued`: the input's id and the input.
+ * The data of `plugin.queue.queued`: the input's id and the input. The text is read back as it was stored, whatever
+ * its length: the bound is on what `enqueued` takes, never on a record, so a record of another writer, or of a later
+ * limit, still waits under its id and is taken.
  *
  * @public
  */
 export const QueuedData = Schema.Struct({
   id: QueueId,
-  text: InputText,
+  text: Schema.String,
   delivery: Delivery,
   from: Schema.optionalKey(SessionId),
 })

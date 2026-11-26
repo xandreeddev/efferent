@@ -270,7 +270,7 @@ describe("the sessions kit", () => {
           turn: (id, body) => Effect.flatMap(next, (one) => one.turn(id, body)),
           fork: (id, options) => Effect.flatMap(next, (one) => one.fork(id, options)),
           note: (id, decide) => Effect.flatMap(next, (one) => one.note(id, decide)),
-          cancel: (id, turn) => Effect.flatMap(next, (one) => one.cancel(id, turn)),
+          cancel: (id, turn, options) => Effect.flatMap(next, (one) => one.cancel(id, turn, options)),
         }) }
       }),
     }),
@@ -369,9 +369,9 @@ describe("the sessions kit", () => {
     // Its cancel returns only once the end is on the stream: asked by a listener of a record the end must follow, it waits for itself.
     cancelWaitsForEnd: (): SessionsSubject => changed((inner, core) => Sessions.of({
       ...inner,
-      cancel: (id, turn) => Effect.scoped(Effect.gen(function* () {
+      cancel: (id, turn, options) => Effect.scoped(Effect.gen(function* () {
         const ended = yield* Effect.forkScoped(Stream.runHead(Stream.filter(core.events, (event) => event.name === turnEndedEvent.name && event._tag === "Stored" && event.session === id && event.turn === turn)), { startImmediately: true })
-        const given = yield* inner.cancel(id, turn)
+        const given = yield* inner.cancel(id, turn, options)
         if (given) yield* Fiber.join(ended)
         return given
       })),
@@ -396,7 +396,7 @@ describe("the sessions kit", () => {
     // It cancels whatever turn the journal holds open, whatever number it is asked for.
     cancelsAnyTurn: (): SessionsSubject => changed((inner) => Sessions.of({
       ...inner,
-      cancel: (id, turn) => Effect.flatMap(inner.read(id), (journal) => inner.cancel(id, journal.events.reduce((last, event) => event.name === turnStartedEvent.name ? event.turn : last, turn))),
+      cancel: (id, turn, options) => Effect.flatMap(inner.read(id), (journal) => inner.cancel(id, journal.events.reduce((last, event) => event.name === turnStartedEvent.name ? event.turn : last, turn), options)),
     })),
     // A note waits for no turn and is refused while one of this plugin's is open: it takes a note for a turn of its own.
     turnsOnly: (): SessionsSubject => ({
@@ -560,8 +560,9 @@ describe("the sessions kit", () => {
       uncounted: await failedChecks(sessionsConformance(careless.uncounted())),
     }
     // Its events, a published live one included, go to a Core of its own.
-    // The end a recovery stores, the end another writer stored, a note, a check-then-append's record and a cancel's end are announced there too.
-    expect(failed.private).toEqual(["announce", "cancel", "cancel-ordered", "close-listener", "listener", "note-beside", "note-free", "ordered", "publish", "recover", "recovered-writer", "transact-in-turn"])
+    // The end a recovery stores, the end another writer stored, a note, a check-then-append's record and a cancel's end are announced there too,
+    // and so is a turn's own end, which the kit's waiting listener of it in `closed-pending` never hears.
+    expect(failed.private).toEqual(["announce", "cancel", "cancel-ordered", "close-listener", "closed-pending", "listener", "note-beside", "note-free", "ordered", "publish", "recover", "recovered-writer", "transact-in-turn"])
     // Beside an open turn it refuses every note as busy, a note of the conversation too, for the wrong reason.
     expect(failed.turnsOnly).toEqual(["note-beside", "note-conversation"])
     expect(failed.intolerant).toEqual(["note-beside"])

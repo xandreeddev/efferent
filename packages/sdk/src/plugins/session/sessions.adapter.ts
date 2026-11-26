@@ -1,4 +1,4 @@
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Match, Option, Ref, Result, Schema, Semaphore, Stream, SubscriptionRef } from "effect"
+import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Match, Option, Ref, Result, Schema, Semaphore, Stream, SubscriptionRef } from "effect"
 import {
   abandonedTurn,
   announced,
@@ -28,7 +28,7 @@ import {
   turnEndedEvent,
   turnStarted,
 } from "@xandreed/core"
-import type { AnnouncedEvent, Decide, ListenerFailed, LiveDefinition, Noted, OpenSession, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome } from "@xandreed/core"
+import type { AnnouncedEvent, CancelOptions, Decide, KernelEvent, ListenerFailed, LiveDefinition, LiveEvent, Noted, OpenSession, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome } from "@xandreed/core"
 import { CONVERSATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, SESSION_ATTRIBUTE, TURN_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 
 /**
@@ -39,13 +39,15 @@ import { CONVERSATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, SESSION_ATTRIBUTE, TURN_ATTR
 export interface SessionsOptions {
   /**
    * How long the close of a turn gives its listeners, from the moment its
-   * end is stored: the wait for the turn's own records still being
-   * announced, the start of a turn interrupted as it opened, and the
-   * listeners of `core.session.turn.ended`, all within this one bound. The
-   * session stays busy while they run and is free when they are done or, at
-   * the latest, after this long, when a listener still running is cut short
-   * and what is left is handed over at once. A listener slower than this
-   * may hear a turn's records after its end. 5 seconds when left out.
+   * end is stored, on the monotonic clock: the wait for the turn's own
+   * records still being announced, its start when that is still being
+   * announced or never was, and the listeners of `core.session.turn.ended`,
+   * all within this one bound. The session stays busy while they run and is
+   * free when they are done or, at the latest, after this long, when a
+   * listener still running is cut short and what is left is handed over at
+   * once, never lost. A listener slower than this may hear a turn's records
+   * after its end. It also bounds a cancel's wait for a start still being
+   * announced. 5 seconds when left out.
    */
   readonly closeWait?: Duration.Input
   /**
@@ -88,9 +90,10 @@ interface Turn {
 }
 
 /**
- * Where a turn's start is (ADR 0041): its announcement not begun, under way (its waiting listeners hear it), handed
- * over, or left to the end, which announces it before itself: a cancel that came first. Moved in one step each, so
- * the start is announced by one of them, once.
+ * Where a turn's start is (ADR 0041): its announcement not begun, under way (its waiting listeners hear it, or the
+ * hub has not been handed it yet), handed over (in the hub: whoever hears of it in the background or the stream finds
+ * this), or left to the end, which announces it before itself: a cancel that came first. Moved in one step each, so
+ * the start is announced by one of them, once; one under way is waited for, never announced again.
  */
 type StartState = "Waiting" | "Announcing" | "HandedOver" | "LeftToEnd"
 
@@ -104,18 +107,18 @@ interface Hold {
   readonly opened: Option.Option<Opened>
 }
 
-/** An announcement of a record of `turn`, under way while `live` holds (ADR 0041). */
-interface Hearing {
+/** A decision of a `transact` of `turn` under way: the live events it said, held back until the turn's lock is let go. */
+interface Deciding {
   readonly turn: Turn
-  readonly live: Ref.Ref<boolean>
+  readonly said: Ref.Ref<Option.Option<ReadonlyArray<LiveEvent>>>
 }
 
 /**
- * The announcements of records a fiber runs inside: set around a record's publish, so its waiting listeners, called on
- * fibers forked from the publisher's, and whatever they fork, inherit it. A cancel of the turn asked there, while the
- * announcement is under way, is one that announcement waits for, so it returns once the end is stored (ADR 0041).
+ * The decisions a fiber runs inside, set around a `transact`'s `decide`. A live event its turn publishes there is held
+ * back and published once the decision's lock is let go: published at once, a waiting listener of it that writes to
+ * the turn would wait for that lock, which the decision holds while it waits for the listener.
  */
-const Hearings = Context.Reference<ReadonlyArray<Hearing>>("@xandreed/sdk/sessions/Hearings", { defaultValue: () => [] })
+const Decisions = Context.Reference<ReadonlyArray<Deciding>>("@xandreed/sdk/sessions/Decisions", { defaultValue: () => [] })
 
 /** The outcome a cancel stores (ADR 0041). */
 const CANCELLED: TurnOutcome = { _tag: "Interrupted", cancelled: true }
@@ -127,13 +130,17 @@ type CancelRoute =
   | { readonly _tag: "Busy" }
 /**
  * A turn as `begin` opened it: the open session a body is given, its stored
- * start, not announced yet, and where the start's announcement is (`start`).
+ * start, not announced yet, where the start's announcement is (`start`), and
+ * the fiber that announces it inside the turn (`starting`, given in the step
+ * that moves the start to `Announcing`), which the end and a cancel wait for
+ * rather than announce the start again.
  */
 interface Opened {
   readonly turn: Turn
   readonly session: OpenSession
   readonly started: AnnouncedEvent
   readonly start: Ref.Ref<StartState>
+  readonly starting: Deferred.Deferred<Fiber.Fiber<void, ListenerFailed>>
 }
 
 const hex = (byte: number) => byte.toString(16).padStart(2, "0")
@@ -293,12 +300,24 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
   const countedOff = (open: Turn, counted: Ref.Ref<boolean>) =>
     Effect.flatMap(Ref.get(counted), (was) => was ? SubscriptionRef.update(open.unannounced, (count) => count - 1) : Effect.void)
 
-  /** Announce a record of the turn, said to be under way to the fibers its waiting listeners run on (`Hearings`). */
-  const announceRecord = (open: Turn, event: StoredEvent) => Effect.flatMap(Ref.make(true), (live) =>
-    core.publish(announced(open, event)).pipe(
-      Effect.updateService(Hearings, (now) => [...now, { turn: open, live }]),
-      Effect.ensuring(Ref.set(live, false)),
-    ))
+  /** The monotonic clock, in milliseconds: a deadline is never moved by the wall clock. */
+  const now = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos) / 1_000_000)
+  /** When the close of a turn whose end is stored now must be done: `closeWait` from now. */
+  const closeBy = Effect.map(now, (at) => at + Duration.toMillis(options.closeWait ?? "5 seconds"))
+  /** Wait for `effect` until `deadline` at most: none once it is past. */
+  const until = <A, E>(deadline: number, effect: Effect.Effect<A, E>) =>
+    Effect.flatMap(now, (at) => Effect.timeoutOption(effect, Duration.millis(Math.max(0, deadline - at))))
+  /**
+   * Hand `event` over to the background and the stream, its waiting listeners heard until `deadline` at most (each
+   * failure reported), `step` run just before the hand-over. A publish cut before it began called no listener and
+   * handed nothing over, which its `beforeHandOver` tells: it is published again, so the event is never lost, however
+   * late the deadline leaves it.
+   */
+  const handOver = (event: KernelEvent, deadline: number, step: Effect.Effect<void>) => Effect.gen(function* () {
+    const handed = yield* Ref.make(false)
+    do yield* until(deadline, core.publish(event, { beforeHandOver: Effect.andThen(step, Ref.set(handed, true)), listenerFailures: "report" }))
+    while (!(yield* Ref.get(handed)))
+  })
 
   const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
     yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
@@ -308,7 +327,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
         if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
         return yield* Effect.tap(store(open, event, false), () => countedOn(open, counted))   // in the journal first, after any note before it
       }))
-      yield* announceRecord(open, stored)                           // then announced, same name, before the turn's end
+      yield* core.publish(announced(open, stored))                  // then announced, same name, before the turn's end
       return stored
     }).pipe(Effect.ensuring(countedOff(open, counted)))
   })
@@ -327,16 +346,31 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * Check, then append, in a turn (ADR 0040): the journal read, `decide` called with it and its record stored at the
    * place read, under the turn's lock, so no write of this turn comes between; another writer's note there has
    * `decide` called again, on the journal as it stands then. The record is announced after its store, as an append's.
+   * A live event the decision publishes on the turn is held back, counted as the turn's, and published once the lock
+   * is let go and the record announced (records reach listeners in journal order), in the order said, each listener's
+   * failure reported: published while the lock is held, a waiting listener of it that writes to the turn would wait for
+   * the decision that waits for it.
    */
   const transact = (open: Turn) => <A, E, R>(decide: Decide<A, E, R>): Effect.Effect<Noted<A>, E | JournalStorageError | ListenerFailed | SessionRefused, R> => Effect.gen(function* () {
     const counted = yield* Ref.make(false)
+    const said = yield* Ref.make(Option.some<ReadonlyArray<LiveEvent>>([]))
+    // What the decision said, taken once and published on a fiber of the plugin, each counted off once it is heard.
+    const sayAfter = Effect.flatMap(Ref.getAndSet(said, Option.none()), (held) => Effect.forkIn(
+      Effect.forEach(Option.getOrElse(held, () => []), (event) => core.publish(event, { listenerFailures: "report" }).pipe(
+        Effect.ensuring(SubscriptionRef.update(open.unannounced, (count) => count - 1)),
+      ), { concurrency: 1, discard: true }),
+      scope,
+      { startImmediately: true },
+    ))
     return yield* Effect.gen(function* () {
       const noted = yield* open.writes.withPermits(1)(Effect.gen(function* () {
         for (let retried = 0; ; retried++) {
           if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
           const events = yield* stillOpen(open)
           // A cancel of this turn while it decides would wait for the lock the decision holds: it is refused instead.
-          const decided = yield* Effect.ensuring(Effect.andThen(Ref.set(open.deciding, true), decide(events)), Ref.set(open.deciding, false))
+          const decided = yield* Effect.ensuring(Effect.andThen(Ref.set(open.deciding, true), decide(events)), Ref.set(open.deciding, false)).pipe(
+            Effect.updateService(Decisions, (now) => [...now, { turn: open, said }]),
+          )
           if (Option.isNone(decided.draft)) return { result: decided.result, stored: Option.none<StoredEvent>() }
           yield* checked(decided.draft.value, "a turn's body")
           yield* Ref.set(open.place, Option.none())
@@ -349,9 +383,13 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
           if (retried >= RETRIES) return yield* Effect.fail(contended(open.id, `a check-then-append of turn ${open.turn}`))
         }
       }))
-      yield* Option.match(noted.stored, { onNone: () => Effect.void, onSome: (event) => announceRecord(open, event) })
+      yield* Option.match(noted.stored, { onNone: () => Effect.void, onSome: (event) => core.publish(announced(open, event)) })
+      yield* Effect.flatMap(sayAfter, Fiber.await)                   // the lock let go and the record heard: what it said
       return noted
-    }).pipe(Effect.ensuring(countedOff(open, counted)))
+    }).pipe(
+      Effect.ensuring(Effect.asVoid(sayAfter)),                      // however the decision ended: nothing is said twice, nothing kept back
+      Effect.ensuring(countedOff(open, counted)),
+    )
   })
 
   /**
@@ -384,7 +422,20 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
   /** Publish a live event about an open turn; a turn that closed publishes nothing. */
   const publish = (open: Turn) => <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.gen(function* () {
     if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
-    yield* core.publish(live(definition, open, data))
+    const event = live(definition, open, data)
+    // Said inside a decision of this turn that is still holding its lock: held back until it is let go (`transact`),
+    // counted as the turn's so its end waits for it.
+    const decision = Arr.findLast(yield* Decisions, (deciding) => deciding.turn === open)
+    // Counted first, so the count is never below what is held back, then given back when the decision let go already.
+    const held = Option.isSome(decision) && (yield* Effect.uninterruptible(Effect.andThen(
+      SubscriptionRef.update(open.unannounced, (count) => count + 1),
+      Effect.flatMap(
+        Ref.modify(decision.value.said, (now): readonly [boolean, Option.Option<ReadonlyArray<LiveEvent>>] =>
+          Option.isSome(now) ? [true, Option.some([...now.value, event])] : [false, now]),
+        (kept) => kept ? Effect.succeed(true) : Effect.as(SubscriptionRef.update(open.unannounced, (count) => count - 1), false),
+      ),
+    )))
+    if (!held) yield* core.publish(event)
   })
 
   /**
@@ -433,10 +484,44 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
         publish: publish(open),
         closed: Deferred.await(open.closedBy),
       }
-      const opened: Opened = { turn: open, session, started: announced(open, started), start: yield* Ref.make<StartState>("Waiting") }
+      const opened: Opened = {
+        turn: open,
+        session,
+        started: announced(open, started),
+        start: yield* Ref.make<StartState>("Waiting"),
+        starting: yield* Deferred.make<Fiber.Fiber<void, ListenerFailed>>(),
+      }
       yield* register(token, opened)                                // a cancel of this plugin now finds it as its own
       return opened
     }).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? release(token) : Effect.void))   // a turn that did not open, for whatever reason, holds nothing
+  })
+
+  /**
+   * The start of a turn, handed over before its end: by the end, when its own announcement never began (it is left to
+   * the end from here on); or by the fiber announcing it inside the turn, waited for until `deadline`, then cut short,
+   * which hands it over (`startFiber`). Never announced twice.
+   */
+  const startBeforeEnd = (open: Opened, deadline: number) => Effect.gen(function* () {
+    const start = yield* Ref.modify(open.start, (now): readonly [StartState, StartState] => [now, now === "Waiting" ? "LeftToEnd" : now])
+    if (start === "Waiting" || start === "LeftToEnd") return yield* handOver(open.started, deadline, Effect.void)
+    if (start === "HandedOver") return
+    const fiber = yield* Deferred.await(open.starting)               // given in the step that moved it to Announcing
+    yield* until(deadline, Fiber.await(fiber))
+    yield* Fiber.interrupt(fiber)                                    // done, or cut: its listeners are, and it hands the start over
+  })
+
+  /**
+   * The fiber that announces a turn's start inside the turn: it cannot be interrupted but while its listeners hear the
+   * start, so whatever cuts it (the opener's interrupt, the end's deadline) the start is handed over before it ends,
+   * again with its listeners cut at once when the cut came before the publish began; then it is `HandedOver`. It ends
+   * as the publish did: a waiting listener's failure is the opener's.
+   */
+  const startFiber = (open: Opened) => Effect.gen(function* () {
+    const handed = yield* Ref.make(false)
+    const published = yield* Effect.exit(Effect.interruptible(core.publish(open.started, { beforeHandOver: Ref.set(handed, true) })))
+    if (!(yield* Ref.get(handed))) yield* handOver(open.started, 0, Effect.void)
+    yield* Ref.set(open.start, "HandedOver")
+    return yield* published
   })
 
   /**
@@ -449,29 +534,24 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * stream, so whoever hears of the end there finds the session free. A
    * start whose announcement never began, the turn interrupted as it
    * opened, is announced first, so no listener hears an end without its
-   * start. Every record of the turn stored before it (the turn's own
-   * appends and `transact`s; notes beside it are not counted) is announced
-   * first: the end waits until none is left unannounced (ADR 0041), so a
-   * cancel's end is heard after the record whose listener asked for it.
-   * The three waits share one `closeWait`, counted from here: a listener
-   * that holds a record or the start past it cannot keep the end from being
-   * handed over, and may hear that record after the end.
+   * start; one being announced inside the turn is waited for, then cut
+   * short, which hands it over, and never announced again. Every record of
+   * the turn stored before it (the turn's own appends and `transact`s, and
+   * the live events a decision held back; notes beside it are not counted)
+   * is announced first: the end waits until none is left unannounced (ADR
+   * 0041), so a cancel's end is heard after the record whose listener asked
+   * for it. The waits share one `deadline`, `closeWait` past the end's
+   * store: a listener that holds a record or the start past it cannot keep
+   * the end from being handed over, and may hear that record after the end;
+   * the start and the end are handed over however late it leaves them.
    */
-  const announceEnd = (open: Opened, ended: AnnouncedEvent) => Effect.gen(function* () {
-    // One bound for the whole close: each wait below takes what is left of it, none when it ran out. A publish whose
-    // wait is cut still hands its event over (core's `publish`), so the start and the end reach the stream however
-    // late, and the session is held at most `closeWait` past the end's store.
-    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(options.closeWait ?? "5 seconds")
-    const within = <A>(effect: Effect.Effect<A>) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.timeoutOption(effect, Duration.millis(Math.max(0, deadline - now))))
-    const bounded = (event: AnnouncedEvent, step: Effect.Effect<void>) => within(core.publish(event, { beforeHandOver: step, listenerFailures: "report" }))
+  const announceEnd = (open: Opened, ended: AnnouncedEvent, deadline: number) => Effect.gen(function* () {
     // Once the end is stored the count only falls: a stream is made only when some record is still being announced.
     if ((yield* SubscriptionRef.get(open.turn.unannounced)) > 0) {
-      yield* within(Stream.runHead(Stream.filter(SubscriptionRef.changes(open.turn.unannounced), (count) => count === 0)))
+      yield* until(deadline, Stream.runHead(Stream.filter(SubscriptionRef.changes(open.turn.unannounced), (count) => count === 0)))
     }
-    // The start, when its own announcement never began (it is left to the end from here on) or was cut short before it was handed over.
-    const startHere = yield* Ref.modify(open.start, (now): readonly [boolean, StartState] => now === "HandedOver" ? [false, now] : [true, now === "Waiting" ? "LeftToEnd" : now])
-    if (startHere) yield* bounded(open.started, Effect.void)
-    yield* bounded(ended, release(open.turn.claim))
+    yield* startBeforeEnd(open, deadline)
+    yield* handOver(ended, deadline, release(open.turn.claim))
   }).pipe(
     Effect.ensuring(release(open.turn.claim)),                      // whatever became of the announcement; a later claim is not this turn's to free
   )
@@ -504,8 +584,10 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       return
     }
     // Then announced, on a fiber of the plugin, and only then is the session free: the next turn's events reach
-    // listeners after this end. The caller waits for the listeners while it is not interrupted; the session, at most `closeWait`.
-    const delivery = yield* Effect.forkIn(announceEnd(open, announced(open.turn, ended.value)), scope, { startImmediately: true })
+    // listeners after this end. The caller waits for the listeners while it is not interrupted; the session, at most
+    // `closeWait` past the end's store.
+    const deadline = yield* closeBy
+    const delivery = yield* Effect.forkIn(announceEnd(open, announced(open.turn, ended.value), deadline), scope, { startImmediately: true })
     yield* Effect.interruptible(Fiber.await(delivery))
   })
 
@@ -542,9 +624,9 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       if (Option.isNone(abandoned)) return abandoned
       const turn = abandoned.value
       const ended = yield* closeAbandoned(id, turn, placeOf(journal.events))
-      // Announced as the end of a turn of this process is: no listener can fail it or hold it past `closeWait`, and the
-      // session is freed before the end is handed to the background listeners and the host's stream.
-      yield* Effect.timeoutOption(core.publish(announced({ id }, ended), { beforeHandOver: release(token), listenerFailures: "report" }), options.closeWait ?? "5 seconds")
+      // Announced as the end of a turn of this process is: no listener can fail it or hold it past `closeWait`, the end
+      // is handed over however late, and the session is freed before it reaches the background listeners and the stream.
+      yield* handOver(announced({ id }, ended), yield* closeBy, release(token))
       return abandoned
     })).pipe(Effect.ensuring(release(token)))))
   })
@@ -572,21 +654,29 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * the session freed before the end reaches the background. Storing and marking are one step no interrupt cuts, and
    * the announcement runs on a fiber of the plugin, so a cancel cut short never leaves a closed turn holding its session.
    * The end is announced after every record of the turn stored before it (`announceEnd`), and the cancel waits for
-   * that announcement, so the session is free when it returns; but one asked inside an announcement of such a record
-   * still under way (`Hearings`) returns once the end is stored, since that announcement is what the end waits for. A
-   * cancel that stores no end gives back a start it left to the end. A cancel while a `transact` of the turn decides is
-   * busy: it would wait for the lock the decision holds, the decision's own cancel included.
+   * that announcement, so the session is free when it returns; but one asked by a waiting listener of such a record
+   * (`fromListener`) returns once the end is stored, since that record's announcement is what the end waits for. A
+   * start being announced is waited for, within `closeWait`, but by a cancel `fromListener`, which may be its own
+   * listener's: that one is busy. A cancel that stores no end gives back a start it left to the end. A cancel while a
+   * `transact` of the turn decides is busy: it would wait for the lock the decision holds, the decision's own cancel
+   * included.
    */
-  const cancelHeld = (opened: Opened, restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>) => Effect.gen(function* () {
+  const cancelHeld = (opened: Opened, fromListener: boolean, restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>) => Effect.gen(function* () {
     const open = opened.turn
     if (yield* Ref.get(open.deciding)) return yield* Effect.fail(busy(open.id, `a check-then-append of turn ${open.turn} is deciding: cancel it again once it has`))
+    const announcing = busy(open.id, `the start of turn ${open.turn} is being announced: cancel it again once it is`)
+    if ((yield* Ref.get(opened.start)) === "Announcing") {
+      if (fromListener) return yield* Effect.fail(announcing)
+      const deadline = yield* closeBy
+      yield* restore(until(deadline, Effect.flatMap(Deferred.await(opened.starting), Fiber.await)))
+    }
     const delivery = yield* restore(open.writes.withPermits(1)(Effect.uninterruptible(Effect.gen(function* () {
       if (yield* Ref.get(open.cancelledHere)) return Option.none<Fiber.Fiber<void>>()
-      // The start, in one step with its own announcement, which looks at it under this lock too: one still heard by its
-      // waiting listeners is not handed over, and an end announced now would announce it again (a listener of the start
-      // that cancels its turn is refused); one not begun is left to the end, which announces it first.
+      // The start, in one step with its own announcement, which looks at it under this lock too: one still under way is
+      // not handed over, and an end announced now would announce it again; one not begun is left to the end, which
+      // announces it first.
       const start = yield* Ref.modify(opened.start, (now): readonly [StartState, StartState] => [now, now === "Waiting" ? "LeftToEnd" : now])
-      if (start === "Announcing") return yield* Effect.fail(busy(open.id, `the start of turn ${open.turn} is being announced: cancel it again once it is`))
+      if (start === "Announcing") return yield* Effect.fail(announcing)
       // A cancel that stored no end gives the start back to the turn, which announces it before its first record.
       const giveBack = start === "Waiting" ? Ref.update(opened.start, (now) => now === "LeftToEnd" ? "Waiting" : now) : Effect.void
       const ended = yield* closeOpen(open.id, open.turn).pipe(Effect.onError(() => giveBack))
@@ -601,17 +691,15 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       yield* Ref.set(open.cancelledHere, true)                     // its close stores, announces and frees nothing
       yield* Ref.set(open.place, Option.none())
       yield* Deferred.succeed(open.closedBy, CANCELLED)
-      const fiber = yield* Effect.forkIn(announceEnd(opened, announced(open, ended.value)), scope)
+      // Started at once, as the turn's own close starts its announcement: what it waits for, it waits for from here.
+      const fiber = yield* Effect.forkIn(announceEnd(opened, announced(open, ended.value), yield* closeBy), scope, { startImmediately: true })
       yield* Ref.set(open.cancelEnd, Option.some(fiber))
       return Option.some(fiber)
     }))))
     if (Option.isNone(delivery)) return false
-    // Asked inside an announcement of one of the turn's records still under way, by a waiting listener of it or a
-    // fiber it forked: the end waits for that announcement, so this cancel returns once the end is stored. Any other
-    // waits until the end was handed over and the session is free.
-    const hearings = yield* Hearings
-    const inside = yield* Effect.forEach(hearings.filter((hearing) => hearing.turn === open), (hearing) => Ref.get(hearing.live), { concurrency: 1 })
-    if (!inside.some((live) => live)) yield* restore(Fiber.await(delivery.value))
+    // Asked by a waiting listener of a record of the turn: the end waits for that record's announcement, so this cancel
+    // returns once the end is stored. Any other waits until the end was handed over and the session is free.
+    if (!fromListener) yield* restore(Fiber.await(delivery.value))
     return true
   })
 
@@ -625,7 +713,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     // Run where the claim was taken, with no interrupt between: the claim is given back on every way out.
     const ended = yield* closeOpen(id, turn).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? release(token) : Effect.void))
     if (Option.isNone(ended)) return yield* Effect.as(release(token), false)
-    const announce = Effect.timeoutOption(core.publish(announced({ id }, ended.value), { beforeHandOver: release(token), listenerFailures: "report" }), options.closeWait ?? "5 seconds")
+    const announce = handOver(announced({ id }, ended.value), yield* closeBy, release(token))
     const delivery = yield* Effect.forkIn(Effect.ensuring(announce, release(token)), scope)
     return yield* Effect.as(restore(Fiber.await(delivery)), true)
   })
@@ -643,7 +731,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * Cancel turn `turn` of the session, whoever holds it (ADR 0041): a turn of this plugin, at once; another writer's,
    * which learns of it at its next write. The session's state in this plugin, read and claimed in one step, says which.
    */
-  const cancel = Effect.fn("session.cancel")(function* (id: SessionId, turn: TurnNumber) {
+  const cancel = Effect.fn("session.cancel")(function* (id: SessionId, turn: TurnNumber, cancelOptions?: CancelOptions) {
     yield* Effect.annotateCurrentSpan(SESSION_ATTRIBUTE, id)
     // Reading and claiming the session, and the steps that give a claim back, with no interrupt between: only the waits
     // (for the turn's lock, for the end's announcement, for a read when busy here) are interruptible.
@@ -661,7 +749,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       })
       return yield* Match.valueTags(route, {
         Free: ({ token }) => cancelFree(token, turn, restore),
-        Held: ({ opened }) => cancelHeld(opened, restore),
+        Held: ({ opened }) => cancelHeld(opened, cancelOptions?.fromListener === true, restore),
         Busy: () => restore(cancelBusy(id, turn)),
       })
     }))
@@ -669,15 +757,26 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
 
   /**
    * Announce a turn's start inside it, so a listener that fails it still closes it. Begun in one step with a cancel's
-   * look at it, and marked once handed over, so the end announces a start never announced, and one that a cancel left
-   * to its end is announced by that end alone.
+   * look at it, under the turn's lock (a cancel that moved the start and stored no end has given it back by then), on a
+   * fiber of the plugin given in that step (`startFiber`), so the end and a cancel wait for it rather than announce it
+   * again, and the end can cut it. The opener waits for it: its interrupt cuts it, a waiting listener's failure is the
+   * opener's, and a start the turn's own close cut (the scope closed from another fiber) leaves the turn closed.
    */
-  const announceStart = (open: Opened) =>
-    Effect.as(Effect.flatMap(
-      // Under the turn's lock: a cancel that moved the start and stored no end has given it back by then.
-      open.turn.writes.withPermits(1)(Ref.modify(open.start, (now): readonly [boolean, StartState] => now === "Waiting" ? [true, "Announcing"] : [false, now])),
-      (mine) => mine ? core.publish(open.started, { beforeHandOver: Ref.set(open.start, "HandedOver") }) : Effect.void,
-    ), open.session)
+  const announceStart = (open: Opened) => Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
+    const fiber = yield* open.turn.writes.withPermits(1)(Effect.gen(function* () {
+      const mine = yield* Ref.modify(open.start, (now): readonly [boolean, StartState] => now === "Waiting" ? [true, "Announcing"] : [false, now])
+      if (!mine) return Option.none<Fiber.Fiber<void, ListenerFailed>>()
+      const forked = yield* Effect.forkIn(startFiber(open), scope, { startImmediately: true, uninterruptible: true })
+      yield* Deferred.succeed(open.starting, forked)
+      return Option.some(forked)
+    }))
+    if (Option.isNone(fiber)) return open.session
+    const exit = yield* restore(Fiber.await(fiber.value)).pipe(Effect.onInterrupt(() => Fiber.interrupt(fiber.value)))
+    return yield* Exit.match(exit, {
+      onSuccess: () => Effect.succeed(open.session),
+      onFailure: (cause) => Cause.hasInterruptsOnly(cause) ? Effect.fail(closedHere(open.turn)) : Effect.failCause(cause),
+    })
+  }))
 
   return Sessions.of({
     create: (input) => decodeSession(input).pipe(

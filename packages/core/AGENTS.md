@@ -170,18 +170,21 @@ kernel's rules:
   someone other than the turn's scope closed it: at once for a cancel of the
   same plugin, at the holder's next write otherwise; the holder's next write
   is `NoOpenTurn` and its close stores nothing. A cancel returns once the
-  session is free, but one asked inside the announcement of one of the
-  turn's records, still under way (by a waiting listener of it, or a fiber
-  that listener forked), which returns once the end is stored. A turn's end,
-  a cancel's included, is heard after every record of the turn stored before
-  it (the turn's own appends and `transact`s; notes beside it are not
-  counted), within the plugin's one bound on a turn's close: a listener
-  slower than that may hear a record after the end. The sessions kit checks
+  session is free, but one said to come from a waiting listener of one of
+  the turn's records (`CancelOptions.fromListener`, the asker's word, never
+  guessed from its fiber), which returns once the end is stored. A turn's
+  end, a cancel's included, is heard after every record of the turn stored
+  before it (the turn's own appends and `transact`s, and a decision's live
+  events; notes beside it are not counted), within the plugin's one bound on
+  a turn's close: a listener slower than that may hear a record after the
+  end. A live event a `transact`'s `decide` publishes is held back until the
+  write lock is let go (`OpenSession.publish`). The sessions kit checks
   `cancel`, `cancel-closed`, `cancel-ordered` (a waiting listener of a
-  record cancels its turn: its cancel returns, and the end is handed over
-  after the record), `closed-pending` (a turn its own scope closed leaves
-  `closed` pending, a cancel asked while its end is announced included) and
-  `cancel-other-turn`, each with a careless subject in `kits.test.ts`.
+  record cancels its turn, saying so: its cancel returns, and the end is
+  handed over after the record), `closed-pending` (a turn its own scope
+  closed leaves `closed` pending, and a cancel asked while its end is
+  announced gives false) and `cancel-other-turn`, each with a careless
+  subject in `kits.test.ts`.
 - `conversation.user.message`'s data has two optional keys: `from`, the
   session a report came from (ADR 0018), and `queued`, the id of the stored
   input the message took (ADR 0042, the sdk's queue), so the person's

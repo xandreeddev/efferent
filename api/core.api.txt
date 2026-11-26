@@ -96,6 +96,7 @@ const turnStartedEvent
 const userMessage
 const userMessageEvent
 const vocabularyOf
+interface CancelOptions
 interface ConformanceCheck
 interface Decided
 interface JournalStorageSubject
