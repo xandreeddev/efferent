@@ -100,19 +100,27 @@ interface Turn {
 
 /**
  * A body `turn` runs (`runBody`): the fiber it runs on, a child of the caller's, which stays after the body returned
- * for as long as fibers the body started run, so they live as long as they would on the caller's own fiber; whether
- * the body itself has ended; and a wait for it to end.
+ * for as long as fibers the body started run, so they live as long as they would on the caller's own fiber; the
+ * body's phase, which leaves `Running` once, for `Returned` (the body's own end) or `Stopped` (a cancel or the turn's
+ * close, `stopBody`), whichever comes first, in one `Ref.modify`; and a wait for the body to end. The caller's own
+ * interrupt does not move it: it interrupts the fiber, as it would interrupt the caller's own children.
  */
 interface RunningBody {
   readonly fiber: Fiber.Fiber<unknown, unknown>
-  readonly over: Effect.Effect<boolean>
+  readonly phase: Ref.Ref<"Running" | "Returned" | "Stopped">
   readonly ended: Effect.Effect<void>
 }
 
-/** Interrupt a body still running, waiting for nobody: one that has ended is left alone, with the fibers it started. */
+/**
+ * Stop a body still running, waiting for nobody: only one that moved it from `Running` to `Stopped` interrupts its
+ * fiber, so a body that returned first is never interrupted, nor the fibers it started.
+ */
 const stopBody = (body: Option.Option<RunningBody>) => Option.match(body, {
   onNone: () => Effect.void,
-  onSome: (running) => Effect.flatMap(running.over, (over) => over ? Effect.void : Effect.sync(() => running.fiber.interruptUnsafe())),
+  onSome: (running) => Effect.flatMap(
+    Ref.modify(running.phase, (phase): readonly [boolean, "Running" | "Returned" | "Stopped"] => phase === "Running" ? [true, "Stopped"] : [false, phase]),
+    (won) => won ? Effect.sync(() => running.fiber.interruptUnsafe()) : Effect.void,
+  ),
 })
 
 /** How an announcement of a session's event ended, for whoever waits for it: a waiting listener's failure, or nothing. */
@@ -981,6 +989,9 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     // How the body ended, given as soon as it did: the caller never waits for the fibers the body started.
     const result = yield* Deferred.make<Exit.Exit<A, E>>()
     const post = (exit: Exit.Exit<A, E>) => Deferred.succeed(result, exit)
+    // The body's phase: its own end moves it from `Running` to `Returned` in the step that ends it, unless a stop came first.
+    const phase = yield* Ref.make<"Running" | "Returned" | "Stopped">("Running")
+    const returned = (exit: Exit.Exit<A, E>) => Effect.andThen(Ref.update(phase, (now) => now === "Running" ? "Returned" : now), post(exit))
     const fiber = yield* restore(open.turn.writes.withPermits(1)(Effect.uninterruptible(Effect.gen(function* () {
       if (yield* Ref.get(open.turn.closed)) return yield* Effect.fail(closedHere(open.turn))
       // A child of the caller's fiber, forked masked: the body runs as interruptible as its caller was; its end is
@@ -988,13 +999,15 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       // have on the caller's fiber (until they end, or the caller's fiber does). Interrupted before the body began, it
       // posts that.
       const started = yield* Effect.forkChild(Effect.onExit(
-        Effect.interruptible(Effect.awaitAllChildren(Effect.uninterruptible(Effect.onExit(restore(body(open.session)), post)))),
+        Effect.interruptible(Effect.awaitAllChildren(Effect.uninterruptible(Effect.onExit(restore(body(open.session)), returned)))),
         post,
       ), { uninterruptible: true })
-      yield* Ref.set(open.turn.body, Option.some({ fiber: started, over: Deferred.isDone(result), ended: Effect.asVoid(Deferred.await(result)) }))
+      yield* Ref.set(open.turn.body, Option.some({ fiber: started, phase, ended: Effect.asVoid(Deferred.await(result)) }))
       return started
     }))))
     const ran = yield* restore(Deferred.await(result)).pipe(Effect.onInterrupt(() => Effect.andThen(Effect.sync(() => fiber.interruptUnsafe()), Deferred.await(result))))
+    // A cancel that stopped the body before it returned decided the turn: `NoOpenTurn`, whatever the body ended with.
+    if ((yield* Ref.get(phase)) === "Stopped" && (yield* Ref.get(open.turn.cancelledHere))) return yield* Effect.fail(closedHere(open.turn))
     if (Exit.isFailure(ran) && Cause.hasInterruptsOnly(ran.cause) && (yield* Ref.get(open.turn.cancelledHere))) return yield* Effect.fail(closedHere(open.turn))
     return yield* ran
   }))

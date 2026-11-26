@@ -47,30 +47,41 @@ interface Waiting {
   readonly run: (event: KernelEvent, stopped: Option.Option<Deferred.Deferred<void>>, missed: Ref.Ref<ReadonlyArray<Effect.Effect<void>>>) => Effect.Effect<void, ListenerFailed>
 }
 
-/** A waiting listener's call a publisher left running, and the fiber that watches it. */
+/**
+ * A waiting listener's call a publisher left running (`key`, the listener; `session`, the event's), the fiber that
+ * watches it, and the events of that session the listener was not given while this call ran: counted on this call
+ * alone, the first kept, and reported once, when this call ends (`describe`).
+ */
 interface LeftCall {
+  readonly key: number
+  readonly session: string
   readonly listener: Fiber.Fiber<void, ListenerFailed>
   readonly watcher: Fiber.Fiber<void>
-}
-
-/**
- * The calls of one waiting listener left running for one session's events, and the events of that session it was not
- * given while they ran: counted, the first kept, and reported once, when the last of them ends (`describe`).
- */
-interface LeftGroup {
-  readonly calls: ReadonlyArray<LeftCall>
   readonly missed: number
   readonly first: Option.Option<KernelEvent>
   readonly describe: (first: KernelEvent, count: number) => ListenerFailed
 }
 
-/** Every left call, by listener and session (`groupOf`), in one `Ref`; once the Core closed, a call left is interrupted at once. */
+/**
+ * Every left call, in one `Ref`; once the Core closed, a call left is interrupted at once. `full` holds the listeners
+ * that reached `LEFT_LIMIT` calls left running and were told so, once, until one of those calls ends.
+ */
 interface Left {
   readonly closed: boolean
-  readonly groups: ReadonlyMap<string, LeftGroup>
+  readonly calls: ReadonlyArray<LeftCall>
+  readonly full: ReadonlySet<number>
 }
 
-const groupOf = (key: number, event: KernelEvent) => `${key} ${event.session}`
+/**
+ * Why a waiting listener is not called for an event: behind its call left running for the event's session (some), or
+ * with `LEFT_LIMIT` calls left running (none).
+ */
+type Skipped = Option.Option<Fiber.Fiber<void, ListenerFailed>>
+
+/** How many calls of one waiting listener may be left running at once: past it the listener is not called at all. */
+const LEFT_LIMIT = 8
+
+const running = (call: LeftCall) => call.listener.pollUnsafe() === undefined
 
 /**
  * `Core` in one process: the waiting listeners in a list, in the order
@@ -91,20 +102,29 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
   const nextKey = Ref.getAndUpdate(keys, (next) => next + 1)
 
   /**
-   * The waiting listeners' calls left running by a publisher that stopped waiting (`stopWaiting`), by listener and
-   * session (`Left`), each moved only by a `Ref.modify`: a call is added by `leave` and removed by its watcher when it
-   * ends. While a listener has a call left running for a session, it is not called for that session's events; it is for
-   * any other's. The Core's close interrupts every call left, waiting for none, and one left after it at once.
+   * The waiting listeners' calls left running by a publisher that stopped waiting (`stopWaiting`, `Left`), moved only
+   * by a `Ref.modify`: a call is added by `leave` and removed by its watcher when it ends. While a listener has a call
+   * left running for a session, it is not called for that session's events; it is for any other's, until it has
+   * `LEFT_LIMIT` calls left running. A listener's unregistering, and the Core's close, interrupt its calls left,
+   * waiting for none; one left after the close is interrupted at once.
    */
-  const left = yield* Ref.make<Left>({ closed: false, groups: new Map() })
-  const stop = (call: LeftCall) => {
+  const left = yield* Ref.make<Left>({ closed: false, calls: [], full: new Set() })
+  const stop = (call: { readonly listener: Fiber.Fiber<void, ListenerFailed>; readonly watcher: Fiber.Fiber<void> }) => {
     call.watcher.interruptUnsafe()
     call.listener.interruptUnsafe()
   }
   yield* Effect.addFinalizer(() => Effect.flatMap(
-    Ref.modify(left, (now): readonly [ReadonlyArray<LeftCall>, Left] => [Array.from(now.groups.values()).flatMap((group) => group.calls), { closed: true, groups: new Map() }]),
+    Ref.modify(left, (now): readonly [ReadonlyArray<LeftCall>, Left] => [now.calls, { closed: true, calls: [], full: new Set() }]),
     (calls) => Effect.sync(() => calls.forEach(stop)),
   ))
+  /** Drop and interrupt every call left of a listener that is unregistered. */
+  const dropLeft = (key: number) => Effect.flatMap(
+    Ref.modify(left, (now): readonly [ReadonlyArray<LeftCall>, Left] => [
+      now.calls.filter((call) => call.key === key),
+      { ...now, calls: now.calls.filter((call) => call.key !== key), full: new Set(Array.from(now.full).filter((other) => other !== key)) },
+    ]),
+    (calls) => Effect.sync(() => calls.forEach(stop)),
+  )
 
   /** Hand the event to the hub, and say whether it took it: a hub the Core's close shut down takes nothing. */
   const hand = (event: KernelEvent) => PubSub.publish(hub, event)
@@ -126,20 +146,17 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
    * meanwhile, in one report. A call already ended is reported at once and never left; one left once the Core closed is
    * interrupted at once.
    */
-  const leave = (key: number, event: KernelEvent, fiber: Fiber.Fiber<void, ListenerFailed>, describe: LeftGroup["describe"], later: (report: Effect.Effect<void>) => Effect.Effect<void>) => Effect.suspend(() => {
+  const leave = (key: number, event: KernelEvent, fiber: Fiber.Fiber<void, ListenerFailed>, describe: LeftCall["describe"], later: (report: Effect.Effect<void>) => Effect.Effect<void>) => Effect.suspend(() => {
     const ended = fiber.pollUnsafe()
     // Ended already: its failure is reported after the event's hand-over, as every report of a publish is.
     if (ended !== undefined) return later(reportExit(event, ended))
-    const group = groupOf(key, event)
-    // Forgotten in one step: the last call of its group takes the group's misses with it.
-    const forget = Ref.modify(left, (now): readonly [Option.Option<LeftGroup>, Left] => {
-      const at = now.groups.get(group)
+    // Forgotten in one step, with the misses counted on it: a listener that was full is told of again when next full.
+    const forget = Ref.modify(left, (now): readonly [Option.Option<LeftCall>, Left] => {
+      const at = now.calls.find((call) => call.listener === fiber)
       if (at === undefined) return [Option.none(), now]
-      const calls = at.calls.filter((call) => call.listener !== fiber)
-      if (calls.length > 0) return [Option.none(), { ...now, groups: new Map([...now.groups, [group, { ...at, calls }]]) }]
-      return [Option.some(at), { ...now, groups: new Map(Array.from(now.groups).filter(([other]) => other !== group)) }]
+      return [Option.some(at), { ...now, calls: now.calls.filter((call) => call !== at), full: new Set(Array.from(now.full).filter((other) => other !== key)) }]
     })
-    const missedReport = (done: Option.Option<LeftGroup>) => Option.match(Option.flatMap(done, (at) => Option.map(at.first, (first) => [at, first] as const)), {
+    const missedReport = (done: Option.Option<LeftCall>) => Option.match(Option.flatMap(done, (at) => Option.map(at.first, (first) => [at, first] as const)), {
       onNone: () => Effect.void,
       onSome: ([at, first]) => report(first, at.describe(first, at.missed)),
     })
@@ -149,31 +166,44 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
         if (now.closed) return [true, now]
         // A call that ended since its watcher was forked is not added: the watcher, which reports it, has nothing to forget.
         if (fiber.pollUnsafe() !== undefined) return [false, now]
-        const at = now.groups.get(group)
-        const call: LeftCall = { listener: fiber, watcher }
-        return [false, { ...now, groups: new Map([...now.groups, [group, at === undefined ? { calls: [call], missed: 0, first: Option.none(), describe } : { ...at, calls: [...at.calls, call] }]]) }]
-      }), (closed) => closed ? Effect.sync(() => stop({ listener: fiber, watcher })) : Effect.void),
+        return [false, { ...now, calls: [...now.calls, { key, session: event.session, listener: fiber, watcher, missed: 0, first: Option.none(), describe }] }]
+      }), (closed) => closed
+        ? Effect.sync(() => stop({ listener: fiber, watcher }))
+        // A listener unregistered while its publisher waited dropped its calls before this one was left: dropped now. Its
+        // unregistering takes it off `waiting` before it drops, so one of the two always sees the other.
+        : Effect.flatMap(Ref.get(waiting), (now) => now.some((entry) => entry.key === key) ? Effect.void : dropLeft(key))),
     )
   })
 
   /**
-   * Record, after the hand-over, an event a listener was not given while it ran on an earlier one of the same session:
-   * counted in its group, reported once the group's last call ends; reported at once if that call ended since.
+   * Record, after the hand-over, an event a listener was not given: counted on its oldest call left running for the
+   * session, and reported once when that call ends (the first miss of its stretch also logged at once, so a call that
+   * never ends is seen); reported at once if that call ended since. A listener not given it because it has
+   * `LEFT_LIMIT` calls left running is reported once, until one of them ends.
    */
-  const missedBy = (key: number, event: KernelEvent, describe: LeftGroup["describe"]) => Effect.flatten(Ref.modify(left, (now): readonly [Effect.Effect<void>, Left] => {
-    const group = groupOf(key, event)
-    const at = now.groups.get(group)
-    if (at === undefined) return [report(event, describe(event, 1)), now]
-    // The first miss of a stretch is logged at once, so a listener that never ends is seen; the count is reported when it does.
-    const first = at.missed === 0
-      ? Effect.logWarning(`a waiting listener still runs on an earlier event of session ${event.session}: it is not called for ${event.name}, nor for the session's events after it until it ends`, describe(event, 1).listener)
-      : Effect.void
-    return [first, { ...now, groups: new Map([...now.groups, [group, { ...at, missed: at.missed + 1, first: Option.orElse(at.first, () => Option.some(event)) }]]) }]
-  }))
+  const missedBy = (key: number, event: KernelEvent, skipped: Skipped, describe: LeftCall["describe"], full: (event: KernelEvent) => ListenerFailed) => Effect.flatten(Ref.modify(left, (now): readonly [Effect.Effect<void>, Left] => Option.match(skipped, {
+    // Counted on the call it was skipped behind, never on a later one; that call forgotten since, it is reported at once.
+    onSome: (behind) => {
+      const at = now.calls.find((call) => call.listener === behind)
+      if (at === undefined) return [report(event, describe(event, 1)), now]
+      const first = at.missed === 0
+        ? Effect.logWarning(`a waiting listener still runs on an earlier event of session ${event.session}: it is not called for ${event.name}, nor for the session's events after it until it ends`, describe(event, 1).listener)
+        : Effect.void
+      return [first, { ...now, calls: now.calls.map((call) => call === at ? { ...at, missed: at.missed + 1, first: Option.orElse(at.first, () => Option.some(event)) } : call) }]
+    },
+    onNone: () => now.full.has(key) ? [Effect.void, now] : [report(event, full(event)), { ...now, full: new Set([...now.full, key]) }],
+  })))
 
-  /** Whether a listener has a call left running for the event's session: then it is not called for the event. */
-  const stuck = (key: number, event: KernelEvent) =>
-    Effect.map(Ref.get(left), (now) => Option.exists(Option.fromNullishOr(now.groups.get(groupOf(key, event))), (at) => at.calls.some((call) => call.listener.pollUnsafe() === undefined)))
+  /**
+   * Whether a listener is not called for the event, and why (`Skipped`): it has a call left running for the event's
+   * session, the oldest of which it is skipped behind, or `LEFT_LIMIT` calls left running in all.
+   */
+  const stuck = (key: number, event: KernelEvent) => Effect.map(Ref.get(left), (now): Option.Option<Skipped> => {
+    const its = now.calls.filter((call) => call.key === key && running(call))
+    const behind = its.find((call) => call.session === event.session)
+    if (behind !== undefined) return Option.some(Option.some(behind.listener))
+    return its.length >= LEFT_LIMIT ? Option.some(Option.none()) : Option.none()
+  })
 
   /**
    * Call a listener on a fiber of its own and wait for it. When the wait is
@@ -184,7 +214,7 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
    * that failed as it was called is reported, and fails nobody. A waiting
    * call marks the listener's own fiber (`waitingDelivery`).
    */
-  const call = (key: number, event: KernelEvent, run: Effect.Effect<void, ListenerFailed>, cut: Effect.Effect<void>, marked: boolean, stopped: Option.Option<Deferred.Deferred<void>>, describe: LeftGroup["describe"], later: (report: Effect.Effect<void>) => Effect.Effect<void> = (report) => report) =>
+  const call = (key: number, event: KernelEvent, run: Effect.Effect<void, ListenerFailed>, cut: Effect.Effect<void>, marked: boolean, stopped: Option.Option<Deferred.Deferred<void>>, describe: LeftCall["describe"], later: (report: Effect.Effect<void>) => Effect.Effect<void> = (report) => report) =>
     Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
       const own = marked ? Effect.withFiber((fiber) => Effect.provideService(run, WaitingCall, Option.some({ fiber: fiber.id, event }))) : run
       // Started at once, so a listener that does not suspend is done before anything else runs, as if it were called in place.
@@ -245,7 +275,9 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
           Effect.ensuring(Effect.flatMap(Ref.get(missed), (all) => Effect.forEach(all, (record) => record, { concurrency: 1, discard: true }))),
         )
       }))
-      if (Exit.isSuccess(published) && !(yield* Ref.get(handed))) {
+      // Not handed over is one outcome whatever the listeners did: a listener's failure is no answer to a publish whose
+      // event never reached the hub.
+      if (!(yield* Ref.get(handed))) {
         return yield* Effect.die(new Error(`${event.name} of session ${event.session} was not handed over: the Core it was published on is closed`))
       }
       return yield* published
@@ -280,12 +312,16 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
       // watcher not yet run, is called.
       const describe = (first: KernelEvent, count: number) =>
         failed(first, `not called for ${count} event${count === 1 ? "" : "s"} of its session, from this one on, while it still ran on an earlier one a publisher stopped waiting for`)
-      const waited = (event: KernelEvent, stopped: Option.Option<Deferred.Deferred<void>>, missed: Ref.Ref<ReadonlyArray<Effect.Effect<void>>>) => !ofDefinition(event) ? Effect.void : Effect.flatMap(stuck(key, event), (busy) => busy
-        ? Ref.update(missed, (all) => [...all, missedBy(key, event, describe)])
-        : call(key, event, run(event), report(event, failed(event, "interrupted before it finished")), true, stopped, describe, (report) => Ref.update(missed, (all) => [...all, report])))
+      const full = (event: KernelEvent) =>
+        failed(event, `not called from this event on: ${LEFT_LIMIT} of its calls are still running on earlier events publishers stopped waiting for, and it is called again once one ends`)
+      const waited = (event: KernelEvent, stopped: Option.Option<Deferred.Deferred<void>>, missed: Ref.Ref<ReadonlyArray<Effect.Effect<void>>>) => !ofDefinition(event) ? Effect.void : Effect.flatMap(stuck(key, event), Option.match({
+        onSome: (skipped) => Ref.update(missed, (all) => [...all, missedBy(key, event, skipped, describe, full)]),
+        onNone: () => call(key, event, run(event), report(event, failed(event, "interrupted before it finished")), true, stopped, describe, (report) => Ref.update(missed, (all) => [...all, report])),
+      }))
+      // Unregistered, it is called no more, and its calls left running are interrupted and forgotten.
       yield* Effect.acquireRelease(
         Ref.update(waiting, (all) => [...all, { key, event: definition.name, run: waited }]),
-        () => Ref.update(waiting, (all) => all.filter((entry) => entry.key !== key)),
+        () => Effect.andThen(Ref.update(waiting, (all) => all.filter((entry) => entry.key !== key)), dropLeft(key)),
       )
       return
     }

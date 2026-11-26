@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Scheduler, Schema, Scope, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Result, Scheduler, Schema, Scope, Stream } from "effect"
 import { kernel, makeCore, waitingDelivery } from "./core.adapter.js"
 import { Core } from "./core.port.js"
-import { announced, live, liveEvent, stored, storedEvent } from "./event.entity.functions.js"
+import { announced, dataOf, live, liveEvent, stored, storedEvent } from "./event.entity.functions.js"
 import type { KernelEvent } from "./event.entity.js"
 import { Seq, SessionId, TurnNumber } from "./ids.entity.js"
 import { listenerFailed } from "./vocabulary.entity.functions.js"
@@ -367,6 +367,112 @@ describe("a publisher that stops waiting (stopWaiting)", () => {
     expect(interrupted).toBe(2)
   })
 
+  test("what a listener misses is counted on its oldest call left running for the session, and reported when that call ends, not a later one", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const reported = yield* Deferred.make<string>()
+      const releases = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+      const started = yield* Ref.make(0)
+      const both = yield* Deferred.make<void>()
+      yield* core.on(listenerFailedEvent, (event) => event.data.reason.startsWith("not called") ? Deferred.succeed(reported, event.data.reason) : Effect.void, { name: "host" })
+      yield* core.on(ticked, (event) => Effect.andThen(
+        Effect.flatMap(Ref.updateAndGet(started, (count) => count + 1), (count) => count === 2 ? Deferred.succeed(both, undefined) : Effect.void),
+        event.data.n <= 2 ? Deferred.await(releases[event.data.n - 1] ?? both) : Effect.void,
+      ), { wait: true, name: "two-calls" })
+      // Two calls of one session left running at once; then a third event of the session, not given to it.
+      const first = yield* Effect.forkDetach(core.publish(tick(1), { stopWaiting: Deferred.await(both) }), { startImmediately: true })
+      const second = yield* Effect.forkDetach(core.publish(tick(2), { stopWaiting: Deferred.await(both) }), { startImmediately: true })
+      yield* Fiber.join(first)
+      yield* Fiber.join(second)
+      yield* core.publish(tick(3), { stopWaiting: Effect.void })
+      // The older call ends: its miss is reported now, while the newer one still runs.
+      yield* Deferred.succeed(releases[0] ?? both, undefined)
+      const reason = yield* Effect.timeoutOption(Deferred.await(reported), "1 second")
+      yield* Deferred.succeed(releases[1] ?? both, undefined)
+      return reason
+    }).pipe(Effect.timeout("3 seconds")))
+    expect(result).toEqual(Option.some("not called for 1 event of its session, from this one on, while it still ran on an earlier one a publisher stopped waiting for"))
+  })
+
+  test("a listener unregistered while a call of it is left running has that call interrupted", async () => {
+    const interrupted = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const listening = yield* Scope.make()
+      const started = yield* Deferred.make<void>()
+      const cut = yield* Deferred.make<void>()
+      yield* Scope.provide(core.on(ticked, () => Effect.andThen(Deferred.succeed(started, undefined), Effect.onInterrupt(Effect.never, () => Deferred.succeed(cut, undefined))), { wait: true, name: "going" }), listening)
+      yield* core.publish(tick(1), { stopWaiting: Deferred.await(started) })
+      yield* Scope.close(listening, Exit.void)
+      return Option.isSome(yield* Effect.timeoutOption(Deferred.await(cut), "1 second"))
+    }))
+    expect(interrupted).toBe(true)
+  })
+
+  test("a miss is counted on the call it was skipped behind: that call ended while the publish stalled in a later listener, it is reported at once, not with a newer call", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const reported = yield* Deferred.make<string>()
+      const firstRelease = yield* Deferred.make<void>()
+      const thirdStarted = yield* Deferred.make<void>()
+      const bStalls = yield* Deferred.make<void>()
+      const bRelease = yield* Deferred.make<void>()
+      const aStarted = yield* Deferred.make<void>()
+      yield* core.on(listenerFailedEvent, (event) => event.data.reason.startsWith("not called") ? Deferred.succeed(reported, event.data.reason) : Effect.void, { name: "host" })
+      // A: left running on event 1 until released; on event 3 it never ends.
+      yield* core.on(ticked, (event) => event.data.n === 1
+        ? Effect.andThen(Deferred.succeed(aStarted, undefined), Deferred.await(firstRelease))
+        : event.data.n === 3 ? Effect.andThen(Deferred.succeed(thirdStarted, undefined), Effect.never) : Effect.void, { wait: true, name: "a" })
+      // B, after A: stalls on event 2 until released.
+      yield* core.on(ticked, (event) => event.data.n === 2 ? Effect.andThen(Deferred.succeed(bStalls, undefined), Deferred.await(bRelease)) : Effect.void, { wait: true, name: "b" })
+      yield* core.publish(tick(1), { stopWaiting: Deferred.await(aStarted) })
+      // Event 2 skips A, behind its call on event 1, and stalls in B.
+      const second = yield* Effect.forkDetach(core.publish(tick(2)), { startImmediately: true })
+      yield* Deferred.await(bStalls)
+      // A's call on event 1 ends, and a newer one is left on event 3.
+      yield* Deferred.succeed(firstRelease, undefined)
+      yield* core.publish(tick(3), { stopWaiting: Deferred.await(thirdStarted) })
+      yield* Deferred.succeed(bRelease, undefined)
+      yield* Fiber.join(second)
+      return yield* Effect.timeoutOption(Deferred.await(reported), "1 second")
+    }).pipe(Effect.timeout("3 seconds")))
+    expect(result).toEqual(Option.some("not called for 1 event of its session, from this one on, while it still ran on an earlier one a publisher stopped waiting for"))
+  })
+
+  test("a listener unregistered while its publisher still waits for it has the call that publisher then leaves interrupted", async () => {
+    const interrupted = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const listening = yield* Scope.make()
+      const started = yield* Deferred.make<void>()
+      const go = yield* Deferred.make<void>()
+      const cut = yield* Deferred.make<void>()
+      yield* Scope.provide(core.on(ticked, () => Effect.andThen(Deferred.succeed(started, undefined), Effect.onInterrupt(Effect.never, () => Deferred.succeed(cut, undefined))), { wait: true, name: "going" }), listening)
+      const publishing = yield* Effect.forkDetach(core.publish(tick(1), { stopWaiting: Deferred.await(go) }), { startImmediately: true })
+      yield* Deferred.await(started)
+      // Unregistered while the publisher waits: nothing is left yet to drop.
+      yield* Scope.close(listening, Exit.void)
+      yield* Deferred.succeed(go, undefined)
+      yield* Fiber.join(publishing)
+      return Option.isSome(yield* Effect.timeoutOption(Deferred.await(cut), "1 second"))
+    }))
+    expect(interrupted).toBe(true)
+  })
+
+  test("a listener with eight calls left running, each on a session of its own, is called for no other session, and told so once", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const calls = yield* Ref.make(0)
+      yield* core.on(ticked, () => Effect.andThen(Ref.update(calls, (count) => count + 1), Effect.never), { wait: true, name: "stuck-everywhere" })
+      const sessionOf = (n: number) => ({ id: SessionId.make(`s-${n}`), turn: TurnNumber.make(1) })
+      // Everything the stream is handed, up to a probe published after the ten events.
+      const heard = yield* untilProbe(core)
+      yield* Effect.forEach(Array.from({ length: 10 }, (_, index) => index + 1), (n) => core.publish(live(ticked, sessionOf(n), { n }), { stopWaiting: Effect.void }), { concurrency: 1, discard: true })
+      yield* core.publish(probe)
+      const full = Array.from(yield* Fiber.join(heard)).filter((event) => Option.exists(dataOf(listenerFailedEvent, event), (data) => data.reason.startsWith("not called from this event on"))).length
+      return { calls: yield* Ref.get(calls), full }
+    }).pipe(Effect.timeout("3 seconds")))
+    expect(result).toEqual({ calls: 8, full: 1 })
+  })
+
   test("a listener left running after the Core's scope closed is interrupted at once", async () => {
     const interrupted = await run(Effect.gen(function* () {
       const scope = yield* Scope.make()
@@ -394,6 +500,26 @@ describe("a publisher that stops waiting (stopWaiting)", () => {
       return yield* Effect.exit(core.publish(tick(1), { listenerFailures: "report" }))
     }))
     expect(exit._tag).toBe("Failure")
+  })
+
+  test("a publish whose Core closes while a waiting listener runs is not handed over, and says that alone, though the listener then fails", async () => {
+    const outcome = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const scope = yield* Scope.make()
+      const core = yield* Scope.provide(makeCore(), scope)
+      const hearing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* core.on(ticked, () => Effect.andThen(Deferred.succeed(hearing, undefined), Effect.andThen(Deferred.await(release), Effect.fail("refused"))), { wait: true, name: "failing" })
+      const publishing = yield* Effect.forkDetach(Effect.exit(core.publish(tick(1))), { startImmediately: true })
+      yield* Deferred.await(hearing)
+      yield* Scope.close(scope, Exit.void)
+      yield* Deferred.succeed(release, undefined)
+      const exit = yield* Fiber.join(publishing)
+      return Exit.isSuccess(exit) ? "Success" : Result.match(Cause.findDefect(exit.cause), {
+        onSuccess: (defect) => defect instanceof Error ? defect.message : String(defect),
+        onFailure: () => Cause.hasFails(exit.cause) ? "Failed" : "Interrupted",
+      })
+    })).pipe(Effect.timeout("3 seconds")))
+    expect(outcome).toBe("plugin.clock.ticked of session s-1 was not handed over: the Core it was published on is closed")
   })
 
   test("a listener left running is interrupted when the Core's scope closes", async () => {

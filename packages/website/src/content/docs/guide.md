@@ -914,16 +914,20 @@ included: past either, the announcement stops waiting and goes on (core's
 reported when it ends, so a listener slower than that may hear later
 events before it finishes, and the session is held at most `closeWait`.
 A listener left so is not called again for that session's events until it
-ends, what it misses reported once, so a stuck listener is left once, never
-once per event; another session's events still reach it.
+ends, what it misses counted on that call and reported once when it ends,
+so a stuck listener is left once, never once per event; another session's
+events still reach it, until eight of its calls are left running at once,
+past which it is called for none (said once) until one ends. Unregistering
+it interrupts its calls left running, and so does the Core's close.
 So whoever hears of the end in the background finds the session free.
 Until then the session is busy, and a turn asked for it is refused with
 `SessionBusy`. The plugin waits for its store's answer and never gives up
 on a call that may still commit: a store bounds its own calls, and its
 error means the write did not happen (`JournalStorage`). A cancel of the
 plugin interrupts the body `turn` runs, which then fails with
-`NoOpenTurn`; a holder under `open` learns of it from `closed` or its
-next write. As the plugin's own scope closes it begins nothing more (a
+`NoOpenTurn`, unless the body returned first: the two are one step, so a
+cancel never cuts the fibers of a body that returned; a holder under `open`
+learns of it from `closed` or its next write. As the plugin's own scope closes it begins nothing more (a
 turn, a note, a recovery, a create, a fork) and gives the turns it holds
 `closeWait` to close (a plugin over it, closing at the same time, may be
 closing them); then it lets no write in: a write, a turn's end and a
@@ -931,7 +935,12 @@ cancel are refused before the store is asked (`JournalStorageError`,
 `Unavailable`; a publish, `NoOpenTurn`), so a turn whose scope outlives
 the plugin stays open in the journal until a recovery. Before it is
 gone it announces every event already in line, in order, each under its
-own bound, so a close can take one `listenWait` for each.
+own bound, so a close can take one `listenWait` for each. It closes before
+`Core`, which is the order a stack composed over `kernel()` closes in, since
+`sessions()` needs `Core`: `Core` is built first and closed last. A `Core`
+closed under the plugin, which only a host that builds the two in scopes of
+its own can do, hands nothing over, and every announcement still under way
+is a defect of its waiter (`Core.publish`), whatever its listeners did.
 
 A host follows events by running the stream, which has no replay, so it
 starts reading before the turn it wants to see:

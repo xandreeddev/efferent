@@ -63,9 +63,13 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   announcement; a fiber either forks writes as any other. A waiting
   listener a publisher stopped waiting for (`PublishOptions.stopWaiting`)
   is not called again for that session's events until it ends, what it
-  misses reported once as `core.listener.failed`, and `Core`'s close
-  interrupts it. A publish on a `Core` whose scope closed is a defect,
-  never a success. A store bounds
+  misses counted on that call and reported once as `core.listener.failed`
+  when it ends; with eight calls left running at once it is called for no
+  session until one ends, said once; its unregistering and `Core`'s close
+  interrupt them. A publish on a `Core` whose scope closed, before it or
+  while its listeners ran, is a defect whatever its listeners did, never a
+  success and never `ListenerFailed`; the session plugin closes before
+  `Core`, the order a stack composed over `kernel()` closes in. A store bounds
   its own calls, and its error means the write did not happen
   (`JournalStorage`): the session plugin waits for its store's answer and
   never gives up on a call that may still commit. A cancel marks the turn
@@ -73,7 +77,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   never runs after it, and interrupts a body `turn` runs: `turn` then
   fails with `NoOpenTurn` where it returned the body's value before (a
   body under `open` is not interrupted, and learns of it from `closed` or
-  its next write). As the plugin's scope closes it begins nothing new (a
+  its next write); a body that returned first is never interrupted, nor
+  what it started. As the plugin's scope closes it begins nothing new (a
   turn, a note, a recovery, a create, a fork), then refuses every write
   before the store is asked (`JournalStorageError`, `Unavailable`; a
   publish, `NoOpenTurn`), so a turn whose scope outlives its plugin stays

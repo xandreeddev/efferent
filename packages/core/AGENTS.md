@@ -65,16 +65,23 @@ kernel's rules:
   fails nothing and skips none), the failure of one left so reported by a
   fiber of its own when it ends, and the event is handed over. A listener
   left running is not called again, by any publish, for that session's
-  events until it ends (another session's it is): what it misses is
-  counted and reported once, when its last call left for the session ends,
-  so it is left once, never once per event, and its reports never come
-  ahead of the events; the first miss of a stretch is logged as a warning
-  at once, so one that never ends is seen. The calls left are one `Ref` by listener and
-  session, moved by `Ref.modify` alone; the Core's close interrupts each
-  call and its watcher, waiting for neither, and a call left after it is
-  interrupted at once. A hub that takes nothing (`PubSub.publish` gives
-  false once the Core closed) makes the publish a defect, never a
-  success. A waiting listener's call marks the listener's
+  events until it ends (another session's it is, until `LEFT_LIMIT`, eight,
+  of its calls are left running at once: then it is called for none, said
+  once, until one ends): what it misses is counted on the call it was
+  skipped behind (its oldest left for the session when the event came) and
+  reported once, when that call ends, or at once if that call was gone by
+  the hand-over, never on a later call, so it is left
+  once, never once per event, and its reports never come ahead of the
+  events; the first miss of a stretch is logged as a warning at once, so
+  one that never ends is seen. The calls left are one `Ref` of calls, each
+  with its listener, session and misses, moved by `Ref.modify` alone; the
+  listener's unregistering interrupts its own calls (one left after it, by a
+  publisher that still waited, as it is left), the Core's close
+  every call and its watcher, waiting for neither, and a call left after
+  the close is interrupted at once. A hub that takes nothing
+  (`PubSub.publish` gives false once the Core closed) makes the publish a
+  defect whatever its listeners did, a failing one included: never a
+  success, never `ListenerFailed`. A waiting listener's call marks the listener's
   own fiber by its id (`waitingDelivery`, the event as published): a fiber
   it forks inherits the mark and is told apart by its own id, so never read
   "inside a listener" from a `Context.Reference` alone. Whatever a handler ends with is its own failure,

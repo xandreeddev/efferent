@@ -669,8 +669,12 @@ imports `node:path` and must be caught.
   as it ends (`RunningBody`), never for the fibers the body started, which
   the body's fiber then waits for, interruptibly, so they live as long as
   on the caller's fiber (interrupted, it interrupts the body and waits for
-  its end), and is `NoOpenTurn` for a body a cancel interrupted; a cancel
-  and the turn's close interrupt only a body still running (`stopBody`);
+  its end), and is `NoOpenTurn` for a body a cancel stopped; the body's
+  phase (`RunningBody.phase`) leaves `Running` once, in one `Ref.modify`,
+  for `Returned` (its own end) or `Stopped` (a cancel or the turn's close,
+  `stopBody`), and only the one that moved it to `Stopped` interrupts its
+  fiber, so a cancel never cuts the fibers of a body that returned; the
+  plugin closes before `Core`, the order a stack over `kernel()` closes in;
   `open`'s holder is never interrupted. The waits of an end, a cancel and
   a recovery for the end's announcement keep how it ended (`endHeard`).
   `create`, `fork` and a note's store are let in only while `Open`
@@ -903,8 +907,13 @@ imports `node:path` and must be caught.
   as the scope begins to close refused; fibers a body starts living on
   after its turn returns, a masked one waiting for the caller holding
   neither the value nor the end, and one that never ends interrupted with
-  the caller's fiber; an append, and a turn's end, whose listener hears it
-  as the Core closes not answered as heard; a plugin whose
+  the caller's fiber, each alive after its turn returned; an append, and a
+  turn's end, whose listener hears it as the Core closes not answered as
+  heard, the defect exact, and an append whose listener then fails getting
+  the same defect; in the stock order, the plugin over `kernel()`, an
+  announcement under way at the stack's close handed over; a cancel racing
+  a body that returns as the end is stored, under every cancel budget,
+  never cutting what a body that returned started; a plugin whose
   scope closed refusing an end, an append, a check-then-append, a publish,
   a note, a turn, a recovery, a cancel, a create and a fork before the
   store is asked, nothing announced (`closable`); its close publishing, in

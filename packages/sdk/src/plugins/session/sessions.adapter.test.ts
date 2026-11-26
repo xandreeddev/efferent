@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Order, Ref, Schedule, Scheduler, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Order, Ref, Result, Schedule, Scheduler, Schema, Scope, Stream } from "effect"
 import { Core, dataOf, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, Owner, Seq, SessionId, Sessions, JournalStorage, JournalStorageError, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
 import type { OpenSession, StoredDraft, TurnOutcome } from "@xandreed/core"
 import { inProcessJournal } from "../journal-in-process/journal.adapter.js"
@@ -66,6 +66,12 @@ const over = (count: number, options: SessionsOptions = {}) => Effect.gen(functi
 
 /** Every test gives itself five seconds: code that waits on what never comes fails here and does not hang the run. */
 const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect).pipe(Effect.timeout("5 seconds")))
+
+/** The message of the defect an exit died with, or how it ended otherwise. */
+const defectOf = (exit: Exit.Exit<unknown, unknown>): string => Exit.isSuccess(exit) ? "Success" : Result.match(Cause.findDefect(exit.cause), {
+  onSuccess: (defect) => defect instanceof Error ? defect.message : String(defect),
+  onFailure: () => Cause.hasInterruptsOnly(exit.cause) ? "Interrupted" : "Failed",
+})
 
 /**
  * A session's stored events as the stream hands them over, read from now. `settled` runs a probe turn and waits for
@@ -1625,6 +1631,38 @@ describe("a session plugin's bounds on its listeners and its store", () => {
     expect(result).toBe(true)
   })
 
+  test("a cancel racing a body that returns as the cancel's end is stored either stops the body before it returned (NoOpenTurn) or leaves what the body started running, whatever the cancel's budget", async () => {
+    const results = await Effect.runPromise(Effect.forEach(Array.from({ length: 298 }, (_, index) => index + 3), (budget) => Effect.scoped(Effect.gen(function* () {
+      const { turns, after } = yield* closable()
+      const id = yield* turns.create({ owner })
+      const cut = yield* Ref.make(false)
+      const endStored = yield* Deferred.make<void>()
+      const inside = yield* Deferred.make<void>()
+      const done = yield* Deferred.make<Exit.Exit<string, unknown>>()
+      const hold = yield* Deferred.make<void>()
+      yield* after((event) => event.name === ENDED ? Deferred.succeed(endStored, undefined) : Effect.void)
+      // The body returns the first time it runs once the cancel's end is stored: wherever the cancel, yielding every
+      // `budget` operations, is in the step that marks the turn closed and stops its body. The caller's fiber outlives
+      // the turn until the check is done, so nothing the body started dies with it before.
+      yield* Effect.forkScoped(Effect.flatMap(Effect.exit(turns.turn(id, () => Effect.gen(function* () {
+        yield* Effect.forkChild(Effect.onInterrupt(Effect.never, () => Ref.set(cut, true)), { startImmediately: true })
+        yield* Deferred.succeed(inside, undefined)
+        yield* Deferred.await(endStored)
+        return "returned"
+      }))), (exit) => Effect.andThen(Deferred.succeed(done, exit), Deferred.await(hold))), { startImmediately: true })
+      yield* Deferred.await(inside)
+      const cancelling = yield* Effect.forkScoped(turns.cancel(id, TurnNumber.make(1)).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget)), { startImmediately: true })
+      const ran = yield* Deferred.await(done)
+      const cancelled = yield* Fiber.join(cancelling)
+      const wasCut = yield* Ref.get(cut)
+      yield* Deferred.succeed(hold, undefined)
+      if (Exit.isSuccess(ran)) return wasCut ? `a fiber of a body that returned was cut by the cancel (${String(cancelled)}) under budget ${budget}` : "true"
+      const refused = Option.exists(Cause.findErrorOption(ran.cause), (error) => typeof error === "object" && error !== null && "reason" in error && error.reason === "NoOpenTurn")
+      return refused && cancelled ? "true" : `the turn ended neither returned nor NoOpenTurn under budget ${budget}`
+    })), { concurrency: 1 }).pipe(Effect.timeout("30 seconds")))
+    expect(results.filter((one) => one !== "true")).toEqual([])
+  }, 60_000)
+
   test("the plugin's close publishes, in order, every event in line, its waiter answered only then", async () => {
     const slow = storedEvent("notes", "slow", { tags: ["trace"], data: Schema.Struct({}), skippable: true })
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
@@ -1760,12 +1798,14 @@ describe("a session plugin's bounds on its listeners and its store", () => {
       const { turns, storage } = yield* closable()
       const id = yield* turns.create({ owner })
       const latch = yield* Deferred.make<void>()
-      const value = yield* turns.turn(id, () => Effect.as(Effect.forkChild(Deferred.await(latch), { uninterruptible: true }), "returned"))
+      const child = yield* turns.turn(id, () => Effect.forkChild(Deferred.await(latch), { uninterruptible: true }))
       const journal = (yield* storage.read(id)).events.map((event): string => event.name)
+      // Alive after the turn returned, before the caller's fiber ends.
+      const alive = child.pollUnsafe() === undefined
       yield* Deferred.succeed(latch, undefined)
-      return { value, journal }
+      return { alive, journal, ended: Exit.isSuccess(yield* Fiber.await(child)) }
     }))
-    expect(result).toEqual({ value: "returned", journal: [STARTED, ENDED] })
+    expect(result).toEqual({ alive: true, journal: [STARTED, ENDED], ended: true })
   })
 
   test("an append whose waiting listener still hears it as the Core closes is not answered as heard: it was never handed over", async () => {
@@ -1786,9 +1826,52 @@ describe("a session plugin's bounds on its listeners and its store", () => {
       yield* Deferred.succeed(release, undefined)
       const appended = yield* Fiber.join(appending)
       yield* Effect.exit(Scope.close(turnScope, Exit.void))
-      return appended._tag
+      return { id, defect: defectOf(appended) }
     })).pipe(Effect.timeout("3 seconds")))
-    expect(result).toBe("Failure")
+    expect(result.defect).toBe(`plugin.notes.noted of session ${result.id} was not handed over: the Core it was published on is closed`)
+  })
+
+  test("an append whose waiting listener fails once the Core closed under it gets the same defect, never the listener's failure", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const coreScope = yield* Scope.make()
+      const core = Context.get(yield* Layer.buildWithScope(kernel(), coreScope), Core)
+      const below = yield* Layer.build(Layer.provideMerge(inProcessJournal(), Layer.succeed(Core, core)))
+      const turns = Context.get(yield* Layer.build(Layer.provide(sessions(), below.pipe(Layer.succeedContext))), Sessions)
+      const id = yield* turns.create({ owner })
+      const hearing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* core.on(noted, () => Effect.andThen(Deferred.succeed(hearing, undefined), Effect.andThen(Deferred.await(release), Effect.fail("refused"))), { name: "failing", wait: true })
+      const turnScope = yield* Scope.make()
+      const session = yield* Effect.provideService(turns.open(id), Scope.Scope, turnScope)
+      const appending = yield* Effect.forkScoped(Effect.exit(session.append(stored(noted, {}))), { startImmediately: true })
+      yield* Deferred.await(hearing)
+      yield* Scope.close(coreScope, Exit.void)
+      yield* Deferred.succeed(release, undefined)
+      const appended = yield* Fiber.join(appending)
+      yield* Effect.exit(Scope.close(turnScope, Exit.void))
+      return { id, defect: defectOf(appended) }
+    })).pipe(Effect.timeout("3 seconds")))
+    expect(result.defect).toBe(`plugin.notes.noted of session ${result.id} was not handed over: the Core it was published on is closed`)
+  })
+
+  test("in the stock order, a session plugin over kernel(), the plugin closes while Core still takes its events", async () => {
+    const appended = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const stack = yield* Scope.make()
+      const built = yield* Layer.buildWithScope(Layer.provideMerge(sessions({ closeWait: "50 millis" }), Layer.provideMerge(inProcessJournal(), kernel())), stack)
+      const turns = Context.get(built, Sessions)
+      const id = yield* turns.create({ owner })
+      const hearing = yield* Deferred.make<void>()
+      // A waiting listener that holds the record: its announcement is under way when the stack closes, and the plugin's
+      // close waits for it, past `listenWait`, to hand it over.
+      yield* Context.get(built, Core).on(noted, () => Effect.andThen(Deferred.succeed(hearing, undefined), Effect.never), { name: "holding", wait: true })
+      const session = yield* Effect.provideService(turns.open(id), Scope.Scope, yield* Scope.make())
+      const appending = yield* Effect.forkScoped(Effect.exit(session.append(stored(noted, {}))), { startImmediately: true })
+      yield* Deferred.await(hearing)
+      yield* Scope.close(stack, Exit.void)
+      return defectOf(yield* Fiber.join(appending))
+    })).pipe(Effect.timeout("10 seconds")))
+    // Handed over: `Core` closed after the plugin, never under it.
+    expect(appended).toBe("Success")
   })
 
   test("a turn whose end a waiting listener still hears as the Core closes does not return as if the end were handed over", async () => {
@@ -1805,19 +1888,21 @@ describe("a session plugin's bounds on its listeners and its store", () => {
       yield* Deferred.await(hearing)
       yield* Scope.close(coreScope, Exit.void)
       yield* Deferred.succeed(release, undefined)
-      return (yield* Fiber.join(turning))._tag
+      return { id, defect: defectOf(yield* Fiber.join(turning)) }
     })).pipe(Effect.timeout("3 seconds")))
-    expect(result).toBe("Failure")
+    expect(result.defect).toBe(`core.session.turn.ended of session ${result.id} was not handed over: the Core it was published on is closed`)
   })
 
   test("a fiber a body starts that never ends is interrupted when its caller's fiber ends, which it does not hold", async () => {
     let cut = false
-    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const alive = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const { turns } = yield* closable()
       const id = yield* turns.create({ owner })
-      yield* turns.turn(id, () => Effect.forkChild(Effect.onInterrupt(Effect.never, () => Effect.sync(() => { cut = true })), { startImmediately: true }))
+      const child = yield* turns.turn(id, () => Effect.forkChild(Effect.onInterrupt(Effect.never, () => Effect.sync(() => { cut = true })), { startImmediately: true }))
+      // Alive after the turn returned, before the caller's fiber ends.
+      return child.pollUnsafe() === undefined && !cut
     })).pipe(Effect.timeout("3 seconds")))
-    expect(cut).toBe(true)
+    expect({ alive, cut }).toEqual({ alive: true, cut: true })
   })
 
   test("a live event a detached fiber of a decision says at once, preempted anywhere while its turn runs on to its end, is handed over before the end or refused", async () => {
