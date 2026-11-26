@@ -70,8 +70,11 @@ imports `node:path` and must be caught.
   `dependencies` reads from its handler (ADR 0007, amended); and the two
   blocks every loop wrote, as functions that each store what they produce
   and give the work its turn (ADR 0004, amended):
-  `modelAnswer(stream, session, { onText })`, which folds the model's
-  stream into its text, calls, usage and model (`Answered`), stores them
+  `modelAnswer(stream, session, { onText, onToolParams })`, which folds the
+  model's stream into its text, calls, usage and model (`Answered`), hands
+  each piece of a call's parameters that streams before the call to
+  `onToolParams` (`ToolParamsPiece`: the call's id, the tool's name from its
+  `tool-params-start`, the piece), stores them
   as one `conversation.assistant.message` and fails with
   `ModelAnswerFailed` on an error part, storing nothing; and
   `callTool(toolkit, call, session)` (with `ModelToolCall`), which runs the
@@ -939,13 +942,45 @@ the package roots.
   its own that imports the shared charge
   (`model-spend/`, `sdk-kernel-node-model-spend`) and never the other's
   folder: `openAiCompatibleModel` (`model-openai-compatible/`,
-  `OpenAiCompatibleOptions`): chat completions, streamed, on its own wire
+  `OpenAiCompatibleOptions`): chat completions on its own wire
   (`chat-wire.entity.ts` and its functions, written again from the learn
   track's gateway wire; `@effect/ai-openai` speaks the Responses API alone),
   one adapter for OpenAI, Gemini's OpenAI-compatible endpoint and the
-  gateway, a host's body fields given opaque (`extra`) and a field a request
-  is made of refused; a user's file part and a structured answer are refused
-  before they are sent. `anthropicModel` (`model-anthropic/`,
+  gateway. `streamText` streams: text as it comes, each call's parameters as
+  `tool-params-start`, `-delta` (each piece, an empty one passed over) and
+  `-end` under the id the call is then handed on with whole (its own, or
+  `call_<index>` fixed at its start), in the order the model asked;
+  `generateText` and `generateObject` (through it) send one request with no
+  `stream` and read the `chat.completion` whole (`WireCompletion`,
+  `wholeAnswer`): its usage reported to the charge first, a body that holds
+  `{ error }`, is no completion or has no choice failed, an answer its cap
+  cut before any word failed; its headers come once the answer is made, so
+  `timeouts.response` is its wait for the whole answer and `idle` the read
+  of the body. A structured answer is asked for by its schema as
+  `response_format: { type: "json_schema", json_schema: { name, strict: true,
+  schema } }` (`responseFormatOf`; `name` the object's name in letters,
+  digits, `_` and `-`, at most 64), the schema and the answer's decoding both
+  by Effect AI's `OpenAiStructuredOutput.toCodecOpenAI` (the layer's
+  `codecTransformer`), and a schema it cannot make strict (a root that is no
+  object, a union at the root) refused with `UnsupportedSchemaError` before
+  anything is sent; the stream sends the same field when asked, though
+  Effect AI's `streamText` never asks it. A user's image (`image/*`) is an
+  `image_url` part, its address as it is or its bytes as a `data:` URL, and a
+  PDF's bytes a `file` part (`filename`, `file_data` as a `data:` URL: chat
+  completions take no PDF by address and no other file type), each file at
+  most `OPENAI_COMPATIBLE_FILE_LIMIT` bytes (20 MiB); a message of text alone
+  is still sent as a string; any other file, a PDF by address and a file
+  over the bound are refused in words before anything is sent. Body fields
+  given opaque come from the layer's `extra` and, per call, from
+  `OpenAiCompatibleRequest` (`openai-compatible-request.port.ts`, key
+  `@xandreed/sdk/node/OpenAiCompatibleRequest`, a `Context.Reference` read as
+  each call is sent, `{ body? }`, `OpenAiCompatibleRequestOptions`), its
+  fields over `extra` one level deep: Effect AI's `ProviderOptions` carries
+  no option of a provider's per call, and its own Anthropic provider reads a
+  context service the same way. A field a request is made of
+  (`REQUEST_FIELDS`), in either, is refused (`requestBody`), and the hold is
+  the body's size, files included (an image by address is not counted: the
+  provider fetches it). `anthropicModel` (`model-anthropic/`,
   `AnthropicOptions`): Effect AI's Anthropic provider, the only layer here
   that names a provider package (`@effect/ai-anthropic`), its client's two
   sends wrapped by the charge, prompt caching by the API's top-level
@@ -1135,14 +1170,22 @@ the package roots.
   the cache's shares, each failure's reason, a stream cut, an interruption,
   a connection refused, the timeouts, the cap and a missing price refusing
   before anything is sent, an answer asked for whole, and a kernel host's
-  turn with `modelAnswer` and `callTool`), and `models.test.ts` (the region
+  turn with `modelAnswer` and `callTool`; the OpenAI-compatible one's also
+  an answer asked for whole in one request with no stream, its failures and
+  its two waits,
+  a structured answer's strict schema and its decoded value, the same field
+  on the stream's body, an image's and a PDF's parts, each file refused in
+  words, a call's own body fields over `extra` and a reserved one refused,
+  the tool-params parts in order with the calls unchanged, and
+  `onToolParams` in the host's turn), and `models.test.ts` (the region
   `docs/kernel.md` quotes: the gateway's model under a ledger capped at
   five cents) and `first-program.test.ts` (the first program the README,
   getting started and the pending release notes quote, run twice over one
   folder on a fake `fetch`, the second run going on with the first's
   conversation; its copies pinned). `scripts/kernel-consumer.fixture.mjs` runs one call of each
   over a local HTTP server, one the cap refuses and one to a closed port,
-  released, on Node and on Bun. The workspace's: `files-disk/*.test.ts` (the
+  released, and one OpenAI-compatible call answered whole with its own body
+  field, on Node and on Bun. The workspace's: `files-disk/*.test.ts` (the
   files kit, the search kit over it, and each disk case: links out of the
   root, text that is not UTF-8 and a byte-order mark, the bound, what a
   listing passes over, a whole write that keeps its mode, a file the system
@@ -1200,7 +1243,8 @@ the package roots.
   `@xandreed/sdk/node`. `quality/exports-have-consumers` runs on both (`CURATED_ENTRIES`): each export is imported by another package, a script or a doc code block, or
   is tagged `@public` at its declaration.
 - `@xandreed/sdk` (`src/index.ts`): the workflow contracts (memory's: `Memory` (`MemoryFailure`), `memoryConformance` (`MemorySubject`), `memoryWrapperConformance` (`MemoryWrapperSubject`), `Tokens`, `estimateTokens`, `estimateContext`, `messageText`, `promptMessage`, `paired`, `hostNote`, `framed`, `clipTo`, `clippedMarker`, `questionOf`, `OverBudget`, `isOverBudget`, `InvalidBudget`, `pointed` (`PointerOptions`), `resultText`, `ResultPage`, `READ_RESULT`, `READ_RESULT_PAGE`; the tool call's: `CurrentTurn`, `callTool` (`ModelToolCall`, `ToolNeeds`, `OwnTools`), `SentWhole`, `planned`, `retryable`, `AnswerCut`, `attemptEvent` (`AttemptData`), `turnsOf` (`TurnRead`, `StepRead`, `CallRead`, `ResultRead`, `MessageRead`, `ClosedRead`), and the tool `ReadResult` with its handler `readResult`; asking before acting: `Approval`, `approve`, `approveIn`, `grantsOf`, `ApprovalRequest`, `Decision`, `DecidedData`, `decidedEvent`, `APPROVAL_REFUSED` (`ApprovalRefusal`, the type `approve` fails with), `DETAIL_LIMIT`, and the wrapper `autoApprove`; skills: `defineSkill` (`Skill`, `SkillOptions`), `SkillId`, `catalogue`, `loadedOf`, `LoadedSkill`, `LOAD_SKILL`, the tool `LoadSkill`, and `skills(base, ...skills)` (`SkillSet`, `SkillTools`, `Offered`, `OwnSkills`), the one value over a host's tools and skills; the facts': `Fact`, `FactId`, `FactText`, `FACT_LIMIT`, `FACTS_OWNER`, `learnedEvent` (`LearnedData`), `forgottenEvent` (`ForgottenData`), `factsOf`, `relevant`, `factsNote`, `REMEMBER_FACT`, `FORGET_FACT`, `RememberedFact`, `FactsOptions`, and from the plugin the tools `RememberFact` and `ForgetFact`, `factTools`, `factHandlers`, `memorySession`, `rememberedFacts` and `withFacts`; the summary's: `Summarizer`, `SummaryFailed`, `summarizerConformance` (`SummarizerSubject`); what the UI shows: `View`, `TextView`, `ListView`, `TableView`, `CardView`, `ViewId`, `ViewData`, `viewEvent`, `showView`, `ProgressData`, `progressEvent`, `viewsOf` (`Shown`); the inbox's: `Inbox`, the types `InboxTurn`, `InboxTurnFailure` and `Queued`, `Ticket`, `InboxRefused`, `InboxClosed`, `inboxQueuedEvent` and its data), and the stock plugins, each a layer, with what a host needs beside them: `inProcessJournal`, `sessions` (`SessionsOptions`), `flatMemory`, `flatMemoryWith` (`FlatOptions`), `summaryMemory` (`SummaryOptions`, `summarizedEvent` and its data `SummarizedData`), `scriptedModel` (`ModelScript`, `ScriptedAnswer` with its `Calls` answer and its `Fails`, worth another try or not, before anything or after some pieces, `ScriptedCalls`), the model that follows a script, for kits and tests, the inbox: `inbox`, `inboxOf` (`InboxOptions`), and the workspace: `Files`, `FilePath`, `workspacePath`, `Expected`, `FileNotFound`, `FileChanged`, `FilesRefused`, `FilesUnavailable`, `FilePage`, `FileList`, `FileWritten`, `WrittenData`, `writtenEvent`, `FILE_PAGE`, `WRITE_LIMIT`, `LIST_LIMIT`, `PATH_LIMIT`, `READ_FILE`, `LIST_FILES`, `WRITE_FILE`, `EDIT_FILE`, `filesConformance` (`FilesSubject`), `inMemoryFiles`, and the tools `ReadFile`, `ListFiles`, `WriteFile`, `EditFile` with `fileTools` and `fileHandlers`, a shell: `Shell`, `RunRequest`, `Ran`, `RunEnded`, `ShellRefused`, `ShellUnavailable`, `CommandRun`, `RUN_COMMAND`, `COMMAND_TIMEOUT_LIMIT`, `shellConformance` (`ShellSubject`), `scriptedShell` (`ScriptedRun`), and the tool `RunCommand` with `shellTools` and `shellHandlers`, search: `Search`, `SearchQuery`, `SearchMatch`, `Found`, `PatternInvalid`, `PatternProblem`, `SearchUnavailable`, `LINE_SHOWN`, `LINE_BEFORE`, `PATTERN_LIMIT`, `SEARCH_LIMIT`, `SEARCH_FILES`, `searchConformance` (`SearchSubject`), `filesSearch` (`FilesSearchOptions`), and the tool `SearchFiles` with `searchTools` and `searchHandlers`, ranking by meaning: `Embedder`, `EmbedAs`, `EmbedFailed`, `Vector`, `cosine`, `embedderConformance` (`EmbedderSubject`), `recordedEmbedder` (`RecordedOptions`, `RecordedVectors`), `VectorStore`, `VectorKey`, `VectorEntry`, `Scored`, `SearchOptions`, `RefusedBecause`, `VectorsRefused`, `VectorsUnavailable`, `KEY_LIMIT`, `vectorStoreConformance` (`VectorStoreSubject`) and `inMemoryVectors`, knowledge kept by a curator: `Curator`, `CurationJob`, `CurationFailed`, `curatorConformance` (`CuratorSubject`), the ids and texts `SourceId`, `EntityId`, `MemoryId`, `USER_ENTITY`, `USER_NAME`, `USER_ALIASES`, `EntityName`, `EntityKind`, `ENTITY_KINDS`, `ENTITY_NAME_LIMIT`, `MemoryText`, `MemoryKind`, `MemoryDay`, `MEMORY_LIMIT`, `Quote`, `QUOTE_LIMIT`, `SourceText`, `SOURCE_LIMIT`, `SourceContext`, `CONTEXT_LIMIT`, `SaidBy`, `SourcePart`, `SourceCall`, the records `sourceEvent` (`SourceData`), `entityEvent` (`EntityData`), `aliasedEvent` (`AliasedData`), `memoryEvent` (`MemoryData`), `memoryRestatedEvent` (`MemoryRestatedData`), `memoryEndedEvent` (`MemoryEndedData`, `EndedWhy`), `curatedEvent` (`CuratedData`, `Dropped`, `DROPPED_SHOWN`), `curationFailedEvent` (`CurationFailedData`), `KNOWLEDGE_OWNER`, `KNOWLEDGE_VOCABULARY`, `KNOWLEDGE_PROMPT`, `KNOWLEDGE_CHECKS`, the fold `knowledgeOf` (`Knowledge`, `KnownEntity`, `KnownMemory`, `Ended`, `KnownSource`, `SourceState`), `standing`, `endedBy`, `nextIds` (`NextIds`), `folded`, `sourceText`, `turnSource` (`TurnSource`, `TurnSourceOptions`, `TURN_MESSAGE_SHOWN`, `TURN_RESULT_SHOWN`), `shownFor` (`ShownKnowledge`, `ShownLimits`, `SHOWN_LIMITS`), `curationPrompt` (`CurationOptions`), `reviewPrompt`, `curationOf` (`ReadCuration`, `Curation`, `CurationRef`), `staged` (`Staged`, `About`), `draftsOf`, the curation step `curate` and `curateAgain` (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`, `NOT_CURATED`), `knowledgeSession`, `knowledgeJournal`, `keptFrom` (`KeptRecords`), recall from the knowledge: `askedOf` (`Asked`), `seedsOf` (`Seed`, `SeedWay`), `keywordScores` (`ScoredMemory`), `recallKnowledge` (`KnowledgeRecall`, `FusedMemory`, `ListPlace`, `WalkedMemory`, `Bridge`, `SentMemory`), `knowledgeNote`, `knowledgeRecalledOf`, `knowledgeRecalledEvent` (`KnowledgeRecalledData`, `RecalledWhy`), `checkedKnowledgeOptions` (`KnowledgeOptions`, `KnowledgeRecallOptions`, `KNOWLEDGE_RECALL`), `KNOWLEDGE_SHOWN`, `ASKED_SHOWN`, `BEFORE_SHOWN`, and the wrapper `withKnowledge`; found by meaning too: `RecallWeights`, `WORDS_WEIGHTS`, `ByMeaning`, `FoundText`, `MeaningPlace`, `meaningTexts`, `meaningKey`, `MEANING_MODEL_LIMIT`, `SKIPPED_SHOWN`, `checkedMeaningOptions` (`MeaningOptions`, `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`) and the wrapper `withKnowledgeByMeaning`, and background tasks: `Tasks`, `TaskReports`, `TaskId`, `TaskReport`, `TaskOutcome`, `StartedTask`, `TaskRefused`, `TasksOptions`, `taskReport`, `TASKS_OWNER`, `TASK_LIMIT`, `REPORT_LIMIT`, `DEFAULT_RUNNING`, `START_TASK`, `CANCEL_TASK`, `tasks` (`TaskRun`), and the tools `StartTask`, `CancelTask` with `taskTools` and `taskHandlers`. No loop and no tool service: the host writes its turn over these, core's conversation records and Effect AI's `Toolkit` (ADRs 0003 and 0004). A first cut: it changes as the parts it leaves out return.
-- `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`), `postgresJournal` (`PostgresJournalOptions`, `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`) and `JournalOpenFailed` (`OpenRefusal`); the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the feed's SSE peer `sseNodePeer` (`SseNodePeerOptions`, `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.- `@xandreed/sdk`, the media store (ADR 0034): `MediaStore`, `MediaHash`, `MediaRefused` (`MediaRefusedBecause`), `MediaUnavailable`, `MediaDamaged`, `MEDIA_LIMIT`, `mediaHashOf`, `checkedBytes`, `mediaStoreConformance` (`MediaStoreSubject`) and `inMemoryMedia` (`InMemoryMediaOptions`). The contract (`contracts/media`): its entities, the pure SHA-256 and the byte check both stores call, and its kit, whose self-test (`media.conformance.test.ts`) holds the eight ids and a careless store for each, failing that check alone; `plugins/media-in-memory`: a map in a `Ref`.
+- `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`), `postgresJournal` (`PostgresJournalOptions`, `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`) and `JournalOpenFailed` (`OpenRefusal`); the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`, with `OpenAiCompatibleRequest` (`OpenAiCompatibleRequestOptions`), a call's own body fields, and `OPENAI_COMPATIBLE_FILE_LIMIT`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the feed's SSE peer `sseNodePeer` (`SseNodePeerOptions`, `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.
+- `@xandreed/sdk`, the media store (ADR 0034): `MediaStore`, `MediaHash`, `MediaRefused` (`MediaRefusedBecause`), `MediaUnavailable`, `MediaDamaged`, `MEDIA_LIMIT`, `mediaHashOf`, `checkedBytes`, `mediaStoreConformance` (`MediaStoreSubject`) and `inMemoryMedia` (`InMemoryMediaOptions`). The contract (`contracts/media`): its entities, the pure SHA-256 and the byte check both stores call, and its kit, whose self-test (`media.conformance.test.ts`) holds the eight ids and a careless store for each, failing that check alone; `plugins/media-in-memory`: a map in a `Ref`.
 - `@xandreed/sdk`, a feed for a browser (ADR 0039): `Feed`, `FeedProjection`, `FeedFramesOptions`, `FeedFailure`, `SsePeer`, `FeedEvent`, `FeedData`, `FeedPayload`, `FeedRecord`, `FeedLive`, `FeedReady`, `FeedHeartbeat`, `FeedFrame`, `FeedRefused` (`FeedRefusedBecause`), `FeedPayloadInvalid`, `ssePreamble`, `LIVE_HELD`, `FEED_PAGE`, `encodeSse`, `payloadOf`, `afterOf`, `statusOf`, `ownedJournal`, `serveSse`, `feedConformance` (`FeedSubject`) and `feed` (`FeedOptions`, `FEED_TIMING`). Tests: `contracts/feed/feed.entity.functions.test.ts` (each frame's block pinned, a name that could end its line refused, `payloadOf`, `afterOf`, `nextPollMs`), `contracts/feed/feed.usecase.test.ts` (`serveSse`: the blocks and one end, a failure before the first frame answered 403, 503 or 500 with nothing written, a failure after a frame ending the response, a client that leaves never ended; `ownedJournal`'s refusals), `contracts/feed/feed.conformance.test.ts` (the seven ids, the stock feed passing, and a careless feed for each check failing it alone, `live` by three: live frames before ready, as records, with a seq), `plugins/feed/feed.adapter.test.ts` (the kit; a record stored inside the first read arriving at once with polls a minute apart, which fails when the wake is followed after the read; a record stored after ready arriving long before a poll; one another process stored arriving by polling; a projection's none moving the cursor; the longest duration; a heartbeat `heartbeatMs` after the last frame, a live one included, on Effect's test clock, which fails with the wait left to the poll; a cursor at the end, and one past it seeing only the record past it; a journal of 1,202 records projected 500 before its first frame; a live stream never pulled for a refused feed; a live stream that ends or fails; a payload no feed can send; the stream's services reaching the projection; options refused, a poll cap over the heartbeat among them).
 
 ## Model-facing text

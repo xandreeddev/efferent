@@ -68,6 +68,36 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   in the kernel; its snapshot fold and its WebSocket transport do not
   return.
 
+- `@xandreed/sdk/node`: `openAiCompatibleModel` serves every model role
+  through Effect AI's `LanguageModel`. `generateObject` asks for a
+  structured answer by its schema, sent as `response_format: { type:
+  "json_schema", json_schema: { name, strict: true, schema } }` and decoded
+  by Effect AI's `OpenAiStructuredOutput` rules (the layer's
+  `codecTransformer`); a schema those rules cannot make strict is refused
+  with `UnsupportedSchemaError` before anything is sent. A user's image
+  (`image/*`, bytes or an address) is sent as an `image_url` part and a
+  PDF's bytes as a `file` part, each file at most
+  `OPENAI_COMPATIBLE_FILE_LIMIT` (20 MiB); another file type, a PDF by
+  address and a file over the bound are refused in words. A call's own
+  body fields come from `OpenAiCompatibleRequest`
+  (`OpenAiCompatibleRequestOptions`: `{ body }`), provided around that call
+  and merged over the layer's `extra` one level deep, a field a request is
+  made of refused in either. `streamText` hands each call's parameters on
+  as they come (`tool-params-start`, `tool-params-delta`,
+  `tool-params-end`, under the id the call then comes with whole).
+- `@xandreed/sdk`: `modelAnswer(stream, session, { onToolParams })` hands
+  each piece of a call's parameters to the host as it streams
+  (`ToolParamsPiece`: the call's id, the tool's name, the piece); what it
+  stores is unchanged.
+
+### Changed
+
+- `@xandreed/sdk/node`: `openAiCompatibleModel`'s `generateText` sends one
+  request with no `stream` and reads the `chat.completion` whole, where it
+  collected the stream before; its usage settles the charge as the
+  stream's did. Its headers come once the answer is made, so
+  `timeouts.response` is the wait for the whole answer there.
+
 ## 0.24.0 — 2026-11-24
 
 ### Added

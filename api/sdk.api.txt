@@ -411,6 +411,7 @@ interface StepRead
 interface SummarizerSubject
 interface SummaryOptions
 interface TasksOptions
+interface ToolParamsPiece
 interface TurnRead
 interface TurnSource
 interface TurnSourceOptions

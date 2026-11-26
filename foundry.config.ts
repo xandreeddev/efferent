@@ -370,7 +370,8 @@ const config: typeof GateSuiteConfig.Encoded = {
       // a folder per provider. The Anthropic one is the only layer that names a provider
       // package (`@effect/ai-anthropic`); the OpenAI-compatible one speaks its wire itself.
       { name: "sdk-kernel-node-model-spend", path: "packages/sdk/src/node/model-spend/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai", "effect/http"] },
-      { name: "sdk-kernel-node-model-openai-compatible", path: "packages/sdk/src/node/model-openai-compatible/**", canImport: ["sdk-kernel-node-model-spend", "core-kernel"], externals: ["effect", "effect/ai", "effect/http"] },
+      // `effect/encoding` for a user's file, sent as base64 in a `data:` URL.
+      { name: "sdk-kernel-node-model-openai-compatible", path: "packages/sdk/src/node/model-openai-compatible/**", canImport: ["sdk-kernel-node-model-spend", "core-kernel"], externals: ["effect", "effect/ai", "effect/encoding", "effect/http"] },
       { name: "sdk-kernel-node-model-anthropic", path: "packages/sdk/src/node/model-anthropic/**", canImport: ["sdk-kernel-node-model-spend", "core-kernel"], externals: ["effect", "effect/ai", "effect/http", "@effect/ai-anthropic"] },
       // An embedder over the OpenAI-compatible `/embeddings` wire (ADR 0032): the contract it implements, and the charge the
       // model providers share, since its requests charge the ledger as theirs do.

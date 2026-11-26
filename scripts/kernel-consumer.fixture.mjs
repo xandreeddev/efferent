@@ -12,7 +12,7 @@ import { assistantMessage, Core, inspectionOf, JournalStorage, journalStorageCon
 import { afterOf, Feed, FeedEvent, feed, feedConformance, serveSse } from "@xandreed/sdk"
 import { sseNodePeer } from "@xandreed/sdk/node"
 import { callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
-import { anthropicModel, directoryJournal, directoryMedia, diskFiles, flushTelemetry, isSpendRefusal, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, processShell, sqliteJournal } from "@xandreed/sdk/node"
+import { anthropicModel, directoryJournal, directoryMedia, diskFiles, flushTelemetry, isSpendRefusal, OpenAiCompatibleRequest, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, processShell, sqliteJournal } from "@xandreed/sdk/node"
 
 const system = "You are a kit."
 const budgetTokens = 200
@@ -360,7 +360,8 @@ assert.deepEqual(composed.seen, ["noted: built"])
 /**
  * The Node entry's model providers, one streamed call each over a local HTTP server that answers as the provider's
  * stream does, each charging a ledger: settled at the usage reported, a call over the ledger's cap refused before it
- * is sent, and a call to a closed port released.
+ * is sent, and a call to a closed port released; and one call of the OpenAI-compatible provider answered whole, its
+ * own body field sent.
  */
 const sseOf = (events) => events.map((event) => `${event.type === undefined ? "" : `event: ${event.type}\n`}data: ${JSON.stringify(event)}\n\n`).join("")
 const served = []
@@ -369,6 +370,13 @@ const server = createServer((request, response) => {
   request.on("data", (chunk) => { body += chunk })
   request.on("end", () => {
     served.push(request.url)
+    // An answer asked for whole: the chat completion as one object, with the call's own field said back.
+    const asked = request.url.startsWith("/v1/chat/completions") ? JSON.parse(body) : {}
+    if (request.url.startsWith("/v1/chat/completions") && asked.stream !== true) {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: `Hello, ${asked.prompt_cache_key}!` }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 2 } }))
+      return
+    }
     response.writeHead(200, { "content-type": "text/event-stream" })
     response.end(request.url.startsWith("/v1/chat/completions")
       ? `${sseOf([{ choices: [{ delta: { content: "Hello" } }] }, { choices: [{ delta: { content: "!" }, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } }])}data: [DONE]\n\n`
@@ -392,8 +400,14 @@ const callOver = (layer) => Effect.runPromise(Effect.gen(function* () {
     ? { refused: isSpendRefusal(result.failure), totals }
     : { text: result.success.filter((part) => part.type === "text-delta").map((part) => part.delta).join(""), totals }
 }).pipe(Effect.provide(Layer.provideMerge(layer, modelSpendMemory)), Effect.timeout("20 seconds")))
+/** One call answered whole, with a body field of its own (`OpenAiCompatibleRequest`), charging a ledger. */
+const wholeOver = (layer) => Effect.runPromise(Effect.gen(function* () {
+  const response = yield* LanguageModel.generateText({ prompt: "Hi" }).pipe(Effect.provideService(OpenAiCompatibleRequest, { body: { prompt_cache_key: "kit" } }))
+  return { text: response.text, totals: yield* (yield* ModelSpend).totals }
+}).pipe(Effect.provide(Layer.provideMerge(layer, modelSpendMemory)), Effect.timeout("20 seconds")))
 const providers = {
   openAiCompatible: await callOver(openAiCompatibleModel({ model: "m", baseUrl: `${base}/v1`, apiKey: Redacted.make("k"), maxOutputTokens: 100, spend: spendOf("m") })),
+  openAiCompatibleWhole: await wholeOver(openAiCompatibleModel({ model: "m", baseUrl: `${base}/v1`, apiKey: Redacted.make("k"), maxOutputTokens: 100, spend: spendOf("m") })),
   anthropic: await callOver(anthropicModel({ model: "claude", baseUrl: base, apiKey: Redacted.make("k"), maxOutputTokens: 100, spend: spendOf("claude") })),
   overCap: await callOver(openAiCompatibleModel({ model: "m", baseUrl: `${base}/v1`, maxOutputTokens: 100, spend: spendOf("m", { total: 0.0001 }) })),
 }
@@ -406,11 +420,12 @@ await new Promise((resolve) => closed.close(resolve))
 providers.connectionRefused = await callOver(openAiCompatibleModel({ model: "m", baseUrl: `http://127.0.0.1:${closedPort}/v1`, maxOutputTokens: 100, spend: spendOf("m") }))
 assert.deepEqual(providers, {
   openAiCompatible: { text: "Hello!", totals: { settled: (10 * 1 + 2 * 5) / 1_000_000, reserved: 0 } },
+  openAiCompatibleWhole: { text: "Hello, kit!", totals: { settled: (10 * 1 + 2 * 5) / 1_000_000, reserved: 0 } },
   anthropic: { text: "Hello!", totals: { settled: (10 * 1 + 2 * 5) / 1_000_000, reserved: 0 } },
   overCap: { refused: true, totals: { settled: 0, reserved: 0 } },
   connectionRefused: { refused: false, totals: { settled: 0, reserved: 0 } },
 })
-assert.deepEqual(served, ["/v1/chat/completions", "/v1/messages"])
+assert.deepEqual(served, ["/v1/chat/completions", "/v1/chat/completions", "/v1/messages"])
 
 /**
  * The Node entry's embedder over a local HTTP server that answers as the `/embeddings` wire does (a vector per text by

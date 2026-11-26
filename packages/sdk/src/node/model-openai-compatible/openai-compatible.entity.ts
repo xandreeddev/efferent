@@ -16,7 +16,10 @@ import type { SpendOptions, Timeouts } from "../model-spend/model-spend.entity.j
  *   or `max_completion_tokens`, which OpenAI's reasoning models ask for.
  * - `extra`: body fields sent as given, opaque: the gateway's `providerOptions`, a `prompt_cache_key`, a
  *   `reasoning_effort`. A field a request is made of (`model`, `messages`, `tools`…) is refused, never replaced.
- * - `timeouts`: how long to wait for the headers and between two pieces of the answer.
+ * - `timeouts`: how long to wait for the headers and between two pieces of the answer. An answer asked for whole
+ *   (`generateText`, `generateObject`) has its headers once the model has written it, so `response` (a minute by
+ *   default) is its wait for the whole answer, and `idle` the read of its body: a host whose answers take longer
+ *   gives a longer `response`.
  * - `spend`: how each call charges the `ModelSpend` ledger in context (ADR 0026).
  * - `provider`: the name a call's span gives the provider (`gen_ai.provider.name`, ADR 0030): `openai` by default;
  *   OpenTelemetry's names for the others are `gcp.gemini` and `deepseek`, and a gateway takes its own.
@@ -34,6 +37,27 @@ export interface OpenAiCompatibleOptions {
   readonly spend: SpendOptions
   readonly provider?: string
 }
+
+/**
+ * What one call of an `openAiCompatibleModel` adds to its request (`OpenAiCompatibleRequest`):
+ *
+ * - `body`: body fields sent as given, opaque, over the layer's `extra` (a field both name is this call's, whole:
+ *   the merge is one level deep): a `prompt_cache_key`, the gateway's `providerOptions`, a `reasoning_effort`. A field
+ *   a request is made of is refused, never replaced.
+ *
+ * @public
+ */
+export interface OpenAiCompatibleRequestOptions {
+  readonly body?: Schema.JsonObject
+}
+
+/**
+ * The most bytes one file of a user's message may hold (20 MiB, OpenAI's bound for an image): a file over it is
+ * refused before anything is sent. An image given by its address is not counted: the provider fetches it.
+ *
+ * @public
+ */
+export const OPENAI_COMPATIBLE_FILE_LIMIT = 20 * 1024 * 1024
 
 /** The `AiError` module this provider's failures name. */
 export const OPENAI_COMPATIBLE = "OpenAiCompatible"

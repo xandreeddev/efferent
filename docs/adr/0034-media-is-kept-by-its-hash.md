@@ -82,6 +82,9 @@ parts (`openAiCompatibleModel` refuses a file part today), and a change to memor
 today (a memory would resolve a key to bytes as it builds a context). It is the next media cut, after the release.
 So this store adds no journal record and changes no stored format.
 
+*Amended 2026-11-26 (ADR 0026, amended).* `openAiCompatibleModel` now sends a user's image and a PDF's bytes in a
+prompt a host builds; the record that names a key and the memory that resolves it are still to come.
+
 ## Consequences
 
 - A host on Node or Bun, or in a page, keeps the bytes it will send a model under keys a journal can hold, with the

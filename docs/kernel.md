@@ -301,11 +301,15 @@ const turn = (conversation: SessionId, message: string) =>
   "deferred"` a call the model got wrong (a tool that does not exist,
   parameters that do not decode) comes through as it is; the default would
   fail the stream, and with it the turn.
-- **`modelAnswer(stream, session, { onText })` reads one call's answer**
+- **`modelAnswer(stream, session, { onText, onToolParams })` reads one call's answer**
   from the model's stream, in the turn it belongs to, and stores it: the
   text, each piece handed to `onText` as it arrives, the calls the model
   made, and what the provider reported it cost and which model answered, as
-  one `conversation.assistant.message`. The stream is the host's: it calls
+  one `conversation.assistant.message`. A call's parameters that stream
+  before the call (`tool-params-start`, `tool-params-delta`) are handed to
+  `onToolParams` piece by piece, with the call's id and the tool's name, so
+  a host can show a call while it is written; only the call whole is
+  stored. The stream is the host's: it calls
   the model with its own prompt, tools and options. A stream that reports
   an error fails with `ModelAnswerFailed`, and nothing is stored.
 - **`callTool(toolkit, call, session)` runs one call** in the turn it
@@ -2700,6 +2704,24 @@ A failure is an `AiError` whose reason says whether another try is worth it
 (`retryable`, so a planned call retries a rate limit or a provider's own
 error, and not a refused key). The providers send over `fetch`, on Node and
 on Bun; a test gives its own with `FetchHttpClient.Fetch`.
+
+`openAiCompatibleModel` serves each model role a host has through Effect AI's
+`LanguageModel` as it is. `streamText` streams the text, and each tool call's
+parameters as they are written (`tool-params-start`, `-delta`, `-end`, under
+the id the call then comes with whole), which `modelAnswer` hands to
+`onToolParams`. `generateText` sends one request that is not streamed and
+reads the answer whole, its usage settling the charge; `generateObject` asks
+for a structured answer by its schema, sent as a strict JSON schema
+(`response_format` of type `json_schema`) and decoded by the same rules
+(Effect AI's `OpenAiStructuredOutput`), and refuses a schema those rules
+cannot make strict before anything is sent. A user's image, as bytes or by
+its address, and a PDF's bytes go in the message beside its text, each file
+at most `OPENAI_COMPATIBLE_FILE_LIMIT` (20 MiB); another type of file, or a
+PDF by its address, is refused in words before anything is sent. Body fields
+a host sets for one call (a `prompt_cache_key`, the gateway's routing order,
+a reasoning effort) need no new layer: provided as `OpenAiCompatibleRequest`
+around that call, they go over the layer's `extra`, and a field a request is
+made of is refused in either.
 
 ### An embedder that charges it
 
