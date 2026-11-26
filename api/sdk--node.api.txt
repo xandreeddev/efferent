@@ -16,7 +16,9 @@ const POSTGRES_STORE
 const PostgresMarker
 const SQLITE_APPLICATION_ID
 const SQLITE_SCHEMA
+const SSE_HEADERS
 const SpendOptions
+const SseContentEncoding
 const anthropicModel
 const directoryJournal
 const directoryMedia
@@ -33,6 +35,8 @@ const postgresJournal
 const processShell
 const spendRefusalOf
 const sqliteJournal
+const sseContentEncodingOf
+const sseNodePeer
 interface AnthropicOptions
 interface DirectoryJournalOptions
 interface DirectoryMediaOptions
@@ -45,6 +49,7 @@ interface OtlpTelemetryOptions
 interface PostgresJournalOptions
 interface ProcessShellOptions
 interface SqliteJournalOptions
+interface SseNodePeerOptions
 interface Timeouts
 type AnthropicEffort
 type DirectoryMarker
@@ -55,3 +60,4 @@ type OtlpProtocol
 type OtlpTemporality
 type PostgresMarker
 type SpendOptions
+type SseContentEncoding

@@ -788,6 +788,91 @@ result, no message of the next prompt holds the table (the call and "shown
 as squares" do), and the same table returned as the tool's result instead
 is sent in every later request.
 
+## A feed for a browser
+
+A page that draws a conversation as it goes on reads the session's records,
+not the model's stream, so a reload, a second tab or a dropped connection
+draws the same thing (ADR 0039). `Feed.frames(session, owner, after,
+project, options?)` is a stream of frames over Server-Sent Events:
+
+- The journal's header must name `owner`. The first read checks it: a
+  session that is another owner's (`NotOwner`) or that does not exist
+  (`Missing`) is `FeedRefused`, the stream's failure before any frame.
+- Every record after `after`, a `Seq` (0 for the whole journal), comes in
+  the journal's order, once and with no gap, each through the host's
+  `project` as a `FeedRecord` whose `seq` is the record's and is the SSE
+  `id`. A browser that reconnects sends it back as `Last-Event-ID`, and
+  `afterOf` reads it. The projection is an Effect given the whole record,
+  its message included, so a host renders HTML in it; `none` sends nothing,
+  and the cursor passes the record all the same. `names` limits the records
+  it is given.
+- One `FeedReady` follows the records the journal held when the feed first
+  read it, sent `FEED_PAGE` (500) at a time; then each record stored after,
+  as it is stored; a `FeedHeartbeat` when the feed has sent nothing, no
+  record and no live frame, for `heartbeatMs`. The stream ends after
+  `maxDurationMs`, and the browser reconnects from its cursor.
+- `live`, a stream of the host's own `FeedLive` frames (a reply as it
+  streams), is followed once the owner check passed and sent after the
+  ready frame, with no `id`: a live frame never moves a client's cursor, and
+  a client that reconnects gets only what the journal kept.
+
+The stock plugin, `feed(options)`, reads with `JournalStorage.read(id,
+from)` from the cursor on, and wakes on `Core`'s announcement of a record of
+the session, which it follows before its first read, so a record stored
+while it reads is not missed. Between announcements it polls (`pollMs`,
+backing off to `maxPollMs`, which may not be more than `heartbeatMs`), so a
+record another process stored arrives too, and it wakes when a heartbeat
+comes due. It reads and never writes. `encodeSse` writes a frame as one
+block and `serveSse(frames, peer)` serves a stream to one client and always
+ends its response: nothing is written before the first frame, so a feed
+that fails before it is answered with a status alone (`statusOf`: 403 for a
+refusal, 503 for a store that cannot be reached, 500 otherwise) rather than
+a stream a browser would reconnect to, and a client that leaves stops it. On
+the Node entry, `sseNodePeer` is that
+peer over a `node:http` response, compressed when the request's
+`Accept-Encoding` takes Brotli or gzip, each frame flushed as it is written:
+
+```ts
+import type { IncomingMessage, ServerResponse } from "node:http"
+import { Effect, Option, Schema } from "effect"
+import { messageOf, Owner, Seq } from "@xandreed/core"
+import { afterOf, messageText, payloadOf, serveSse } from "@xandreed/sdk"
+import type { FeedPayloadInvalid, FeedProjection } from "@xandreed/sdk"
+import { sseNodePeer } from "@xandreed/sdk/node"
+
+// What the client draws: each message's text, under its record's name; any other record passes.
+const text = payloadOf(Schema.Struct({ text: Schema.String }))
+const project: FeedProjection<FeedPayloadInvalid> = (record) => Option.match(messageOf(record), {
+  onNone: () => Effect.succeedNone,
+  onSome: (message) => Effect.map(text(record.name, { text: messageText(message) }), Option.some),
+})
+
+/** One request: the conversation's feed for the person the host signed in, from where their browser was. */
+const serve = (request: IncomingMessage, response: ServerResponse) => {
+  // Where the client was: the last record it got, which a browser sends back as Last-Event-ID when it reconnects.
+  const after = Option.getOrElse(afterOf(request.headers["last-event-id"]), () => Seq.make(0))
+  const owner = Owner.make(String(request.headers["x-user"]))      // the host's own sign-in: the feed checks the owner it is given
+  return Effect.gen(function* () {
+    const peer = yield* sseNodePeer(response, { acceptEncoding: request.headers["accept-encoding"] ?? "" })
+    // The response is ended however the feed ends: refused before its first frame with a 403, failed with a 500.
+    yield* serveSse(feed.frames(session, owner, after, project), peer).pipe(
+      Effect.catch((failure) => Effect.logWarning("the feed ended", failure)),
+    )
+  })
+}
+```
+
+`sse-node-peer.adapter.test.ts` runs it in a `node:http` server: a client
+that names record 2 gets record 3 and ready, another person gets a 403 with
+nothing of the feed written, a projection that fails while the client
+catches up ends the response with a 500, gzip and Brotli carry each frame as
+it is written, and a client that leaves stops the serving. What a page starts
+from, the kernel leaves to the host: one that draws a fold of the journal
+instead of replaying it reads the journal with `ownedJournal(session,
+owner)`, the feed's own check, folds it, sends the fold as a record frame
+at the journal's last `seq`, and follows the feed from there. There is no
+WebSocket transport.
+
 ## Records and tags
 
 A stored event is an envelope: its place in the journal (`seq`), when it was
@@ -2672,6 +2757,7 @@ fail on a careless plugin written for it.
 | `Embedder` | `embedderConformance`, over texts the subject gives | |
 | `VectorStore` | `vectorStoreConformance` | |
 | `MediaStore` | `mediaStoreConformance`, at the store's own `maxBytes` | |
+| `Feed` | `feedConformance`, over a feed and the sessions that write to its store | |
 | `ModelSpend` | `modelSpendConformance` | |
 | `Tasks` | none | one plugin, `tasks(run)`, held by its own tests; a kit comes with a second |
 | `TaskReports` | none | the host's sink, one call that puts a report in its queue: the tests hold the plugin's side (a delivery that waits keeps its task's slot) |

@@ -400,7 +400,33 @@ imports `node:path` and must be caught.
   the report's words (`reportText`), the limits and refusals; no kit (one
   plugin); `contracts/inbox` holds `Inbox`, its turn function
   (`InboxTurn`, failing with `InboxTurnFailure`), its ticket, refusals and
-  event. A contract imports core's kernel and other contracts, never a
+  event; `contracts/feed` holds a session's records for a browser (ADR
+  0039): `Feed` (`feed.port.ts`, key `@xandreed/sdk/Feed`:
+  `frames(session, owner, after, project, { names?, live? })`, a stream
+  that fails with `FeedRefused` (`Missing`, `NotOwner`) before any frame
+  when the journal's header does not name `owner`, then sends each record
+  after the `Seq` once, in order, through the host's `FeedProjection` (an
+  Effect given the whole `StoredEvent`, its error and needs the stream's)
+  as a `FeedRecord` (`seq`, the SSE id), one `FeedReady`, the records
+  stored later and `FeedHeartbeat`s, with the host's `FeedLive` frames
+  after ready, no id, at most `LIVE_HELD` held; `FeedFailure`; `SsePeer`,
+  write, closed and end), the frames' entities (`FeedEvent`, one line,
+  never `ready`; `FeedData`, a JSON object; `FeedPayload`;
+  `FeedPayloadInvalid`; `ssePreamble`), the pure `encodeSse`, `payloadOf`
+  (a host's schema to a payload, an `undefined` field left out),
+  `afterOf` (a `Last-Event-ID` as `Option<Seq>`), `ownedBy`, `refusalOf`
+  and `nextPollMs`; `feed.usecase.ts`: `ownedJournal(session, owner,
+  from?)` (the check as a read, span `feed.owned_journal`) and
+  `serveSse(frames, peer)` (nothing written before the first frame, so a
+  feed that fails before it is answered with `peer.refuse(statusOf(…))`,
+  403 for a refusal, 503 for a store out of reach, 500 otherwise; the
+  response ended once after the frames or a later failure, never for a
+  client that left; span `feed.serve_sse`), with `statusOf`, `nextWaitMs`
+  (the poll's wait cut short by a heartbeat due or the end) and
+  `FEED_PAGE` (500, the records projected and sent at a time); and
+  its kit (`feedConformance`, `FeedSubject`: a feed and the sessions over
+  its store, `waitMs`; `resume`, `order`, `names`, `live`, `owner`,
+  `heartbeat`, `later`). A contract imports core's kernel and other contracts, never a
   plugin; a plugin imports contracts and core's kernel, never another
   plugin's folder: the boundaries gate refuses both. The memory kit builds
   its checks with `contracts/conformance.entity.functions.ts`, a copy of
@@ -511,7 +537,22 @@ imports `node:path` and must be caught.
   until one match past the limit, a file declined or gone passed over and
   counted, `FilesUnavailable` as `SearchUnavailable`; it imports no runtime
   module), `tool-search` (`SearchFiles`, `searchTools`, `searchHandlers`:
-  `searchFiles`, at most `SEARCH_LIMIT` (50) matches) and `inbox`. `summaryMemory` takes `pointers` and reads
+  `searchFiles`, at most `SEARCH_LIMIT` (50) matches), `feed`
+  (`feed(options)`, `FeedOptions`, `FEED_TIMING`: `Feed` over
+  `JournalStorage.read(id, after + 1)` and `Core.events`, a stored
+  announcement of the session waking it through a sliding queue of one,
+  followed before the first read so a record stored while it reads is
+  not missed; between announcements a poll of `pollMs` (250) doubling to
+  `maxPollMs` (2,000) while nothing comes, for a record another process
+  stored; the first read the owner check, its records sent `FEED_PAGE` at
+  a time, then ready; a heartbeat `heartbeatMs` (15,000) after the last
+  frame of any kind, live frames included (`lastSent`, a `Ref` both sides
+  set; each wait cut short when it comes due), the end after
+  `maxDurationMs` (300,000); the host's live stream followed once the
+  owner check passed; each projected payload and live frame decoded, one
+  no feed can send failing it with `FeedPayloadInvalid`; options that are
+  none, and a `maxPollMs` over `heartbeatMs`, die where the layer is
+  built) and `inbox`. `summaryMemory` takes `pointers` and reads
   each record through `pointed` before it counts or folds. No plugin calls a model or runs a tool:
   the host's turn does, through Effect AI's `LanguageModel` and `Toolkit`
   (ADR 0004: no tool service in the kernel).
@@ -786,7 +827,7 @@ imports `node:path` and must be caught.
   `send` returns the reply's text); `testing.port.ts` holds `Label`, a
   stand-in contract for `wrapping`, and `Helper`, the contract the
   `delegate` tool of `sub-agent` needs, quoted by `docs/kernel.md`. `scripts/kernel-consumer.fixture.mjs`
-  runs the storage, sessions, memory, files, embedder and vector store kits, one turn of a host's own over a stack of layers,
+  runs the storage, sessions, memory, files, embedder, vector store and feed kits, one turn of a host's own over a stack of layers,
   two messages queued with the inbox, a host's turn with tools (`toolTurn`)
   and a consumer's own contract
   composed as a layer, from the packed packages, on Node and on Bun
@@ -802,7 +843,7 @@ that does). Each folder is a layer of its own, before `sdk-kernel`:
 `sdk-kernel-node-writer` (`writer/`, the one-writer lock the stores share),
 `sdk-kernel-node-model-spend` (`model-spend/`, the charge the model
 providers share), one per port (`journal-directory/`, `journal-sqlite/`,
-`journal-postgres/`, `model-openai-compatible/`, `model-anthropic/`, `embedder-openai-compatible/`, `media-directory/`, and the workspace's
+`journal-postgres/`, `model-openai-compatible/`, `model-anthropic/`, `embedder-openai-compatible/`, `media-directory/`, the feed's `feed-sse/`, and the workspace's
 `files-disk/` and `shell-process/`, which import the contract they implement
 from `sdk-kernel-contracts`), which imports core's kernel
 and the folder it shares and never another port's folder, and
@@ -971,6 +1012,30 @@ the package roots.
   each, unless the host gives its own.
   `scripts/kernel-consumer.fixture.mjs` runs the kit over a local server
   and a call the cap refuses, on Node and on Bun.
+- A feed's SSE peer (ADR 0039): `sseNodePeer(response, { headers?,
+  writeTimeout?, acceptEncoding? })` (`feed-sse/`, `SseNodePeerOptions`,
+  `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`), the
+  contract's `SsePeer` over a `node:http` response, importing the feed
+  contract alone: the status and headers written with the first chunk
+  (or the end), never before; `refuse(status)`, a response nothing was
+  written to answered with the status alone; the client gone on the
+  response's `close` (Node) or its socket's (Bun, which never closes a
+  response whose client left), a pipelined response with no socket yet
+  not gone and listening on the socket it is given (`socket`), every
+  listener off once the response finishes; a write not taken within
+  `writeTimeout` (2 seconds) drops the client; with `acceptEncoding`,
+  Brotli (text mode, quality 5) or gzip piped into the response, flushed
+  after every write, `content-encoding` and `vary: accept-encoding`.
+  Tests: `feed-sse/*.test.ts` (a `node:http` server serving `serveSse`
+  over it, the region `docs/kernel.md` quotes: a client that names record 2
+  gets record 3 and ready, no cursor the whole journal, another owner a
+  403 with nothing of the feed written, a projection failing during the
+  catch-up a 500, gzip and Brotli read as each frame comes, a client that
+  leaves stopping the serving; over a fake response that finishes without
+  closing, no listener left on its socket, a pipelined response not gone
+  until its socket closes, and `refuse`; the coding table), and
+  `scripts/kernel-consumer.fixture.mjs`
+  serves a feed the same way on Node and on Bun.
 - The media store in a folder (ADR 0034): `directoryMedia({ directory,
   maxBytes? })` (`media-directory/`, `DirectoryMediaOptions`), `MediaStore`
   over `node:fs`, importing the media contract alone: `media.json`
@@ -1135,8 +1200,8 @@ the package roots.
   `@xandreed/sdk/node`. `quality/exports-have-consumers` runs on both (`CURATED_ENTRIES`): each export is imported by another package, a script or a doc code block, or
   is tagged `@public` at its declaration.
 - `@xandreed/sdk` (`src/index.ts`): the workflow contracts (memory's: `Memory` (`MemoryFailure`), `memoryConformance` (`MemorySubject`), `memoryWrapperConformance` (`MemoryWrapperSubject`), `Tokens`, `estimateTokens`, `estimateContext`, `messageText`, `promptMessage`, `paired`, `hostNote`, `framed`, `clipTo`, `clippedMarker`, `questionOf`, `OverBudget`, `isOverBudget`, `InvalidBudget`, `pointed` (`PointerOptions`), `resultText`, `ResultPage`, `READ_RESULT`, `READ_RESULT_PAGE`; the tool call's: `CurrentTurn`, `callTool` (`ModelToolCall`, `ToolNeeds`, `OwnTools`), `SentWhole`, `planned`, `retryable`, `AnswerCut`, `attemptEvent` (`AttemptData`), `turnsOf` (`TurnRead`, `StepRead`, `CallRead`, `ResultRead`, `MessageRead`, `ClosedRead`), and the tool `ReadResult` with its handler `readResult`; asking before acting: `Approval`, `approve`, `approveIn`, `grantsOf`, `ApprovalRequest`, `Decision`, `DecidedData`, `decidedEvent`, `APPROVAL_REFUSED` (`ApprovalRefusal`, the type `approve` fails with), `DETAIL_LIMIT`, and the wrapper `autoApprove`; skills: `defineSkill` (`Skill`, `SkillOptions`), `SkillId`, `catalogue`, `loadedOf`, `LoadedSkill`, `LOAD_SKILL`, the tool `LoadSkill`, and `skills(base, ...skills)` (`SkillSet`, `SkillTools`, `Offered`, `OwnSkills`), the one value over a host's tools and skills; the facts': `Fact`, `FactId`, `FactText`, `FACT_LIMIT`, `FACTS_OWNER`, `learnedEvent` (`LearnedData`), `forgottenEvent` (`ForgottenData`), `factsOf`, `relevant`, `factsNote`, `REMEMBER_FACT`, `FORGET_FACT`, `RememberedFact`, `FactsOptions`, and from the plugin the tools `RememberFact` and `ForgetFact`, `factTools`, `factHandlers`, `memorySession`, `rememberedFacts` and `withFacts`; the summary's: `Summarizer`, `SummaryFailed`, `summarizerConformance` (`SummarizerSubject`); what the UI shows: `View`, `TextView`, `ListView`, `TableView`, `CardView`, `ViewId`, `ViewData`, `viewEvent`, `showView`, `ProgressData`, `progressEvent`, `viewsOf` (`Shown`); the inbox's: `Inbox`, the types `InboxTurn`, `InboxTurnFailure` and `Queued`, `Ticket`, `InboxRefused`, `InboxClosed`, `inboxQueuedEvent` and its data), and the stock plugins, each a layer, with what a host needs beside them: `inProcessJournal`, `sessions` (`SessionsOptions`), `flatMemory`, `flatMemoryWith` (`FlatOptions`), `summaryMemory` (`SummaryOptions`, `summarizedEvent` and its data `SummarizedData`), `scriptedModel` (`ModelScript`, `ScriptedAnswer` with its `Calls` answer and its `Fails`, worth another try or not, before anything or after some pieces, `ScriptedCalls`), the model that follows a script, for kits and tests, the inbox: `inbox`, `inboxOf` (`InboxOptions`), and the workspace: `Files`, `FilePath`, `workspacePath`, `Expected`, `FileNotFound`, `FileChanged`, `FilesRefused`, `FilesUnavailable`, `FilePage`, `FileList`, `FileWritten`, `WrittenData`, `writtenEvent`, `FILE_PAGE`, `WRITE_LIMIT`, `LIST_LIMIT`, `PATH_LIMIT`, `READ_FILE`, `LIST_FILES`, `WRITE_FILE`, `EDIT_FILE`, `filesConformance` (`FilesSubject`), `inMemoryFiles`, and the tools `ReadFile`, `ListFiles`, `WriteFile`, `EditFile` with `fileTools` and `fileHandlers`, a shell: `Shell`, `RunRequest`, `Ran`, `RunEnded`, `ShellRefused`, `ShellUnavailable`, `CommandRun`, `RUN_COMMAND`, `COMMAND_TIMEOUT_LIMIT`, `shellConformance` (`ShellSubject`), `scriptedShell` (`ScriptedRun`), and the tool `RunCommand` with `shellTools` and `shellHandlers`, search: `Search`, `SearchQuery`, `SearchMatch`, `Found`, `PatternInvalid`, `PatternProblem`, `SearchUnavailable`, `LINE_SHOWN`, `LINE_BEFORE`, `PATTERN_LIMIT`, `SEARCH_LIMIT`, `SEARCH_FILES`, `searchConformance` (`SearchSubject`), `filesSearch` (`FilesSearchOptions`), and the tool `SearchFiles` with `searchTools` and `searchHandlers`, ranking by meaning: `Embedder`, `EmbedAs`, `EmbedFailed`, `Vector`, `cosine`, `embedderConformance` (`EmbedderSubject`), `recordedEmbedder` (`RecordedOptions`, `RecordedVectors`), `VectorStore`, `VectorKey`, `VectorEntry`, `Scored`, `SearchOptions`, `RefusedBecause`, `VectorsRefused`, `VectorsUnavailable`, `KEY_LIMIT`, `vectorStoreConformance` (`VectorStoreSubject`) and `inMemoryVectors`, knowledge kept by a curator: `Curator`, `CurationJob`, `CurationFailed`, `curatorConformance` (`CuratorSubject`), the ids and texts `SourceId`, `EntityId`, `MemoryId`, `USER_ENTITY`, `USER_NAME`, `USER_ALIASES`, `EntityName`, `EntityKind`, `ENTITY_KINDS`, `ENTITY_NAME_LIMIT`, `MemoryText`, `MemoryKind`, `MemoryDay`, `MEMORY_LIMIT`, `Quote`, `QUOTE_LIMIT`, `SourceText`, `SOURCE_LIMIT`, `SourceContext`, `CONTEXT_LIMIT`, `SaidBy`, `SourcePart`, `SourceCall`, the records `sourceEvent` (`SourceData`), `entityEvent` (`EntityData`), `aliasedEvent` (`AliasedData`), `memoryEvent` (`MemoryData`), `memoryRestatedEvent` (`MemoryRestatedData`), `memoryEndedEvent` (`MemoryEndedData`, `EndedWhy`), `curatedEvent` (`CuratedData`, `Dropped`, `DROPPED_SHOWN`), `curationFailedEvent` (`CurationFailedData`), `KNOWLEDGE_OWNER`, `KNOWLEDGE_VOCABULARY`, `KNOWLEDGE_PROMPT`, `KNOWLEDGE_CHECKS`, the fold `knowledgeOf` (`Knowledge`, `KnownEntity`, `KnownMemory`, `Ended`, `KnownSource`, `SourceState`), `standing`, `endedBy`, `nextIds` (`NextIds`), `folded`, `sourceText`, `turnSource` (`TurnSource`, `TurnSourceOptions`, `TURN_MESSAGE_SHOWN`, `TURN_RESULT_SHOWN`), `shownFor` (`ShownKnowledge`, `ShownLimits`, `SHOWN_LIMITS`), `curationPrompt` (`CurationOptions`), `reviewPrompt`, `curationOf` (`ReadCuration`, `Curation`, `CurationRef`), `staged` (`Staged`, `About`), `draftsOf`, the curation step `curate` and `curateAgain` (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`, `NOT_CURATED`), `knowledgeSession`, `knowledgeJournal`, `keptFrom` (`KeptRecords`), recall from the knowledge: `askedOf` (`Asked`), `seedsOf` (`Seed`, `SeedWay`), `keywordScores` (`ScoredMemory`), `recallKnowledge` (`KnowledgeRecall`, `FusedMemory`, `ListPlace`, `WalkedMemory`, `Bridge`, `SentMemory`), `knowledgeNote`, `knowledgeRecalledOf`, `knowledgeRecalledEvent` (`KnowledgeRecalledData`, `RecalledWhy`), `checkedKnowledgeOptions` (`KnowledgeOptions`, `KnowledgeRecallOptions`, `KNOWLEDGE_RECALL`), `KNOWLEDGE_SHOWN`, `ASKED_SHOWN`, `BEFORE_SHOWN`, and the wrapper `withKnowledge`; found by meaning too: `RecallWeights`, `WORDS_WEIGHTS`, `ByMeaning`, `FoundText`, `MeaningPlace`, `meaningTexts`, `meaningKey`, `MEANING_MODEL_LIMIT`, `SKIPPED_SHOWN`, `checkedMeaningOptions` (`MeaningOptions`, `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`) and the wrapper `withKnowledgeByMeaning`, and background tasks: `Tasks`, `TaskReports`, `TaskId`, `TaskReport`, `TaskOutcome`, `StartedTask`, `TaskRefused`, `TasksOptions`, `taskReport`, `TASKS_OWNER`, `TASK_LIMIT`, `REPORT_LIMIT`, `DEFAULT_RUNNING`, `START_TASK`, `CANCEL_TASK`, `tasks` (`TaskRun`), and the tools `StartTask`, `CancelTask` with `taskTools` and `taskHandlers`. No loop and no tool service: the host writes its turn over these, core's conversation records and Effect AI's `Toolkit` (ADRs 0003 and 0004). A first cut: it changes as the parts it leaves out return.
-- `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`), `postgresJournal` (`PostgresJournalOptions`, `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`) and `JournalOpenFailed` (`OpenRefusal`); the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.
-- `@xandreed/sdk`, the media store (ADR 0034): `MediaStore`, `MediaHash`, `MediaRefused` (`MediaRefusedBecause`), `MediaUnavailable`, `MediaDamaged`, `MEDIA_LIMIT`, `mediaHashOf`, `checkedBytes`, `mediaStoreConformance` (`MediaStoreSubject`) and `inMemoryMedia` (`InMemoryMediaOptions`). The contract (`contracts/media`): its entities, the pure SHA-256 and the byte check both stores call, and its kit, whose self-test (`media.conformance.test.ts`) holds the eight ids and a careless store for each, failing that check alone; `plugins/media-in-memory`: a map in a `Ref`.
+- `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`), `postgresJournal` (`PostgresJournalOptions`, `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`) and `JournalOpenFailed` (`OpenRefusal`); the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the feed's SSE peer `sseNodePeer` (`SseNodePeerOptions`, `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.- `@xandreed/sdk`, the media store (ADR 0034): `MediaStore`, `MediaHash`, `MediaRefused` (`MediaRefusedBecause`), `MediaUnavailable`, `MediaDamaged`, `MEDIA_LIMIT`, `mediaHashOf`, `checkedBytes`, `mediaStoreConformance` (`MediaStoreSubject`) and `inMemoryMedia` (`InMemoryMediaOptions`). The contract (`contracts/media`): its entities, the pure SHA-256 and the byte check both stores call, and its kit, whose self-test (`media.conformance.test.ts`) holds the eight ids and a careless store for each, failing that check alone; `plugins/media-in-memory`: a map in a `Ref`.
+- `@xandreed/sdk`, a feed for a browser (ADR 0039): `Feed`, `FeedProjection`, `FeedFramesOptions`, `FeedFailure`, `SsePeer`, `FeedEvent`, `FeedData`, `FeedPayload`, `FeedRecord`, `FeedLive`, `FeedReady`, `FeedHeartbeat`, `FeedFrame`, `FeedRefused` (`FeedRefusedBecause`), `FeedPayloadInvalid`, `ssePreamble`, `LIVE_HELD`, `FEED_PAGE`, `encodeSse`, `payloadOf`, `afterOf`, `statusOf`, `ownedJournal`, `serveSse`, `feedConformance` (`FeedSubject`) and `feed` (`FeedOptions`, `FEED_TIMING`). Tests: `contracts/feed/feed.entity.functions.test.ts` (each frame's block pinned, a name that could end its line refused, `payloadOf`, `afterOf`, `nextPollMs`), `contracts/feed/feed.usecase.test.ts` (`serveSse`: the blocks and one end, a failure before the first frame answered 403, 503 or 500 with nothing written, a failure after a frame ending the response, a client that leaves never ended; `ownedJournal`'s refusals), `contracts/feed/feed.conformance.test.ts` (the seven ids, the stock feed passing, and a careless feed for each check failing it alone, `live` by three: live frames before ready, as records, with a seq), `plugins/feed/feed.adapter.test.ts` (the kit; a record stored inside the first read arriving at once with polls a minute apart, which fails when the wake is followed after the read; a record stored after ready arriving long before a poll; one another process stored arriving by polling; a projection's none moving the cursor; the longest duration; a heartbeat `heartbeatMs` after the last frame, a live one included, on Effect's test clock, which fails with the wait left to the poll; a cursor at the end, and one past it seeing only the record past it; a journal of 1,202 records projected 500 before its first frame; a live stream never pulled for a refused feed; a live stream that ends or fails; a payload no feed can send; the stream's services reaching the projection; options refused, a poll cap over the heartbeat among them).
 
 ## Model-facing text
 

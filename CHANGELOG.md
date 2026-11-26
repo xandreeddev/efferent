@@ -37,6 +37,37 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   set.
   `JournalOpenFailed`'s `store` names the schema for this journal.
 
+- `@xandreed/sdk`: a feed of a session's records for a browser (ADR 0039).
+  `Feed.frames(session, owner, after, project, { names?, live? })` holds
+  the journal's header to `owner` before any frame (`FeedRefused`,
+  `Missing` or `NotOwner`), then sends every record after the `Seq`
+  cursor once, in order, through the host's projection (an Effect given
+  the whole `StoredEvent`) as a `FeedRecord` whose `seq` is the SSE id,
+  one `FeedReady`, the records stored after, heartbeats, and the host's
+  `FeedLive` frames after ready with no id. `encodeSse`, `ssePreamble`,
+  `payloadOf`, `afterOf` (a `Last-Event-ID` as a cursor), `ownedJournal`
+  (the feed's check as a read, for a host's own snapshot or history) and
+  `serveSse`, which always ends its response: a feed that fails before
+  its first frame is answered with a status alone (`statusOf`: 403 for a
+  refusal, 503 for a store out of reach, 500 otherwise); the kit
+  `feedConformance` (`resume`, `order`, `names`, `live`, `owner`,
+  `heartbeat`, `later`); and the stock plugin `feed(options)`
+  (`FeedOptions`, `FEED_TIMING`) over `JournalStorage.read` and `Core`'s
+  announcements, followed before its first read, polling between them for
+  a record another process stored, a heartbeat due `heartbeatMs` after
+  the last frame of any kind (a `maxPollMs` over `heartbeatMs` refused),
+  a long catch-up sent `FEED_PAGE` (500) records at a time, and the
+  host's live stream followed only once the owner check passed.
+  `@xandreed/sdk/node`: `sseNodePeer(response, { headers?, writeTimeout?,
+  acceptEncoding? })`, the peer over a `node:http` response, its headers
+  written with the first chunk (`refuse(status)` for a response nothing
+  was written to), Brotli or gzip by `Accept-Encoding`
+  (`sseContentEncodingOf`), each frame flushed, a client that left told
+  on Node and on Bun, a pipelined response waiting for its socket, and no
+  listener left on a socket kept alive. This returns the old render plugin's SSE feed
+  in the kernel; its snapshot fold and its WebSocket transport do not
+  return.
+
 ## 0.24.0 — 2026-11-24
 
 ### Added

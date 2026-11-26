@@ -52,7 +52,7 @@ The old engine is deleted before the next release. Each package that goes, and w
 | `@xandreed/plugin-session-sqlite` | `sqliteJournal` (ADR 0024) |
 | `@xandreed/plugin-sessions` | `sessions()` over a journal, `recoverTurns`, and the inbox (`inbox`, `inboxOf`) |
 | `@xandreed/plugin-tasks` | `tasks(run)` with the `startTask` and `cancelTask` tools (ADR 0018) |
-| `@xandreed/plugin-render` | View records (`showView`, `viewsOf`) and live progress (`progressEvent`, ADR 0009); the feed's SSE and WebSocket transports: none yet |
+| `@xandreed/plugin-render` | View records (`showView`, `viewsOf`) and live progress (`progressEvent`, ADR 0009); the feed over SSE: `Feed` with `feed`, `serveSse` and, on the Node entry, `sseNodePeer` (ADR 0039); a WebSocket transport and a snapshot fold for a cold client: none |
 | `@xandreed/plugin-workspace` | `diskFiles`, `processShell`, `filesSearch` and their tools (ADR 0028); image resizing and a skills directory: none yet |
 | `@xandreed/plugin-telemetry` | The kernel's spans and metrics, exported with `otlpTelemetry` and `otlpTelemetryFromEnv` (ADR 0030) |
 | Core's `MediaStore`, `MediaStoreMemoryLive` and their kit (core's old root, which ADR 0034 left for the old engine) | The sdk kernel's `MediaStore`, `inMemoryMedia` and `mediaStoreConformance` (ADR 0034); media in a message or a tool's result (`toolResultMedia`, `withMediaStore`): none yet, since no record names media |

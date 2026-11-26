@@ -35,7 +35,7 @@ old engine.
 | `@xandreed/plugin-session-sqlite` | 0.22.0 | `sqliteJournal`, on Node and on Bun |
 | `@xandreed/plugin-sessions` | 0.22.0 | `sessions()` over a journal, `recoverTurns`, and the inbox (`inbox`, `inboxOf`) |
 | `@xandreed/plugin-tasks` | 0.22.0 | `tasks(run)` with the `startTask` and `cancelTask` tools |
-| `@xandreed/plugin-render` | 0.22.0 | View records (`showView`, `viewsOf`) and live progress (`progressEvent`); the feed's SSE and WebSocket transports: none yet |
+| `@xandreed/plugin-render` | 0.22.0 | View records (`showView`, `viewsOf`) and live progress (`progressEvent`); the feed over SSE: `Feed` with `feed`, `serveSse` and `sseNodePeer` on `@xandreed/sdk/node`; a WebSocket transport and a snapshot fold for a cold client: none |
 | `@xandreed/plugin-workspace` | 0.22.0 | `diskFiles`, `processShell` and `filesSearch`, with their tools; image resizing and a skills directory: none yet |
 | `@xandreed/plugin-telemetry` | 0.22.0 | The kernel's own spans and metrics, exported with `otlpTelemetry` or `otlpTelemetryFromEnv` |
 

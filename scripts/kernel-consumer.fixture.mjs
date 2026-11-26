@@ -1,14 +1,16 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { createServer } from "node:http"
+import { createServer, request } from "node:http"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { SqlClient } from "effect/sql"
 import { PgClient } from "@effect/sql-pg"
 import { assistantMessage, Core, inspectionOf, JournalStorage, journalStorageConformance, kernel, ModelSpend, modelSpendMemory, Sessions, sessionsConformance, userMessage } from "@xandreed/core"
+import { afterOf, Feed, FeedEvent, feed, feedConformance, serveSse } from "@xandreed/sdk"
+import { sseNodePeer } from "@xandreed/sdk/node"
 import { callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
 import { anthropicModel, directoryJournal, directoryMedia, diskFiles, flushTelemetry, isSpendRefusal, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, processShell, sqliteJournal } from "@xandreed/sdk/node"
 
@@ -94,6 +96,13 @@ const workspaceKits = {
   processShell: shellConformance({ open: built(Shell, processShell({ cwd: shellFolder, env: shellEnv, outputBytes: 1000 }), Layer.empty), folder: shellFolder, env: shellEnv, outputBytes: 1000 }),
 }
 
+/** The stock feed over the stock journal, sessions and kernel, polling quickly. */
+const feedStack = () => feed({ pollMs: 10, maxPollMs: 40, heartbeatMs: 120 }).pipe(
+  Layer.provideMerge(sessions()),
+  Layer.provideMerge(inProcessJournal()),
+  Layer.provideMerge(kernel()),
+)
+
 const kits = {
   storage: journalStorageConformance({ open: built(JournalStorage, inProcessJournal(), Layer.empty) }),
   // A store that outlives its handle is also asked what a second handle on the same storage reads.
@@ -124,6 +133,11 @@ const kits = {
   sessionsOverSqlite: sessionsConformance({ open: (core) => sessionsOver(core, durable.sqlite.layer(fresh("journal.db"))) }),
   ...postgresKits,
   ...workspaceKits,
+  // A session's records for a browser (ADR 0039): the stock feed over the stock journal, sessions and kernel.
+  feed: feedConformance({
+    open: Effect.map(Effect.orDie(Layer.build(feedStack())), (services) => ({ feed: Context.get(services, Feed), sessions: Context.get(services, Sessions) })),
+    waitMs: 2000,
+  }),
 }
 /** Run a kit's checks one after another: how many ran, and what each failure said. */
 const run = (checks) => Effect.runPromise(Effect.forEach(checks, (check) => Effect.map(Effect.result(check.run), (result) =>
@@ -500,6 +514,57 @@ assert.deepEqual(toolSpan.attributes.filter((entry) => entry.key === "parameters
 // (ADR 0030), and this registry's model calls are the providers' above.
 assert.ok(exportedMetrics.includes("efferent.tool.calls"))
 
+// A session's records served over SSE from a `node:http` server (ADR 0039): a client that names its last record gets
+// what came after it, then ready; another owner is answered 403 with nothing of the feed written; a client that
+// leaves stops the serving, which Node and Bun tell by different events.
+const fed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+  const services = yield* Effect.orDie(Layer.build(feedStack()))
+  const feedOf = Context.get(services, Feed)
+  const sessionsOf = Context.get(services, Sessions)
+  const session = yield* sessionsOf.create({ owner: "consumer" })
+  yield* sessionsOf.turn(session, (open) => open.append(userMessage("Hello")))
+  const project = (record) => Effect.succeed(Option.some({ event: FeedEvent.make(record.name), data: { seq: record.seq } }))
+  const stopped = []
+  const feedServer = createServer((request, response) => {
+    const after = Option.getOrElse(afterOf(request.headers["last-event-id"]), () => 0)
+    Effect.runFork(Effect.flatMap(sseNodePeer(response), (peer) => serveSse(feedOf.frames(session, String(request.headers["x-user"]), after, project), peer)).pipe(
+      // A refused feed was answered 403 by serveSse itself; what failed is the host's to log.
+      Effect.catch((failure) => Effect.logDebug("the feed ended", failure)),
+      Effect.ensuring(Effect.sync(() => { stopped.push(request.headers["x-user"]) })),
+    ))
+  })
+  yield* Effect.acquireRelease(Effect.callback((resume) => { feedServer.listen(0, "127.0.0.1", () => resume(Effect.void)) }), () => Effect.sync(() => { feedServer.closeAllConnections(); feedServer.close() }))
+  const read = (user, lastEventId) => Effect.callback((resume) => {
+    const sent = request({ host: "127.0.0.1", port: feedServer.address().port, path: "/", headers: { "x-user": user, "last-event-id": lastEventId } }, (response) => {
+      let text = ""
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        sent.destroy()
+        resume(Effect.succeed({ status: response.statusCode, text }))
+      }
+      response.on("data", (chunk) => {
+        text += chunk.toString("utf8")
+        if (text.includes("event: ready")) finish()
+      })
+      response.on("end", finish)
+    })
+    sent.on("error", () => undefined)
+    sent.end()
+  })
+  const caughtUp = yield* read("consumer", "2")
+  const refused = yield* read("someone", "0")
+  // The client that left is told apart once its connection is gone: wait, bounded, for its serving to stop.
+  yield* Effect.sleep("50 millis").pipe(Effect.repeat({ until: () => stopped.includes("consumer"), times: 40 }))
+  return { caughtUp, refused, stopped: stopped.includes("consumer") }
+})).pipe(Effect.timeout("20 seconds")))
+assert.equal(fed.caughtUp.status, 200)
+assert.equal(fed.caughtUp.text, "retry: 1000\n\nid: 3\nevent: core.session.turn.ended\ndata: {\"seq\":3}\n\nevent: ready\ndata: {}\n\n")
+assert.equal(fed.refused.status, 403)
+assert.equal(fed.refused.text, "")
+assert.ok(fed.stopped, "the serving of a client that left did not stop")
+
 console.log(`kernel ${JSON.stringify({
   runtime: typeof Bun === "undefined" ? "Node" : "Bun",
   storageKit: true,
@@ -517,5 +582,6 @@ console.log(`kernel ${JSON.stringify({
   remoteEmbedder: true,
   workspaceKits: true,
   exportedTurn: true,
+  feedServed: true,
   checks: Object.fromEntries(Object.entries(ran).map(([name, kit]) => [name, kit.checks])),
 })}`)

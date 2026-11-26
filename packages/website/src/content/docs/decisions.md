@@ -45,3 +45,4 @@ record it amends or supersedes. The guide,
 | [0036](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0036-the-old-engine-goes-and-the-kernel-takes-the-package-roots.md) | The old engine goes, and the kernel takes the package roots | accepted |
 | [0037](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0037-the-window-memory-goes.md) | The window memory goes: a memory that slides one turn at a time misses the cache on every message | accepted |
 | [0038](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0038-a-journal-can-be-kept-in-postgres.md) | A journal can be kept in Postgres, by many writers; a dead writer's turn is the host's to close | accepted |
+| [0039](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0039-a-browser-follows-a-session-s-records-over-a-feed.md) | A browser follows a session's records over a feed | accepted |

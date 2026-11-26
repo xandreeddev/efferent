@@ -95,6 +95,7 @@ const SDK_KERNEL_TESTS = [
   "sdk-kernel-plugin-tool-shell",
   "sdk-kernel-plugin-search-files",
   "sdk-kernel-plugin-tool-search",
+  "sdk-kernel-plugin-feed",
   "sdk-kernel-node",
   "sdk-kernel-node-writer",
   "sdk-kernel-node-journal-directory",
@@ -108,6 +109,7 @@ const SDK_KERNEL_TESTS = [
   "sdk-kernel-node-shell-process",
   "sdk-kernel-node-files-disk",
   "sdk-kernel-node-telemetry-otlp",
+  "sdk-kernel-node-feed-sse",
   "core-kernel",
 ]
 
@@ -348,7 +350,7 @@ const config: typeof GateSuiteConfig.Encoded = {
         name: "sdk-kernel-tests",
         path: `packages/sdk/src/${glob}`,
         canImport: [...SDK_KERNEL_TESTS],
-        externals: ["effect", "effect/ai", "effect/http", "effect/sql", "effect/reactivity", "node:", "bun:sqlite", "bun:test", "@effect/sql-pg"],
+        externals: ["effect", "effect/ai", "effect/http", "effect/sql", "effect/reactivity", "effect/testing", "node:", "bun:sqlite", "bun:test", "@effect/sql-pg"],
       })),
       // The kernel's Node entry (`packages/sdk/src/node`, `./node`, ADR 0024): the ports that need a
       // runtime's modules, which Node 24 and Bun both provide. One layer per folder: the one-writer lock
@@ -384,7 +386,10 @@ const config: typeof GateSuiteConfig.Encoded = {
       // a layer around the host's program. It imports nothing of the kernel: the spans and metrics it sends are the
       // program's, whoever made them.
       { name: "sdk-kernel-node-telemetry-otlp", path: "packages/sdk/src/node/telemetry-otlp/**", canImport: [], externals: ["effect", "effect/ai", "effect/http", "effect/observability"] },
-      { name: "sdk-kernel-node", path: "packages/sdk/src/node/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-node-journal-directory", "sdk-kernel-node-journal-sqlite", "sdk-kernel-node-journal-postgres", "sdk-kernel-node-model-spend", "sdk-kernel-node-model-openai-compatible", "sdk-kernel-node-model-anthropic", "sdk-kernel-node-embedder-openai-compatible", "sdk-kernel-node-media-directory", "sdk-kernel-node-shell-process", "sdk-kernel-node-files-disk", "sdk-kernel-node-telemetry-otlp"], externals: [] },
+      // A feed's SSE peer over a `node:http` response (ADR 0039): the contract's peer it implements, and `node:zlib` to
+      // compress what it writes.
+      { name: "sdk-kernel-node-feed-sse", path: "packages/sdk/src/node/feed-sse/**", canImport: ["sdk-kernel-contracts"], externals: ["effect", "node:"] },
+      { name: "sdk-kernel-node", path: "packages/sdk/src/node/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-node-journal-directory", "sdk-kernel-node-journal-sqlite", "sdk-kernel-node-journal-postgres", "sdk-kernel-node-model-spend", "sdk-kernel-node-model-openai-compatible", "sdk-kernel-node-model-anthropic", "sdk-kernel-node-embedder-openai-compatible", "sdk-kernel-node-media-directory", "sdk-kernel-node-shell-process", "sdk-kernel-node-files-disk", "sdk-kernel-node-telemetry-otlp", "sdk-kernel-node-feed-sse"], externals: [] },
       { name: "sdk-kernel-contracts", path: "packages/sdk/src/contracts/**", canImport: ["core-kernel"], externals: ["effect", "effect/ai"] },
       { name: "sdk-kernel-plugin-inbox", path: "packages/sdk/src/plugins/inbox/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-journal-in-process", path: "packages/sdk/src/plugins/journal-in-process/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
@@ -408,7 +413,8 @@ const config: typeof GateSuiteConfig.Encoded = {
       { name: "sdk-kernel-plugin-tool-shell", path: "packages/sdk/src/plugins/tool-shell/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
       { name: "sdk-kernel-plugin-search-files", path: "packages/sdk/src/plugins/search-files/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-tool-search", path: "packages/sdk/src/plugins/tool-search/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel", path: "packages/sdk/src/**", canImport: ["sdk-kernel-contracts", "sdk-kernel-plugin-inbox", "sdk-kernel-plugin-journal-in-process", "sdk-kernel-plugin-journal-web-storage", "sdk-kernel-plugin-memory-flat", "sdk-kernel-plugin-memory-summary", "sdk-kernel-plugin-model-scripted", "sdk-kernel-plugin-session", "sdk-kernel-plugin-tool-read-result", "sdk-kernel-plugin-approval-auto", "sdk-kernel-plugin-skills", "sdk-kernel-plugin-facts", "sdk-kernel-plugin-files-in-memory", "sdk-kernel-plugin-tool-files", "sdk-kernel-plugin-tasks", "sdk-kernel-plugin-embedder-recorded", "sdk-kernel-plugin-vectors-in-memory", "sdk-kernel-plugin-media-in-memory", "sdk-kernel-plugin-knowledge", "sdk-kernel-plugin-shell-scripted", "sdk-kernel-plugin-tool-shell", "sdk-kernel-plugin-search-files", "sdk-kernel-plugin-tool-search"], externals: [], restricted: ["node"] },
+      { name: "sdk-kernel-plugin-feed", path: "packages/sdk/src/plugins/feed/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
+      { name: "sdk-kernel", path: "packages/sdk/src/**", canImport: ["sdk-kernel-contracts", "sdk-kernel-plugin-inbox", "sdk-kernel-plugin-journal-in-process", "sdk-kernel-plugin-journal-web-storage", "sdk-kernel-plugin-memory-flat", "sdk-kernel-plugin-memory-summary", "sdk-kernel-plugin-model-scripted", "sdk-kernel-plugin-session", "sdk-kernel-plugin-tool-read-result", "sdk-kernel-plugin-approval-auto", "sdk-kernel-plugin-skills", "sdk-kernel-plugin-facts", "sdk-kernel-plugin-files-in-memory", "sdk-kernel-plugin-tool-files", "sdk-kernel-plugin-tasks", "sdk-kernel-plugin-embedder-recorded", "sdk-kernel-plugin-vectors-in-memory", "sdk-kernel-plugin-media-in-memory", "sdk-kernel-plugin-knowledge", "sdk-kernel-plugin-shell-scripted", "sdk-kernel-plugin-tool-shell", "sdk-kernel-plugin-search-files", "sdk-kernel-plugin-tool-search", "sdk-kernel-plugin-feed"], externals: [], restricted: ["node"] },
     ],
   },
 }
