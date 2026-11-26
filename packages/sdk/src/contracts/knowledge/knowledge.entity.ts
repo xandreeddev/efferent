@@ -776,13 +776,6 @@ export type CurationOutcome =
     readonly calls: CurationCalls
     readonly reason: string
   }
-  | {
-    /** The source was erased while the curator was asked (ADR 0046): nothing of the curation was stored. */
-    readonly _tag: "Erased"
-    readonly source: SourceData
-    readonly attempt: number
-    readonly calls: CurationCalls
-  }
 
 /**
  * What `eraseSources` did: the sources it erased (those the session held), and how many records it took out.
@@ -795,12 +788,14 @@ export interface ErasedSources {
 }
 
 /**
- * Why a curation's try failed when the curator answered: its reply, or the review's, held no JSON object. A failed
- * call's own reason is the curator's (`CurationFailed`'s message).
+ * Why a curation's try failed when the curator answered: its reply, or the review's, held no JSON object; or the
+ * source was erased while the curator was asked (ADR 0046), in which case nothing was stored, not even the failure. A
+ * failed call's own reason is the curator's (`CurationFailed`'s message).
  *
  * @public
  */
 export const NOT_CURATED = {
   reply: "The curator's reply holds no JSON object.",
   review: "The review's reply holds no JSON object.",
+  erased: "The source was erased while the curator was asked, so nothing was stored.",
 } as const

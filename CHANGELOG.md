@@ -201,7 +201,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   their context (`erasureOf`), a memory a source ended standing again and
   an entity a kept memory is about kept; `eraseOwnedKnowledge` and
   `eraseOwnedSources` also drop the owner's vectors. A curation of a source
-  erased while its curator was asked stores nothing and answers `Erased`.
+  erased while its curator was asked stores nothing, not even its failure,
+  and answers `Failed` with the reason `NOT_CURATED.erased`.
 - `@xandreed/sdk`: `VectorSpaces` (ADR 0047), stores of vectors kept apart by
   name and dropped whole (`SpaceName`, `vectorSpacesConformance`,
   `inMemoryVectorSpaces`); and passages of documents (`contracts/passages`):
@@ -219,11 +220,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Changed
 
-- `@xandreed/sdk`: `CurationOutcome` has a third case, `Erased`, and
-  `Knowledge` a field, `erased` (the ids of the sources an erasure took out);
-  `KNOWLEDGE_VOCABULARY` knows `plugin.knowledge.erased`. Code that matches
-  every case of the outcome handles `Erased`, and a `Knowledge` built by hand
-  adds `erased: []`.
+- `@xandreed/sdk`: `Knowledge` has a field, `erased` (the ids of the sources
+  an erasure took out), and `NOT_CURATED` a reason, `erased`;
+  `KNOWLEDGE_VOCABULARY` knows `plugin.knowledge.erased`. A `Knowledge` built
+  by hand adds `erased: []`.
 
 - `@xandreed/sdk/node`: `openAiCompatibleModel`'s `generateText` sends one
   request with no `stream` and reads the `chat.completion` whole, where it

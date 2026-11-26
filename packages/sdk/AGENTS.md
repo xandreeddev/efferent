@@ -352,7 +352,8 @@ imports `node:path` and must be caught.
   entity whose source an erasure named and lists the erased ids
   (`Knowledge.erased`), and `nextIds` gives no erased source's id again; a
   curation whose source was erased while the curator was asked stores
-  nothing (neither its records nor `failed`) and answers `Erased`. `USER_ENTITY` (`n1`, "the user",
+  nothing (neither its records nor `failed`) and answers `Failed` with
+  `NOT_CURATED.erased`. `USER_ENTITY` (`n1`, "the user",
   also called "I" and "me": the prompt's English) is in every fold and in no
   record. `knowledgeOf(journal)` is pure and refuses no journal (`Knowledge`:
   `KnownEntity`s with their aliases, each once; every `KnownMemory` with its
@@ -885,7 +886,8 @@ imports `node:path` and must be caught.
   of three turns erased, its words gone from the later sources' context; an
   owner's session erased while a turn of it is open, the next curation
   opening a turn of the session made again; a source erased while its
-  curator is asked, the curation storing nothing and answering `Erased`; an
+  curator is asked, the curation storing nothing, not even its failure, and
+  answering `Failed` with `NOT_CURATED.erased`; an
   owner erased while one is asked, the curation failing and the session not
   made again; by meaning, each owner's vectors in their own space, searched
   for their requests alone and dropped with them, and a source erased with

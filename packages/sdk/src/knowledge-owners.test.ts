@@ -5,7 +5,7 @@ import { assistantMessage, JournalStorage, kernel, Owner, Sessions, TurnNumber, 
 import type { SessionId } from "@xandreed/core"
 import {
   conversationOwner, curate, Curator, Embedder, erasableInProcessJournal, eraseKnowledgeOf, eraseOwnedSources, eraseSources, flatMemory, inMemoryVectorSpaces, JournalErasure,
-  knowledgeJournal, knowledgeOf, meaningKey, Memory, ownedKnowledgeId, ownedKnowledgeJournal, ownedKnowledgeSession, recordedEmbedder, sessions, SourceId, SpaceName, standing,
+  knowledgeJournal, knowledgeOf, meaningKey, Memory, NOT_CURATED, ownedKnowledgeId, ownedKnowledgeJournal, ownedKnowledgeSession, recordedEmbedder, sessions, SourceId, SpaceName, standing,
   turnSource, turnsOf, VectorSpaces, withOwnedKnowledge, withOwnedKnowledgeByMeaning,
 } from "./index.js"
 import type { CurationFailed, CurationJob, CurationOutcome } from "./index.js"
@@ -202,7 +202,7 @@ describe("knowledge kept per owner", () => {
     expect([needs, owner, withVectors, made]).toEqual([true, true, true, true])
   })
 
-  test("a source erased while its curator is asked: the curation stores nothing more, and answers Erased", async () => {
+  test("a source erased while its curator is asked: the curation stores nothing more, not even its failure, and says why", async () => {
     const { outcome, journal } = await Effect.runPromise(Effect.gen(function* () {
       const asked = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -217,9 +217,10 @@ describe("knowledge kept per owner", () => {
         return { outcome, journal: JSON.stringify(yield* ownedKnowledgeJournal(ana)) }
       }).pipe(Effect.provide(curator))
     }).pipe(Effect.provide(store()), Effect.orDie))
-    expect(Option.map(outcome, (one) => one._tag)).toEqual(Option.some("Erased"))
+    expect(Option.map(outcome, (one) => (one._tag === "Failed" ? one.reason : one._tag))).toEqual(Option.some(NOT_CURATED.erased))
     expect(journal).not.toContain("Porto")
     expect(journal).not.toContain("plugin.knowledge.memory")
+    expect(journal).not.toContain("plugin.knowledge.failed")
   })
 
   test("an owner erased while a curator is asked: the curation fails as the store does, and the session is not made again", async () => {

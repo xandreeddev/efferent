@@ -200,7 +200,7 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
   }
   /** Whether the journal still holds the source: an erasure (ADR 0046) may have taken it out while the curator was asked. */
   const held = (events: ReadonlyArray<StoredEvent>) => knowledgeOf(events).sources.some((one) => one.source.id === source.id)
-  const erased = (): CurationOutcome => ({ _tag: "Erased", source, attempt, calls: calls() })
+  const erased = (): CurationOutcome => ({ _tag: "Failed", source, attempt, calls: calls(), reason: NOT_CURATED.erased })
   const failed = (reason: string) => Effect.map(
     whenFree(Effect.uninterruptible(sessions.turn(session, (open) => open.transact((events) => Effect.succeed({
       draft: held(events) ? Option.some(stored(curationFailedEvent, { source: source.id, attempt, reason })) : Option.none(),
@@ -253,7 +253,7 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
  * another turn holds the session (`SessionBusy`), every 25 ms for up to 10 seconds, and fails as it is after that.
  *
  * It answers what came of it (`CurationOutcome`); a store or a session that fails is its failure. A source erased
- * while the curator was asked (`eraseSources`, ADR 0046) stores nothing more, and answers `Erased`. An interruption
+ * while the curator was asked (`eraseSources`, ADR 0046) stores nothing more, and answers `Failed` with the reason `NOT_CURATED.erased`. An interruption
  * stores neither record, so the source stays `Pending` and `curateAgain` can take it up; the turns that store the
  * records are not cut short once begun, so what a curation kept is never stored without its `plugin.knowledge.curated`.
  *

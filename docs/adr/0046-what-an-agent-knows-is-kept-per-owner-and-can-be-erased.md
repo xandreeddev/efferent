@@ -5,7 +5,7 @@
   `journalErasureConformance`, `JournalErasureSubject`, `redactedEvent`; `erasableInProcessJournal`; the knowledge
   contract's `OWNED_KNOWLEDGE_PREFIX`, `ownedKnowledgeId`, `ownedKnowledgeSession`, `ownedKnowledgeJournal`,
   `conversationOwner`, `knowledgeErasedEvent`, `erasureOf`, `eraseSources` (`ErasedSources`), `eraseKnowledgeOf`,
-  `eraseOwnedKnowledge`, `eraseOwnedSources`, `Knowledge.erased`, the `Erased` outcome of `curate`; the wrappers
+  `eraseOwnedKnowledge`, `eraseOwnedSources`, `Knowledge.erased`, `NOT_CURATED.erased`; the wrappers
   `withOwnedKnowledge` and `withOwnedKnowledgeByMeaning`), `@xandreed/sdk/node` (new: `erasablePostgresJournal`)
 - **Takes up:** ADR 0014's "What would reopen this" (two agents on one store that must not share what they know, an
   owner the host names; a request to erase), ADR 0022's (a request to erase what was said) and ADR 0021's (vectors of
@@ -87,7 +87,8 @@ person asks: their right to erasure. Three things were missing.
   A host finds the sources of a conversation in the fold (`source.from.session`).
 - **A curation of an erased source stores nothing.** The records a curation makes are made over the knowledge as it
   stands when they are stored (ADR 0040); a source that is no longer there by then stores neither its records nor a
-  `failed` record, and the step answers `Erased`. Erasing an owner while a curation runs leaves that curation's
+  `failed` record, and the step answers `Failed` with the reason `NOT_CURATED.erased`: a third case of
+  `CurationOutcome` would break every host that matches on the two it has, for a case only an erasure makes. Erasing an owner while a curation runs leaves that curation's
   session missing: its later turn fails as the store does, and stores nothing.
 
 ## Rejected
