@@ -664,10 +664,17 @@ imports `node:path` and must be caught.
   (`appendAndEnqueue`'s `marked`) and interrupts the body there
   (`Turn.body`, `interruptUnsafe`, waited for by nobody); `turn` runs the
   body with `runBody`, which reads `closed` and forks the body in one step
-  under the turn's lock (forked masked, then as interruptible as its
-  caller), waits for it (interrupted, it interrupts the body and waits),
-  and is `NoOpenTurn` for a body a cancel interrupted; `open`'s holder is
-  never interrupted. A cancel said to come from a
+  under the turn's lock (a child of the caller's fiber, forked masked, then
+  as interruptible as its caller), waits for the body's own end, posted
+  as it ends (`RunningBody`), never for the fibers the body started, which
+  the body's fiber then waits for, interruptibly, so they live as long as
+  on the caller's fiber (interrupted, it interrupts the body and waits for
+  its end), and is `NoOpenTurn` for a body a cancel interrupted; a cancel
+  and the turn's close interrupt only a body still running (`stopBody`);
+  `open`'s holder is never interrupted. The waits of an end, a cancel and
+  a recovery for the end's announcement keep how it ended (`endHeard`).
+  `create`, `fork` and a note's store are let in only while `Open`
+  (`admitted(step, true)`). A cancel said to come from a
   waiting listener (`fromListener`) does not wait for the end's
   announcement; every other cancel does. The start is stored, the turn
   registered and the start put in line in one step (`claimTurn`,
@@ -892,7 +899,12 @@ imports `node:path` and must be caught.
   at every point never leaving its body running past its end; a turn begun
   as the scope closes, at every point, starting whole (stored and heard) or
   refused before its store; a decision that never returns holding no
-  close past its bounds; a plugin whose
+  close past its bounds; a create, a fork and a note that reach their store
+  as the scope begins to close refused; fibers a body starts living on
+  after its turn returns, a masked one waiting for the caller holding
+  neither the value nor the end, and one that never ends interrupted with
+  the caller's fiber; an append, and a turn's end, whose listener hears it
+  as the Core closes not answered as heard; a plugin whose
   scope closed refusing an end, an append, a check-then-append, a publish,
   a note, a turn, a recovery, a cancel, a create and a fork before the
   store is asked, nothing announced (`closable`); its close publishing, in

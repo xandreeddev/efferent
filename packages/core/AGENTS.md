@@ -64,9 +64,17 @@ kernel's rules:
   raced against the signal once it came, so one that fails as it is called
   fails nothing and skips none), the failure of one left so reported by a
   fiber of its own when it ends, and the event is handed over. A listener
-  left running is not called again, by any publish, until it ends: each
-  event it misses is reported, so it is left once, never once per event;
-  the Core's close interrupts it and its watcher, waiting for neither. A waiting listener's call marks the listener's
+  left running is not called again, by any publish, for that session's
+  events until it ends (another session's it is): what it misses is
+  counted and reported once, when its last call left for the session ends,
+  so it is left once, never once per event, and its reports never come
+  ahead of the events; the first miss of a stretch is logged as a warning
+  at once, so one that never ends is seen. The calls left are one `Ref` by listener and
+  session, moved by `Ref.modify` alone; the Core's close interrupts each
+  call and its watcher, waiting for neither, and a call left after it is
+  interrupted at once. A hub that takes nothing (`PubSub.publish` gives
+  false once the Core closed) makes the publish a defect, never a
+  success. A waiting listener's call marks the listener's
   own fiber by its id (`waitingDelivery`, the event as published): a fiber
   it forks inherits the mark and is told apart by its own id, so never read
   "inside a listener" from a `Context.Reference` alone. Whatever a handler ends with is its own failure,
@@ -201,9 +209,10 @@ kernel's rules:
   turn cancelled before its body runs never runs it (`NoOpenTurn`): a
   cancel marks it closed in the step that stores its end, and interrupts a
   body `turn` runs, which then fails with `NoOpenTurn`; a holder under
-  `open` is not interrupted. A listener a publisher stopped waiting for is
-  not called again until it ends, each event it misses reported, and the
-  Core's close interrupts it (`Core`). A live
+  `open` is not interrupted; fibers a body starts live as long as they would
+  on the caller's fiber. A listener a publisher stopped waiting for is not
+  called again for that session's events until it ends, what it misses
+  reported once, and the Core's close interrupts it (`Core`). A live
   event a `transact`'s `decide` publishes is announced before the decision's
   record, once the write lock is let go (`OpenSession.publish`). A handler
   that throws as it is called is that listener's failure, never the

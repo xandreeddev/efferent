@@ -259,7 +259,9 @@ export class Sessions extends Context.Service<Sessions, {
    * value, its failure, an interrupt) stores `core.session.turn.ended` with
    * the outcome and frees the session. A cancel of this plugin interrupts the
    * body, and the turn fails with `NoOpenTurn` (`cancel`); interrupted itself,
-   * `turn` interrupts the body and waits for it before the close.
+   * `turn` interrupts the body and waits for it before the close. Fibers the
+   * body starts live as long as they would on the caller's own fiber: the
+   * turn waits for the body, never for them.
    */
   readonly turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => Effect.Effect<A, E | TurnFailure, R>
   /**

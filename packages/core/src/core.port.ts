@@ -46,11 +46,15 @@ export interface PublishOptions {
    * running too, none skipped and none failing the publish, even one that
    * fails as it is called; the event is then handed over. A listener left so
    * reports its failure (`core.listener.failed`) when it ends. While it runs
-   * it is not called again, by any publish: each event it misses is
-   * reported (`core.listener.failed`, "not called"), so a stuck listener is
-   * left once, never once per event. The Core's close interrupts a listener
-   * still left running, waiting for none. Until the signal the publish waits
-   * as it always does. The session plugin bounds each of its announcements so.
+   * it is not called again, by any publish, for events of the same session
+   * (it is for another session's): what it misses is counted and reported
+   * once, when its last call left for that session ends ("not called for N
+   * events"), after those events were handed over, so a stuck listener is
+   * left once, never once per event, and its reports do not crowd the
+   * events out of the stream; the first miss of a stretch is logged as a
+   * warning at once. The Core's close interrupts every call still
+   * left running, waiting for none. Until the signal the publish waits as it
+   * always does. The session plugin bounds each of its announcements so.
    */
   readonly stopWaiting?: Effect.Effect<void>
 }
@@ -85,7 +89,9 @@ export interface PublishOptions {
  * would stop waiting without cutting its listeners short says when
  * (`PublishOptions.stopWaiting`): from then on it waits for none, leaves
  * them running and hands the event over; a listener left running misses the
- * events published until it ends, each reported. A waiting listener's own fiber is
+ * session's events published until it ends, reported once. A publish on a
+ * Core whose scope closed hands nothing over, and is the publisher's defect,
+ * never a success. A waiting listener's own fiber is
  * marked for as long as it handles the event (`waitingDelivery`, by the
  * fiber's id, so a fiber it forks is not marked).
  */

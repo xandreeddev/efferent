@@ -123,8 +123,9 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   included. Past either, the announcement stops waiting (core's `PublishOptions.stopWaiting`): the listener it waits
   for is left running, not interrupted, each waiting listener after it is called and left running too, the event is
   handed over, and the line goes on. A listener left so reports its failure (`core.listener.failed`) when it ends,
-  and is not called again until it does: each event it misses is reported, so a stuck listener is left once, never
-  once per event, and the Core's close interrupts it. So no waiting listener holds a session's later events past
+  and is not called again for that session's events until it does (another session's it is): what it misses is
+  counted and reported once, after those events were handed over, so a stuck listener is left once, never once per
+  event, and its reports do not crowd the events out of a lagging stream; the Core's close interrupts it. So no waiting listener holds a session's later events past
   `listenWait`: one that waits for a worker writing to the turn, whose write is in line behind the event it holds,
   and one that never lets a turn's start go, which would hold the body, are left behind and the line goes on. The
   publish is never interrupted to stop waiting, so the event is always handed over. The session is held at most
@@ -154,7 +155,12 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   interrupts are masked (the knowledge step's turns) is not cut by a cancel, and runs on with its writes refused.
   `turn` interrupted itself interrupts the body and waits for it before the end is stored, as when the body ran on
   the caller's fiber, and so does its close for a body it forked and never waited for (the caller interrupted as it
-  forked). Only this plugin's cancel interrupts a body: another writer's end is learned at the next write. A holder under `open` is the caller's own fiber, which the plugin does not interrupt: it learns
+  forked). Only this plugin's cancel interrupts a body: another writer's end is learned at the next write. The body's
+  fiber is a child of the caller's, and the turn waits for the body's own end, never for the fibers the body started:
+  once the body returned, the fiber stays, interruptibly, until those fibers end, so they live as long as they would
+  have on the caller's fiber (until they end, or the caller's fiber does, which interrupts it), and a masked one that
+  waits for the caller holds neither the turn's value nor its end. A cancel interrupts the body and what it started;
+  a body that has returned is left alone. A holder under `open` is the caller's own fiber, which the plugin does not interrupt: it learns
   of the cancel from `closed` or at its next write, and a live event it says checks `closed` under the turn's lock,
   the one the cancel marks it under.
 - **A plugin that is gone writes nothing, and drops nothing in line.** Its life is one `Ref`: a phase (open,
@@ -172,8 +178,11 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   lock only until the plugin is gone, when the decision can store nothing more, so a `decide` that never returns does
   not hold the close. Only then does its announcements' scope, a child of
   its own, close, with nothing left in it, and every waiter has been answered by its own announcement. A waiter is
-  told an event was heard only when it was handed over: one whose publish was cut short (`Core` closed under the
-  plugin) gets the plugin's defect. A turn whose scope outlives the plugin stays open in the journal, its end
+  told an event was heard only when it was handed over: one whose publish was cut short, or whose hub took nothing
+  (`Core` closed under the plugin, which `Core.publish` says as a defect), gets a defect, and so does a writer of an
+  end, a cancel or a recovery, which waits for that end's announcement and never drops how it ended. A create, a fork
+  or a note is let in, in the same step that counts it, only while the plugin is open: one that reached its store as
+  the scope began to close is refused before it. A turn whose scope outlives the plugin stays open in the journal, its end
   refused (under `open`, a defect of the scope), until a recovery.
 - **A cancel of a turn of this plugin takes the turn's write lock.** Storing the end, marking the turn closed and
   putting the end in line, in that order, are one step no interrupt cuts, under that lock, so no write of the turn comes between and the

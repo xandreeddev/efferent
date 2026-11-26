@@ -62,8 +62,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   a `decide`, write to the session without waiting for their own
   announcement; a fiber either forks writes as any other. A waiting
   listener a publisher stopped waiting for (`PublishOptions.stopWaiting`)
-  is not called again until it ends, each event it misses reported as
-  `core.listener.failed`, and `Core`'s close interrupts it. A store bounds
+  is not called again for that session's events until it ends, what it
+  misses reported once as `core.listener.failed`, and `Core`'s close
+  interrupts it. A publish on a `Core` whose scope closed is a defect,
+  never a success. A store bounds
   its own calls, and its error means the write did not happen
   (`JournalStorage`): the session plugin waits for its store's answer and
   never gives up on a call that may still commit. A cancel marks the turn

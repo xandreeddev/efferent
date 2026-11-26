@@ -143,19 +143,18 @@ describe("a listener on the turn's end", () => {
       const reply = yield* kernel.send(kernel.session, "Hello")
       const state = (yield* kernel.inspect(kernel.session)).state
       const again = yield* kernel.send(kernel.session, "Again")
-      // The first call of the listener ran on, never interrupted, and the second end was not given to it while it ran
-      // (reported so): let it end.
-      const skipped = yield* kernel.report
+      // The first call of the listener ran on, never interrupted, and the second end was not given to it while it ran:
+      // let it end, and both its failure and what it missed are reported then.
       yield* Deferred.succeed(release, undefined)
-      return { reply, state, again, reports: [skipped, yield* kernel.report], ended: yield* Ref.get(ended), names: yield* kernel.names }
+      return { reply, state, again, reports: [yield* kernel.report, yield* kernel.report], ended: yield* Ref.get(ended), names: yield* kernel.names }
     })).pipe(Effect.timeout("2 seconds")))
     expect(result.reply).toEqual("Hi.")
     expect(result.state).toEqual({ _tag: "Free", turns: 1 })
     expect(result.again).toEqual("Hi.")
     expect(result.ended).toBe(1)
     expect(result.reports).toEqual([
-      { listener: "stuck", event: "core.session.turn.ended", reason: "not called: it is still running on an earlier event a publisher stopped waiting for" },
       { listener: "stuck", event: "core.session.turn.ended", reason: "AuditFailed: late" },
+      { listener: "stuck", event: "core.session.turn.ended", reason: "not called for 1 event of its session, from this one on, while it still ran on an earlier one a publisher stopped waiting for" },
     ])
     expect(result.names).toEqual([...FOUR, ...FOUR])
   })

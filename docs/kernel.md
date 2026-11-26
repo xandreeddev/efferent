@@ -938,8 +938,9 @@ included: past either, the announcement stops waiting and goes on (core's
 `stopWaiting`), leaving a listener still running to run on, its failure
 reported when it ends, so a listener slower than that may hear later
 events before it finishes, and the session is held at most `closeWait`.
-A listener left so is not called again until it ends, each event it misses
-reported, so a stuck listener is left once, never once per event.
+A listener left so is not called again for that session's events until it
+ends, what it misses reported once, so a stuck listener is left once, never
+once per event; another session's events still reach it.
 So whoever hears of the end in the background finds the session free.
 Until then the session is busy, and a turn asked for it is refused with
 `SessionBusy`. The plugin waits for its store's answer and never gives up
