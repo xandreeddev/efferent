@@ -184,3 +184,7 @@ the moment the plugin asks for it.
   place it lands at would then be decided by the kernel, after the turn's open calls have their results, not where it
   happens to be stored.
 - A reader that must tell a note from a turn's record by more than its name.
+
+*Amended 26 November 2026 (ADR 0041).* A write of the turn that finds the journal closed by another writer now also
+completes the turn's `closed` with that writer's end: this is how a turn held by one process learns that another
+cancelled it. A cancel stores its end as `recover` does, after any note that took its place, eight tries at most.

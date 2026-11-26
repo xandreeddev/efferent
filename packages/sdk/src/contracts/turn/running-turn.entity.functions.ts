@@ -25,4 +25,5 @@ export const runningTurn = (session: OpenSession): RunningTurn => ({
   append: (event) => Effect.orDie(session.append(event)),
   transact: transactIn(session),
   publish: (definition, data) => Effect.orDie(session.publish(definition, data)),
+  closed: session.closed,
 })

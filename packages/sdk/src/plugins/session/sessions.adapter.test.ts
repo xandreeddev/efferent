@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { Array as Arr, Clock, Context, Deferred, Effect, Fiber, Layer, Option, Order, Ref, Scheduler, Schema, Stream } from "effect"
 import type { Scope } from "effect"
 import { Core, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, Owner, Seq, SessionId, Sessions, JournalStorage, JournalStorageError, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
-import type { StoredDraft } from "@xandreed/core"
+import type { StoredDraft, TurnOutcome } from "@xandreed/core"
 import { inProcessJournal } from "../journal-in-process/journal.adapter.js"
 import { sessions } from "./sessions.adapter.js"
+import { turnsOf } from "../../contracts/turn/turns.entity.functions.js"
 import type { SessionsOptions } from "./sessions.adapter.js"
 
 const owner = Owner.make("learner")
@@ -552,6 +553,73 @@ describe("a turn whose writer is taken for gone", () => {
     expect(result.held[1]).toMatch(/^session .+ is busy: a turn is open, or its end is being announced$/)
     expect(result.free).toEqual(Option.none())
     expect(result.after).toEqual([STARTED, ENDED])
+  })
+})
+
+describe("a cancelled turn (ADR 0041)", () => {
+  const CANCELLED: TurnOutcome = { _tag: "Interrupted", cancelled: true }
+  const ends = (core: Context.Service.Shape<typeof Core>) => Effect.flatMap(Ref.make<ReadonlyArray<unknown>>([]), (heard) => Effect.as(
+    core.on(turnEndedEvent, (ended) => Ref.update(heard, (all) => [...all, ended.data]), { name: "ends", wait: true }),
+    Ref.get(heard),
+  ))
+
+  test("held by another plugin over the store learns of it at its next write: closed completes then, the write is refused, and its close adopts the cancel's end", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [writer, host], names, storage } = yield* over(2)
+      if (writer === undefined || host === undefined) return yield* Effect.die("no session plugins")
+      const id = yield* writer.create({ owner })
+      const inBody = yield* writer.turn(id, (session) => Effect.gen(function* () {
+        yield* session.append(stored(noted, {}))
+        const cancelled = yield* host.cancel(id, session.turn)
+        const late = yield* Effect.flip(session.append(stored(noted, {})))
+        const closed = yield* Effect.timeoutOption(session.closed, "1 second")
+        return { cancelled, late, closed }
+      }))
+      const last = (yield* storage.read(id)).events.at(-1)?.data
+      return { ...inBody, after: yield* names(id), last, next: yield* writer.turn(id, (session) => Effect.succeed(Number(session.turn))) }
+    }))
+    expect(result.cancelled).toBe(true)
+    expect(result.late).toMatchObject({ _tag: "SessionRefused", reason: "NoOpenTurn" })
+    expect(result.closed).toEqual(Option.some(CANCELLED))
+    expect(result.after).toEqual([STARTED, noted.name, ENDED])
+    expect(result.last).toEqual({ turn: 1, outcome: CANCELLED })
+    expect(result.next).toBe(2)
+  })
+
+  test("cancelled by the plugin that holds it, frees its session for the next turn, and its own close, later, stores, announces and frees nothing", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], core, names } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const heard = yield* ends(core)
+      const id = yield* turns.create({ owner })
+      const go = yield* Deferred.make<void>()
+      const inside = yield* Deferred.make<void>()
+      const first = yield* Effect.forkScoped(turns.turn(id, () => Effect.andThen(Deferred.succeed(inside, undefined), Deferred.await(go))), { startImmediately: true })
+      yield* Deferred.await(inside)
+      const cancelled = yield* turns.cancel(id, TurnNumber.make(1))
+      // The next turn opens and stays open while the first one's body returns and its scope closes.
+      const second = yield* turns.open(id)
+      yield* Deferred.succeed(go, undefined)
+      yield* Fiber.join(first)
+      const third = yield* Effect.flip(turns.turn(id, () => Effect.void))
+      return { cancelled, second: Number(second.turn), third: third._tag === "SessionRefused" ? third.reason : third._tag, heard: yield* heard, after: yield* names(id) }
+    }))
+    expect(result.cancelled).toBe(true)
+    expect(result.second).toBe(2)
+    expect(result.third).toBe("SessionBusy")
+    expect(result.heard).toEqual([{ turn: 1, outcome: CANCELLED }])
+    expect(result.after).toEqual([STARTED, ENDED, STARTED])
+  })
+
+  test("is read back by turnsOf as closed by a cancel", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], storage } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      yield* turns.turn(id, (session) => Effect.andThen(turns.cancel(id, session.turn), session.closed))
+      return turnsOf((yield* storage.read(id)).events).map((turn) => Option.map(turn.closed, (closed) => closed.outcome))
+    }))
+    expect(result).toEqual([Option.some(CANCELLED)])
   })
 })
 

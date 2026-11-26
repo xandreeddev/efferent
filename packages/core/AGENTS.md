@@ -161,6 +161,17 @@ kernel's rules:
   the moment the plugin asks for it, through the store its subject built it
   over (`SessionsSubject.open(core, around)`: the plugin over
   `around(store)`).
+- A turn is cancelled through its journal (ADR 0041): `Sessions.cancel(id,
+  turn)` stores its end as `Interrupted` marked `cancelled: true` (an
+  optional key of `TurnOutcome`, so no format change), announces it and
+  gives true, whoever holds the turn; false for a free session, another
+  turn's number or a turn closed by then, storing nothing. It does not
+  refuse a turn the plugin holds. `OpenSession.closed` completes when
+  someone other than the turn's scope closed it: at once for a cancel of the
+  same plugin, at the holder's next write otherwise; the holder's next write
+  is `NoOpenTurn` and its close stores nothing. The sessions kit checks
+  `cancel`, `cancel-closed` and `cancel-other-turn`, each with a careless
+  subject in `kits.test.ts`.
 - A contract carries a plugin's own tagged error as it was raised
   (`PluginFailure`), so core names no plugin's error.
 - `Sessions.create` takes the input as a host writes it

@@ -4,6 +4,7 @@ import type { ListenerFailed, LiveDefinition, StoredDraft, StoredEvent } from ".
 import type { SessionId, TurnNumber } from "./ids.entity.js"
 import type { Journal, JournalStorageError, UnknownRecord } from "./journal.entity.js"
 import type { InvalidSession, NewSessionInput, SessionHeader, SessionRefused } from "./session.entity.js"
+import type { TurnOutcome } from "./vocabulary.entity.js"
 
 /**
  * What a check-then-append decides, given the journal as it stands (ADR 0040): the record to append, if any, and
@@ -81,6 +82,16 @@ export interface OpenSession {
    * `Core` to say what it is doing.
    */
   readonly publish: <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.Effect<void, ListenerFailed | SessionRefused>
+  /**
+   * How the turn ended, once someone other than its own scope closed it
+   * (ADR 0041): at once for a `Sessions.cancel` of this plugin, and, for an
+   * end another writer stored (a cancel or a recovery of another process
+   * or another `Sessions`), when a write of this turn finds the journal
+   * closed. It never completes for a turn its own scope closes. A host races
+   * its answer against it: once it completes, every write of the turn is
+   * refused (`NoOpenTurn`) and its close stores nothing.
+   */
+  readonly closed: Effect.Effect<TurnOutcome>
 }
 
 /**
@@ -128,6 +139,25 @@ export class Sessions extends Context.Service<Sessions, {
    * writer, alive in another process or another `Sessions`.
    */
   readonly recover: (id: SessionId) => Effect.Effect<Option.Option<TurnNumber>, TurnFailure>
+  /**
+   * Cancel turn `turn` of the session (ADR 0041): when the journal holds it
+   * open, whoever holds it (a turn of this plugin, of another `Sessions`
+   * over the store, of another process), store `core.session.turn.ended`
+   * with the outcome `Interrupted`, marked `cancelled`, announce it and give
+   * true. A free session, another turn's number, and a turn that closed
+   * before the end could be stored give false and store nothing. Unlike
+   * `recover`, it does not refuse a turn this plugin holds: that turn's
+   * `closed` completes at once, its next write is refused (`NoOpenTurn`),
+   * its close stores and announces nothing, and the session is free by the
+   * time the cancel's end reaches a background listener. A turn another
+   * writer holds learns of it at its next write. A turn of this plugin
+   * still opening, or another recovery or cancel of the session under way,
+   * is `SessionBusy`; a place taken by other writers every time it is tried
+   * is `Contended`, and nothing is stored. A cancel of a turn of this plugin
+   * waits for a write of the turn under way, a `transact`'s decision
+   * included.
+   */
+  readonly cancel: (id: SessionId, turn: TurnNumber) => Effect.Effect<boolean, TurnFailure>
   /**
    * Open the session's next turn in the current scope, and close it when the
    * scope closes. Opening stores `core.session.turn.started`; the close stores

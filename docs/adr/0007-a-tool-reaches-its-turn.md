@@ -76,6 +76,9 @@ dependency left out.
 turn": `planned` says each attempt of a planned model call through `CurrentTurn`, and ignores a publish of
 it that fails, which it logs as a warning: the call goes on.
 
+*Amended 26 November 2026 (ADR 0041).* `RunningTurn` has `closed`, the open session's: how the turn ended once
+someone other than its scope closed it, which work races its answer against.
+
 *Amended 26 November 2026 (ADR 0040).* `RunningTurn` has `transact(decide)`, the open session's check-then-append:
 what `decide` makes of the journal is stored at the place it read, under the turn's write lock. `decide`'s own failure
 is the work's; a refused or failed write is a defect of it, as an append's is.

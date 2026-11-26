@@ -10,6 +10,22 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
+- `@xandreed/core`: a turn is cancelled through its journal, whoever holds
+  it (ADR 0041). `Sessions.cancel(id, turn)` stores the turn's end as
+  `Interrupted` marked `cancelled: true`, announces it and gives true; a
+  free session, another turn's number or a turn closed by then gives false
+  and stores nothing. Unlike `recover` it does not refuse a turn the plugin
+  holds. `OpenSession.closed` completes with the outcome once someone other
+  than the turn's scope closed it: at once for a cancel of the same plugin,
+  at the holder's next write for another writer's end; that write is
+  refused (`NoOpenTurn`) and the turn's close stores nothing. `TurnOutcome`'s
+  `Interrupted` member takes the optional key `cancelled`, written only when
+  true: no journal format change, since a reader of 0.24.0 reads the end as
+  an interrupted turn. The sessions kit has `cancel`, `cancel-closed` and
+  `cancel-other-turn`.
+- `@xandreed/sdk`: the session plugin implements both; `RunningTurn` has
+  `closed`, and `turnsOf`'s `ClosedRead` carries the mark. The development
+  journal fixture holds a cancelled turn.
 - `@xandreed/core`: a session takes notes beside its turns (ADR 0040).
   `Sessions.note(id, decide)` is a check-then-append outside any turn,
   allowed whether a turn is open or not and opening none: it reads the
@@ -68,7 +84,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   a turn's write, its claim, a recovery and a note can now fail
   with, and `ConversationInTurn`, which a note can. A sessions kit subject's
   `open` takes a second argument, `around`, and builds its plugin over
-  `around(store)`.
+  `around(store)`. A `Sessions` of a host's own must add `cancel`, and an
+  `OpenSession` or a `RunningTurn` built by hand `closed` (ADR 0041).
 
 ## 0.24.0 — 2026-11-24
 

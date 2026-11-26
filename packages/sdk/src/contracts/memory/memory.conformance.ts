@@ -119,6 +119,8 @@ const kitSession = (core: CoreShape) => Effect.gen(function* () {
         onSome: (draft) => Effect.map(append(draft), (kept) => ({ result: decided.result, stored: Option.some(kept) })),
       }))),
       publish: (definition, data) => core.publish(live(definition, { id: sessionId, turn }, data)),
+      // No one but the kit closes its turn.
+      closed: Effect.never,
     }
     return session
   })

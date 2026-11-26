@@ -592,7 +592,17 @@ imports `node:path` and must be caught.
   end, which tries with no bound, yielding between tries, since the body's
   records are stored, while each conflict follows a record past the place it
   tried (a conflict over a journal that holds nothing past it is the store's
-  failure, the turn left open). A turn's start is announced inside the
+  failure, the turn left open). `cancel` (ADR 0041) decides in one
+  `Ref.modify` of the held sessions (each `Option<Opened>`: none while a
+  turn opens or a recovery or cancel runs) whether the turn is this
+  plugin's: if so, under the turn's write lock and uninterruptibly, it
+  stores the end, marks the turn (`cancelledHere`, `closed`), completes its
+  `closedBy` and forks the turn's own end announcement, which frees the
+  session, so the turn's later close does nothing; if the session is free
+  here, it claims it, stores the end and announces it as `recover` does;
+  while busy here it is `SessionBusy` for a turn the journal holds open.
+  A write that finds its turn closed by another writer completes
+  `closedBy` with that writer's end (`stillOpen`). A turn's start is announced inside the
   turn; a turn interrupted as it opened, whose body never began, has its
   start announced by the end, before the end and within a `closeWait` of
   its own (`Opened.announcing`, set in the start's `beforeHandOver`), so
@@ -752,7 +762,10 @@ imports `node:path` and must be caught.
   recovery's end stored after it, eight tries then `Contended`, an end
   taken forty times still stored and the turn closed, an end a store refuses
   as taken with nothing past its place left open, and a note decided
-  eight times;
+  eight times; a cancelled turn: held by another plugin over the store,
+  learning of it at its next write, its close adopting the cancel's end;
+  cancelled by its own plugin, the next turn opening while its close stores,
+  announces and frees nothing; read back by `turnsOf`;
   two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact
@@ -1041,7 +1054,9 @@ the package roots.
   summary and curated knowledge, each read back by its fold, and is read back
   as it is from a directory journal it is written into, a new turn opening on
   each session and the summary memory building from the stored summary
-  without asking for a new one; a journal of another format is refused where
+  without asking for a new one; the development fixture's cancelled end
+  (ADR 0041) is read by a copy of 0.24.0's schema as an interrupted turn,
+  and 0.24.0's interrupted end by today's; a journal of another format is refused where
   a turn would open (`FormatMismatch`), passed over by `recoverTurns`, and
   left byte for byte, never migrated. Keep released fixtures byte-identical
   to their release tags. The engine of earlier releases kept its own journals

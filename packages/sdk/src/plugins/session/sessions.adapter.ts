@@ -1,4 +1,4 @@
-import { Array as Arr, Clock, Effect, Exit, Fiber, Layer, Option, Ref, Result, Schema, Semaphore } from "effect"
+import { Array as Arr, Clock, Deferred, Effect, Exit, Fiber, Layer, Match, Option, Ref, Result, Schema, Semaphore } from "effect"
 import type { Duration } from "effect"
 import {
   abandonedTurn,
@@ -8,6 +8,7 @@ import {
   branchHeaderOf,
   currentFormat,
   cutOf,
+  dataOf,
   headerOf,
   InvalidSession,
   isStoredDraft,
@@ -28,7 +29,7 @@ import {
   turnEndedEvent,
   turnStarted,
 } from "@xandreed/core"
-import type { AnnouncedEvent, Decide, ListenerFailed, LiveDefinition, Noted, OpenSession, StoredDraft, StoredEvent, TurnFailure, TurnNumber } from "@xandreed/core"
+import type { AnnouncedEvent, Decide, ListenerFailed, LiveDefinition, Noted, OpenSession, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome } from "@xandreed/core"
 import { CONVERSATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, SESSION_ATTRIBUTE, TURN_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 
 /**
@@ -59,7 +60,9 @@ export interface SessionsOptions {
  * whether it closed, and the lock its writes take one at a time. The place
  * is unknown after a write that did not report success: its store may have
  * kept the event all the same, so the next write reads the place from the
- * store.
+ * store. `closedBy` is how it ended once someone other than its scope
+ * closed it (ADR 0041), and `cancelledHere` whether a cancel of this plugin
+ * did, which stored and announced its end and freed its session.
  */
 interface Turn {
   readonly id: SessionId
@@ -67,7 +70,18 @@ interface Turn {
   readonly place: Ref.Ref<Option.Option<Seq>>
   readonly closed: Ref.Ref<boolean>
   readonly writes: Semaphore.Semaphore
+  readonly closedBy: Deferred.Deferred<TurnOutcome>
+  readonly cancelledHere: Ref.Ref<boolean>
 }
+
+/** The outcome a cancel stores (ADR 0041). */
+const CANCELLED: TurnOutcome = { _tag: "Interrupted", cancelled: true }
+
+/** What a cancel of this plugin finds the session as: free here, a turn of its own of that number, or busy here. */
+type CancelRoute =
+  | { readonly _tag: "Free" }
+  | { readonly _tag: "Held"; readonly opened: Opened }
+  | { readonly _tag: "Busy" }
 /**
  * A turn as `begin` opened it: the open session a body is given, its stored
  * start, not announced yet, and whether the announcement of the start began.
@@ -146,13 +160,24 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
   const core    = yield* Core
   const storage = yield* JournalStorage
   const scope   = yield* Effect.scope
-  /** The sessions with a turn open or closing in this process: the journal cannot say that an end is still being announced. */
-  const held    = yield* Ref.make<ReadonlySet<SessionId>>(new Set())
+  /**
+   * The sessions with a turn open or closing in this process: the journal cannot say that an end is still being
+   * announced. Each holds its turn once it opened (`register`), none while it opens, or while a recovery or a cancel of
+   * this plugin runs: in one `Ref`, so a cancel tells a turn of its own from another writer's in one step (ADR 0041).
+   */
+  const held    = yield* Ref.make<ReadonlyMap<SessionId, Option.Option<Opened>>>(new Map())
 
-  const claim = (id: SessionId) => Ref.modify(held, (now): readonly [Effect.Effect<void, SessionRefused>, ReadonlySet<SessionId>] => now.has(id)
+  const claim = (id: SessionId) => Ref.modify(held, (now): readonly [Effect.Effect<void, SessionRefused>, ReadonlyMap<SessionId, Option.Option<Opened>>] => now.has(id)
     ? [Effect.fail(busy(id, "a turn is open, or its end is being announced")), now]
-    : [Effect.void, new Set([...now, id])]).pipe(Effect.flatten)
-  const release = (id: SessionId) => Ref.update(held, (now) => new Set(Array.from(now).filter((other) => other !== id)))
+    : [Effect.void, new Map([...now, [id, Option.none()]])]).pipe(Effect.flatten)
+  const register = (opened: Opened) => Ref.update(held, (now) => new Map([...now, [opened.turn.id, Option.some(opened)]]))
+  const release = (id: SessionId) => Ref.update(held, (now) => new Map(Array.from(now).filter(([other]) => other !== id)))
+
+  /** How the turn ended in the journal, once another writer closed it: its own end's outcome, read from the events. */
+  const endIn = (open: Turn, events: ReadonlyArray<StoredEvent>) => Option.flatMap(
+    Arr.findLast(events, (event) => event.name === turnEndedEvent.name && event.turn === open.turn),
+    (event) => Option.map(dataOf(turnEndedEvent, event), (data) => data.outcome),
+  )
 
   const closedElsewhere = (open: Turn) => new SessionRefused({
     reason: "NoOpenTurn",
@@ -163,13 +188,17 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
 
   /**
    * The journal as the store holds it now, if it still holds this turn open. Another writer may have closed it
-   * (`recover`): the journal is then no longer this turn's to write to.
+   * (`recover`, or a cancel: ADR 0041): the journal is then no longer this turn's to write to, and the turn's `closed`
+   * completes with the end that writer stored.
    */
   const stillOpen = (open: Turn) => Effect.flatMap(storage.read(open.id), (journal) => {
     const state = sessionStateOf(journal.events)
     return Result.isSuccess(state) && state.success._tag === "TurnOpen" && state.success.turn === open.turn
       ? Effect.succeed(journal.events)
-      : Effect.fail(closedElsewhere(open))
+      : Effect.andThen(
+        Option.match(endIn(open, journal.events), { onNone: () => Effect.void, onSome: (outcome) => Deferred.succeed(open.closedBy, outcome) }),
+        Effect.fail(closedElsewhere(open)),
+      )
   })
 
   const placeOf = (events: ReadonlyArray<StoredEvent>) => Option.match(Arr.last(events), { onNone: () => Seq.make(0), onSome: (event) => event.seq })
@@ -318,9 +347,20 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
         place: yield* Ref.make(Option.some(started.seq)),
         closed: yield* Ref.make(false),
         writes: yield* Semaphore.make(1),
+        closedBy: yield* Deferred.make<TurnOutcome>(),
+        cancelledHere: yield* Ref.make(false),
       }
-      const session: OpenSession = { id, turn, journal: Effect.map(storage.read(id), (now) => now.events), append: append(open), transact: transact(open), publish: publish(open) }
+      const session: OpenSession = {
+        id,
+        turn,
+        journal: Effect.map(storage.read(id), (now) => now.events),
+        append: append(open),
+        transact: transact(open),
+        publish: publish(open),
+        closed: Deferred.await(open.closedBy),
+      }
       const opened: Opened = { turn: open, session, started: announced(open, started), announcing: yield* Ref.make(false) }
+      yield* register(opened)                                       // a cancel of this plugin now finds it as its own
       return opened
     }).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? release(id) : Effect.void))   // a turn that did not open, for whatever reason, holds nothing
   })
@@ -352,18 +392,24 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     yield* Ref.set(open.turn.closed, true)                          // nothing is appended to this turn from here on
     // In the journal first, after a write still under way. A turn whose end cannot be stored stays open, as the journal
     // says it is: the caller gets the failure. A turn another writer closed has its end in the journal already: nothing
-    // is stored, and that end is the one announced here, so this process hears its turn close.
-    const ended = yield* open.turn.writes.withPermits(1)(store(open.turn, turnEnded(turn, outcomeOf(exit)), true).pipe(
-      Effect.catchTag("SessionRefused", (refused) => Effect.flatMap(storage.read(id), (journal) => Option.match(
-        Arr.findLast(journal.events, (event) => event.name === turnEndedEvent.name && event.turn === turn),
-        { onNone: () => Effect.fail(refused), onSome: Effect.succeed },
-      ))),
-    )).pipe(
+    // is stored, and that end is the one announced here, so this process hears its turn close. A turn a cancel of this
+    // plugin closed (ADR 0041) has its end stored and announced and its session freed already: nothing is done here,
+    // since the session may be another turn's by now.
+    const ended = yield* open.turn.writes.withPermits(1)(Effect.gen(function* () {
+      if (yield* Ref.get(open.turn.cancelledHere)) return Option.none<StoredEvent>()
+      return Option.some(yield* store(open.turn, turnEnded(turn, outcomeOf(exit)), true).pipe(
+        Effect.catchTag("SessionRefused", (refused) => Effect.flatMap(storage.read(id), (journal) => Option.match(
+          Arr.findLast(journal.events, (event) => event.name === turnEndedEvent.name && event.turn === turn),
+          { onNone: () => Effect.fail(refused), onSome: Effect.succeed },
+        ))),
+      ))
+    })).pipe(
       Effect.onExit((stored) => Exit.isFailure(stored) ? release(id) : Effect.void),
     )
+    if (Option.isNone(ended)) return
     // Then announced, on a fiber of the plugin, and only then is the session free: the next turn's events reach
     // listeners after this end. The caller waits for the listeners while it is not interrupted; the session, at most `closeWait`.
-    const delivery = yield* Effect.forkIn(announceEnd(open, announced(open.turn, ended)), scope, { startImmediately: true })
+    const delivery = yield* Effect.forkIn(announceEnd(open, announced(open.turn, ended.value)), scope, { startImmediately: true })
     yield* Effect.interruptible(Fiber.await(delivery))
   })
 
@@ -407,6 +453,92 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     }).pipe(Effect.ensuring(release(id)))
   })
 
+  /**
+   * Store a cancel's end of turn `turn` (ADR 0041) at the last place, while the journal holds that turn open; another
+   * writer's record there has the journal read again. None when the turn is not open (free, another turn, closed by
+   * then); a place taken every time it is tried is `Contended`, and nothing is stored.
+   */
+  const closeOpen = Effect.fnUntraced(function* (id: SessionId, turn: TurnNumber) {
+    for (let retried = 0; ; retried++) {
+      const journal = yield* storage.read(id)
+      yield* Effect.fromResult(currentFormat(journal.header))       // a journal of another format is not written to
+      const state = yield* Effect.fromResult(sessionStateOf(journal.events))
+      if (!(state._tag === "TurnOpen" && state.turn === turn)) return Option.none<StoredEvent>()
+      const ended = yield* appendAt(id, placeOf(journal.events), turn, turnEnded(turn, CANCELLED))
+      if (Option.isSome(ended)) return ended
+      if (retried >= RETRIES) return yield* Effect.fail(contended(id, `the cancel of turn ${turn}`))
+    }
+  })
+
+  /**
+   * Cancel a turn of this plugin: under its write lock, so no write of it comes between, the end stored, the turn
+   * marked closed by the cancel and its `closed` completed, then its end announced as its own close would announce it,
+   * the session freed before the end reaches the background. Storing and marking are one step no interrupt cuts, and
+   * the announcement runs on a fiber of the plugin, so a cancel cut short never leaves a closed turn holding its session.
+   */
+  const cancelHeld = (opened: Opened) => Effect.gen(function* () {
+    const open = opened.turn
+    const delivery = yield* open.writes.withPermits(1)(Effect.uninterruptible(Effect.gen(function* () {
+      if (yield* Ref.get(open.cancelledHere)) return Option.none<Fiber.Fiber<void>>()
+      const ended = yield* closeOpen(open.id, open.turn)
+      if (Option.isNone(ended)) return Option.none<Fiber.Fiber<void>>()
+      yield* Ref.set(open.closed, true)                            // its writes and publishes are refused from here on
+      yield* Ref.set(open.cancelledHere, true)                     // its close stores, announces and frees nothing
+      yield* Ref.set(open.place, Option.none())
+      yield* Deferred.succeed(open.closedBy, CANCELLED)
+      return Option.some(yield* Effect.forkIn(announceEnd(opened, announced(open, ended.value)), scope))
+    })))
+    return yield* Option.match(delivery, {
+      onNone: () => Effect.succeed(false),
+      onSome: (fiber) => Effect.as(Effect.interruptible(Fiber.await(fiber)), true),
+    })
+  })
+
+  /**
+   * Cancel a turn no turn of this plugin holds: another writer's. The session is claimed while this runs, so no turn
+   * of this plugin opens under it; the end is announced as `recover` announces its own, the session freed before it
+   * reaches the background.
+   */
+  const cancelFree = (id: SessionId, turn: TurnNumber) => Effect.gen(function* () {
+    const delivery = yield* Effect.uninterruptible(Effect.gen(function* () {
+      const ended = yield* closeOpen(id, turn).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? release(id) : Effect.void))
+      if (Option.isNone(ended)) return yield* Effect.as(release(id), Option.none<Fiber.Fiber<unknown>>())
+      const announce = Effect.timeoutOption(core.publish(announced({ id }, ended.value), { beforeHandOver: release(id), listenerFailures: "report" }), options.closeWait ?? "5 seconds")
+      return Option.some<Fiber.Fiber<unknown>>(yield* Effect.forkIn(Effect.ensuring(announce, release(id)), scope))
+    }))
+    return yield* Option.match(delivery, {
+      onNone: () => Effect.succeed(false),
+      onSome: (fiber) => Effect.as(Effect.interruptible(Fiber.await(fiber)), true),
+    })
+  })
+
+  /** A cancel while a turn of this plugin opens or closes, or a recovery or a cancel runs: false for a turn not open, else busy. */
+  const cancelBusy = (id: SessionId, turn: TurnNumber) => Effect.gen(function* () {
+    const journal = yield* storage.read(id)
+    const state = yield* Effect.fromResult(sessionStateOf(journal.events))
+    return state._tag === "TurnOpen" && state.turn === turn
+      ? yield* Effect.fail(busy(id, `a turn of this process is opening or closing, or a recovery or a cancel runs: cancel turn ${turn} again`))
+      : false
+  })
+
+  /**
+   * Cancel turn `turn` of the session, whoever holds it (ADR 0041): a turn of this plugin, at once; another writer's,
+   * which learns of it at its next write. The session's state in this plugin, read and claimed in one step, says which.
+   */
+  const cancel = Effect.fn("session.cancel")(function* (id: SessionId, turn: TurnNumber) {
+    yield* Effect.annotateCurrentSpan(SESSION_ATTRIBUTE, id)
+    const route = yield* Ref.modify(held, (now): readonly [CancelRoute, ReadonlyMap<SessionId, Option.Option<Opened>>] => {
+      const entry = now.get(id)
+      if (entry === undefined) return [{ _tag: "Free" }, new Map([...now, [id, Option.none()]])]
+      return Option.exists(entry, (opened) => opened.turn.turn === turn) && Option.isSome(entry) ? [{ _tag: "Held", opened: entry.value }, now] : [{ _tag: "Busy" }, now]
+    })
+    return yield* Match.valueTags(route, {
+      Free: () => cancelFree(id, turn),
+      Held: ({ opened }) => cancelHeld(opened),
+      Busy: () => cancelBusy(id, turn),
+    })
+  })
+
   /** Announce a turn's start inside it, so a listener that fails it still closes it; marked once handed over, so the end announces a start never announced. */
   const announceStart = (open: Opened) =>
     Effect.as(core.publish(open.started, { beforeHandOver: Ref.set(open.announcing, true) }), open.session)
@@ -420,6 +552,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     read: (id) => storage.read(id),
     list: storage.list,
     recover,
+    cancel,
     note,
     // A branch: the journal as stored, cut at the end of a closed turn, copied by the store in one step. Nothing is
     // claimed or announced: the records it copies were heard when they were stored, and a turn open in the session

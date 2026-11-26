@@ -1095,7 +1095,17 @@ tries at most, then `Contended`; its end, once the body's records are
 stored, tries for as long as the journal holds the turn open, and is never
 `Contended`. `recover` stores its end after any record stored while the
 turn is open: it is the host's word that the turn's writer is gone, and it
-does not and cannot tell a live writer's appends from notes. Inside a turn, the same check-then-append
+does not and cannot tell a live writer's appends from notes. A turn is
+stopped through its journal too, whoever holds it (ADR 0041):
+`sessions.cancel(id, turn)` stores its end as `Interrupted` marked
+`cancelled: true`, announces it and gives true, or false and stores
+nothing for a free session, another turn's number or a turn that closed
+by then. It does not refuse a turn this plugin holds. The turn's
+`session.closed` (also on `RunningTurn`) completes with that outcome: at
+once for a cancel of the same plugin, and for another writer's end (a
+cancel or a recovery of another process or another `Sessions`) at the
+turn's next write, which is refused (`NoOpenTurn`). A host races its
+answer against `closed`; the turn's close stores nothing. Inside a turn, the same check-then-append
 is `session.transact(decide)`, under the turn's write lock, so no write of
 that turn comes between the read and the store; `decide` must not append to
 the turn itself. A record a note writes is read by every fold as any record

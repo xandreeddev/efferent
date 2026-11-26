@@ -1260,6 +1260,61 @@
           ]
         }
       ]
+    },
+    {
+      "header": {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "owner": "fixture-cancelled",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "Read me the whole archive, every note."
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Interrupted",
+              "cancelled": true
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
     }
   ]
 }

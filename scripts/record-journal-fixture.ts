@@ -40,7 +40,9 @@ import { missingRecords, SUMMARY_BUDGET, SUMMARY_PRESSURE, summaryPressure } fro
  * budget, the earlier turns folded into a summary
  * (`plugin.summary.summarized`). Each turn is then kept by the curation step
  * (`curate`) in the knowledge session: a source curated into entities and
- * memories, one memory ending another.
+ * memories, one memory ending another. A second conversation holds a turn
+ * cancelled while it ran (`Sessions.cancel`, ADR 0041): its end interrupted
+ * and marked `cancelled`.
  *
  * The recorder refuses to write a recording that misses any kind of record
  * of `REQUIRED` (scripts/journal-fixture-coverage.ts), naming each, or whose
@@ -175,6 +177,13 @@ const record = (directory: string) => Effect.gen(function* () {
     const all = yield* Sessions
     const conversation = yield* all.create({ owner: "fixture" })
     yield* Effect.forEach(messages, (message, index) => Effect.andThen(turn(conversation, message), keep(conversation, TurnNumber.make(index + 1))), { concurrency: 1, discard: true })
+    // A turn cancelled while it runs (ADR 0041), in a conversation of its own: its end is interrupted and marked cancelled.
+    const stopped = yield* all.create({ owner: "fixture-cancelled" })
+    yield* Effect.scoped(Effect.gen(function* () {
+      const session = yield* all.open(stopped)
+      yield* session.append(userMessage("Read me the whole archive, every note."))
+      yield* all.cancel(stopped, session.turn)
+    }))
     const storage = yield* JournalStorage
     const headers = yield* storage.list
     return yield* Effect.forEach(headers, (header) => storage.read(header.id), { concurrency: 1 })

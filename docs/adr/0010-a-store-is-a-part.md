@@ -83,3 +83,7 @@ with `recoverTurns`, which calls `recover` on every session it reads. The host s
 *Amended 26 November 2026 (ADR 0040).* A record stored between `recover`'s read and its end is a note's, since the
 host says the turn's writer is gone: while the journal still holds the turn open, the end is stored after it (eight
 tries at most, then `Contended`). A turn closed or opened by then is another writer's, which lives: `SessionBusy`.
+
+*Amended 26 November 2026 (ADR 0041).* A turn whose writer lives can be closed by another writer on purpose:
+`Sessions.cancel` stores its end, interrupted and marked `cancelled`, whoever holds it. The holder learns of it at
+once when it is of the same plugin, and otherwise at its next write, which is refused as a write after a recovery is.
