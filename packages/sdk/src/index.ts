@@ -72,6 +72,7 @@ export { vectorSpacesConformance } from "./contracts/vector-store/vector-spaces.
 export type { VectorSpacesSubject } from "./contracts/vector-store/vector-spaces.conformance.js"
 export { JournalErasure } from "./contracts/erasure/erasure.port.js"
 export { redactedEvent } from "./contracts/erasure/erasure.entity.functions.js"
+export type { Redaction } from "./contracts/erasure/erasure.entity.js"
 export { journalErasureConformance } from "./contracts/erasure/erasure.conformance.js"
 export type { JournalErasureSubject } from "./contracts/erasure/erasure.conformance.js"
 export { PassageStore } from "./contracts/passages/passages.port.js"
@@ -111,9 +112,10 @@ export {
   memoryRestatedEvent, MemoryText, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, Quote, QUOTE_LIMIT, SaidBy, SHOWN_LIMITS, SOURCE_LIMIT, SourceCall, SourceContext, SourceData, sourceEvent,
   SourceId, SourcePart, SourceState, SourceText, TURN_MESSAGE_SHOWN, TURN_RESULT_SHOWN, USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./contracts/knowledge/knowledge.entity.js"
-export { endedBy, erasedPlaces, folded, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, sourceText, standing } from "./contracts/knowledge/knowledge.entity.functions.js"
+export { endedBy, erasureOf, folded, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, sourceText, standing } from "./contracts/knowledge/knowledge.entity.functions.js"
 export {
-  conversationOwner, curate, curateAgain, eraseKnowledgeOf, eraseSources, knowledgeJournal, knowledgeSession, ownedKnowledgeJournal, ownedKnowledgeSession,
+  conversationOwner, curate, curateAgain, eraseKnowledgeOf, eraseOwnedKnowledge, eraseOwnedSources, eraseSources, knowledgeJournal, knowledgeSession, ownedKnowledgeJournal,
+  ownedKnowledgeSession,
 } from "./contracts/knowledge/knowledge.usecase.js"
 export type {
   Asked, Bridge, ByMeaning, FoundText, FusedMemory, KnowledgeOptions, KnowledgeRecall, KnowledgeRecallOptions, ListPlace, MeaningOptions, MeaningPlace, MeaningRecallOptions, RecallWeights, ScoredMemory, Seed,

@@ -5,10 +5,10 @@ import type { StoredEvent } from "@xandreed/core"
 import { Owner } from "@xandreed/core"
 import { redactedEvent } from "../erasure/erasure.entity.functions.js"
 import {
-  EntityKind, EntityName, knowledgeErasedEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, Quote, SourceData, sourceEvent, SourceId, USER_ENTITY,
+  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, Quote, SourceData, sourceEvent, SourceId, USER_ENTITY,
 } from "./knowledge.entity.js"
 import {
-  dayOf, endedBy, erasedPlaces, evidenceOf, folded, holdsRun, isOwnedKnowledge, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, quoted, sourceText, standing,
+  dayOf, endedBy, erasureOf, evidenceOf, folded, holdsRun, isOwnedKnowledge, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, quoted, sourceText, standing,
 } from "./knowledge.entity.functions.js"
 import { aliased, called, curated, ended, entity, failed, journalOf, memory, noon, parts, restated, source } from "./knowledge.testing.js"
 
@@ -259,26 +259,36 @@ describe("what a curation stored for a source", () => {
 
 describe("what an erasure of sources takes out (ADR 0046)", () => {
   // s1 names Ana Silva and says she lives in Porto; s2 says she moved to Braga, ending it; s3 says the move again and
-  // names her parrot; s4 failed.
+  // names her parrot, with the two turns before as its context, and its curation dropped an item about Porto; s4
+  // failed.
   const journal = journalOf(
     source("s1", parts(["user", "My sister Ana Silva lives in Porto."])), entity("n2", "Ana Silva"), aliased("n2", "Ana"),
     memory("m1", "Ana Silva lives in Porto.", ["n2"], { quote: "Ana Silva lives in Porto" }), curated("s1", 3),
     source("s2", parts(["user", "She moved to Braga last month."])), memory("m2", "Ana Silva lives in Braga.", ["n2"], { from: "s2", quote: "moved to Braga" }),
     ended("m1", "changed", { by: "m2", from: "s2" }), curated("s2", 2),
-    source("s3", parts(["user", "Ana is in Braga now, with her parrot Pip."])), restated("m2", "s3", "in Braga now"), entity("n3", "Pip", "animal", "s3"),
-    memory("m3", "Ana Silva has a parrot called Pip.", ["n2", "n3"], { from: "s3", quote: "her parrot Pip" }), curated("s3", 3),
+    source("s3", parts(["user", "Ana is in Braga now, with her parrot Pip."]), { context: "User: My sister Ana Silva lives in Porto.\nUser: She moved to Braga last month." }),
+    restated("m2", "s3", "in Braga now"), entity("n3", "Pip", "animal", "s3"),
+    memory("m3", "Ana Silva has a parrot called Pip.", ["n2", "n3"], { from: "s3", quote: "her parrot Pip" }),
+    stored(curatedEvent, { source: SourceId.make("s3"), calls: 1, kept: 3, dropped: [{ what: "Ana Silva lived in Porto.", why: "its quote is not in the turn" }] }),
     source("s4", parts(["user", "A secret the curator never read."])), failed("s4", 1, "the model is down"),
   )
   const ids = (...names: ReadonlyArray<string>) => names.map((name) => SourceId.make(name))
-  /** The journal with the places `erasedPlaces` gives redacted as `eraseSources` redacts them. */
+  /** The journal with the changes `erasureOf` gives made, as `eraseSources` makes them. */
   const erased = (...names: ReadonlyArray<string>): ReadonlyArray<StoredEvent> => {
-    const places = new Set<number>(erasedPlaces(journal, ids(...names)))
-    return journal.map((event) => (places.has(event.seq) ? redactedEvent(event, stored(knowledgeErasedEvent, { sources: ids(...names) })) : event))
+    const drafts = new Map(erasureOf(journal, ids(...names)).map((change) => [change.place, change.draft]))
+    return journal.map((event) => Option.match(Option.fromNullishOr(drafts.get(event.seq)), { onNone: () => event, onSome: (draft) => redactedEvent(event, draft) }))
   }
-  const placesOf = (...names: ReadonlyArray<string>) => erasedPlaces(journal, ids(...names)).map((place) => `${place}:${journal[place - 1]?.name.slice("plugin.knowledge.".length)}`)
+  /** Each change as the place, the record that was there and what took it (`erased`, or the record rewritten). */
+  const placesOf = (...names: ReadonlyArray<string>) => erasureOf(journal, ids(...names)).map((change) => {
+    const short = (name: string | undefined) => name?.slice("plugin.knowledge.".length)
+    const was = short(journal[change.place - 1]?.name)
+    const now = short(change.draft.name)
+    return now === "erased" ? `${change.place}:${was}` : `${change.place}:${was} rewritten`
+  })
 
   test("a source that named an entity a kept memory is about: its words, its name for her and its memory go, the end it caused with them; the entity stays", () => {
-    expect(placesOf("s1")).toEqual(["1:source", "3:aliased", "4:memory", "5:curated", "8:ended"])
+    // A later source's context, and what its curation dropped, held what the first said: both are rewritten.
+    expect(placesOf("s1")).toEqual(["1:source", "3:aliased", "4:memory", "5:curated", "8:ended", "10:source rewritten", "14:curated rewritten"])
     const after = erased("s1")
     const knowledge = knowledgeOf(after)
     expect(knowledge.entities.map((one) => `${one.id} ${one.name} [${one.aliases.join(", ")}]`)).toEqual(["n1 the user [I, me]", "n2 Ana Silva []", "n3 Pip []"])
@@ -292,7 +302,7 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
   })
 
   test("a source that ended a memory: the memory stands again, and what said it again goes with the source", () => {
-    expect(placesOf("s2")).toEqual(["6:source", "7:memory", "8:ended", "9:curated", "11:restated"])
+    expect(placesOf("s2")).toEqual(["6:source", "7:memory", "8:ended", "9:curated", "10:source rewritten", "11:restated", "14:curated rewritten"])
     const knowledge = knowledgeOf(erased("s2"))
     expect(standing(knowledge).map((one) => one.text)).toEqual(["Ana Silva lives in Porto.", "Ana Silva has a parrot called Pip."])
     expect(JSON.stringify(erased("s2"))).not.toContain("Braga last month")
@@ -309,6 +319,9 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
     expect(placesOf("s4")).toEqual(["15:source", "16:failed"])
     expect(JSON.stringify(erased("s4"))).not.toContain("the model is down")
     expect(placesOf("s1", "s3")).toEqual(["1:source", "3:aliased", "4:memory", "5:curated", "8:ended", "10:source", "11:restated", "12:entity", "13:memory", "14:curated"])
+    // A rewritten source keeps what it said, and stays curated.
+    const s3 = knowledgeOf(erased("s1")).sources.find((one) => one.source.id === "s3")
+    expect([s3?.source.context, s3?.source.said[0]?.text, s3?.state._tag]).toEqual([undefined, "Ana is in Braga now, with her parrot Pip.", "Curated"])
     expect(placesOf("s9")).toEqual([])
   })
 

@@ -1,12 +1,12 @@
 # ADR 0046: What an agent knows is kept per owner, and can be erased
 
 - **Status:** accepted, 26 November 2026
-- **Applies to:** `@xandreed/sdk` (new: `contracts/erasure`, with `JournalErasure`, `journalErasureConformance`,
-  `JournalErasureSubject`, `redactedEvent`; `erasableInProcessJournal`; the knowledge contract's
-  `OWNED_KNOWLEDGE_PREFIX`, `ownedKnowledgeId`, `ownedKnowledgeSession`, `ownedKnowledgeJournal`, `conversationOwner`,
-  `knowledgeErasedEvent`, `erasedPlaces`, `eraseSources` (`ErasedSources`), `eraseKnowledgeOf`, the `Erased` outcome
-  of `curate`; the wrappers `withOwnedKnowledge` and `withOwnedKnowledgeByMeaning`), `@xandreed/sdk/node` (new:
-  `erasablePostgresJournal`)
+- **Applies to:** `@xandreed/sdk` (new: `contracts/erasure`, with `JournalErasure`, `Redaction`,
+  `journalErasureConformance`, `JournalErasureSubject`, `redactedEvent`; `erasableInProcessJournal`; the knowledge
+  contract's `OWNED_KNOWLEDGE_PREFIX`, `ownedKnowledgeId`, `ownedKnowledgeSession`, `ownedKnowledgeJournal`,
+  `conversationOwner`, `knowledgeErasedEvent`, `erasureOf`, `eraseSources` (`ErasedSources`), `eraseKnowledgeOf`,
+  `eraseOwnedKnowledge`, `eraseOwnedSources`, `Knowledge.erased`, the `Erased` outcome of `curate`; the wrappers
+  `withOwnedKnowledge` and `withOwnedKnowledgeByMeaning`), `@xandreed/sdk/node` (new: `erasablePostgresJournal`)
 - **Takes up:** ADR 0014's "What would reopen this" (two agents on one store that must not share what they know, an
   owner the host names; a request to erase), ADR 0022's (a request to erase what was said) and ADR 0021's (vectors of
   removed items that must be deleted, which ADR 0047 answers for the store of vectors)
@@ -53,24 +53,33 @@ person asks: their right to erasure. Three things were missing.
   event are those of ADRs 0023 and 0025.
 - **Erasing is a contract of its own, `JournalErasure`**, beside `JournalStorage`, which does not change:
   `erase(id)` removes a session's header and every event of it (true, or false when there was none), so a later
-  create under the id starts again; `redact(id, places, stub)` replaces each event at `places` with `stub` (its name,
-  data, tags and message) at the same place, with the same turn and time, every other event unchanged, whole or
-  nothing (a place the journal does not hold is `SeqConflict`, a session not there `SessionMissing`). Places never
+  create under the id starts again; `redact(id, changes)` replaces the event at each change's place with its draft
+  (`Redaction`: its name, data, tags and message) at the same place, with the same turn and time, every other event
+  unchanged, whole or nothing (a place the journal does not hold is `SeqConflict`, a session not there
+  `SessionMissing`). A draft per place, not one stub: a record that keeps standing may have to be rewritten without
+  what it held of an erased one. Places never
   move, so an append, a pointer or a feed's cursor is what it was. Nothing is announced: what listeners heard was
   heard. `journalErasureConformance` holds it (`erase`, `erase-missing`, `erase-again`, `redact`, `redact-whole`,
   `redact-missing`). The stores that have it: `erasableInProcessJournal`, and on the Node entry
   `erasablePostgresJournal({ schema? })`, `postgresJournal` with its erasure over the same tables, built after it and
   checking its store row (a redaction holds the session's row for its transaction); the directory, SQLite and web
   storage journals do not, yet.
-- **Erasing an owner** (`eraseKnowledgeOf(owner)`) erases the owner's knowledge session. The host also drops the
-  owner's vectors (`VectorSpaces.drop`) and passages (`PassageStore.erase`, ADR 0047): three calls, since each part is
-  a contract a host may leave out, and a use case that took all three would make a host provide what it does not use.
-- **Erasing sources** (`eraseSources(session, sources)`) redacts, in a turn of the knowledge session (so no curation
+- **Erasing an owner** (`eraseKnowledgeOf(owner)`) erases the owner's knowledge session. A host that recalls by
+  meaning erases with `eraseOwnedKnowledge(owner)`, which also drops the owner's space of `VectorSpaces` (ADR 0047),
+  and `eraseOwnedSources(owner, sources)`, which drops it after `eraseSources`: each needs `VectorSpaces`, as the
+  wrapper that keeps the vectors does, so a host with vectors cannot erase the journal and forget them, and a host
+  without them is not made to provide them. Passages are their own contract's (`PassageStore.erase`), which a host
+  that keeps documents calls beside.
+- **Erasing sources** (`eraseSources(session, sources)`) changes, in a turn of the knowledge session (so no curation
   stores between the read and the redaction), every record that holds what a source said or what was made of it
-  (`erasedPlaces`), each replaced by `plugin.knowledge.erased` (`knowledgeErasedEvent`: tagged `memory`, skippable, no
-  data but the ids of the sources erased): the source; every record that names it (entities, names, memories,
-  restatements, ends, `curated` with what its checks dropped, `failed` with its reason); every restatement or end
-  that names a memory erased; and every name of an entity erased. An entity a source named stays while a memory of
+  (`erasureOf`). Taken out, each replaced by `plugin.knowledge.erased` (`knowledgeErasedEvent`: tagged `memory`,
+  skippable, no data but the ids of the sources erased): the source; every record that names it (entities, names,
+  memories, restatements, ends, `curated` with what its checks dropped, `failed` with its reason); every restatement
+  or end that names a memory erased; and every name of an entity erased. Rewritten: every kept source stored after
+  the first erased one, without its `context` (the turns before it, which a host's `turnSource` fills, so a later
+  turn's source holds an earlier turn's words), and its `curated` record without what its checks dropped (the
+  curator's words, made over that context). A context is read by nothing but its source's curation; a kept source
+  not yet curated is curated without it. A session the store does not hold is no failure: nothing is erased. An entity a source named stays while a memory of
   another source is about it, since that memory names it, and the fold keeps an entity whose source an erasure named
   (`Knowledge.erased`); a memory a kept source said again goes with the source that first said it, with the
   restatement. A memory a source ended stands again. The fold of the redacted journal is the fold of a journal in
@@ -107,7 +116,14 @@ person asks: their right to erasure. Three things were missing.
   turn and its time: the journal says that something was stored then, not what.
 - What listeners and feeds were sent before an erasure stays with them. A conversation's own journal still holds what
   the person said in it: erasing a conversation is `JournalErasure.erase` of it, the host's call.
-- The directory, SQLite and web storage journals cannot erase yet.
+- The directory, SQLite and web storage journals cannot erase yet, so the journal fixture the compatibility test
+  replays (recorded on a directory) holds no `plugin.knowledge.erased`; the test knows its definition.
+- An owner's session erased while a turn of it is open: that turn's end cannot be stored and its close fails as the
+  store does, and the next curation, in the same process, opens a turn of the session made again (a test holds it).
+- An erasure while another connection appends to the session, in Postgres, waits for that append and erases it
+  too: the erase holds the session's row first, which the event's key checks.
+- Erasing sources re-embeds the owner's standing memories on the next request by meaning: one embedder call for each
+  32 of them.
 - An entity's or a memory's id can be given again after the highest was erased (`nextIds` is one more than the
   highest held): no record that stands names an erased one.
 

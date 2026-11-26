@@ -1922,9 +1922,12 @@ another's. A store that can erase gives `JournalErasure` beside
 on the Node entry): `eraseKnowledgeOf(owner)` removes the owner's session,
 and `eraseSources(session, sources)` replaces, at their places, every record
 that holds what the sources said or what was made of it with
-`plugin.knowledge.erased`, so a memory a source ended stands again. The
-owner's vectors are an index of the journal: the host drops the owner's
-space, and the next request embeds what stands again. Documents a person
+`plugin.knowledge.erased`, and rewrites each later source without its
+context, which held the turns before it; a memory a source ended stands
+again. The owner's vectors are an index of the journal: a host that recalls
+by meaning erases with `eraseOwnedKnowledge` and `eraseOwnedSources`, which
+also drop the owner's space, and the next request embeds what stands again.
+Documents a person
 brought are a `PassageStore`'s, by source (`indexPassages`,
 `findPassages`), erased by source or by owner (ADR 0047); on the Node entry
 `postgresVectors` and `postgresPassages` keep both in Postgres with pgvector.

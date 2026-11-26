@@ -67,22 +67,22 @@ describe("the erasure kit", () => {
           })),
         },
       }))))),
-      // Leaves the redacted event's message where it was.
+      // Leaves a redacted event's message where it was.
       telling: await failedChecks(journalErasureConformance(careless(({ storage, erasure }) => Effect.succeed({
         erasure: {
-          redact: (id, places, stub) => Effect.flatMap(storage.read(id), (journal) => {
-            const message = journal.events.find((event) => event.seq === places[0])?.message
-            return erasure.redact(id, places, message === undefined ? stub : { ...stub, message })
-          }),
+          redact: (id, changes) => Effect.flatMap(storage.read(id), (journal) => erasure.redact(id, changes.map((change) => {
+            const message = journal.events.find((event) => event.seq === change.place)?.message
+            return message === undefined ? change : { ...change, draft: { ...change.draft, message } }
+          }))),
         },
       })))),
       // Redacts the places the journal holds and passes over the others.
       partial: await failedChecks(journalErasureConformance(careless(({ storage, erasure }) => Effect.succeed({
-        erasure: { redact: (id, places, stub) => Effect.flatMap(storage.read(id), (journal) => erasure.redact(id, places.filter((place) => place <= journal.events.length), stub)) },
+        erasure: { redact: (id, changes) => Effect.flatMap(storage.read(id), (journal) => erasure.redact(id, changes.filter((change) => change.place <= journal.events.length))) },
       })))),
       // Takes a redaction of a session it does not hold for one with nothing to redact.
       forgiving: await failedChecks(journalErasureConformance(careless(({ erasure }) => Effect.succeed({
-        erasure: { redact: (id, places, stub) => erasure.redact(id, places, stub).pipe(Effect.catchIf((error) => error.reason === "SessionMissing", () => Effect.void)) },
+        erasure: { redact: (id, changes) => erasure.redact(id, changes).pipe(Effect.catchIf((error) => error.reason === "SessionMissing", () => Effect.void)) },
       })))),
     }
     expect(failed).toEqual({

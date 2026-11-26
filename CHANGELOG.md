@@ -191,15 +191,17 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `withOwnedKnowledgeByMeaning` recall from that owner's knowledge alone,
   the second among the owner's vectors in `VectorSpaces`.
 - `@xandreed/sdk`: erasure (ADR 0046). `JournalErasure` beside
-  `JournalStorage`: `erase(id)` removes a session, `redact(id, places, stub)`
-  replaces events at their places, whole or nothing, with
-  `journalErasureConformance`, `redactedEvent` and `erasableInProcessJournal`.
-  `eraseKnowledgeOf(owner)` erases an owner's knowledge; `eraseSources`
-  redacts every record that holds what sources said or what was made of it
-  (`erasedPlaces`) as `plugin.knowledge.erased` (`knowledgeErasedEvent`,
-  skippable), a memory a source ended standing again and an entity a kept
-  memory is about kept. A curation of a source erased while its curator
-  was asked stores nothing and answers `Erased`.
+  `JournalStorage`: `erase(id)` removes a session, `redact(id, changes)`
+  replaces events at their places with a draft each (`Redaction`), whole or
+  nothing, with `journalErasureConformance`, `redactedEvent` and
+  `erasableInProcessJournal`. `eraseKnowledgeOf(owner)` erases an owner's
+  knowledge; `eraseSources` redacts every record that holds what sources
+  said or what was made of it as `plugin.knowledge.erased`
+  (`knowledgeErasedEvent`, skippable) and rewrites later sources without
+  their context (`erasureOf`), a memory a source ended standing again and
+  an entity a kept memory is about kept; `eraseOwnedKnowledge` and
+  `eraseOwnedSources` also drop the owner's vectors. A curation of a source
+  erased while its curator was asked stores nothing and answers `Erased`.
 - `@xandreed/sdk`: `VectorSpaces` (ADR 0047), stores of vectors kept apart by
   name and dropped whole (`SpaceName`, `vectorSpacesConformance`,
   `inMemoryVectorSpaces`); and passages of documents (`contracts/passages`):

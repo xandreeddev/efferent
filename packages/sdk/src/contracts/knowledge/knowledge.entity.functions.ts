@@ -1,6 +1,7 @@
 import { Option } from "effect"
-import { dataOf, SessionId } from "@xandreed/core"
+import { dataOf, SessionId, stored } from "@xandreed/core"
 import type { Owner, Seq, StoredEvent } from "@xandreed/core"
+import type { Redaction } from "../erasure/erasure.entity.js"
 import {
   aliasedEvent, curatedEvent, curationFailedEvent, EntityId, entityEvent, knowledgeErasedEvent, memoryEndedEvent, memoryEvent, MemoryId, memoryRestatedEvent,
   OWNED_KNOWLEDGE_PREFIX, SourceId, sourceEvent, SourceState, USER_ALIASES, USER_ENTITY, USER_NAME,
@@ -225,20 +226,42 @@ export const ownedKnowledgeId = (owner: Owner): SessionId => SessionId.make(`${O
 export const isOwnedKnowledge = (id: SessionId): boolean => id.startsWith(OWNED_KNOWLEDGE_PREFIX)
 
 /**
- * The places of a knowledge session's journal that hold what `sources` said or what was made of it (ADR 0046), in
- * order: what `eraseSources` redacts. Pure.
+ * What `eraseSources` changes in a knowledge session's journal to erase `sources` (ADR 0046), in order. Pure.
  *
- * - Every record of one of the sources: the source itself, and each entity, name, memory, restatement, end,
- *   `curated` (with what its checks dropped) and `failed` (with its reason) that names it.
- * - Every restatement or end of a memory taken out, and every end whose replacement is one.
- * - Every name of an entity taken out.
+ * - Taken out, each replaced by `plugin.knowledge.erased` naming the sources: every record of one of them (the
+ *   source itself, and each entity, name, memory, restatement, end, `curated` with what its checks dropped and
+ *   `failed` with its reason that names it); every restatement or end of a memory taken out, and every end whose
+ *   replacement is one; every name of an entity taken out.
+ * - Rewritten: every kept source stored after the first one erased, without its `context` (what came before it,
+ *   which may hold what an erased source said), and the `curated` record of each, without what its checks dropped
+ *   (the curator's words, made over that context). Nothing reads a context but a curation of its source; a kept
+ *   source not yet curated is curated without it.
  *
  * An entity one of the sources made stays while a memory of another source is about it: that memory names it. A
  * memory a kept source said again goes with the source that said it first, and the restatement with it.
  *
  * @public
  */
-export const erasedPlaces = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>): ReadonlyArray<Seq> => {
+export const erasureOf = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>): ReadonlyArray<Redaction> => {
+  const gone = new Set<number>(erasedPlaces(journal, sources))
+  const stub = stored(knowledgeErasedEvent, { sources })
+  const first = journal.find((event) => gone.has(event.seq))?.seq ?? Number.POSITIVE_INFINITY
+  return journal.flatMap((event): ReadonlyArray<Redaction> => {
+    if (gone.has(event.seq)) return [{ place: event.seq, draft: stub }]
+    if (event.seq <= first) return []
+    const withoutContext = Option.flatMap(dataOf(sourceEvent, event), (data): Option.Option<Redaction> => {
+      if (data.context === undefined) return Option.none()
+      const { context: _context, ...rest } = data
+      return Option.some({ place: event.seq, draft: stored(sourceEvent, rest) })
+    })
+    const withoutDropped = Option.flatMap(dataOf(curatedEvent, event), (data): Option.Option<Redaction> =>
+      data.dropped.length === 0 ? Option.none() : Option.some({ place: event.seq, draft: stored(curatedEvent, { ...data, dropped: [] }) }))
+    return Option.toArray(Option.orElse(withoutContext, () => withoutDropped))
+  })
+}
+
+/** The places of a knowledge session's journal that hold what `sources` said or what was made of it, in order. */
+const erasedPlaces = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>): ReadonlyArray<Seq> => {
   const erased = new Set<SourceId>(sources)
   const goneMemories = new Set<MemoryId>()
   const keptAbout = new Set<EntityId>()

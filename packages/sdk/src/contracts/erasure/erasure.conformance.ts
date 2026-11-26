@@ -64,15 +64,17 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
     const appended = yield* storage.append(id, Seq.make(0), turn, stored(noted, { n: 1 }))
     yield* expect("erase-again", appended.seq === 1, `the first append to the session created again was stored at ${appended.seq}`)
   }).pipe(unexpected("erase-again"))],
-  ["redact", "a redacted event is the stub at its place, with its turn and time; the others, and the next append, are as they were", ({ storage, erasure }) => Effect.gen(function* () {
+  ["redact", "each redacted event is its draft at its place, with its turn and time; the others, and the next append, are as they were", ({ storage, erasure }) => Effect.gen(function* () {
     const id = yield* filled(storage, "kit-redacted")
     const before = yield* storage.read(id)
-    yield* erasure.redact(id, [Seq.make(2)], stored(stub, { erased: true }))
+    yield* erasure.redact(id, [{ place: Seq.make(2), draft: stored(stub, { erased: true }) }, { place: Seq.make(1), draft: stored(noted, { n: "one, rewritten" }) }])
     const after = yield* storage.read(id)
-    yield* expect("redact", show(names(after.events)) === show(["1:plugin.kit.erasure-noted", "2:plugin.kit.erasure-stub", "3:plugin.kit.erasure-noted"]), `after a redaction of place 2 the journal reads ${show(names(after.events))}`)
+    yield* expect("redact", show(names(after.events)) === show(["1:plugin.kit.erasure-noted", "2:plugin.kit.erasure-stub", "3:plugin.kit.erasure-noted"]), `after a redaction of places 1 and 2 the journal reads ${show(names(after.events))}`)
     const [one, two, three] = after.events
     const [oneBefore, twoBefore, threeBefore] = before.events
-    yield* expect("redact", show(one) === show(oneBefore) && show(three) === show(threeBefore), "an event that was not redacted changed")
+    yield* expect("redact", show(three) === show(threeBefore), "an event that was not redacted changed")
+    yield* expect("redact", one !== undefined && oneBefore !== undefined && one.at === oneBefore.at && show(one.data) === show({ n: "one, rewritten" }),
+      `the event at place 1 reads ${show(one)}: not its own draft at its place and time`)
     yield* expect("redact", two !== undefined && twoBefore !== undefined && two.turn === twoBefore.turn && two.at === twoBefore.at && show(two.data) === show({ erased: true }) && two.message === undefined,
       `the redacted event reads ${show(two)}: not the stub at the event's place, turn and time`)
     yield* expect("redact", !show(after).includes("secret"), "the journal still holds the words of the redacted event")
@@ -83,13 +85,14 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
   ["redact-whole", "a redaction of a place the journal does not hold is refused, and changes nothing", ({ storage, erasure }) => Effect.gen(function* () {
     const id = yield* filled(storage, "kit-whole")
     const before = yield* storage.read(id)
-    yield* refuses("redact-whole", "a redaction of places 2 and 9 of a journal of three", erasure.redact(id, [Seq.make(2), Seq.make(9)], stored(stub, { erased: true })),
+    const erased = stored(stub, { erased: true })
+    yield* refuses("redact-whole", "a redaction of places 2 and 9 of a journal of three", erasure.redact(id, [{ place: Seq.make(2), draft: erased }, { place: Seq.make(9), draft: erased }]),
       (error) => error._tag === "JournalStorageError" && error.reason === "SeqConflict")
     const after = yield* storage.read(id)
     yield* expect("redact-whole", show(after) === show(before), "a refused redaction changed the journal")
   }).pipe(unexpected("redact-whole"))],
   ["redact-missing", "a redaction of a session the store does not hold is refused", ({ erasure }) =>
-    refuses("redact-missing", "a redaction of a session never created", erasure.redact(SessionId.make("kit-never"), [Seq.make(1)], stored(stub, { erased: true })),
+    refuses("redact-missing", "a redaction of a session never created", erasure.redact(SessionId.make("kit-never"), [{ place: Seq.make(1), draft: stored(stub, { erased: true }) }]),
       (error) => error._tag === "JournalStorageError" && error.reason === "SessionMissing")],
 ]
 
@@ -97,8 +100,8 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
  * The `JournalErasure` contract as checks (ADR 0046), each on a fresh, empty store: an erased session is gone from
  * `read` and `list`, and the others are as they were (`erase`); the erase of a session the store does not hold gives
  * false and changes nothing (`erase-missing`); a session created under an erased id starts again, empty
- * (`erase-again`); a redacted event is the stub at its place, with its turn and time, the words it held gone, the
- * other events, the header and the next append as they were (`redact`); a redaction of a place the journal does not
+ * (`erase-again`); each redacted event is its own draft at its place, with its turn and time, the words it held
+ * gone, the other events, the header and the next append as they were (`redact`); a redaction of a place the journal does not
  * hold is `SeqConflict`, and changes nothing (`redact-whole`); one of a session the store does not hold is
  * `SessionMissing` (`redact-missing`).
  *

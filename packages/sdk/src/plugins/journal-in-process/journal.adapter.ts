@@ -1,7 +1,7 @@
 import { Array as Arr, Clock, Context, Effect, Layer, Option, Ref } from "effect"
 import { byCreation, JournalStorage, JournalStorageError, Seq } from "@xandreed/core"
 import type { Journal, SessionId, StoredEvent } from "@xandreed/core"
-import { redactedEvent, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
+import { draftsByPlace, redactedEvent, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
 
 type Journals = ReadonlyMap<SessionId, Journal>
@@ -47,14 +47,14 @@ const erasureOver = (journals: Ref.Ref<Journals>) => JournalErasure.of({
   erase: (id) => Ref.modify(journals, (all): readonly [boolean, Journals] => all.has(id)
     ? [true, new Map([...all].filter(([key]) => key !== id))]
     : [false, all]),
-  redact: (id, places, stub) => Ref.modify(journals, (all): Decided<void> => {
+  redact: (id, changes) => Ref.modify(journals, (all): Decided<void> => {
     const journal = all.get(id)
     if (journal === undefined) return [Effect.fail(missing(id)), all]
-    return Option.match(refusedPlaces(id, journal.events.length, places), {
+    return Option.match(refusedPlaces(id, journal.events.length, changes), {
       onSome: (refused): Decided<void> => [Effect.fail(refused), all],
       onNone: (): Decided<void> => {
-        const at = new Set<number>(places)
-        const events = journal.events.map((event) => (at.has(event.seq) ? redactedEvent(event, stub) : event))
+        const drafts = draftsByPlace(changes)
+        const events = journal.events.map((event) => Option.match(Option.fromNullishOr(drafts.get(event.seq)), { onNone: () => event, onSome: (draft) => redactedEvent(event, draft) }))
         return [Effect.void, new Map([...all, [id, { header: journal.header, events }]])]
       },
     })

@@ -68,7 +68,7 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
     /** The rows at or above the `limit`-th score of `scored`, ordered here, the first `limit`. */
     const best = (rows: ReadonlyArray<unknown>, search: PassageSearch) =>
       Effect.map(decoded(rows, decodeFound, "a found passage"), (found) => Arr.sort(found, passageOrder).slice(0, search.limit))
-    return PassageStore.of({
+    const store = PassageStore.of({
       put: (owner, source, model, entries) => unavailable(`the passages of ${source} could not be put`)(own(Effect.gen(function* () {
         yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_PASSAGES_STORE}:${schema}:${owner}`}))`
         yield* Option.match(refusedPassagePut(model, yield* dimensionOf(owner, model, source), entries), { onNone: () => Effect.void, onSome: Effect.fail })
@@ -112,5 +112,13 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
       erase: (owner, source) => medium(`the passages of ${owner} could not be erased`)(Effect.asVoid(source === undefined
         ? sql`DELETE FROM ${passages} WHERE owner = ${owner}`
         : sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`)),
+    })
+    // Each call is one span, `postgres_passages.<call>`.
+    return PassageStore.of({
+      put: (owner, source, model, entries) => store.put(owner, source, model, entries).pipe(Effect.withSpan("postgres_passages.put")),
+      nearest: (owner, model, vector, search) => store.nearest(owner, model, vector, search).pipe(Effect.withSpan("postgres_passages.nearest")),
+      matching: (owner, words, search) => store.matching(owner, words, search).pipe(Effect.withSpan("postgres_passages.matching")),
+      sources: (owner) => store.sources(owner).pipe(Effect.withSpan("postgres_passages.sources")),
+      erase: (owner, source) => store.erase(owner, source).pipe(Effect.withSpan("postgres_passages.erase")),
     })
   }))

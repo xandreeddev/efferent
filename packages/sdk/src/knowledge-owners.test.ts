@@ -4,9 +4,9 @@ import type { Prompt } from "effect/ai"
 import { assistantMessage, JournalStorage, kernel, Owner, Sessions, TurnNumber, userMessage } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import {
-  conversationOwner, curate, Curator, erasableInProcessJournal, eraseKnowledgeOf, eraseSources, flatMemory, inMemoryVectorSpaces, knowledgeJournal, knowledgeOf, meaningKey, Memory,
-  ownedKnowledgeId, ownedKnowledgeJournal, ownedKnowledgeSession, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorSpaces, withOwnedKnowledge,
-  withOwnedKnowledgeByMeaning,
+  conversationOwner, curate, Curator, Embedder, erasableInProcessJournal, eraseKnowledgeOf, eraseOwnedSources, eraseSources, flatMemory, inMemoryVectorSpaces, JournalErasure,
+  knowledgeJournal, knowledgeOf, meaningKey, Memory, ownedKnowledgeId, ownedKnowledgeJournal, ownedKnowledgeSession, recordedEmbedder, sessions, SourceId, SpaceName, standing,
+  turnSource, turnsOf, VectorSpaces, withOwnedKnowledge, withOwnedKnowledgeByMeaning,
 } from "./index.js"
 import type { CurationFailed, CurationJob, CurationOutcome } from "./index.js"
 
@@ -158,6 +158,50 @@ describe("knowledge kept per owner", () => {
     expect(journal).not.toContain("Braga")
   })
 
+  test("the first of three turns erased: its words are gone from the later turns' sources too, which kept them as context", async () => {
+    const { standingAfter, journal, contexts } = await Effect.runPromise(Effect.gen(function* () {
+      const anas = yield* talk(ana, "My friend Ana Silva lives in Porto.", "And she moved to Braga last month.", "Ana Silva has a parrot called Pip.")
+      for (const turn of [1, 2, 3]) yield* keepTurn(anas, turn)
+      const before = knowledgeOf(yield* ownedKnowledgeJournal(ana)).sources.map((one) => one.source.context ?? "")
+      yield* eraseSources(yield* ownedKnowledgeSession(ana), [SourceId.make("s1")])
+      const events = yield* ownedKnowledgeJournal(ana)
+      return { standingAfter: standing(knowledgeOf(events)).map((one) => one.text), journal: JSON.stringify(events), contexts: before.map((text) => text.includes("Porto")) }
+    }).pipe(Effect.provide(Layer.mergeAll(words, scripted()).pipe(Layer.provideMerge(store()))), Effect.orDie))
+    // The second and third turns' sources held the first turn as their context.
+    expect(contexts).toEqual([false, true, true])
+    expect(standingAfter).toEqual(["Ana Silva lives in Braga.", "Ana Silva has parrot Pip."])
+    expect(journal).not.toContain("Porto")
+  })
+
+  test("an owner's knowledge session erased while a turn of it is open in the same process: the next curation opens a turn of the session made again", async () => {
+    const outcome = await Effect.runPromise(Effect.gen(function* () {
+      const all = yield* Sessions
+      const session = yield* ownedKnowledgeSession(ana)
+      const opened = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const holding = yield* Effect.forkChild(all.turn(session, () => Effect.andThen(Deferred.succeed(opened, undefined), Deferred.await(release))))
+      yield* Deferred.await(opened)
+      yield* eraseKnowledgeOf(ana)
+      yield* Deferred.succeed(release, undefined)
+      // The turn's end cannot be stored in a session that is gone: its close fails as the store does.
+      const closed = yield* Fiber.await(holding)
+      const kept = yield* keepTurn(yield* talk(ana, "My friend Ana Silva lives in Porto."), 1)
+      return { closed: Exit.isFailure(closed), kept: Option.map(kept, (one) => one._tag), standing: standing(knowledgeOf(yield* ownedKnowledgeJournal(ana))).map((one) => one.text) }
+    }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(store()))), Effect.orDie))
+    expect(outcome).toEqual({ closed: true, kept: Option.some("Curated"), standing: ["Ana Silva lives in Porto."] })
+  })
+
+  test("type-level: withOwnedKnowledge needs Sessions beside the memory it wraps; erasure needs JournalErasure, and with vectors VectorSpaces", () => {
+    type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+    type Needs<L> = L extends Layer.Layer<infer _A, infer _E, infer R> ? R : never
+    const wrapped = withOwnedKnowledge()(Layer.succeed(Memory, Memory.of({ context: () => Effect.succeed([]) })))
+    const needs: Same<Needs<typeof wrapped>, Sessions> = true
+    const owner: Same<Effect.Services<ReturnType<typeof eraseKnowledgeOf>>, JournalErasure> = true
+    const withVectors: Same<Effect.Services<ReturnType<typeof eraseOwnedSources>>, Sessions | JournalErasure | VectorSpaces> = true
+    const made: Same<Effect.Services<ReturnType<typeof ownedKnowledgeSession>>, JournalStorage> = true
+    expect([needs, owner, withVectors, made]).toEqual([true, true, true, true])
+  })
+
   test("a source erased while its curator is asked: the curation stores nothing more, and answers Erased", async () => {
     const { outcome, journal } = await Effect.runPromise(Effect.gen(function* () {
       const asked = yield* Deferred.make<void>()
@@ -233,5 +277,37 @@ describe("knowledge kept per owner, found by meaning", () => {
     expect<unknown>(result.held).toEqual({ ana: [key("Ana Silva has parrot Pip.")], bruno: [key("Bruno Reis has a cat.")] })
     expect(result.left.found).toEqual([])
     expect(result.left.brunos.map((one) => one.key)).toEqual([key("Bruno Reis has a cat.")])
+  })
+
+  test("a source erased with its vectors: no vector of its sentence is kept, and the next request embeds what stands again", async () => {
+    const key = (text: string) => Result.getOrThrow(meaningKey("owners-model", text))
+    const keys = [key("Ana Silva has parrot Pip."), key("Bruno Reis has a cat.")]
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const anas = yield* talk(ana, "Ana Silva has a parrot called Pip.", "Bruno Reis has a cat.")
+      yield* keepTurn(anas, 1)
+      yield* keepTurn(anas, 2)
+      yield* ask(ana, "Who keeps a bird?")
+      const space = (yield* VectorSpaces).space(SpaceName.make(ownedKnowledgeId(ana)))
+      const before = yield* space.has(keys)
+      const done = yield* eraseOwnedSources(ana, [SourceId.make("s1")])
+      const erased = { has: yield* space.has(keys), found: yield* space.search([1, 0], { limit: 10 }) }
+      const asked = yield* ask(ana, "Who keeps a bird?")
+      const after = yield* space.has(keys)
+      return { before, done: done.sources, erased, asked, after }
+    }).pipe(Effect.provide(Layer.mergeAll(meaning, scripted()).pipe(Layer.provideMerge(Layer.mergeAll(embedder, inMemoryVectorSpaces())), Layer.provideMerge(store()))), Effect.orDie))
+    expect<unknown>(result.before).toEqual(keys)
+    expect<unknown>(result.done).toEqual(["s1"])
+    expect(result.erased).toEqual({ has: [], found: [] })
+    expect(notes(result.asked)).toContain("Bruno Reis has a cat.")
+    expect(notes(result.asked)).not.toContain("parrot")
+    expect<unknown>(result.after).toEqual([key("Bruno Reis has a cat.")])
+  })
+
+  test("type-level: withOwnedKnowledgeByMeaning needs Sessions, an Embedder and VectorSpaces", () => {
+    type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+    type Needs<L> = L extends Layer.Layer<infer _A, infer _E, infer R> ? R : never
+    const wrapped = withOwnedKnowledgeByMeaning()(Layer.succeed(Memory, Memory.of({ context: () => Effect.succeed([]) })))
+    const needs: Same<Needs<typeof wrapped>, Sessions | Embedder | VectorSpaces> = true
+    expect(needs).toBe(true)
   })
 })

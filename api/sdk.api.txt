@@ -264,8 +264,10 @@ const enqueued
 const entityEvent
 const erasableInProcessJournal
 const eraseKnowledgeOf
+const eraseOwnedKnowledge
+const eraseOwnedSources
 const eraseSources
-const erasedPlaces
+const erasureOf
 const estimateContext
 const estimateTokens
 const factHandlers
@@ -451,6 +453,7 @@ interface ReadCuration
 interface RecallWeights
 interface RecordedOptions
 interface RecordedVectors
+interface Redaction
 interface ResultRead
 interface RunningTurn
 interface ScoredMemory

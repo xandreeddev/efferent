@@ -38,9 +38,9 @@ at the embedder's price. Two more needs came with owners (ADR 0046):
   `inMemoryVectorSpaces()` is the stock one. `VectorStore` does not change: a host without owners keeps it, and a
   space is one.
 - **`withOwnedKnowledgeByMeaning`** (ADR 0046) searches the space `ownedKnowledgeId(owner)` of the conversation's
-  owner. Erasing an owner drops it. Erasing sources drops it too: vectors are an index of the journal (ADR 0021), so
-  the next request embeds the owner's memories again (a call for each 32 of them), and no vector of an erased memory's
-  text stays.
+  owner. Erasing an owner with its vectors drops it (`eraseOwnedKnowledge`). Erasing sources with them drops it too
+  (`eraseOwnedSources`): vectors are an index of the journal (ADR 0021), so the next request embeds the owner's
+  memories again (a call for each 32 of them), and no vector of an erased memory's text stays.
 - **`postgresVectors({ schema?, space? })`** on the Node entry, in a folder and a boundaries layer of its own
   (`vectors-postgres/`): a `Layer<VectorSpaces | VectorStore, IndexOpenFailed, SqlClient>` over the host's client,
   read without its name transforms, as the journal is (ADR 0038). Its `VectorStore` is the space `space` (`default`

@@ -34,7 +34,7 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string) => {
   /** The length of the space's vectors, when it holds one. */
   const dimensionOf = Effect.flatMap(sql`SELECT dims FROM ${vectors} WHERE space = ${space} LIMIT 1`,
     (rows) => Effect.map(decoded(rows, decodeDims, "a vector's length"), (read) => Option.map(Arr.head(read), (row) => row.dims)))
-  return VectorStore.of({
+  const store = VectorStore.of({
     put: (entries) => unavailable(`vectors could not be put in the space ${space}`)(own(Effect.gen(function* () {
       // One put of a space at a time, so the first vector of a space sets its length once.
       yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_VECTORS_STORE}:${index.schema}:${space}`}))`
@@ -69,6 +69,12 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string) => {
       return Arr.dedupe(keys).filter((key) => held.has(key))
     })),
   })
+  // Each call is one span, `postgres_vectors.<call>`.
+  return VectorStore.of({
+    put: (entries) => store.put(entries).pipe(Effect.withSpan("postgres_vectors.put")),
+    search: (vector, options) => store.search(vector, options).pipe(Effect.withSpan("postgres_vectors.search")),
+    has: (keys) => store.has(keys).pipe(Effect.withSpan("postgres_vectors.has")),
+  })
 }
 
 /**
@@ -101,7 +107,8 @@ export const postgresVectors = (options: PostgresVectorsOptions = {}): Layer.Lay
       )`))
     const spaces = VectorSpaces.of({
       space: (name) => spaceOf(index, name),
-      drop: (name) => medium(`the space ${name} could not be dropped`)(Effect.asVoid(index.sql`DELETE FROM ${index.table("vectors")} WHERE space = ${name}`)),
+      drop: (name) => medium(`the space ${name} could not be dropped`)(Effect.asVoid(index.sql`DELETE FROM ${index.table("vectors")} WHERE space = ${name}`))
+        .pipe(Effect.withSpan("postgres_vectors.drop")),
     })
     return Context.make(VectorSpaces, spaces).pipe(Context.add(VectorStore, spaceOf(index, options.space ?? DEFAULT_SPACE)))
   }))

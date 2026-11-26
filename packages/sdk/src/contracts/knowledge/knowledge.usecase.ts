@@ -2,10 +2,12 @@ import { Clock, Effect, Option, Predicate, Result, Schedule } from "effect"
 import { currentFormat, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
 import type { InvalidSession, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
 import { JournalErasure } from "../erasure/erasure.port.js"
+import { SpaceName } from "../vector-store/vector-store.entity.js"
+import { VectorSpaces } from "../vector-store/vector-spaces.port.js"
 import { Curator } from "./curator.port.js"
-import { curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, knowledgeErasedEvent, NOT_CURATED, sourceEvent, SourceState } from "./knowledge.entity.js"
+import { curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, NOT_CURATED, sourceEvent, SourceState } from "./knowledge.entity.js"
 import type { CurateOptions, CurationOutcome, ErasedSources, Knowledge, NewSource, SourceData, SourceId } from "./knowledge.entity.js"
-import { erasedPlaces, isOwnedKnowledge, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId } from "./knowledge.entity.functions.js"
+import { erasureOf, isOwnedKnowledge, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId } from "./knowledge.entity.functions.js"
 import { curationOf, draftsOf, staged } from "./knowledge-curation.entity.functions.js"
 import { curationPrompt, reviewPrompt } from "./knowledge-prompt.entity.functions.js"
 import { shownFor } from "./knowledge-shown.entity.functions.js"
@@ -297,9 +299,10 @@ export const curateAgain = Effect.fn("knowledge.curate_again")(function* (sessio
 
 /**
  * Erase sources from a knowledge session (ADR 0046): in a turn of the session, so no curation stores between the read
- * and the redaction, every record that holds what the sources said or what was made of it (`erasedPlaces`) is
- * replaced at its place by `plugin.knowledge.erased`, naming the sources (`JournalErasure.redact`, whole or nothing).
- * A source the session does not hold is passed over; with none held, nothing is redacted. The turn waits while
+ * and the redaction, what `erasureOf` gives is changed (`JournalErasure.redact`, whole or nothing): every record that
+ * holds what the sources said or what was made of it replaced at its place by `plugin.knowledge.erased`, naming the
+ * sources, and every later kept source rewritten without its context, which may hold an erased turn's words. A
+ * source the session does not hold is passed over; with none held, or no session, nothing is redacted. The turn waits while
  * another holds the session, as the curation step's do. What a source ended stands again; an entity it named stays
  * while a memory of a kept source is about it. The vectors of the session's memories are an index of it: a host that
  * keeps them per owner drops the owner's space (`VectorSpaces.drop`), and the next request embeds what stands again.
@@ -309,13 +312,46 @@ export const curateAgain = Effect.fn("knowledge.curate_again")(function* (sessio
 export const eraseSources = Effect.fn("knowledge.erase_sources")(function* (session: SessionId, sources: ReadonlyArray<SourceId>) {
   const sessions = yield* Sessions
   const erasure = yield* JournalErasure
+  const none: ErasedSources = { sources: [], records: 0 }
+  // A session the store does not hold holds none of the sources: there is nothing to erase.
+  const present = yield* sessions.read(session).pipe(Effect.as(true), Effect.catchIf(isMissing, () => Effect.succeed(false)))
+  if (!present) return none
   return yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
     const events = yield* open.journal
     const known = new Set(knowledgeOf(events).sources.map((one) => one.source.id))
     const held = sources.filter((id, at) => known.has(id) && sources.indexOf(id) === at)
-    const places = held.length === 0 ? [] : erasedPlaces(events, held)
-    if (places.length > 0) yield* erasure.redact(session, places, stored(knowledgeErasedEvent, { sources: held }))
-    const done: ErasedSources = { sources: held, records: places.length }
+    const changes = held.length === 0 ? [] : erasureOf(events, held)
+    if (changes.length > 0) yield* erasure.redact(session, changes)
+    const done: ErasedSources = { sources: held, records: changes.length }
     return done
   }))))
+})
+
+/**
+ * Erase an owner's knowledge and its vectors (ADRs 0046 and 0047), for a host that recalls by meaning
+ * (`withOwnedKnowledgeByMeaning`): `eraseKnowledgeOf(owner)`, then the owner's space of `VectorSpaces` dropped, so
+ * neither the session nor a vector of its sentences is kept. True when there was a session.
+ *
+ * @public
+ */
+export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* (owner: Owner) {
+  const spaces = yield* VectorSpaces
+  const erased = yield* eraseKnowledgeOf(owner)
+  yield* spaces.drop(SpaceName.make(ownedKnowledgeId(owner)))
+  return erased
+})
+
+/**
+ * Erase sources from an owner's knowledge and its vectors (ADRs 0046 and 0047), for a host that recalls by meaning:
+ * `eraseSources` over the owner's knowledge session, then the owner's space dropped, since a vector is keyed by its
+ * sentence and an erased one would stay. Vectors are an index of the journal: the next request embeds what stands
+ * again (a call for each 32 of the owner's memories).
+ *
+ * @public
+ */
+export const eraseOwnedSources = Effect.fn("knowledge.erase_owned_sources")(function* (owner: Owner, sources: ReadonlyArray<SourceId>) {
+  const spaces = yield* VectorSpaces
+  const erased = yield* eraseSources(ownedKnowledgeId(owner), sources)
+  yield* spaces.drop(SpaceName.make(ownedKnowledgeId(owner)))
+  return erased
 })
