@@ -22,6 +22,7 @@ import {
   Sessions,
   sessionStateOf,
   JournalStorage,
+  taggedWith,
   turnEnded,
   turnEndedEvent,
   turnStarted,
@@ -106,6 +107,11 @@ const TRIES = 8
 
 const contended = (id: SessionId, what: string) =>
   new SessionRefused({ reason: "Contended", message: `${what} of session ${id} found its place taken by another writer ${TRIES} times: try again later` })
+
+const conversationInTurn = (id: SessionId, event: StoredDraft, turn: TurnNumber) => new SessionRefused({
+  reason: "ConversationInTurn",
+  message: `${event.name} is a record of the conversation, and turn ${turn} of session ${id} is open: append it in the turn, or note it once the turn has closed`,
+})
 
 /**
  * Refuse what no body and no note may store: a value `stored` did not make, from a definition `storedEvent` made (an
@@ -246,10 +252,14 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     for (let tried = 1; ; tried++) {
       const journal = yield* storage.read(id)
       yield* Effect.fromResult(currentFormat(journal.header))           // a journal of another format is not written to
-      const turn = noteTurn(yield* Effect.fromResult(sessionStateOf(journal.events)))
+      const state = yield* Effect.fromResult(sessionStateOf(journal.events))
+      const turn = noteTurn(state)
       const decided = yield* decide(journal.events)
       if (Option.isNone(decided.draft)) return { result: decided.result, stored: Option.none<StoredEvent>() }
       yield* checked(decided.draft.value, "a note's")
+      // The conversation is the turn's to write while one is open: a message noted beside it could land between a
+      // tool call and its result, which a provider refuses.
+      if (state._tag === "TurnOpen" && taggedWith("conversation")(decided.draft.value)) return yield* Effect.fail(conversationInTurn(id, decided.draft.value, turn))
       const stored = yield* appendAt(id, placeOf(journal.events), turn, decided.draft.value)
       if (Option.isSome(stored)) {
         yield* core.publish(announced({ id }, stored.value))

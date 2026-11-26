@@ -24,7 +24,12 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   another format. `OpenSession.transact(decide)` is the same inside a turn,
   under the turn's write lock. The sessions kit has five new checks,
   `note-beside`, `note-free`, `note-redecide`, `note-reserved` and
-  `transact-in-turn`, and its `format` check refuses a note too.
+  `transact-in-turn`, and its `format` check refuses a note too. A note of
+  a record of the conversation (tagged `conversation`) is refused while a
+  turn is open, with the new reason `SessionRefused` `ConversationInTurn`
+  and nothing stored, so it never lands between a tool call and its
+  result; on a free session it is taken. The kit checks it
+  (`note-conversation`).
 - `@xandreed/sdk`: the session plugin implements both, and its open turn
   makes room for other writers: a write of the turn, its end and
   `recover`'s end whose place a note took are stored after it while the
@@ -34,7 +39,14 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   as the journal says). `RunningTurn` (what `CurrentTurn` gives) has
   `transact`, `decide`'s failure kept and a refused write a defect. No
   journal format change: a note is an ordinary record, and every stock
-  memory sends what it sent without it.
+  memory sends what it sent without it. `turnsOf` leaves out records that
+  name a turn no record opened or closed (notes taken after the last
+  turn) until that turn opens, so its last turn is the one that ran. The
+  facts tools and the knowledge step decide the ids they store
+  (`nextFactId`, the fact to forget, a source's id, what a curation kept)
+  with `transact`, so another writer's record between their read and their
+  write has them decided again, and treat `Contended` as busy (the facts
+  tools say `MEMORY_BUSY`; the knowledge step asks for its turn again).
 
 ### Changed
 
@@ -43,7 +55,7 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `RunningTurn` built by hand must add `transact`. A caller that matched
   every `SessionRefused` reason exhaustively must handle `Contended`, which
   a turn's write, its claim, its end, a recovery and a note can now fail
-  with.
+  with, and `ConversationInTurn`, which a note can.
 
 ## 0.24.0 — 2026-11-24
 

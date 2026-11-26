@@ -155,7 +155,10 @@ export class Sessions extends Context.Service<Sessions, {
    * note is refused (`SessionRefused`, `Contended`). A failure of `decide`
    * fails it, with nothing stored. A record named under `core.` is refused
    * (`ReservedName`), and so is a value `stored` did not make (`NotADraft`)
-   * and a journal of another format (`FormatMismatch`).
+   * and a journal of another format (`FormatMismatch`). A record of the
+   * conversation (tagged `conversation`) is refused while a turn is open
+   * (`ConversationInTurn`), since it could land between a tool call and its
+   * result; on a free session it is a note like any other.
    */
   readonly note: <A, E, R>(id: SessionId, decide: Decide<A, E, R>) => Effect.Effect<Noted<A>, E | TurnFailure, R>
   /**

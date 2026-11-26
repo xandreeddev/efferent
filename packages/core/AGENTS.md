@@ -147,10 +147,11 @@ kernel's rules:
   again, eight times at most, then `SessionRefused` `Contended`.
   `OpenSession.transact(decide)` is the same inside a turn, under its write
   lock. A turn's writes, its claim and its end are stored after a note that
-  took their place. The sessions kit checks `note-beside`, `note-free`,
-  `note-redecide`, `note-reserved` and `transact-in-turn`, and a note in
-  `format`; each has a careless subject in `kits.test.ts` that fails it
-  alone.
+  took their place. A note of a record tagged `conversation` is refused
+  while a turn is open (`ConversationInTurn`). The sessions kit checks
+  `note-beside`, `note-free`, `note-redecide`, `note-reserved`,
+  `transact-in-turn` and `note-conversation`, and a note in `format`; each
+  has a careless subject in `kits.test.ts` that fails it.
 - A contract carries a plugin's own tagged error as it was raised
   (`PluginFailure`), so core names no plugin's error.
 - `Sessions.create` takes the input as a host writes it

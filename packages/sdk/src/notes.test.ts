@@ -4,7 +4,7 @@ import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { Core, dataOf, JournalStorage, kernel, Sessions, stored, storedEvent, toolResultEvent, TurnNumber, turnStarted, userMessage } from "@xandreed/core"
 import { runningTurn } from "./contracts/turn/running-turn.entity.functions.js"
 import type { SessionId, StoredEvent } from "@xandreed/core"
-import { callTool, flatMemory, flatMemoryWith, inProcessJournal, Memory, modelAnswer, scriptedModel, sessions, summarizedEvent, Summarizer, summaryMemory, turnsOf } from "./index.js"
+import { callTool, flatMemory, flatMemoryWith, inProcessJournal, Memory, modelAnswer, scriptedModel, sessions, summarizedEvent, Summarizer, summaryMemory, turnSource, turnsOf } from "./index.js"
 import type { ModelScript, TurnRead } from "./index.js"
 
 /*
@@ -152,18 +152,21 @@ describe("a conversation with notes beside and between its turns", () => {
     expect(folding.sent.at(-1)?.[1]).toContain("<conversation-summary>")
   })
 
-  test("turnsOf reads the same turns, each holding the notes that name it; a note after the last turn names the next, not opened", async () => {
+  test("turnsOf reads the same turns, each holding the notes that name it; a note after the last turn is no turn until the next opens", async () => {
     const [plain, noted] = [await ran(flatMemory, false), await ran(flatMemory, true)]
     const turns = turnsOf(noted.journal)
-    expect(turns.slice(0, 3).map(shape)).toEqual(turnsOf(plain.journal).map(shape))
-    expect(turns.map((turn): number => turn.turn)).toEqual([1, 2, 3, 4])
-    expect(shape(turns[3]!)).toEqual({ turn: 4, opened: false, messages: [], steps: [], answer: null, closed: null, records: [] })
+    expect(turns.map(shape)).toEqual(turnsOf(plain.journal).map(shape))
     expect(turns.map((turn) => turn.records.filter(isNote).map((event) => event.data))).toEqual([
       [{ where: "before the first turn" }, { where: 'after "What is 2 + 3?"' }, { where: 'between the calls of "What is 2 + 3?" and their results' }],
       [{ where: "between the first and second turns" }, { where: 'after "Look it up."' }, { where: 'between the calls of "Look it up." and their results' }],
       [{ where: "between the second and third turns" }, { where: `after "${THANKS}"` }],
-      [{ where: "after the last turn" }],
     ])
+    // The last turn of the list is the one that ran, as a host that curates the turn that just ran reads it, the note after it
+    // taken: its source is the one the conversation without notes gives.
+    const last = (journal: ReadonlyArray<StoredEvent>) => turnSource(turnsOf(journal), Option.getOrElse(Option.map(Option.fromNullishOr(turnsOf(journal).at(-1)), (turn) => turn.turn), () => TurnNumber.make(1)))
+    expect(Number(turns.at(-1)?.turn)).toBe(3)
+    expect(Option.map(last(noted.journal), (source) => source.said)).toEqual(Option.map(last(plain.journal), (source) => source.said))
+    expect(Option.isSome(last(noted.journal))).toBe(true)
     // The turns a journal holds never go down along it: a note names the turn whose records it sits among.
     expect(noted.journal.map((event): number => event.turn)).toEqual([...noted.journal.map((event): number => event.turn)].sort((a, b) => a - b))
   })

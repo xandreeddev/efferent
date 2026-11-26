@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Context, Effect, Layer, Match, Option, Order, Ref, Result, Schema } from "effect"
+import { Array as Arr, Context, Effect, Layer, Match, Option, Order, Predicate, Ref, Result, Schema } from "effect"
 import {
   announced,
   CONVERSATION_VOCABULARY,
@@ -207,7 +207,7 @@ describe("the sessions kit", () => {
   const changed = (change: (inner: SessionsShape, core: CoreShape, storage: StorageShape) => SessionsShape): SessionsSubject => ({
     open: (core) => Effect.map(stockOver(core), ({ sessions: inner, storage }) => ({ sessions: change(inner, core, storage), storage })),
   })
-  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn"]
+  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation"]
   /** The stock plugin over the stock store with something about the store changed: what another writer, or the store, does. */
   const overStore = (change: (inner: StorageShape) => StorageShape): SessionsSubject => ({
     open: (core) => Effect.gen(function* () {
@@ -376,6 +376,19 @@ describe("the sessions kit", () => {
         draft: Option.map(decided.draft, (draft) => draft.name.startsWith("core.") ? redrafted(draft, "renamed", draft.name, ["turn"]) : draft),
       }))),
     })),
+    // A note of the conversation refused beside an open turn is "helpfully" stored all the same, where the journal ends.
+    conversationBeside: (): SessionsSubject => changed((inner, core, storage) => Sessions.of({
+      ...inner,
+      note: <A, E, R>(id: SessionId, decide: Decide<A, E, R>) => Effect.flatMap(Ref.make(Option.none<Decided<A>>()), (wanted) => inner.note(id, (events) =>
+        Effect.tap(decide(events), (decided) => Ref.set(wanted, Option.some(decided)))).pipe(
+        Effect.catchIf((error) => Predicate.isTagged(error, "SessionRefused") && Predicate.hasProperty(error, "reason") && error.reason === "ConversationInTurn", (refused) =>
+          Effect.flatMap(Effect.all([Ref.get(wanted), inner.read(id)], { concurrency: 1 }), ([decided, journal]) => Option.match(Option.flatMap(decided, (one) => Option.map(one.draft, (draft) => ({ draft, result: one.result }))), {
+            onNone: () => Effect.fail(refused),
+            onSome: ({ draft, result }) => Effect.flatMap(storage.append(id, Seq.make(journal.events.length), journal.events.at(-1)?.turn ?? TurnNumber.make(1), draft), (kept) =>
+              Effect.as(core.publish(announced({ id }, kept)), { result, stored: Option.some(kept) })),
+          }))),
+      )),
+    })),
     // A check-then-append in a turn reads and decides, then appends as any write: another write of the turn can come between.
     twoStep: (): SessionsSubject => inTurn((session) => Effect.succeed({
       ...session,
@@ -461,16 +474,19 @@ describe("the sessions kit", () => {
       decidesOnce: await failedChecks(sessionsConformance(careless.decidesOnce())),
       renamingNotes: await failedChecks(sessionsConformance(careless.renamingNotes())),
       twoStep: await failedChecks(sessionsConformance(careless.twoStep())),
+      conversationBeside: await failedChecks(sessionsConformance(careless.conversationBeside())),
     }
     // Its events, a published live one included, go to a Core of its own.
     // The end a recovery stores, the end another writer stored, a note and a check-then-append's record are announced there too.
     expect(failed.private).toEqual(["announce", "close-listener", "listener", "note-beside", "note-free", "ordered", "publish", "recover", "recovered-writer", "transact-in-turn"])
-    expect(failed.turnsOnly).toEqual(["note-beside"])
+    // Beside an open turn it refuses every note as busy, a note of the conversation too, for the wrong reason.
+    expect(failed.turnsOnly).toEqual(["note-beside", "note-conversation"])
     expect(failed.intolerant).toEqual(["note-beside"])
     expect(failed.lastTurnsNote).toEqual(["note-free"])
     expect(failed.decidesOnce).toEqual(["note-redecide"])
     expect(failed.renamingNotes).toEqual(["note-reserved"])
     expect(failed.twoStep).toEqual(["transact-in-turn"])
+    expect(failed.conversationBeside).toEqual(["note-conversation"])
     // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too.
     expect(failed.detached).toEqual(["fork", "open"])
     expect(failed.oneFlag).toEqual(["isolated"])

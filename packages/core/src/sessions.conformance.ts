@@ -9,6 +9,8 @@ import type { EventDefinition, KernelEvent, StoredDraft, StoredEvent } from "./e
 import { Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
 import type { JournalStorage } from "./journal-storage.port.js"
 import { byCreation } from "./session.entity.functions.js"
+import { assistantMessage, userMessage } from "./conversation.entity.functions.js"
+import { assistantMessageEvent, userMessageEvent } from "./conversation.entity.js"
 import type { Sessions } from "./sessions.port.js"
 import { turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
 import { listenerFailedEvent, turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
@@ -50,7 +52,7 @@ class KitFailure extends Schema.TaggedError<KitFailure>()("KitFailure", { messag
 
 const STARTED = turnStartedEvent.name
 const ENDED = turnEndedEvent.name
-const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, noted, markedEvent, glanced, turnEndedEvent]
+const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, noted, markedEvent, glanced, userMessageEvent, assistantMessageEvent, turnEndedEvent]
 
 /**
  * The sessions contract as checks, each over a fresh session plugin: a
@@ -108,7 +110,10 @@ const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, 
  * stores nothing (`note-reserved`); a check-then-append in a turn stores
  * its record right after what it read, an append of the turn made while it
  * decides waiting for it, appends nothing when nothing was decided, and is
- * refused once the turn closed (`transact-in-turn`). The ADR is 0040.
+ * refused once the turn closed (`transact-in-turn`); a note of a record of the
+ * conversation is refused with `ConversationInTurn` while a turn is open, and
+ * nothing is stored or announced, and taken on a free session
+ * (`note-conversation`). The ADR is 0040.
  *
  * @public
  */
@@ -570,6 +575,26 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       yield* refuses("transact-in-turn", "a check-then-append after the turn closed", kept.transact(noting(note("late"))), (error) => error._tag === "SessionRefused" && error.reason === "NoOpenTurn")
       const after = yield* sessions.read(id)
       yield* expect("transact-in-turn", after.events.length === journal.events.length, `a check-then-append after the turn closed left ${show(said(after.events))}`)
+    })),
+    check("a note of a record of the conversation is refused while a turn is open, and taken on a free session", "note-conversation", ({ sessions, seen }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      const inTurn = (error: { readonly _tag: string; readonly reason?: string }) => error._tag === "SessionRefused" && error.reason === "ConversationInTurn"
+      yield* sessions.turn(id, (session) => Effect.gen(function* () {
+        yield* session.append(note("mine"))
+        yield* refuses("note-conversation", "a note of a user's message while a turn is open", sessions.note(id, noting(userMessage("From beside the turn."))), inTurn)
+        yield* refuses("note-conversation", "a note of an answer while a turn is open", sessions.note(id, noting(assistantMessage("From beside the turn."))), inTurn)
+        // A record of no conversation is a note like any other there.
+        yield* sessions.note(id, noting(mark("beside")))
+      }))
+      const during = yield* sessions.read(id)
+      yield* expect("note-conversation", show(said(during.events)) === show([STARTED, "mine", "beside", ENDED]),
+        `notes of the conversation refused beside an open turn left ${show(said(during.events))}`)
+      const heard = (yield* seen).filter((event) => event.name === userMessageEvent.name || event.name === assistantMessageEvent.name)
+      yield* expect("note-conversation", heard.length === 0, `refused notes of the conversation were heard as ${show(heard)}`)
+      const free = yield* sessions.note(id, noting(userMessage("Between the turns.")))
+      // The turn it names is `note-free`'s to check.
+      yield* expect("note-conversation", Option.exists(free.stored, (event) => event.name === userMessageEvent.name && event.seq === 5),
+        `a note of a user's message on a free session was stored as ${show(Option.getOrNull(free.stored))}`)
     })),
   ]
 }

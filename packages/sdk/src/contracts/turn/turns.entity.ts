@@ -61,8 +61,9 @@ export interface ClosedRead {
  * One turn as its journal tells it (`turnsOf`): what a test checks, and what a client draws. Every part names the
  * place of its record, `seq`, which orders a turn's messages against its steps.
  *
- * - `opened`: the place of `core.session.turn.started`; none for records that name a turn no record opened: notes
- *   taken after the last turn closed (ADR 0040), which name the next turn before it opens.
+ * - `opened`: the place of `core.session.turn.started`; none for a turn whose end is stored and whose start is not,
+ *   which no kernel writes. Records that name a turn neither opened nor closed (notes taken on a free session, ADR
+ *   0040) are no turn of `turnsOf`'s until it opens.
  * - `messages`: every message of the user's stored in the turn, in order: the ones it opened with, and any that
  *   joined it later.
  * - `steps`: one for each answer of the model, in order.

@@ -1031,7 +1031,10 @@ records it sits, or on a free session the next turn, which then opens under
 that number (`noteTurn`): the turns records name never go down along a
 journal. It is refused, as an append is, for a `core.` name
 (`ReservedName`) or a value `stored` did not make (`NotADraft`), and on a
-journal of another format (`FormatMismatch`):
+journal of another format (`FormatMismatch`). The conversation is the
+turn's to write while one is open: a note of a record tagged
+`conversation` is refused then (`ConversationInTurn`), since it could land
+between a tool call and its result, and taken on a free session:
 
 ```ts
 // The host's own record about a conversation: no memory reads it, and it bears no message.
@@ -1056,10 +1059,11 @@ that turn comes between the read and the store; `decide` must not append to
 the turn itself. A record a note writes is read by every fold as any record
 of its name, in the turn it names: the memories send what they sent without
 it, `turnsOf` holds it among that turn's records (a note after the last turn
-is a turn not opened yet, `opened` none), and a branch cut at a turn carries
-the notes that name it. A note of a conversation record would be sent where
-it sits, between a call and its result if it landed there: the conversation
-is the turn's to write. ADR 0040 goes through each reader.
+is no turn until the next opens, so the last turn listed is the one that
+ran), and a branch cut at a turn carries the notes that name it. The
+kernel's own writers that decide an id from the journal, the facts tools
+and the knowledge step, store with `transact`, and wait on `Contended` as on
+`SessionBusy`. ADR 0040 goes through each reader.
 
 ## What the model is sent
 

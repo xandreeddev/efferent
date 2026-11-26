@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer, Option, Schema, Scope } from "effect"
+import { Effect, Layer, Option, Ref, Schema, Scope } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { assistantMessage, dataOf, JOURNAL_FORMAT, JournalStorage, kernel, messageOf, Owner, SessionId as SessionIdOf, Sessions, userMessage } from "@xandreed/core"
-import type { OpenSession, SessionId, StoredEvent } from "@xandreed/core"
+import { assistantMessage, dataOf, JOURNAL_FORMAT, JournalStorage, kernel, messageOf, Owner, SessionId as SessionIdOf, Sessions, stored, storedEvent, userMessage } from "@xandreed/core"
+import type { OpenSession, SessionId, StoredDraft, StoredEvent, TurnNumber } from "@xandreed/core"
 import {
   callTool, factHandlers, factsOf, factTools, FACTS_OWNER, flatMemory, ForgetFact, forgottenEvent, inProcessJournal, learnedEvent, Memory, memorySession, memoryWrapperConformance,
   modelAnswer, rememberedFacts, RememberFact, scriptedModel, sessions, summaryMemory, Summarizer, webStorageJournal, withFacts,
 } from "./index.js"
 import type { KeyValueStore, ModelScript } from "./index.js"
-import { learned } from "./contracts/facts/facts.entity.functions.js"
+import { forgotten, learned } from "./contracts/facts/facts.entity.functions.js"
 import { FactId } from "./contracts/facts/facts.entity.js"
 
 /** The ids of the checks of a kit that fail. */
@@ -150,6 +150,54 @@ describe("facts", () => {
     expect(factsOf(held).map((fact) => [String(fact.id), fact.text])).toEqual([["f2", "The user lives in Lisbon."], ["f3", "The user has a cat."]])
     expect(sent.at(-1)?.at(-1)).toEqual({ role: "user", text: noteOf("f3: The user has a cat.", "f2: The user lives in Lisbon.") })
     expect(sent.at(-1)?.some((message) => message.text.includes("Ana."))).toBe(false)
+  })
+
+  /**
+   * The in-process journal with another writer at it (ADR 0040): before the first append of `name`, the record `other`
+   * makes is stored at the place that append was to take, so the tool's write finds it taken.
+   */
+  const anotherWriterBefore = (name: string, other: (turn: TurnNumber) => StoredDraft, times = 1) => Layer.effect(JournalStorage, Effect.gen(function* () {
+    const inner = yield* JournalStorage
+    const left = yield* Ref.make(times)
+    return JournalStorage.of({
+      ...inner,
+      append: (id, place, turn, event) => Effect.andThen(
+        event.name !== name ? Effect.void : Effect.flatMap(Ref.getAndUpdate(left, (count) => count - 1), (count) => count > 0 ? Effect.asVoid(inner.append(id, place, turn, other(turn))) : Effect.void),
+        inner.append(id, place, turn, event),
+      ),
+    })
+  })).pipe(Layer.provide(inProcessJournal()))
+
+  test("a fact another writer stores between the tool's read and its write takes its id: the tool's fact is given the next", async () => {
+    const someone = SessionIdOf.make("someone")
+    const { conversations, memory: held } = await Effect.runPromise(run(
+      [calls(remember("The user's name is Ana.")), says("Noted.")],
+      [["My name is Ana."]],
+      anotherWriterBefore(learnedEvent.name, (turn) => learned({ id: FactId.make("f1"), text: "Another writer's fact.", from: { session: someone, turn } })),
+    ))
+    expect(results(conversations[0]?.journal ?? [])).toEqual([["rememberFact", { id: "f2" }, false]])
+    expect(factsOf(held).map((fact) => [String(fact.id), fact.text])).toEqual([["f1", "Another writer's fact."], ["f2", "The user's name is Ana."]])
+  })
+
+  test("a fact another writer forgets between the tool's read and its write is not forgotten twice: the tool says no fact has the id", async () => {
+    const { conversations, memory: held } = await Effect.runPromise(run(
+      [calls(remember("The user's name is Ana.")), says("Noted."), calls(forget("f1")), says("Forgotten.")],
+      [["My name is Ana."], ["Forget my name."]],
+      anotherWriterBefore(forgottenEvent.name, () => forgotten(FactId.make("f1"))),
+    ))
+    expect(results(conversations[1]?.journal ?? [])).toEqual([["forgetFact", 'No fact has the id "f1". The ids are in the list of remembered facts, such as f1.', true]])
+    expect<unknown>(held.flatMap((record) => Option.toArray(dataOf(forgottenEvent, record)))).toEqual([{ id: "f1" }])
+  })
+
+  test("a memory session whose place other writers keep taking is busy: the tool says so in fixed words, and stores no fact", async () => {
+    const noted = storedEvent("notes", "taken", { data: Schema.Struct({}), skippable: true, tags: ["trace"] })
+    const { conversations, memory: held } = await Effect.runPromise(run(
+      [calls(remember("The user's name is Ana.")), says("Later, then.")],
+      [["My name is Ana."]],
+      anotherWriterBefore(learnedEvent.name, () => stored(noted, {}), 8),
+    ))
+    expect(results(conversations[0]?.journal ?? [])).toEqual([["rememberFact", "The memory is being written to by another conversation. Try again in a moment.", true]])
+    expect(factsOf(held)).toEqual([])
   })
 
   test("a text that is no fact and an id no fact has are failed results in fixed words, and store nothing", async () => {

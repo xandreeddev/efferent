@@ -167,7 +167,9 @@ imports `node:path` and must be caught.
   kit, since nothing here is a contract a host implements; the plugin
   (`plugins/facts`) holds the two tools (`RememberFact`, `ForgetFact`,
   `factTools`), which declare `Sessions` and `CurrentTurn`, their handlers
-  (`factHandlers`: each call a turn on the memory session; a store that
+  (`factHandlers`: each call a turn on the memory session, the fact's id and
+  the fact to forget decided where the record is stored (`transact`, ADR
+  0040), `SessionBusy` and `Contended` both `MEMORY_BUSY`; a store that
   fails is a defect, as a tool's failed append is), `memorySession`, which
   passes over a session of another journal format,
   `rememberedFacts` (over the contract's `memoryJournal`,
@@ -340,8 +342,11 @@ imports `node:path` and must be caught.
   `plugin.knowledge.failed` (`NOT_CURATED`) and nothing else; an
   interruption stores nothing after the source, which stays `Pending`, and
   the turns that store the records are uninterruptible, and each turn waits
-  while another holds the session (`SessionBusy`), every 25 ms for up to 10
-  seconds; the source's
+  while another holds the session (`SessionBusy`) or other writers kept
+  taking its place (`Contended`, ADR 0040), every 25 ms for up to 10
+  seconds; the source's id and what a curation kept are decided where they
+  are stored (`transact`, a record at a time, another writer's knowledge
+  between two of a curation's records a defect); the source's
   fields are stored by name;
   `curateAgain(session, id)` takes up a source no curation kept, its try
   one more than those that failed; `knowledgeSession` (the first by
@@ -705,7 +710,9 @@ imports `node:path` and must be caught.
   that runs them and by a second one over the store, the note quoted by
   `docs/kernel.md`; each stock memory sending what it sends without them,
   the place a pointer names aside; `turnsOf` reading the same turns, the
-  notes among their records and one after the last turn a turn not opened;
+  notes among their records and one after the last turn no turn, so the
+  last turn listed is the one that ran and its `turnSource` the one the
+  conversation without notes gives;
   a branch carrying the notes of the turns it copies; `RunningTurn`'s
   `transact`),
   `model-plans` (a host's loop under a plan, quoted by

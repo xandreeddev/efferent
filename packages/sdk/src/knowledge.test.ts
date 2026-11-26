@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Ref } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } from "effect"
 import type { Prompt } from "effect/ai"
-import { assistantMessage, Core, kernel, readJournal, Sessions, TurnNumber, userMessage } from "@xandreed/core"
-import type { SessionId } from "@xandreed/core"
+import { assistantMessage, Core, JournalStorage, kernel, readJournal, Sessions, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
+import type { SessionId, StoredDraft } from "@xandreed/core"
 import {
-  curate, curateAgain, CurationFailed, Curator, endedBy, flatMemory, inProcessJournal, KNOWLEDGE_OWNER, KNOWLEDGE_VOCABULARY, knowledgeJournal, knowledgeOf, knowledgeRecalledEvent,
+  curate, curateAgain, CurationFailed, Curator, endedBy, EntityId, EntityKind, EntityName, entityEvent, flatMemory, inProcessJournal, KNOWLEDGE_OWNER, sourceEvent, KNOWLEDGE_VOCABULARY, knowledgeJournal, knowledgeOf, knowledgeRecalledEvent,
   knowledgeSession, Memory, MemoryId, memoryWrapperConformance, NOT_CURATED, sessions, SourceId, standing, turnSource, turnsOf, withKnowledge,
 } from "./index.js"
 import type { CurationJob, CurationOutcome, KnowledgeRecalledData } from "./index.js"
@@ -192,6 +192,63 @@ describe("knowledge kept by a curator", () => {
     expect(outcome._tag === "Failed" ? [outcome.attempt, outcome.reason, outcome.calls.prompts.length] : outcome).toEqual([1, reason, calls])
     expect(journal.map((event) => String(event.name)).filter((name) => name.startsWith("plugin."))).toEqual(["plugin.knowledge.source", "plugin.knowledge.failed"])
     expect<unknown>(knowledgeOf(journal).sources.map((one) => one.state)).toEqual([{ _tag: "Failed", attempts: 1, reason }])
+  })
+
+  test("knowledge another writer stores between the step's read and its write takes its ids: the source and the records are made again after it", async () => {
+    // Another writer at the store (ADR 0040): just before the step's first source, a source of its own; just before the
+    // step's first entity, an entity of its own. Each takes the place, and the id, the step's record was made for.
+    const firstOf = (name: string, other: StoredDraft) => Effect.map(Ref.make(true), (left) => ({ name, other, left }))
+    const storage = Layer.effect(JournalStorage, Effect.gen(function* () {
+      const inner = yield* JournalStorage
+      const others = [yield* firstOf(sourceEvent.name, stored(sourceEvent, { id: SourceId.make("s1"), said: [{ by: "host", text: "Another writer's source." }], at: MONDAY })),
+        yield* firstOf(entityEvent.name, stored(entityEvent, { id: EntityId.make("n2"), name: EntityName.make("Lisbon"), kind: EntityKind.make("place"), source: SourceId.make("s1") }))]
+      return JournalStorage.of({
+        ...inner,
+        append: (id, place, turn, event) => Effect.andThen(
+          Effect.forEach(others.filter((one) => one.name === event.name), (one) => Effect.flatMap(Ref.getAndSet(one.left, false), (first) => first ? Effect.asVoid(inner.append(id, place, turn, one.other)) : Effect.void), { concurrency: 1, discard: true }),
+          inner.append(id, place, turn, event),
+        ),
+      })
+    })).pipe(Layer.provide(inProcessJournal()))
+    const curator = scripted(() => Effect.succeed(REPLIES.s1 ?? "{}"))
+    const { outcome, journal } = await Effect.runPromise(Effect.gen(function* () {
+      const session = yield* knowledgeSession
+      const outcome = yield* curate(session, { said: [{ by: "user", text: "My friend Ana Silva lives in Porto." }], at: MONDAY }, { review: false })
+      return { outcome, journal: (yield* Effect.flatMap(Sessions, (all) => all.read(session))).events }
+    }).pipe(Effect.provide(Layer.provideMerge(curator.layer, sessions().pipe(Layer.provideMerge(storage), Layer.provideMerge(kernel())))), Effect.orDie))
+    const knowledge = knowledgeOf(journal)
+    expect(knowledge.sources.map((one) => [String(one.source.id), one.state._tag])).toEqual([["s1", "Pending"], ["s2", "Curated"]])
+    expect(knowledge.entities.map((one) => [String(one.id), one.name])).toEqual([["n1", "the user"], ["n2", "Lisbon"], ["n3", "Ana Silva"], ["n4", "Porto"]])
+    expect(knowledge.memories.map((one) => [String(one.id), one.text, one.about.map(String)])).toEqual([
+      ["m1", "Ana Silva lives in Porto.", ["n3", "n4"]], ["m2", "Ana Silva is the user's friend.", ["n1", "n3"]],
+    ])
+    expect(outcome._tag === "Curated" ? Option.map(outcome.kept.curated, (one) => [String(one.source), one.kept]) : outcome).toEqual(Option.some(["s2", 4]))
+  })
+
+  test("a source whose place other writers keep taking is waited for as a busy session is: the step tries its turn again and keeps the source", async () => {
+    const noted = storedEvent("notes", "taken", { data: Schema.Struct({}), skippable: true, tags: ["trace"] })
+    // Another writer takes the place of the step's source eight times: its turn is refused `Contended`, and asked for again.
+    const storage = Layer.effect(JournalStorage, Effect.gen(function* () {
+      const inner = yield* JournalStorage
+      const left = yield* Ref.make(8)
+      return JournalStorage.of({
+        ...inner,
+        append: (id, place, turn, event) => Effect.andThen(
+          event.name !== sourceEvent.name ? Effect.void : Effect.flatMap(Ref.getAndUpdate(left, (count) => count - 1), (count) => count > 0 ? Effect.asVoid(inner.append(id, place, turn, stored(noted, {}))) : Effect.void),
+          inner.append(id, place, turn, event),
+        ),
+      })
+    })).pipe(Layer.provide(inProcessJournal()))
+    const curator = scripted(() => Effect.succeed(REPLIES.s1 ?? "{}"))
+    const { outcome, journal } = await Effect.runPromise(Effect.gen(function* () {
+      const session = yield* knowledgeSession
+      const outcome = yield* curate(session, { said: [{ by: "user", text: "My friend Ana Silva lives in Porto." }], at: MONDAY }, { review: false })
+      return { outcome, journal: (yield* Effect.flatMap(Sessions, (all) => all.read(session))).events }
+    }).pipe(Effect.provide(Layer.provideMerge(curator.layer, sessions().pipe(Layer.provideMerge(storage), Layer.provideMerge(kernel())))), Effect.orDie))
+    expect(outcome._tag).toBe("Curated")
+    expect(knowledgeOf(journal).sources.map((one) => [String(one.source.id), one.state._tag])).toEqual([["s1", "Curated"]])
+    // The refused turn, closed as failed, then the turn that kept the source.
+    expect(journal.filter((event) => event.name === noted.name)).toHaveLength(8)
   })
 
   test("a source is stored with its own fields only, and the stored record of what was dropped keeps the first twenty", async () => {

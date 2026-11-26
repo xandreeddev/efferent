@@ -91,11 +91,12 @@ export type SessionState = typeof SessionState.Type
  * (`ReservedName`), a value to append that `stored` did not make
  * (`NotADraft`), a turn on a journal written in another format than this
  * kernel's (`FormatMismatch`), a branch cut at a turn that is not closed, or of a session with no closed turn
- * (`NoClosedTurn`), or a write that found its place taken by other writers every time it tried (`Contended`,
- * ADR 0040): a note, a turn's own write or its claim.
+ * (`NoClosedTurn`), a write that found its place taken by other writers every time it tried (`Contended`,
+ * ADR 0040): a note, a turn's own write or its claim, or a note of a record of the conversation while a turn is open,
+ * which could land between a tool call and its result (`ConversationInTurn`, ADR 0040).
  */
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()("SessionRefused", {
-  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended"]),
+  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn"]),
   message: Schema.String,
 }) {}
 
