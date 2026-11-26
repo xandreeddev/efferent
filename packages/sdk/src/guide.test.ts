@@ -131,6 +131,7 @@ describe("docs/kernel.md", () => {
     "packages/sdk/src/testing.port.ts#helper-contract",
     "packages/sdk/src/sub-agent.test.ts#helper",
     "packages/sdk/src/render.test.ts#show-tool",
+    "packages/sdk/src/node/feed-sse/sse-node-peer.adapter.test.ts#serve",
       "packages/sdk/src/guide.test.ts#follow",
       "packages/sdk/src/guide.test.ts#own-event",
       "packages/sdk/src/plugins/session/sessions.adapter.ts#",

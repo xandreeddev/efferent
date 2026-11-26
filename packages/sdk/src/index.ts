@@ -73,6 +73,17 @@ export { mediaStoreConformance } from "./contracts/media/media.conformance.js"
 export type { MediaStoreSubject } from "./contracts/media/media.conformance.js"
 export { inMemoryMedia } from "./plugins/media-in-memory/in-memory-media.adapter.js"
 export type { InMemoryMediaOptions } from "./plugins/media-in-memory/in-memory-media.adapter.js"
+export { Feed } from "./contracts/feed/feed.port.js"
+export type { FeedFailure, FeedFramesOptions, FeedProjection, SsePeer } from "./contracts/feed/feed.port.js"
+export {
+  FeedData, FeedEvent, FeedFrame, FeedHeartbeat, FeedLive, FeedPayload, FeedPayloadInvalid, FeedReady, FeedRecord, FeedRefused, FeedRefusedBecause, LIVE_HELD, ssePreamble,
+} from "./contracts/feed/feed.entity.js"
+export { afterOf, encodeSse, payloadOf } from "./contracts/feed/feed.entity.functions.js"
+export { ownedJournal, serveSse } from "./contracts/feed/feed.usecase.js"
+export { feedConformance } from "./contracts/feed/feed.conformance.js"
+export type { FeedSubject } from "./contracts/feed/feed.conformance.js"
+export { FEED_TIMING, feed } from "./plugins/feed/feed.adapter.js"
+export type { FeedOptions } from "./plugins/feed/feed.adapter.js"
 export type {
   About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds, ReadCuration, ShownKnowledge,
   ShownLimits, Staged, TurnSource, TurnSourceOptions,
