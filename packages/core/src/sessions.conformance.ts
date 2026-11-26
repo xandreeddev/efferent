@@ -35,6 +35,11 @@ const owner = Owner.make("kit-owner")
 /** The kit's own record: any plugin's event, as far as a session plugin knows. */
 const noted = storedEvent("kit", "noted", { data: Schema.Struct({ text: Schema.String }), skippable: true, tags: ["trace"] })
 const note = (text: string) => stored(noted, { text })
+/** A record of the kit's that a turn's body never appends: what a note, or another writer, stores beside a turn. */
+const markedEvent = storedEvent("kit", "marked", { data: Schema.Struct({ text: Schema.String }), skippable: true, tags: ["trace"] })
+const mark = (text: string) => stored(markedEvent, { text })
+/** A note's decision: `draft`, and the length of the journal it was decided on. */
+const noting = (draft: StoredDraft) => (events: ReadonlyArray<StoredEvent>) => Effect.succeed({ draft: Option.some(draft), result: events.length })
 /** The kit's own live event: what a part holding the open session says of its turn. */
 const glanced = liveEvent("kit", "glanced", { data: Schema.Struct({ text: Schema.String }), tags: ["trace"] })
 /** A record as an object written by hand, with every field a draft has: what `stored` alone may make. */
@@ -45,7 +50,7 @@ class KitFailure extends Schema.TaggedError<KitFailure>()("KitFailure", { messag
 
 const STARTED = turnStartedEvent.name
 const ENDED = turnEndedEvent.name
-const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, noted, glanced, turnEndedEvent]
+const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, noted, markedEvent, glanced, turnEndedEvent]
 
 /**
  * The sessions contract as checks, each over a fresh session plugin: a
@@ -92,7 +97,18 @@ const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, 
  * is that much of the session's, as stored, nothing is announced, its next
  * turn follows the copied one, the session it came from goes on unchanged,
  * and a turn not closed, or a session with no closed turn, is refused with
- * `NoClosedTurn` (`fork`).
+ * `NoClosedTurn` (`fork`); a note written while a turn is open, by the
+ * plugin or by another writer, names that turn and sits among its records,
+ * and the turn's next append and its end still succeed (`note-beside`); a
+ * note on a free session names the next turn, opens none, and the next turn
+ * opens under that number (`note-free`); a note whose place another writer
+ * took is decided again, on the journal holding that writer's record
+ * (`note-redecide`); a note named under `core.`, or a value `stored` did not
+ * make, is refused, and a decision that fails, or that appends nothing,
+ * stores nothing (`note-reserved`); a check-then-append in a turn stores
+ * its record right after what it read, an append of the turn made while it
+ * decides waiting for it, appends nothing when nothing was decided, and is
+ * refused once the turn closed (`transact-in-turn`). The ADR is 0040.
  *
  * @public
  */
@@ -115,6 +131,12 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
     })).pipe(unexpected(id)),
   })
   const names = (events: ReadonlyArray<{ readonly name: string }>) => events.map((event) => event.name)
+  /** A journal as the kit reads it back: the text of each of its own records, the name of any other. */
+  const said = (events: ReadonlyArray<StoredEvent>) => events.map((event) => Option.getOrElse(
+    Option.orElse(Option.map(dataOf(noted, event), (data) => data.text), () => Option.map(dataOf(markedEvent, event), (data) => data.text)),
+    () => event.name,
+  ))
+  const turns = (events: ReadonlyArray<StoredEvent>) => events.map((event) => event.turn)
   /**
    * The next end of a turn as the stream hands it over, read from now. A
    * session is free by the time its end is there, so this is what to wait
@@ -411,6 +433,7 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       yield* refuses("format", "a turn on a journal of another format", sessions.turn(other, () => Effect.void), mismatch)
       yield* refuses("format", "a recovery of a journal of another format", sessions.recover(other), mismatch)
       yield* refuses("format", "a branch of a journal of another format", sessions.fork(other), mismatch)
+      yield* refuses("format", "a note on a journal of another format", sessions.note(other, noting(mark("noted"))), mismatch)
       const after = yield* sessions.read(other)
       yield* expect("format", show(names(after.events)) === show([STARTED]), `the refused calls left ${show(names(after.events))} in a journal of another format`)
     })),
@@ -444,6 +467,109 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       const after = yield* sessions.read(id)
       yield* expect("fork", show(names(after.events.filter((event) => event.turn === 3))) === show([STARTED, noted.name, noted.name]),
         `the session's open turn read ${show(names(after.events.filter((event) => event.turn === 3)))} after it was branched`)
+    })),
+    check("a note written beside an open turn sits among its records, and the turn goes on and closes", "note-beside", ({ sessions, storage, seen }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      const written = yield* sessions.turn(id, (session) => Effect.gen(function* () {
+        yield* session.append(note("mine"))
+        const beside = yield* sessions.note(id, noting(mark("noted beside")))
+        // Another writer's record, stored at the next place while the turn is open.
+        const place = Option.match(Arr.last(yield* session.journal), { onNone: () => Seq.make(0), onSome: (event) => event.seq })
+        yield* storage.append(id, place, session.turn, mark("another writer's"))
+        yield* session.append(note("after"))
+        return beside
+      }))
+      yield* expect("note-beside", written.result === 2 && Option.exists(written.stored, (event) => event.seq === 3 && event.turn === 1),
+        `a note written in turn 1 after two records read ${written.result} records and was stored as ${show(Option.getOrNull(written.stored))}`)
+      const journal = yield* sessions.read(id)
+      yield* expect("note-beside", show(said(journal.events)) === show([STARTED, "mine", "noted beside", "another writer's", "after", ENDED]) && show(turns(journal.events)) === show([1, 1, 1, 1, 1, 1]),
+        `a turn with two notes beside it stored ${show(said(journal.events))} in the turns ${show(turns(journal.events))}`)
+      yield* expect("note-beside", outcomeOf(Option.fromNullishOr(journal.events.at(-1))) === "Completed", `a turn with notes beside it ended ${show(journal.events.at(-1)?.data)}`)
+      const heard = (yield* seen).filter((event) => event.name === markedEvent.name)
+      yield* expect("note-beside", heard.length >= 1 && heard.every((event) => event._tag === "Stored" && event.session === id && event.turn === 1) && heard.some((event) => event._tag === "Stored" && event.seq === 3),
+        `a note written beside turn 1 was heard as ${show(heard)}`)
+      const next = yield* sessions.turn(id, (session) => Effect.succeed(session.turn))
+      yield* expect("note-beside", next === 2, `the turn after one with notes beside it was turn ${next}`)
+    })),
+    check("a note on a free session names the next turn, opens none, and that turn then opens under it", "note-free", ({ sessions, seen }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      const first = yield* sessions.note(id, noting(mark("before any turn")))
+      yield* sessions.turn(id, (session) => session.append(note("one")))
+      const between = yield* sessions.note(id, noting(mark("between")))
+      yield* expect("note-free", Option.exists(first.stored, (event) => event.turn === 1 && event.seq === 1) && Option.exists(between.stored, (event) => event.turn === 2 && event.seq === 5),
+        `notes before any turn and after turn 1 were stored as ${show([Option.getOrNull(first.stored), Option.getOrNull(between.stored)])}`)
+      const before = yield* sessions.read(id)
+      yield* expect("note-free", show(said(before.events)) === show(["before any turn", STARTED, "one", ENDED, "between"]),
+        `two notes on a free session left ${show(said(before.events))}: a note opens no turn`)
+      const next = yield* sessions.turn(id, (session) => Effect.succeed(session.turn))
+      const after = yield* sessions.read(id)
+      yield* expect("note-free", next === 2 && show(turns(after.events)) === show([1, 1, 1, 1, 2, 2, 2]) && show(after.events[5]?.data) === show({ turn: 2 }),
+        `the turn after a note that named turn 2 was turn ${next}, and the journal names the turns ${show(turns(after.events))}`)
+      const heard = (yield* seen).filter((event) => event.name === markedEvent.name)
+      yield* expect("note-free", show(heard.map((event) => event._tag === "Stored" && event.session === id ? event.turn : 0)) === show([1, 2]),
+        `two notes on a free session were heard as ${show(heard)}`)
+    })),
+    check("a note whose place another writer took is decided again, on the journal as it stands then", "note-redecide", ({ sessions, storage }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      yield* sessions.turn(id, (session) => session.append(note("one")))
+      const decisions = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([])
+      const written = yield* sessions.note(id, (events) => Effect.gen(function* () {
+        const made = yield* Ref.updateAndGet(decisions, (all) => [...all, said(events)])
+        // The first time, another writer takes the place this note read.
+        if (made.length === 1) yield* storage.append(id, Seq.make(events.length), TurnNumber.make(2), mark("another writer's"))
+        return { draft: Option.some(mark(`decided on ${events.length}`)), result: made.length }
+      }))
+      const made = yield* Ref.get(decisions)
+      yield* expect("note-redecide", made.length === 2 && show(made[1]) === show([STARTED, "one", ENDED, "another writer's"]),
+        `a note whose place another writer took was decided ${made.length} times, on ${show(made)}`)
+      const journal = yield* sessions.read(id)
+      yield* expect("note-redecide", written.result === 2 && Option.exists(written.stored, (event) => event.seq === 5) && show(said(journal.events)) === show([STARTED, "one", ENDED, "another writer's", "decided on 4"]),
+        `a note decided again gave ${written.result}, was stored as ${show(Option.getOrNull(written.stored))} and left ${show(said(journal.events))}`)
+    })),
+    check("a note named under core., or a value `stored` did not make, is refused; a decision that fails or appends nothing stores nothing", "note-reserved", ({ sessions, seen }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      const one = TurnNumber.make(1)
+      const reservedName = (error: { readonly _tag: string; readonly reason?: string }) => error._tag === "SessionRefused" && error.reason === "ReservedName"
+      yield* refuses("note-reserved", "a note of core.session.turn.started", sessions.note(id, noting(turnStarted(one))), reservedName)
+      yield* refuses("note-reserved", "a note of core.session.turn.ended", sessions.note(id, noting(turnEnded(one, { _tag: "Completed" }))), reservedName)
+      yield* refuses("note-reserved", "a note of an object written by hand", sessions.note(id, noting(handBuilt as StoredDraft)),
+        (error) => error._tag === "SessionRefused" && error.reason === "NotADraft")
+      yield* refuses("note-reserved", "a note whose decision failed", sessions.note(id, () => Effect.fail(new KitFailure({ message: "nothing to note" }))), (error) => error._tag === "KitFailure")
+      const nothing = yield* sessions.note(id, (events) => Effect.succeed({ draft: Option.none<StoredDraft>(), result: `read ${events.length}` }))
+      yield* expect("note-reserved", nothing.result === "read 0" && Option.isNone(nothing.stored), `a note that decided on nothing gave ${show(nothing.result)} and stored ${show(Option.getOrNull(nothing.stored))}`)
+      const journal = yield* sessions.read(id)
+      yield* expect("note-reserved", journal.events.length === 0, `refused notes left ${show(names(journal.events))}`)
+      const announced = names(yield* seen)
+      yield* expect("note-reserved", announced.length === 0, `refused notes announced ${show(announced)}`)
+    })),
+    check("a check-then-append in a turn stores its record right after what it read, before any other write of the turn", "transact-in-turn", ({ sessions, seen }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      const { decided, nothing, kept } = yield* sessions.turn(id, (session) => Effect.gen(function* () {
+        yield* session.append(note("one"))
+        const meanwhile = yield* Deferred.make<Fiber.Fiber<StoredEvent, { readonly _tag: string; readonly message: string }>>()
+        const decided = yield* session.transact((events) => Effect.gen(function* () {
+          // An append of the turn's own, asked for while the decision is made: it waits for the decision's record.
+          yield* Deferred.succeed(meanwhile, yield* Effect.forkChild(session.append(note("meanwhile")), { startImmediately: true }))
+          return { draft: Option.some(note(`decided on ${events.length}`)), result: events.length }
+        }))
+        yield* Fiber.join(yield* Deferred.await(meanwhile))
+        const nothing = yield* session.transact((events) => Effect.succeed({ draft: Option.none<StoredDraft>(), result: events.length }))
+        yield* refuses("transact-in-turn", "a check-then-append whose decision failed", session.transact(() => Effect.fail(new KitFailure({ message: "nothing to write" }))), (error) => error._tag === "KitFailure")
+        yield* refuses("transact-in-turn", "a check-then-append of core.session.turn.ended", session.transact(noting(turnEnded(session.turn, { _tag: "Completed" }))),
+          (error) => error._tag === "SessionRefused" && error.reason === "ReservedName")
+        return { decided, nothing, kept: session }
+      }))
+      yield* expect("transact-in-turn", decided.result === 2 && Option.exists(decided.stored, (event) => event.seq === 3 && event.turn === 1),
+        `a check-then-append after two records read ${decided.result} and was stored as ${show(Option.getOrNull(decided.stored))}`)
+      yield* expect("transact-in-turn", nothing.result === 4 && Option.isNone(nothing.stored), `a check-then-append that decided on nothing read ${nothing.result} and stored ${show(Option.getOrNull(nothing.stored))}`)
+      const journal = yield* sessions.read(id)
+      yield* expect("transact-in-turn", show(said(journal.events)) === show([STARTED, "one", "decided on 2", "meanwhile", ENDED]),
+        `a check-then-append with an append asked for while it decided left ${show(said(journal.events))}`)
+      const heard = (yield* seen).filter((event) => event._tag === "Stored" && event.seq === 3)
+      yield* expect("transact-in-turn", heard.length === 1 && heard.every((event) => event.name === noted.name && event.session === id && event.turn === 1), `the record a check-then-append stored was heard as ${show(heard)}`)
+      yield* refuses("transact-in-turn", "a check-then-append after the turn closed", kept.transact(noting(note("late"))), (error) => error._tag === "SessionRefused" && error.reason === "NoOpenTurn")
+      const after = yield* sessions.read(id)
+      yield* expect("transact-in-turn", after.events.length === journal.events.length, `a check-then-append after the turn closed left ${show(said(after.events))}`)
     })),
   ]
 }

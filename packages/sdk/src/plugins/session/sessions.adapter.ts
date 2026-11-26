@@ -14,6 +14,7 @@ import {
   KERNEL_VOCABULARY,
   live,
   NewSession,
+  noteTurn,
   outcomeOf,
   Seq,
   SessionId,
@@ -25,7 +26,7 @@ import {
   turnEndedEvent,
   turnStarted,
 } from "@xandreed/core"
-import type { AnnouncedEvent, LiveDefinition, OpenSession, JournalStorageError, StoredDraft, StoredEvent, TurnNumber } from "@xandreed/core"
+import type { AnnouncedEvent, Decide, ListenerFailed, LiveDefinition, Noted, OpenSession, JournalStorageError, StoredDraft, StoredEvent, TurnFailure, TurnNumber } from "@xandreed/core"
 import { CONVERSATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, SESSION_ATTRIBUTE, TURN_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 
 /**
@@ -98,6 +99,25 @@ const busy = (id: SessionId, why: string) => new SessionRefused({ reason: "Sessi
 const reserved = (event: StoredDraft) => KERNEL_VOCABULARY.reads.some((prefix) => event.name.startsWith(prefix))
 
 /**
+ * How many times a write tries a place before it is refused as `Contended` (ADR 0040): each try after the first
+ * follows another writer's record stored at the place the write read.
+ */
+const TRIES = 8
+
+const contended = (id: SessionId, what: string) =>
+  new SessionRefused({ reason: "Contended", message: `${what} of session ${id} found its place taken by another writer ${TRIES} times: try again later` })
+
+/**
+ * Refuse what no body and no note may store: a value `stored` did not make, from a definition `storedEvent` made (an
+ * object written by hand, or a definition written by hand, could carry a tag no part reads by, or another skip flag
+ * than its definition's), and a record named under core's own prefix.
+ */
+const checked = (event: StoredDraft, writer: string): Effect.Effect<void, SessionRefused> =>
+  !isStoredDraft(event)
+    ? Effect.fail(new SessionRefused({ reason: "NotADraft", message: "this value is not a record `stored(definition, data)` made from a definition `storedEvent` made: build a record with `stored`, or with `userMessage`, `assistantMessage` or `toolResult`, never by hand or as a copy" }))
+    : reserved(event) ? Effect.fail(new SessionRefused({ reason: "ReservedName", message: `${event.name} is core's to write, not ${writer}` })) : Effect.void
+
+/**
  * The session plugin: it owns turns and the order of the journal. One turn
  * at a time per session; every event stored through it, then announced on
  * `Core` under the same name; a turn that closes on every exit of its body.
@@ -106,7 +126,11 @@ const reserved = (event: StoredDraft) => KERNEL_VOCABULARY.reads.some((prefix) =
  * and a turn whose end cannot be stored stays open, as the journal says.
  * A store has one writer. `recover` closes a turn whose writer is gone;
  * a writer whose turn was closed under it finds that out from the journal
- * at its next write, which is refused, and its close stores nothing.
+ * at its next write, which is refused, and its close stores nothing. The
+ * open turn is not the journal's only writer (ADR 0040): a note, of this
+ * plugin's or of another `Sessions` over the store, is stored beside it or
+ * between turns, and a write of the turn, its claim and its end, or a
+ * recovery's end, whose place a note took is stored after it.
  *
  * @public
  */
@@ -127,6 +151,8 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     message: `turn ${open.turn} of session ${open.id} is no longer open in the journal: another writer closed it`,
   })
 
+  const closedHere = (open: Turn) => new SessionRefused({ reason: "NoOpenTurn", message: `turn ${open.turn} of session ${open.id} has closed` })
+
   /**
    * The journal as the store holds it now, if it still holds this turn open. Another writer may have closed it
    * (`recover`): the journal is then no longer this turn's to write to.
@@ -145,60 +171,132 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * place is unknown from the moment the store is asked until it reports success: a store interrupted, or one that
    * fails after it kept the event, leaves the next write, the end's included, to read the place from the store.
    * Read then, the journal must still hold the turn open; and a write the store refuses for its place is looked at
-   * the same way, so a turn another writer closed is refused as closed (`NoOpenTurn`), not as a conflict.
+   * the same way, so a turn another writer closed is refused as closed (`NoOpenTurn`), not as a conflict. A place
+   * taken while the journal still holds the turn open is another writer's note (ADR 0040): the event is stored after
+   * it, and a place taken every time it is tried is `Contended`.
    */
   const store = Effect.fnUntraced(function* (open: Turn, event: StoredDraft) {
-    const place = yield* Option.match(yield* Ref.get(open.place), { onNone: () => Effect.map(stillOpen(open), placeOf), onSome: Effect.succeed })
-    yield* Ref.set(open.place, Option.none())
-    const stored = yield* storage.append(open.id, place, open.turn, event).pipe(
-      Effect.catchTag("JournalStorageError", (error): Effect.Effect<never, JournalStorageError | SessionRefused> =>
-        error.reason === "SeqConflict" ? Effect.andThen(stillOpen(open), Effect.fail(error)) : Effect.fail(error)),
-    )
-    yield* Ref.set(open.place, Option.some(stored.seq))
-    return stored
+    for (let tried = 1; ; tried++) {
+      const place = yield* Option.match(yield* Ref.get(open.place), { onNone: () => Effect.map(stillOpen(open), placeOf), onSome: Effect.succeed })
+      yield* Ref.set(open.place, Option.none())
+      const stored = yield* appendAt(open.id, place, open.turn, event)
+      if (Option.isSome(stored)) {
+        yield* Ref.set(open.place, Option.some(stored.value.seq))
+        return stored.value
+      }
+      const now = yield* stillOpen(open)                            // closed by another writer: refused as closed
+      if (tried >= TRIES) return yield* Effect.fail(contended(open.id, `a write of turn ${open.turn}`))
+      yield* Ref.set(open.place, Option.some(placeOf(now)))
+    }
   })
 
   const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
-    // Only what `stored` made, from a definition `storedEvent` made, is a record: an object written by hand, or a definition
-    // written by hand, could carry a tag no part reads by, or another skip flag than its definition's.
-    if (!isStoredDraft(event)) return yield* Effect.fail(new SessionRefused({ reason: "NotADraft", message: "this value is not a record `stored(definition, data)` made from a definition `storedEvent` made: build a record with `stored`, or with `userMessage`, `assistantMessage` or `toolResult`, never by hand or as a copy" }))
-    if (reserved(event)) return yield* Effect.fail(new SessionRefused({ reason: "ReservedName", message: `${event.name} is core's to write, not a turn's body` }))
+    yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
     const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
-      if (yield* Ref.get(open.closed)) return yield* Effect.fail(new SessionRefused({ reason: "NoOpenTurn", message: `turn ${open.turn} of session ${open.id} has closed` }))
-      return yield* store(open, event)                              // in the journal first
+      if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
+      return yield* store(open, event)                              // in the journal first, after any note stored before it
     }))
     yield* core.publish(announced(open, stored))                    // then announced, same name
     return stored
   })
 
+  /**
+   * Put a record at `place`, or give none when another writer took it (`SeqConflict`): the caller reads the journal
+   * again and decides what to do there.
+   */
+  const appendAt = (id: SessionId, place: Seq, turn: TurnNumber, event: StoredDraft): Effect.Effect<Option.Option<StoredEvent>, JournalStorageError> =>
+    storage.append(id, place, turn, event).pipe(
+      Effect.map(Option.some),
+      Effect.catchTag("JournalStorageError", (error) => error.reason === "SeqConflict" ? Effect.succeed(Option.none<StoredEvent>()) : Effect.fail(error)),
+    )
+
+  /**
+   * Check, then append, in a turn (ADR 0040): the journal read, `decide` called with it and its record stored at the
+   * place read, under the turn's lock, so no write of this turn comes between; another writer's note there has
+   * `decide` called again, on the journal as it stands then. The record is announced after its store, as an append's.
+   */
+  const transact = (open: Turn) => <A, E, R>(decide: Decide<A, E, R>): Effect.Effect<Noted<A>, E | JournalStorageError | ListenerFailed | SessionRefused, R> => Effect.gen(function* () {
+    const noted = yield* open.writes.withPermits(1)(Effect.gen(function* () {
+      for (let tried = 1; ; tried++) {
+        if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
+        const events = yield* stillOpen(open)
+        const decided = yield* decide(events)
+        if (Option.isNone(decided.draft)) return { result: decided.result, stored: Option.none<StoredEvent>() }
+        yield* checked(decided.draft.value, "a turn's body")
+        yield* Ref.set(open.place, Option.none())
+        const stored = yield* appendAt(open.id, placeOf(events), open.turn, decided.draft.value)
+        if (Option.isSome(stored)) {
+          yield* Ref.set(open.place, Option.some(stored.value.seq))
+          return { result: decided.result, stored }
+        }
+        if (tried >= TRIES) return yield* Effect.fail(contended(open.id, `a check-then-append of turn ${open.turn}`))
+      }
+    }))
+    yield* Option.match(noted.stored, { onNone: () => Effect.void, onSome: (event) => core.publish(announced(open, event)) })
+    return noted
+  })
+
+  /**
+   * Take a note (ADR 0040): outside any turn, whether one is open or not, claiming nothing. The journal read, the
+   * turn the note names (the open one, or the next of a free session), `decide` called, and its record stored at the
+   * place read; another writer's record there has `decide` called again on the journal as it stands then. The record
+   * is announced after its store, as an append's.
+   */
+  const note = <A, E, R>(id: SessionId, decide: Decide<A, E, R>): Effect.Effect<Noted<A>, E | TurnFailure, R> => Effect.gen(function* () {
+    for (let tried = 1; ; tried++) {
+      const journal = yield* storage.read(id)
+      yield* Effect.fromResult(currentFormat(journal.header))           // a journal of another format is not written to
+      const turn = noteTurn(yield* Effect.fromResult(sessionStateOf(journal.events)))
+      const decided = yield* decide(journal.events)
+      if (Option.isNone(decided.draft)) return { result: decided.result, stored: Option.none<StoredEvent>() }
+      yield* checked(decided.draft.value, "a note's")
+      const stored = yield* appendAt(id, placeOf(journal.events), turn, decided.draft.value)
+      if (Option.isSome(stored)) {
+        yield* core.publish(announced({ id }, stored.value))
+        return { result: decided.result, stored }
+      }
+      if (tried >= TRIES) return yield* Effect.fail(contended(id, "a note"))
+    }
+  }).pipe(Effect.withSpan("session.note", { attributes: { [SESSION_ATTRIBUTE]: id } }))
+
   /** Publish a live event about an open turn; a turn that closed publishes nothing. */
   const publish = (open: Turn) => <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.gen(function* () {
-    if (yield* Ref.get(open.closed)) return yield* Effect.fail(new SessionRefused({ reason: "NoOpenTurn", message: `turn ${open.turn} of session ${open.id} has closed` }))
+    if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
     yield* core.publish(live(definition, open, data))
+  })
+
+  /**
+   * The claim on the journal: `core.session.turn.started` stored at the next place of a free session, read now (the
+   * store is the truth). A conflict there is another writer's: a turn it opened is `SessionBusy`, not a storage
+   * failure, and a note it took the place with (ADR 0040) is passed: the journal is read again, and the claim made
+   * after it, under the number the session then opens with.
+   */
+  const claimTurn = Effect.fnUntraced(function* (id: SessionId) {
+    for (let tried = 1; ; tried++) {
+      const journal = yield* storage.read(id)
+      yield* Effect.fromResult(currentFormat(journal.header))        // a journal of another format is not written to, or migrated
+      const state = yield* Effect.fromResult(sessionStateOf(journal.events))
+      const begun = beginTurn(state)                                // Free → TurnOpen, or SessionBusy
+      if (Result.isFailure(begun)) return yield* Effect.fail(tried === 1 ? begun.failure : busy(id, "another writer opened a turn"))
+      const { turn } = begun.success
+      const started = yield* appendAt(id, placeOf(journal.events), turn, turnStarted(turn))
+      if (Option.isSome(started)) return { turn, started: started.value }
+      if (tried >= TRIES) return yield* Effect.fail(contended(id, "the start of a turn"))
+    }
   })
 
   const begin = Effect.fn("session.begin")(function* (id: SessionId) {
     yield* claim(id)                                                // one turn at a time here, until its end was announced
     return yield* Effect.gen(function* () {
-      const journal = yield* storage.read(id)                       // the store is the truth: the phase and the last place, read now
-      yield* Effect.fromResult(currentFormat(journal.header))        // a journal of another format is not written to, or migrated
-      const state = yield* Effect.fromResult(sessionStateOf(journal.events))
-      const { turn } = yield* Effect.fromResult(beginTurn(state))   // Free → TurnOpen, or SessionBusy
+      const { turn, started } = yield* claimTurn(id)
       const open: Turn = {
         id,
         turn,
-        place: yield* Ref.make(Option.some(placeOf(journal.events))),
+        place: yield* Ref.make(Option.some(started.seq)),
         closed: yield* Ref.make(false),
         writes: yield* Semaphore.make(1),
       }
-      // The first append is the claim on the journal: a conflict there is another writer's turn, not a storage failure,
-      // and so is a journal that, read again after the conflict, holds no turn of this number open.
-      const started = yield* store(open, turnStarted(turn)).pipe(
-        Effect.catchTag("JournalStorageError", (error): Effect.Effect<never, SessionRefused | JournalStorageError> =>
-          error.reason === "SeqConflict" ? Effect.fail(busy(id, "another writer opened a turn")) : Effect.fail(error)),
-        Effect.catchTag("SessionRefused", () => Effect.fail(busy(id, "another writer opened a turn"))),
-      )
-      const session: OpenSession = { id, turn, journal: Effect.map(storage.read(id), (now) => now.events), append: append(open), publish: publish(open) }
+      const session: OpenSession = { id, turn, journal: Effect.map(storage.read(id), (now) => now.events), append: append(open), transact: transact(open), publish: publish(open) }
       const opened: Opened = { turn: open, session, started: announced(open, started), announcing: yield* Ref.make(false) }
       return opened
     }).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? release(id) : Effect.void))   // a turn that did not open, for whatever reason, holds nothing
@@ -247,9 +345,27 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
   })
 
   /**
+   * Store the end of an abandoned turn after the last place read. Another writer's record between the two is a note
+   * (ADR 0040), since the host says the turn's writer is gone: the journal is read again and, while it still holds the
+   * turn open, the end is stored after it. A turn closed or opened by then is another writer's, which is alive: busy.
+   */
+  const closeAbandoned = Effect.fnUntraced(function* (id: SessionId, turn: TurnNumber, read: Seq) {
+    let place = read
+    for (let tried = 1; ; tried++) {
+      const ended = yield* appendAt(id, place, turn, turnEnded(turn, { _tag: "Abandoned" }))
+      if (Option.isSome(ended)) return ended.value
+      const now = yield* storage.read(id)
+      const state = yield* Effect.fromResult(sessionStateOf(now.events))
+      if (!Option.contains(abandonedTurn(state), turn)) return yield* Effect.fail(busy(id, "another writer is writing to it"))
+      if (tried >= TRIES) return yield* Effect.fail(contended(id, `the end of abandoned turn ${turn}`))
+      place = placeOf(now.events)
+    }
+  })
+
+  /**
    * Close a turn the journal holds open and this process does not: its writer is gone. The session is claimed
    * while this runs, so a turn of this process is refused, and none opens under it. The end is stored after the
-   * last place read; another writer's append between the two is a conflict, and that writer is alive: busy.
+   * last place read, and after any note stored since (`closeAbandoned`).
    */
   const recover = Effect.fn("session.recover")(function* (id: SessionId) {
     yield* claim(id)
@@ -260,10 +376,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       const abandoned = abandonedTurn(state)
       if (Option.isNone(abandoned)) return abandoned
       const turn = abandoned.value
-      const ended = yield* storage.append(id, placeOf(journal.events), turn, turnEnded(turn, { _tag: "Abandoned" })).pipe(
-        Effect.catchTag("JournalStorageError", (error): Effect.Effect<never, SessionRefused | JournalStorageError> =>
-          error.reason === "SeqConflict" ? Effect.fail(busy(id, "another writer is writing to it")) : Effect.fail(error)),
-      )
+      const ended = yield* closeAbandoned(id, turn, placeOf(journal.events))
       // Announced as the end of a turn of this process is: no listener can fail it or hold it past `closeWait`, and the
       // session is freed before the end is handed to the background listeners and the host's stream.
       yield* Effect.timeoutOption(core.publish(announced({ id }, ended), { beforeHandOver: release(id), listenerFailures: "report" }), options.closeWait ?? "5 seconds")
@@ -284,6 +397,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     read: (id) => storage.read(id),
     list: storage.list,
     recover,
+    note,
     // A branch: the journal as stored, cut at the end of a closed turn, copied by the store in one step. Nothing is
     // claimed or announced: the records it copies were heard when they were stored, and a turn open in the session
     // goes on there, past the cut.

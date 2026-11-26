@@ -5,6 +5,35 @@ import type { SessionId, TurnNumber } from "./ids.entity.js"
 import type { Journal, JournalStorageError, UnknownRecord } from "./journal.entity.js"
 import type { InvalidSession, NewSessionInput, SessionHeader, SessionRefused } from "./session.entity.js"
 
+/**
+ * What a check-then-append decides, given the journal as it stands (ADR 0040): the record to append, if any, and
+ * what to give back to the caller.
+ *
+ * @public
+ */
+export interface Decided<A> {
+  readonly draft: Option.Option<StoredDraft>
+  readonly result: A
+}
+
+/**
+ * A check-then-append done: what was decided, and the record as stored, none when nothing was to be appended.
+ *
+ * @public
+ */
+export interface Noted<A> {
+  readonly result: A
+  readonly stored: Option.Option<StoredEvent>
+}
+
+/**
+ * Read the journal, decide, and append what was decided at the place read. A function of the journal it is given
+ * and nothing else: it is called again, on the journal as it stands then, when another writer took that place.
+ *
+ * @public
+ */
+export type Decide<A, E, R> = (events: ReadonlyArray<StoredEvent>) => Effect.Effect<Decided<A>, E, R>
+
 /** A session with its turn open: what a turn reads and writes. */
 export interface OpenSession {
   readonly id: SessionId
@@ -21,9 +50,28 @@ export interface OpenSession {
    * named under `core.` is refused (`SessionRefused`, `ReservedName`) and
    * nothing is stored: core's records are the session plugin's to write. A
    * value `stored` did not make, an object built by hand, is refused too
-   * (`NotADraft`).
+   * (`NotADraft`). The turn is not the journal's only writer (ADR 0040): a
+   * note stored by another writer while it is open takes the place this
+   * append was to take, and the append is stored after it, as long as the
+   * journal still holds the turn open; a place taken every time it is tried
+   * is refused (`Contended`).
    */
   readonly append: (event: StoredDraft) => Effect.Effect<StoredEvent, JournalStorageError | ListenerFailed | SessionRefused>
+  /**
+   * Check, then append, in this turn (ADR 0040): read the journal, call
+   * `decide` with it, and store the record it decided on, if any, at the
+   * place read, in this turn; then announce it as `append` does. It holds
+   * the turn's writes while it runs, so no append of this turn comes
+   * between the read and the store: `decide` must not append to this turn
+   * itself, which would wait for the write it is part of. A note another
+   * writer stores between the two takes the place: `decide` is called
+   * again on the journal as it stands then, at most eight times in all,
+   * then the write is refused (`SessionRefused`, `Contended`). A failure of
+   * `decide` fails it, with nothing stored. It refuses what `append`
+   * refuses: a closed turn (`NoOpenTurn`), a record named under `core.`
+   * (`ReservedName`) and a value `stored` did not make (`NotADraft`).
+   */
+  readonly transact: <A, E, R>(decide: Decide<A, E, R>) => Effect.Effect<Noted<A>, E | JournalStorageError | ListenerFailed | SessionRefused, R>
   /**
    * Publish a live event of `definition` about this turn, on `Core`: it is
    * stored nowhere. A waiting listener that fails fails the publish. Once
@@ -51,6 +99,8 @@ export type TurnFailure = SessionRefused | JournalStorageError | UnknownRecord |
  * failure is a `JournalStorageError`, and a turn whose end cannot be stored
  * stays open, as the journal says it is. A store has one writer: `recover`
  * closes a turn whose writer is gone, and only a host knows that it is.
+ * The open turn is not a journal's only writer (ADR 0040): a note is written
+ * beside it, or between turns, and the turn goes on after it.
  * `sessionsConformance` is the contract as runnable checks.
  */
 export class Sessions extends Context.Service<Sessions, {
@@ -93,6 +143,21 @@ export class Sessions extends Context.Service<Sessions, {
    * the outcome and frees the session.
    */
   readonly turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => Effect.Effect<A, E | TurnFailure, R>
+  /**
+   * Take a note (ADR 0040): a check-then-append outside any turn, whether a
+   * turn is open or not, which opens none. It reads the journal, calls
+   * `decide` with it, and stores the record it decided on, if any, at the
+   * place read, then announces it on `Core` as an append is announced. The
+   * note names the open turn, and sits among its records, or on a free
+   * session the next turn (`turns + 1`), which the next turn then opens
+   * under. When another writer took the place, `decide` is called again on
+   * the journal as it stands then, at most eight times in all, then the
+   * note is refused (`SessionRefused`, `Contended`). A failure of `decide`
+   * fails it, with nothing stored. A record named under `core.` is refused
+   * (`ReservedName`), and so is a value `stored` did not make (`NotADraft`)
+   * and a journal of another format (`FormatMismatch`).
+   */
+  readonly note: <A, E, R>(id: SessionId, decide: Decide<A, E, R>) => Effect.Effect<Noted<A>, E | TurnFailure, R>
   /**
    * Branch a session (ADR 0016): a new session, with the same owner and parent, whose journal starts as `id`'s up
    * to the end of turn `through`, or of its last closed turn without `through`, copied in the store in one step

@@ -79,3 +79,7 @@ journal starts as another's up to a place, copied as stored in one step. The sto
 store, a process, taking the store as their layer is built and refusing a second live process (`JournalOpenFailed`,
 `Held`). A host that has built one knows that every turn the store holds open was a dead writer's, and closes them all
 with `recoverTurns`, which calls `recover` on every session it reads. The host still calls it: the kernel never does.
+
+*Amended 26 November 2026 (ADR 0040).* A record stored between `recover`'s read and its end is a note's, since the
+host says the turn's writer is gone: while the journal still holds the turn open, the end is stored after it (eight
+tries at most, then `Contended`). A turn closed or opened by then is another writer's, which lives: `SessionBusy`.

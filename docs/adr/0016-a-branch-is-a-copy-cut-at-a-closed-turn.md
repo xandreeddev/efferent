@@ -61,3 +61,7 @@ a kit (ADR 0010).
 - **A new journal format.** Nothing a reader of the present format reads is wrong in a branch's header.
 - **Cutting inside a turn.** A turn's records hold together (a call and its result, the turn's end); a cut inside
   one would copy an open turn, which no writer would ever close.
+
+*Amended 26 November 2026 (ADR 0040).* A note names the turn it sits among, or on a free session the next turn,
+before its start. The cut is unchanged, so a branch cut at turn N carries every note that names N or an earlier
+turn, and none taken after N closed, which names N + 1.

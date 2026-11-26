@@ -573,9 +573,17 @@ imports `node:path` and must be caught.
   the document together.
 - The session plugin stores, then publishes, and the store is the truth.
   Every `begin` reads the journal for the phase and the last place, and the
-  append of `core.session.turn.started` there is the claim: a conflict is
-  `SessionBusy`, not a storage failure, and a turn that did not open
-  (failure or defect) holds nothing. A turn's start is announced inside the
+  append of `core.session.turn.started` there is the claim: a conflict with
+  another writer's turn is `SessionBusy`, not a storage failure, one with a
+  note (ADR 0040) has the journal read again and the claim made after it,
+  and a turn that did not open (failure or defect) holds nothing. The open
+  turn is not the journal's only writer: `note` (a check-then-append outside
+  any turn, claiming nothing, its record naming `noteTurn`'s turn, `decide`
+  called again on a conflict) and `transact` (the same inside a turn, under
+  its lock) store beside it, and a write of the turn, its end's and
+  `recover`'s end included, whose place a note took is stored after it while
+  the journal still holds the turn open; each tries eight times, then
+  `Contended`. A turn's start is announced inside the
   turn; a turn interrupted as it opened, whose body never began, has its
   start announced by the end, before the end and within a `closeWait` of
   its own (`Opened.announcing`, set in the start's `beforeHandOver`), so
@@ -692,7 +700,14 @@ imports `node:path` and must be caught.
   person's `Approval`, each quoted), `branches` (a conversation branched after its first turn
   and asked again, quoted by `docs/kernel.md`; the two stock memories, a
   summary stored before the cut, an approval for good and `readResult`
-  reading a branch as the conversation at the cut),
+  reading a branch as the conversation at the cut), `notes` (ADR 0040: a
+  conversation with notes taken beside and between its turns, by the plugin
+  that runs them and by a second one over the store, the note quoted by
+  `docs/kernel.md`; each stock memory sending what it sends without them,
+  the place a pointer names aside; `turnsOf` reading the same turns, the
+  notes among their records and one after the last turn a turn not opened;
+  a branch carrying the notes of the turns it copies; `RunningTurn`'s
+  `transact`),
   `model-plans` (a host's loop under a plan, quoted by
   `docs/kernel.md`: a retry that answers, a failure handed to the spare, an
   answer cut after a word, each call of a turn planned anew), `approvals` (a tool that asks, quoted by `docs/kernel.md`: approved,
@@ -719,8 +734,11 @@ imports `node:path` and must be caught.
   time; an append whose store did not report success followed by the
   end; a body's append of a `core.` record; a turn interrupted as it
   opens, also with a listener that never lets its start go; every waiting listener of the end hearing it; the end's
-  hand-over to a background listener that opens the next turn; two
-  session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
+  hand-over to a background listener that opens the next turn; a place
+  another writer's note took: a write of the turn, its claim, its end and a
+  recovery's end stored after it, eight tries then `Contended`, an end
+  taken every time leaving the turn open, and a note decided eight times;
+  two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact
   over twenty, each context starting with the one before between them,

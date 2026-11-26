@@ -137,6 +137,20 @@ kernel's rules:
   own. A scope's close cannot fail, so an end that cannot be stored is a
   defect of the scope under `open` and the storage failure itself under
   `turn`; the sessions kit checks `open` (`open`).
+- The open turn is not a journal's only writer (ADR 0040). `Sessions.note(id,
+  decide)` is a check-then-append outside any turn: the journal read,
+  `decide` (`Decide`, giving `Decided`: a draft or none, and a result)
+  called with it, the draft stored at the place read and announced as an
+  append is; it claims nothing and opens no turn. It names the turn
+  `noteTurn` gives (the open one, or a free session's next), so the turns
+  records name never go down along a journal. A conflict calls `decide`
+  again, eight times at most, then `SessionRefused` `Contended`.
+  `OpenSession.transact(decide)` is the same inside a turn, under its write
+  lock. A turn's writes, its claim and its end are stored after a note that
+  took their place. The sessions kit checks `note-beside`, `note-free`,
+  `note-redecide`, `note-reserved` and `transact-in-turn`, and a note in
+  `format`; each has a careless subject in `kits.test.ts` that fails it
+  alone.
 - A contract carries a plugin's own tagged error as it was raised
   (`PluginFailure`), so core names no plugin's error.
 - `Sessions.create` takes the input as a host writes it

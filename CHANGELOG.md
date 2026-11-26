@@ -8,6 +8,43 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `@xandreed/core`: a session takes notes beside its turns (ADR 0040).
+  `Sessions.note(id, decide)` is a check-then-append outside any turn,
+  allowed whether a turn is open or not and opening none: it reads the
+  journal, calls `decide` (`Decide`, giving `Decided`: a draft or none, and
+  a result), stores the draft at the place it read, announces it as an
+  append is announced, and gives `Noted` (the result, and the record as
+  stored). A note names the open turn, or on a free session the next one
+  (`noteTurn`). When another writer took the place, `decide` is called
+  again on the journal as it stands then, eight times at most, then the
+  note is refused with the new reason `SessionRefused` `Contended`. It
+  refuses a `core.` name, a value `stored` did not make and a journal of
+  another format. `OpenSession.transact(decide)` is the same inside a turn,
+  under the turn's write lock. The sessions kit has five new checks,
+  `note-beside`, `note-free`, `note-redecide`, `note-reserved` and
+  `transact-in-turn`, and its `format` check refuses a note too.
+- `@xandreed/sdk`: the session plugin implements both, and its open turn
+  makes room for other writers: a write of the turn, its end and
+  `recover`'s end whose place a note took are stored after it while the
+  journal still holds the turn open, and a `begin` whose claim a note took
+  claims the turn after it instead of answering `SessionBusy`; each tries
+  eight times, then `Contended` (an end refused so leaves the turn open,
+  as the journal says). `RunningTurn` (what `CurrentTurn` gives) has
+  `transact`, `decide`'s failure kept and a refused write a defect. No
+  journal format change: a note is an ordinary record, and every stock
+  memory sends what it sent without it.
+
+### Changed
+
+- **Breaking for a hand-written `Sessions`, `OpenSession` or `RunningTurn`:**
+  a `Sessions` of a host's own must add `note`, an `OpenSession` or a
+  `RunningTurn` built by hand must add `transact`. A caller that matched
+  every `SessionRefused` reason exhaustively must handle `Contended`, which
+  a turn's write, its claim, its end, a recovery and a note can now fail
+  with.
+
 ## 0.24.0 — 2026-11-24
 
 ### Added

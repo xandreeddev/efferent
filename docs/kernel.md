@@ -152,7 +152,9 @@ const turn = (conversation: SessionId, message: string) =>
 
 - **A turn is a scope.** `sessions.open(id)` opens the session's next turn
   and closes it when the scope ends, however it ends: completed, failed or
-  interrupted. Only a turn writes: `append` exists on the open session alone.
+  interrupted. A turn writes the conversation: `append` exists on the open
+  session alone. What a host records about a session outside its turns is a
+  note (`sessions.note`, see "Inside a session").
 - **The journal holds the conversation, and only that.** The turn stores the
   user's message and the model's answer. The system text is code: the program
   sends it first in every prompt and never stores it, so changing it changes
@@ -995,7 +997,8 @@ is the truth. The session plugin begins every turn by reading the journal,
 folding it to the phase and appending `core.session.turn.started` at the
 next place. That append is its claim: the store refuses an append at a
 place that is taken, so of two writers that begin a turn of one session at
-once, one is refused with `SessionBusy`. A write whose store did not report
+once, one is refused with `SessionBusy`; a place a note took (below) is no
+other turn, and the turn is claimed after it. A write whose store did not report
 success, because its caller was interrupted while the store had not
 answered or because the store failed after it had kept the event (an
 uncertain acknowledgement, as a remote store may give), leaves the turn's
@@ -1021,13 +1024,10 @@ session, a tool or a memory, publishes a live fact about its turn with
 
 ```ts
 const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
-  // Only what `stored` made, from a definition `storedEvent` made, is a record: an object written by hand, or a definition
-  // written by hand, could carry a tag no part reads by, or another skip flag than its definition's.
-  if (!isStoredDraft(event)) return yield* Effect.fail(new SessionRefused({ reason: "NotADraft", message: "this value is not a record `stored(definition, data)` made from a definition `storedEvent` made: build a record with `stored`, or with `userMessage`, `assistantMessage` or `toolResult`, never by hand or as a copy" }))
-  if (reserved(event)) return yield* Effect.fail(new SessionRefused({ reason: "ReservedName", message: `${event.name} is core's to write, not a turn's body` }))
+  yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
   const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
-    if (yield* Ref.get(open.closed)) return yield* Effect.fail(new SessionRefused({ reason: "NoOpenTurn", message: `turn ${open.turn} of session ${open.id} has closed` }))
-    return yield* store(open, event)                              // in the journal first
+    if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
+    return yield* store(open, event)                              // in the journal first, after any note stored before it
   }))
   yield* core.publish(announced(open, stored))                    // then announced, same name
   return stored
@@ -1048,6 +1048,53 @@ open: (id) => Effect.flatMap(
   announceStart,
 ),
 ```
+
+The open turn is not the journal's only writer (ADR 0040). A host records
+what is not a turn's (what a person did in its interface while the agent
+answered, a diagnostic, a rule a later turn must respect) as a note:
+`sessions.note(id, decide)` reads the journal, calls `decide` with it, and
+stores the record `decide` gives, if any, at the place it read, then
+announces it as an append is announced. It opens no turn and claims
+nothing, so it is taken whether a turn is open or not, by the session
+plugin that runs the turns or by a second one over the same store. When
+another writer took the place, `decide` is called again on the journal as
+it stands then, eight times at most, then the note is refused
+(`SessionRefused`, `Contended`). A note names the open turn, among whose
+records it sits, or on a free session the next turn, which then opens under
+that number (`noteTurn`): the turns records name never go down along a
+journal. It is refused, as an append is, for a `core.` name
+(`ReservedName`) or a value `stored` did not make (`NotADraft`), and on a
+journal of another format (`FormatMismatch`):
+
+<!-- pinned: packages/sdk/src/notes.test.ts#note -->
+
+```ts
+// The host's own record about a conversation: no memory reads it, and it bears no message.
+const takenEvent = storedEvent("notes", "taken", { data: Schema.Struct({ where: Schema.String }), skippable: true, tags: ["trace"] })
+
+// A note, outside the turns, whether one is open or not: decided on the journal as it stands, taken once.
+const noteOnce = (writer: Context.Service.Shape<typeof Sessions>, conversation: SessionId, where: string) =>
+  writer.note(conversation, (events) => Effect.succeed({
+    draft: events.some((event) => Option.exists(dataOf(takenEvent, event), (data) => data.where === where))
+      ? Option.none()
+      : Option.some(stored(takenEvent, { where })),
+    result: where,
+  }))
+```
+
+The turn makes room for it: a write of the turn, its end included, whose
+place a note took is stored after the note while the journal still holds
+the turn open, eight tries at most, then `Contended` (an end refused so
+stays open, as the journal says). Inside a turn, the same check-then-append
+is `session.transact(decide)`, under the turn's write lock, so no write of
+that turn comes between the read and the store; `decide` must not append to
+the turn itself. A record a note writes is read by every fold as any record
+of its name, in the turn it names: the memories send what they sent without
+it, `turnsOf` holds it among that turn's records (a note after the last turn
+is a turn not opened yet, `opened` none), and a branch cut at a turn carries
+the notes that name it. A note of a conversation record would be sent where
+it sits, between a call and its result if it landed there: the conversation
+is the turn's to write. ADR 0040 goes through each reader.
 
 ## What the model is sent
 

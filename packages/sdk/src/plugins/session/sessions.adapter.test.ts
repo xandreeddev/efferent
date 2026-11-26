@@ -32,6 +32,10 @@ const atOnce: Pause = () => Effect.void
 type After = (event: StoredDraft) => Effect.Effect<void, JournalStorageError>
 const acknowledged: After = () => Effect.void
 
+/** What another writer stores just before an append, at the place it was to take: nothing, or a record of its own. */
+type Before = (id: SessionId, place: Seq, turn: TurnNumber, event: StoredDraft) => Effect.Effect<void, JournalStorageError>
+const alone: Before = () => Effect.void
+
 /**
  * The stock storage behind a double whose appends can be told to fail or
  * to suspend before they go through, and as many session plugins over that
@@ -43,17 +47,21 @@ const over = (count: number, options: SessionsOptions = {}) => Effect.gen(functi
   const fault = yield* Ref.make<Fault>(through)
   const pause = yield* Ref.make<Pause>(atOnce)
   const after = yield* Ref.make<After>(acknowledged)
+  const before = yield* Ref.make<Before>(alone)
   const storage = JournalStorage.of({
     ...real,
     append: (id, expectedSeq, turn, event) => Effect.flatMap(Ref.get(fault), (decide) => Option.getOrElse(decide(event), () =>
-      Effect.andThen(Effect.flatMap(Ref.get(pause), (wait) => wait(event)), real.append(id, expectedSeq, turn, event)).pipe(
+      Effect.andThen(Effect.flatMap(Ref.get(pause), (wait) => wait(event)), Effect.andThen(Effect.flatMap(Ref.get(before), (other) => other(id, expectedSeq, turn, event)), real.append(id, expectedSeq, turn, event))).pipe(
         Effect.tap(() => Effect.flatMap(Ref.get(after), (then) => then(event)))))),
   })
+  /** Another writer takes the place of the next `times` appends of `name` with a record of its own, of the turn the append names. */
+  const taken = (name: string, times: number, record: (turn: TurnNumber) => StoredDraft) => Effect.flatMap(Ref.make(times), (left) => Ref.set(before, (id, place, turn, event) =>
+    event.name !== name ? Effect.void : Effect.flatMap(Ref.getAndUpdate(left, (count) => count - 1), (count) => count > 0 ? Effect.asVoid(real.append(id, place, turn, record(turn))) : Effect.void)))
   const parts = Layer.merge(Layer.succeed(Core, Context.get(below, Core)), Layer.succeed(JournalStorage, storage))
   const plugins = yield* Effect.forEach(Array.from({ length: count }), () =>
     Effect.map(Layer.build(Layer.provide(sessions(options), parts)), (built) => Context.get(built, Sessions)), { concurrency: 1 })
   const names = (id: Parameters<typeof real.read>[0]) => Effect.map(real.read(id), (journal) => journal.events.map((event): string => event.name))
-  return { plugins, core: Context.get(below, Core), storage: real, fault: (next: Fault) => Ref.set(fault, next), pause: (next: Pause) => Ref.set(pause, next), after: (next: After) => Ref.set(after, next), names }
+  return { plugins, core: Context.get(below, Core), storage: real, fault: (next: Fault) => Ref.set(fault, next), pause: (next: Pause) => Ref.set(pause, next), after: (next: After) => Ref.set(after, next), taken, names }
 })
 
 /** Every test gives itself five seconds: code that waits on what never comes fails here and does not hang the run. */
@@ -308,19 +316,20 @@ describe("the listeners the end of a turn waits for", () => {
 })
 
 describe("a turn that cannot open", () => {
-  test("because another writer took the place of its start is refused as busy, not as a storage failure, and holds nothing", async () => {
+  test("because another writer opened a turn at the place of its start is refused as busy, not as a storage failure, and holds nothing", async () => {
     const result = await run(Effect.gen(function* () {
-      const { plugins: [turns], fault, names } = yield* over(1)
+      const { plugins: [turns], taken, storage, names } = yield* over(1)
       if (turns === undefined) return yield* Effect.die("no session plugin")
       const id = yield* turns.create({ owner })
-      yield* fault(failing(STARTED, "SeqConflict"))
+      yield* taken(STARTED, 1, (turn) => turnStarted(turn))
       const refused = yield* Effect.flip(turns.turn(id, () => Effect.void))
-      yield* fault(through)
+      // The other writer's turn closes; the next turn opens after it.
+      yield* storage.append(id, Seq.make(1), TurnNumber.make(1), turnEnded(TurnNumber.make(1), { _tag: "Completed" }))
       return { refused, turn: yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn))), names: yield* names(id) }
     }))
     expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "SessionBusy" })
-    expect(result.turn).toBe(1)
-    expect(result.names).toEqual([STARTED, ENDED])
+    expect(result.turn).toBe(2)
+    expect(result.names).toEqual([STARTED, ENDED, STARTED, ENDED])
   })
 
   test("because the store broke under it, with a failure or a defect, leaves the session free for the next turn", async () => {
@@ -340,6 +349,107 @@ describe("a turn that cannot open", () => {
     // Neither left the session held: the next turn is the first the journal holds.
     expect(result.turn).toBe(1)
     expect(result.names).toEqual([STARTED, ENDED])
+  })
+})
+
+describe("a place another writer's note took (ADR 0040)", () => {
+  /** Another writer's note. */
+  const note = () => stored(noted, {})
+  /** A note of the test's own, which another writer's keeps taking the place of. */
+  const mine = storedEvent("notes", "mine", { tags: ["trace"], data: Schema.Struct({}), skippable: true })
+
+  test("has a write of the turn stored after it, eight tries at most; the place taken every time is Contended and fails the turn", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], taken, names } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const kept = yield* turns.turn(id, (session) => Effect.andThen(taken(noted.name, 7, note), session.append(note())))
+      const after = yield* names(id)
+      const refused = yield* Effect.flip(turns.turn(id, (session) => Effect.andThen(taken(noted.name, 8, note), session.append(note()))))
+      return { kept: Number(kept.seq), after, refused, journal: yield* turns.read(id) }
+    }))
+    expect(result.kept).toBe(9)
+    expect(result.after).toEqual([STARTED, ...Array.from({ length: 8 }, () => noted.name), ENDED])
+    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "Contended" })
+    // Its eight tries each followed another writer's note; the turn closed as failed, after them.
+    const second = result.journal.events.filter((event) => event.turn === 2)
+    expect(second.map((event): string => event.name)).toEqual([STARTED, ...Array.from({ length: 8 }, () => noted.name), ENDED])
+    expect(JSON.stringify(second.at(-1)?.data)).toContain("found its place taken by another writer 8 times")
+  })
+
+  test("has the claim of a turn on a free session made after it, under the number the session opens with", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], taken, names } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      yield* taken(STARTED, 2, note)
+      const turn = yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      return { turn, names: yield* names(id), turns: (yield* turns.read(id)).events.map((event): number => event.turn) }
+    }))
+    expect(result.turn).toBe(1)
+    expect(result.names).toEqual([noted.name, noted.name, STARTED, ENDED])
+    expect(result.turns).toEqual([1, 1, 1, 1])
+  })
+
+  test("has the end of a turn stored after it, the turn completed", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], taken, names } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      yield* turns.turn(id, () => taken(ENDED, 2, note))
+      return { names: yield* names(id), last: (yield* turns.read(id)).events.at(-1)?.data }
+    }))
+    expect(result.names).toEqual([STARTED, noted.name, noted.name, ENDED])
+    expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Completed" } })
+  })
+
+  test("taken every time the end tries, leaves the turn open, as the journal says: the caller gets Contended, and recover closes it", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns, other], taken, names } = yield* over(2)
+      if (turns === undefined || other === undefined) return yield* Effect.die("no session plugins")
+      const id = yield* turns.create({ owner })
+      const refused = yield* Effect.flip(turns.turn(id, () => taken(ENDED, 8, note)))
+      const open = yield* names(id)
+      // The writer lives, and the turn is open in the journal: another plugin over the store closes it once the host says so.
+      const closed = yield* other.recover(id)
+      return { refused, open, closed, next: yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn))) }
+    }))
+    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "Contended" })
+    expect(result.open).toEqual([STARTED, ...Array.from({ length: 8 }, () => noted.name)])
+    expect(result.closed).toEqual(Option.some(TurnNumber.make(1)))
+    expect(result.next).toBe(2)
+  })
+
+  test("has a recovery's end stored after it, the turn closed as abandoned", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], taken, storage, names } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      yield* storage.append(id, Seq.make(0), TurnNumber.make(1), turnStarted(TurnNumber.make(1)))
+      yield* taken(ENDED, 1, note)
+      const closed = yield* turns.recover(id)
+      return { closed, names: yield* names(id), last: (yield* turns.read(id)).events.at(-1)?.data }
+    }))
+    expect(result.closed).toEqual(Option.some(TurnNumber.make(1)))
+    expect(result.names).toEqual([STARTED, noted.name, ENDED])
+    expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Abandoned" } })
+  })
+
+  test("has a note decided again each time, and refused as Contended after eight decisions, storing nothing of its own", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], storage } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const decisions = yield* Ref.make(0)
+      const refused = yield* Effect.flip(turns.note(id, (events) => Effect.andThen(
+        Effect.andThen(Ref.update(decisions, (count) => count + 1), storage.append(id, Seq.make(events.length), TurnNumber.make(1), note())),
+        Effect.succeed({ draft: Option.some(stored(mine, {})), result: events.length }),
+      )))
+      return { refused, decisions: yield* Ref.get(decisions), names: (yield* turns.read(id)).events.map((event): string => event.name) }
+    }))
+    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "Contended" })
+    expect(result.decisions).toBe(8)
+    expect(result.names).toEqual(Array.from({ length: 8 }, () => noted.name))
   })
 })
 
