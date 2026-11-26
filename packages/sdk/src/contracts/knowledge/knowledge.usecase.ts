@@ -134,8 +134,8 @@ const heldJournal = (sessions: Context.Service.Shape<typeof Sessions>, session: 
 
 /**
  * Erase an owner's knowledge (ADR 0046): in a turn of their knowledge session, waited for as the curation step's are,
- * every record that is not core's own replaced by `plugin.knowledge.erased` naming every source it held
- * (`erasureOfAll`, `JournalErasure.redact`, whole or nothing). The session stays, with no words of what it held: its
+ * every record that is not core's own replaced by `plugin.knowledge.erased`, each source it held named once, at its
+ * own record (`erasureOfAll`, `JournalErasure.redact`, whole or nothing). The session stays, with no words of what it held: its
  * stubs tell a curation asked before the erasure that its source is gone, so it stores nothing, and no source's id is
  * given again, so nothing curated before is taken for something said after. True when there was a session. Their
  * vectors and passages are their own contracts' (`VectorSpaces.drop` of `ownedKnowledgeId(owner)`,
@@ -331,8 +331,9 @@ export const curateAgain = Effect.fn("knowledge.curate_again")(function* (sessio
 /**
  * Erase sources from a knowledge session (ADR 0046): in a turn of the session, so no curation stores between the read
  * and the redaction, what `erasureOf` gives is changed (`JournalErasure.redact`, whole or nothing): every record that
- * holds what the sources said or what was made of it replaced at its place by `plugin.knowledge.erased`, naming the
- * sources, and every later kept source rewritten without its context, which may hold an erased turn's words. A
+ * holds what the sources said or what was made of it replaced at its place by `plugin.knowledge.erased`, and every
+ * kept source whose context may hold an erased turn's words (of the same conversation and not before it, or of no
+ * known turn: by conversation and turn, never by place, ADR 0048) rewritten without it. A
  * source the session does not hold is passed over; with none held, or no session, nothing is redacted. The turn waits while
  * another holds the session, as the curation step's do. What a source ended stands again; an entity it named stays
  * while a memory of a kept source is about it. The vectors of the session's memories are an index of it: a host that

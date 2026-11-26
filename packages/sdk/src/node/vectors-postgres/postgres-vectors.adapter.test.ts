@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Effect, Exit, Layer } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, Statement } from "effect/sql"
 import type { Scope } from "effect"
@@ -44,6 +44,37 @@ describe("vectors in Postgres", () => {
     const refusal = await Effect.runPromise(Effect.scoped(Effect.flip(Layer.build(postgresVectors().pipe(Layer.provide(sqlite))))))
     expect([refusal.reason, refusal.schema, refusal.message, sent.statements]).toEqual(["Format", "efferent_vectors", "the client of the index's schema efferent_vectors is not a Postgres client", 0])
   })
+
+  test.skipIf(postgresOff)("a drop while another connection's put into the space is not yet committed waits for it, and drops what it put", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const spaces = yield* spacesIn(schema)
+      const space = SpaceName.make("plugin.knowledge/owner-a")
+      const inserted = yield* Deferred.make<void>()
+      const commit = yield* Deferred.make<void>()
+      // Another writer's put holds the space's lock, as a put does, and its row is not yet committed.
+      const other = yield* Effect.forkScoped(onDatabase((sql) => sql.withTransaction(Effect.gen(function* () {
+        yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_VECTORS_STORE}:${schema}:${space}`}))`
+        yield* sql`INSERT INTO ${sql(`${schema}.vectors`)} (space, key, dims, vector) VALUES (${space}, 'a late vector', 2, '[1,0]'::vector)`
+        yield* Deferred.succeed(inserted, undefined)
+        yield* Deferred.await(commit)
+      }))))
+      yield* Deferred.await(inserted)
+      const dropping = yield* Effect.forkScoped(spaces.drop(space))
+      // The drop waits on the space's lock, which the put holds.
+      yield* onDatabase((sql) => sql<{ readonly waiting: number }>`
+        SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' AND query LIKE 'SELECT pg_advisory_xact_lock%'`.pipe(
+        Effect.repeat({ until: (rows) => (rows[0]?.waiting ?? 0) > 0, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("10 seconds"),
+      ))
+      yield* Deferred.succeed(commit, undefined)
+      yield* Fiber.join(other)
+      yield* Fiber.join(dropping)
+      return { left: yield* rowsHolding(schema, "vectors", "key", "late vector"), generation: yield* spaces.generation(space) }
+    }))
+    expect<unknown>(result).toEqual({ left: 0, generation: 1 })
+  }, 30_000)
 
   test.skipIf(postgresOff)("its VectorStore passes the store's kit", async () => {
     const checks = vectorStoreConformance({ open: Effect.flatMap(freshSchema, (schema) => Effect.map(builtIn(schema), (built) => Context.get(built, VectorStore))) })

@@ -354,7 +354,8 @@ imports `node:path` and must be caught.
   `OwnerRefused` (`Mixed`), a root that is no `OwnerId` `NotAnOwner`, a chain
   that goes round or past 64 a defect; `eraseKnowledgeOf(owner)` redacts, in
   a turn of the owner's session, every record but core's own into
-  `plugin.knowledge.erased` naming every source (`erasureOfAll`), the session
+  `plugin.knowledge.erased`, each source named once, at its own record
+  (`erasureOfAll`; `erasureOf` names its sources so too), the session
   left as stubs so a curation asked before stores nothing and no id is given
   again (true when there was a session);
   `eraseSources(session, sources)` redacts, in a turn of the session waited
@@ -1069,7 +1070,12 @@ imports `node:path` and must be caught.
   source whose entity a kept memory is about, one that ended a memory, one
   whose entity goes, one that failed, two at once, none held; a later
   source's context and its curation's dropped items rewritten), each
-  redacted journal's fold and that it holds none of the erased words;
+  redacted journal's fold and that it holds none of the erased words; an
+  entity an earlier erasure kept going with the last memory about it; a later
+  source's context erased by conversation and turn, whatever the places, and
+  `contextErased`; an owner's whole knowledge erased (`erasureOfAll`); an
+  erasure of 300 sources naming each once; `ownedKnowledgeId` as a SHA-256
+  and `ownerIdOf`'s refusals;
   `contracts/knowledge/knowledge-source.entity.functions.test.ts`: a turn's
   parts, `leave`, each bound, long parameters, no user message;
   `contracts/knowledge/knowledge-shown.entity.functions.test.ts`: the
@@ -1461,15 +1467,18 @@ the package roots.
   `postgres-erasure.adapter.test.ts`: the erasure kit, a schema with no
   journal refused, an owner's first source erased (its turn the second's
   context) and then the owner, counted by the database: no row of the
-  knowledge session holds their words and its session row is gone; an erase
-  while another connection's append is uncommitted waiting for it and
-  erasing it too), `vectors-postgres/*.test.ts` (the same database and
+  knowledge session holds their words, and its session row stays with its
+  stubs; an erase while another connection's append is uncommitted waiting
+  for it and erasing it too), `vectors-postgres/*.test.ts` (the same database and
   rules, helpers in `postgres.testing.ts`: the store's kit and the spaces'
-  kit; a vector of zeros scoring 0 and a dropped space leaving no row; four
+  kit; a vector of zeros scoring 0 and a dropped space leaving no row; a drop
+  while another connection's put into the space is uncommitted waiting for
+  its lock and dropping what it put; four
   layers built at once making the schema once; a journal's, a passages' and
   another schema refused, left as they were; the passages' kit; a document
   indexed and found by meaning and by Postgres's words, then erased by source
-  and by owner with no row left; with no database, the schema names, a
+  and by owner with no row left; an erasure while another connection's put
+  of the owner is uncommitted waiting for it and erasing what it put; with no database, the schema names, a
   vector's text and a client that is no Postgres client refused with nothing
   sent), `writer/*.test.ts` (the verdict table; on each store, a second process
   refused and the store taken over once the first is killed, a process

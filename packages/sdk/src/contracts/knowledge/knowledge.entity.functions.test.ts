@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Option, Result, Schema } from "effect"
-import { readJournal, SessionId, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
+import { dataOf, readJournal, SessionId, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
 import { redactedEvent } from "../erasure/erasure.entity.functions.js"
 import {
@@ -380,6 +380,26 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
     expect<unknown>(nextIds(knowledge).source).toBe("s5")
     expect(JSON.stringify(after)).not.toContain("Ana")
     expect(erasureOfAll(after)).toEqual([])
+  })
+
+  test("an erasure of many sources names each once, at its own record: what it stores grows with the journal, not with its square", () => {
+    const many = journalOf(...Array.from({ length: 300 }, (_, at) => [
+      source(`s${at + 1}`, parts(["user", `Day ${at + 1}: Person A was here.`])),
+      memory(`m${at + 1}`, `Person A was here on day ${at + 1}.`, [USER_ENTITY], { from: `s${at + 1}` }),
+      curated(`s${at + 1}`, 1),
+    ]).flat())
+    for (const changes of [erasureOfAll(many), erasureOf(many, knowledgeOf(many).sources.map((one) => one.source.id))]) {
+      const named = changes.flatMap((change) => Option.toArray(Option.map(dataOf(knowledgeErasedEvent, { ...many[change.place - 1]!, ...change.draft }), (data) => data.sources)))
+      expect(named.flat()).toHaveLength(300)
+      expect(new Set(named.flat()).size).toBe(300)
+      const after = many.map((event) => Option.match(Option.fromNullishOr(new Map(changes.map((change) => [change.place, change.draft])).get(event.seq)), {
+        onNone: () => event,
+        onSome: (draft) => redactedEvent(event, draft),
+      }))
+      const knowledge = knowledgeOf(after)
+      expect([knowledge.sources.length, knowledge.memories.length, knowledge.erased.length]).toEqual([0, 0, 300])
+      expect<unknown>(nextIds(knowledge).source).toBe("s301")
+    }
   })
 })
 

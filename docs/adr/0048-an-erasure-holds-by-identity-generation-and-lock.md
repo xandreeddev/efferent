@@ -9,7 +9,8 @@
   `VectorSpaces.space`, `PassageStore.put`, `Knowledge.erased`, `KnowledgeErasedData`), `@xandreed/sdk/node`
   (`postgresVectors` and `postgresPassages` keep a `generations` table)
 - **Amends:** ADR 0046 (how the shared and the owned knowledge sessions are found, what erasing an owner leaves, how
-  an erasure decides what a later source's context held) and ADR 0047 (spaces and passages count their erasures)
+  an erasure decides what a later source's context held), ADR 0047 (spaces and passages count their erasures), and
+  ADRs 0022 and 0023 (the knowledge session is the one at its own id, no longer the first of `KNOWLEDGE_OWNER`)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context
@@ -57,7 +58,8 @@ or come back after it was erased:
   knowledge.
 - **Erasing an owner leaves their session as stubs.** `eraseKnowledgeOf(owner)` redacts, in a turn of the owner's
   knowledge session waited for as a curation's are, every record that is not core's own into
-  `plugin.knowledge.erased` naming every source it held (`erasureOfAll`). The session and its places stay, with no
+  `plugin.knowledge.erased` (`erasureOfAll`), the stub at each source's own record naming that source, every other
+  stub none, so the erasure stores each source once (`erasureOf` names its sources so too). The session and its places stay, with no
   word of what it held; its stubs are the generation of the journal: a curation asked before finds its source gone and
   stores nothing (`NOT_CURATED.erased`), and no erased source's id is given again, so nothing curated before the
   erasure is taken for something said after it. `JournalErasure.erase` stays for a host's conversations.

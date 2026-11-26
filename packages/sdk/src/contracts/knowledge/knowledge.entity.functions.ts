@@ -1,6 +1,6 @@
 import { Option, Result, Schema } from "effect"
 import { dataOf, SessionId, stored } from "@xandreed/core"
-import type { Seq, StoredEvent } from "@xandreed/core"
+import type { Seq, StoredDraft, StoredEvent } from "@xandreed/core"
 import type { Redaction } from "../erasure/erasure.entity.js"
 import { mediaHashOf } from "../media/media.entity.functions.js"
 import {
@@ -259,7 +259,7 @@ export const contextErased = (knowledge: Knowledge, from: Option.Option<SourceFr
 /**
  * What `eraseSources` changes in a knowledge session's journal to erase `sources` (ADR 0046), in order. Pure.
  *
- * - Taken out, each replaced by `plugin.knowledge.erased` naming the sources: every record of one of them (the
+ * - Taken out, each replaced by `plugin.knowledge.erased`: every record of one of them (the
  *   source itself, and each entity, name, memory, restatement, end, `curated` with what its checks dropped and
  *   `failed` with its reason that names it); every restatement or end of a memory taken out, and every end whose
  *   replacement is one; every name of an entity taken out.
@@ -271,18 +271,18 @@ export const contextErased = (knowledge: Knowledge, from: Option.Option<SourceFr
  *
  * An entity an erased source made, this erasure's or an earlier one's, stays while a memory of a kept source is about
  * it: that memory names it; once none is, it goes. A memory a kept source said again goes with the source that said
- * it first, and the restatement with it. The stub names the sources, and for each that was a turn its conversation
- * and turn (`ErasedTurn`), never what it said.
+ * it first, and the restatement with it. The stub at a source's own record names it and, when it was a turn, its
+ * conversation and turn (`ErasedTurn`), never what it said; every other stub names none, so an erasure of many
+ * sources stores each once.
  *
  * @public
  */
 export const erasureOf = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>): ReadonlyArray<Redaction> => {
   const named = new Set(sources)
   const held = knowledgeOf(journal).sources.filter((one) => named.has(one.source.id))
-  const turns = held.flatMap((one): ReadonlyArray<ErasedTurn> => (one.source.from === undefined ? [] : [{ source: one.source.id, ...one.source.from }]))
   const erasedFrom = held.map((one) => Option.fromNullishOr(one.source.from))
   const gone = new Set<number>(erasedPlaces(journal, sources))
-  const stub = stored(knowledgeErasedEvent, turns.length === 0 ? { sources } : { sources, turns })
+  const stub = stubOf(named)
   const rewritten = new Set<SourceId>()
   for (const event of journal) {
     Option.map(dataOf(sourceEvent, event), (data) => {
@@ -290,7 +290,7 @@ export const erasureOf = (journal: ReadonlyArray<StoredEvent>, sources: Readonly
     })
   }
   return journal.flatMap((event): ReadonlyArray<Redaction> => {
-    if (gone.has(event.seq)) return [{ place: event.seq, draft: stub }]
+    if (gone.has(event.seq)) return [{ place: event.seq, draft: stub(event) }]
     const withoutContext = Option.flatMap(Option.filter(dataOf(sourceEvent, event), (data) => rewritten.has(data.id)), (data): Option.Option<Redaction> => {
       const { context: _context, ...rest } = data
       return Option.some({ place: event.seq, draft: stored(sourceEvent, rest) })
@@ -303,20 +303,33 @@ export const erasureOf = (journal: ReadonlyArray<StoredEvent>, sources: Readonly
 
 /**
  * What `eraseKnowledgeOf` changes in an owner's knowledge session to erase all of it (ADR 0046): every record that is
- * not core's own and not already a stub, replaced by `plugin.knowledge.erased` naming every source the journal held
- * (each that was a turn with its conversation and turn). The session stays, its records' places too: its stubs are
+ * not core's own and not already a stub, replaced by `plugin.knowledge.erased`, the stub at each source's record
+ * naming that source (with its conversation and turn when it was one). The session stays, its records' places too: its stubs are
  * what tells a later curation that its source is gone, and no source's id is given again. Pure.
  *
  * @public
  */
 export const erasureOfAll = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<Redaction> => {
-  const held = knowledgeOf(journal).sources.map((one) => one.source)
-  const sources = held.map((one) => one.id)
-  const turns = held.flatMap((one): ReadonlyArray<ErasedTurn> => (one.from === undefined ? [] : [{ source: one.id, ...one.from }]))
-  const stub = stored(knowledgeErasedEvent, turns.length === 0 ? { sources } : { sources, turns })
+  const stub = stubOf(new Set(knowledgeOf(journal).sources.map((one) => one.source.id)))
   return journal
     .filter((event) => !event.name.startsWith("core.") && event.name !== knowledgeErasedEvent.name)
-    .map((event) => ({ place: event.seq, draft: stub }))
+    .map((event) => ({ place: event.seq, draft: stub(event) }))
+}
+
+/**
+ * The stub that takes a record's place: at an erased source's own record it names that source and, when it was a turn,
+ * its conversation and turn; every other stub names none. A source's record comes before every record made from it,
+ * so the fold knows it erased before it meets them, and an erasure of many sources stores each once.
+ */
+const stubOf = (erased: ReadonlySet<SourceId>) => (event: StoredEvent): StoredDraft => {
+  const source = Option.filter(dataOf(sourceEvent, event), (data) => erased.has(data.id))
+  return Option.match(source, {
+    onNone: () => stored(knowledgeErasedEvent, { sources: [] }),
+    onSome: (data) => {
+      const turns: ReadonlyArray<ErasedTurn> = data.from === undefined ? [] : [{ source: data.id, ...data.from }]
+      return stored(knowledgeErasedEvent, turns.length === 0 ? { sources: [data.id] } : { sources: [data.id], turns })
+    },
+  })
 }
 
 /** The places of a knowledge session's journal that hold what `sources` said or what was made of it, in order. */

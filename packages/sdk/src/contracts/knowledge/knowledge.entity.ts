@@ -405,9 +405,9 @@ export const ErasedTurn = Schema.Struct({ source: SourceId, session: SessionId, 
 export type ErasedTurn = typeof ErasedTurn.Type
 
 /**
- * The data of `plugin.knowledge.erased`: the sources an erasure erased (`eraseSources`), by their ids, and for each
- * that was a turn, which conversation and turn it was (`turns`), so that a later source of the conversation is
- * stored without the context that turn is in. No words of what was erased.
+ * The data of `plugin.knowledge.erased`: at an erased source's own record, that source (`sources`), and when it was a
+ * turn, which conversation and turn it was (`turns`), so that a later source of the conversation is stored without
+ * the context that turn is in; at every other record an erasure took out, none. No words of what was erased.
  *
  * @public
  */
