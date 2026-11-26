@@ -384,7 +384,12 @@ describe("the sessions kit", () => {
           Effect.ensuring(Deferred.succeed(returned, undefined)),
         ))),
     })),
-    // Its body records of the kit's marked kind are stored and announced beside the plugin's count: a cancel's end overtakes them.
+    // Its cancel drops what it is told about who asks: one asked by a waiting listener waits for the end's announcement too.
+    deaf: (): SessionsSubject => changed((inner) => Sessions.of({
+      ...inner,
+      cancel: (id, turn) => inner.cancel(id, turn),
+    })),
+    // Its body records of the kit's marked kind are stored and announced beside the plugin's line of announcements: a cancel's end overtakes them.
     uncounted: (): SessionsSubject => changed((inner, core, storage) => Sessions.of({
       ...inner,
       turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => inner.turn(id, (session) => body({
@@ -558,6 +563,7 @@ describe("the sessions kit", () => {
       cancelWaitsForEnd: await failedChecks(sessionsConformance(careless.cancelWaitsForEnd())),
       closedOnOwnEnd: await failedChecks(sessionsConformance(careless.closedOnOwnEnd())),
       uncounted: await failedChecks(sessionsConformance(careless.uncounted())),
+      deaf: await failedChecks(sessionsConformance(careless.deaf())),
     }
     // Its events, a published live one included, go to a Core of its own.
     // The end a recovery stores, the end another writer stored, a note, a check-then-append's record and a cancel's end are announced there too,
@@ -574,12 +580,14 @@ describe("the sessions kit", () => {
     expect(failed.claimAsBusy).toEqual(["claim-note"])
     expect(failed.endAsFailure).toEqual(["end-note"])
     expect(failed.recoverAsBusy).toEqual(["recover-note"])
-    expect(failed.cancelUnmarked).toEqual(["cancel"])
+    // A cancel asked by a listener stores its end unmarked as well.
+    expect(failed.cancelUnmarked).toEqual(["cancel", "cancel-ordered"])
     expect(failed.closedNever).toEqual(["cancel-closed"])
     expect(failed.cancelsAnyTurn).toEqual(["cancel-other-turn"])
     expect(failed.cancelWaitsForEnd).toEqual(["cancel-ordered"])
     expect(failed.closedOnOwnEnd).toEqual(["closed-pending"])
     expect(failed.uncounted).toEqual(["cancel-ordered"])
+    expect(failed.deaf).toEqual(["cancel-ordered"])
     // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too.
     expect(failed.detached).toEqual(["fork", "open"])
     expect(failed.oneFlag).toEqual(["isolated"])

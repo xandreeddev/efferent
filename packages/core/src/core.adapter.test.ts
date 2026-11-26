@@ -166,6 +166,24 @@ describe("Core.publish", () => {
     expect(failure).toMatchObject({ _tag: "ListenerFailed", listener: "buggy", message: "defect" })
   })
 
+  test("a waiting listener that throws as it is called, before it gives an effect, is that listener's failure: told to report, the listeners after it still run", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const after = yield* Ref.make(0)
+      // `decodeURIComponent` throws on a lone `%`: the handler throws before it returns an effect.
+      yield* core.on(ticked, () => Effect.as(Effect.void, decodeURIComponent("%")), { wait: true, name: "thrower" })
+      yield* core.on(ticked, () => Ref.update(after, (count) => count + 1), { wait: true, name: "after" })
+      const failed = yield* Effect.flip(core.publish(tick(1)))
+      const handed = yield* untilProbe(core)
+      yield* core.publish(tick(2), { listenerFailures: "report" })
+      yield* core.publish(probe)
+      return { failed, after: yield* Ref.get(after), handed: Array.from(yield* Fiber.join(handed), (event): string => event.name) }
+    }))
+    expect(result.failed).toMatchObject({ _tag: "ListenerFailed", listener: "thrower", event: ticked.name })
+    expect(result.after).toBe(1)
+    expect(result.handed).toEqual([ticked.name, listenerFailedEvent.name, tocked.name])
+  })
+
   test("a waiting listener that ends with an interrupt it was not sent fails the publish with ListenerFailed, not an interrupt", async () => {
     const result = await run(Effect.gen(function* () {
       const core = yield* makeCore()
@@ -236,6 +254,22 @@ describe("a background listener", () => {
       return { reported: yield* Deferred.await(reported), second: yield* Deferred.await(second) }
     }))
     expect(result.reported).toEqual({ _tag: "Live", session: origin.id, turn: origin.turn, name: listenerFailedEvent.name, tags: listenerFailedEvent.tags, data: { listener: "ledger", event: "plugin.clock.ticked", reason: "Broken: no room" } })
+    expect(result.second).toBe(2)
+  })
+
+  test("that throws as it is called, before it gives an effect, is reported as core.listener.failed, and goes on listening", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const reported = yield* Deferred.make<KernelEvent>()
+      const second = yield* Deferred.make<number>()
+      yield* core.on(listenerFailedEvent, (event) => Deferred.succeed(reported, event), { name: "host" })
+      // `decodeURIComponent` throws on a lone `%`: on the first event the handler throws before it returns an effect.
+      yield* core.on(ticked, (event) => event.data.n === 1 ? Effect.as(Effect.void, decodeURIComponent("%")) : Deferred.succeed(second, event.data.n), { name: "ledger" })
+      yield* core.publish(tick(1))
+      yield* core.publish(tick(2))
+      return { reported: yield* Deferred.await(reported), second: yield* Deferred.await(second) }
+    }).pipe(Effect.timeout("2 seconds")))
+    expect(result.reported).toMatchObject({ name: listenerFailedEvent.name, data: { listener: "ledger", event: ticked.name } })
     expect(result.second).toBe(2)
   })
 

@@ -79,12 +79,15 @@ export interface OpenSession {
    * stored nowhere. A waiting listener that fails fails the publish. Once
    * the turn closed, a publish is refused (`SessionRefused`, `NoOpenTurn`).
    * So a part that holds the open session, a tool or a memory, needs no
-   * `Core` to say what it is doing. Said inside a `transact`'s `decide`,
-   * which holds the turn's write lock, the event is held back and published
-   * once the lock is let go, before the decision's record: the publish
-   * returns at once, and a waiting listener's failure is reported
-   * (`core.listener.failed`) rather than failing the decision, so a
-   * listener of it may write to the turn.
+   * `Core` to say what it is doing. It is announced in its place among the
+   * session's events, after those stored or said before it. Said inside a
+   * `transact`'s `decide`, which holds the turn's write lock, the event is
+   * held back and published once the lock is let go, before the decision's
+   * record: the publish returns at once, and a waiting listener's failure is
+   * reported (`core.listener.failed`) rather than failing the decision, so a
+   * listener of it may write to the turn. Said by a waiting listener of one
+   * of the session's events, it returns at once too, its failures reported:
+   * it is announced after the event that listener hears.
    */
   readonly publish: <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.Effect<void, ListenerFailed | SessionRefused>
   /**
@@ -109,12 +112,15 @@ export type TurnFailure = SessionRefused | JournalStorageError | UnknownRecord |
 
 /**
  * How a cancel is asked (ADR 0041). `fromListener`: by a waiting listener of
- * one of the turn's records, whose announcement the turn's end waits for, so
- * the cancel returns once the end is stored rather than once it was handed
- * over; and refused at once (`SessionBusy`) while the turn's start is still
- * being announced, rather than waiting for a start it may be holding. Said
- * by the one who asks, never guessed from the fiber it runs on: a fiber a
- * listener started that cancels on its own leaves it out, and waits.
+ * one of the session's events (its start, or a record or live event of the
+ * turn), whose announcement the end comes after, so the cancel does not
+ * wait for the end's announcement: it returns once the end is stored, and
+ * the end is announced once the announcements before it ended. Said by the
+ * one who asks, never guessed from the fiber it runs on: a fiber a listener
+ * started that cancels on its own leaves it out, and waits. Said from a
+ * host's own fiber, it returns before the session is free, so the host's
+ * next turn opened at once may be refused (`SessionBusy`) until the end was
+ * announced.
  *
  * @public
  */
@@ -128,7 +134,14 @@ export interface CancelOptions {
  * a turn open refuses another (`SessionRefused`, `SessionBusy`), and stays
  * busy until its end was announced: it is free by the time the end reaches
  * a background listener or the host's stream, so whoever hears of
- * `core.session.turn.ended` there may start the next turn. A store
+ * `core.session.turn.ended` there may start the next turn. A session's
+ * events (its turns' starts, records, live events and ends) are announced
+ * one after another, in the order stored or said, whoever stores them and
+ * whatever interrupts them: each stored event is announced once, never
+ * lost. A waiting listener that holds one holds those after it, until the
+ * next end's bound on a close cuts it short. A note waits for no turn and
+ * is announced beside them, so it may be handed over out of the journal's
+ * order. A store
  * failure is a `JournalStorageError`, and a turn whose end cannot be stored
  * stays open, as the journal says it is. A store has one writer: `recover`
  * closes a turn whose writer is gone, and only a host knows that it is.
@@ -173,26 +186,25 @@ export class Sessions extends Context.Service<Sessions, {
    * time the cancel's end reaches a background listener and by the time the
    * cancel returns, so the host's next turn opens. A turn another
    * writer holds learns of it at its next write. A turn of this plugin
-   * still opening, or another recovery or cancel of the session under way,
-   * is `SessionBusy`; a start still being announced is waited for, within
-   * the plugin's bound on a close, then `SessionBusy` if it still is, at
-   * once for a cancel `fromListener` (it may be the start's own listener's);
-   * a place taken by other writers
+   * cancelled while it opens, before its body runs, never runs it: the
+   * opener is refused (`NoOpenTurn`). A turn of this plugin whose start is
+   * being stored, or another recovery or cancel of the session under way, is
+   * `SessionBusy`; a place taken by other writers
    * every time it is tried is `Contended`, and nothing is stored; a journal
    * of another format is `FormatMismatch`. A cancel of a turn of this plugin
    * waits for a write of the turn under way, and is `SessionBusy` while a
    * `transact` of it decides, so a `decide` that cancels its own turn is
    * refused rather than waiting for itself. The end is heard after every
-   * record of the turn stored before it (the turn's own appends and
-   * `transact`s, and the live events a decision of it said; notes beside it
-   * are not counted), within the plugin's one bound on a turn's close: a
-   * listener slower than that may hear a record after the end. The only
-   * cancel that returns before the session is free is one asked with
-   * `fromListener` (`CancelOptions`), by a waiting listener of such a
-   * record: that record's announcement is what the end waits for, so the
-   * cancel returns once the end is stored, and the end is announced once
-   * that announcement ended. Asked there without it, the cancel waits for
-   * the end, which waits for the record until the plugin's bound runs out.
+   * event of the session stored or said before it (the turn's start, its
+   * appends and `transact`s, its live events), within the plugin's one bound
+   * on a turn's close: a listener slower than that is cut short, and each
+   * event is handed over all the same, in order. The only cancel that
+   * returns before the session is free is one asked with `fromListener`
+   * (`CancelOptions`), by a waiting listener of such an event: the end comes
+   * after that event's announcement, so the cancel returns once the end is
+   * stored, and the end is announced once that announcement ended. Asked
+   * there without it, the cancel waits for the end, which waits for the
+   * listener until the plugin's bound runs out.
    * A cancel asked once the turn's own end is stored gives false and leaves
    * its `closed` pending. A cancel that races a body that returned records
    * the turn as cancelled when its end is stored first.
@@ -226,7 +238,8 @@ export class Sessions extends Context.Service<Sessions, {
    * Take a note (ADR 0040): a check-then-append outside any turn, whether a
    * turn is open or not, which opens none. It reads the journal, calls
    * `decide` with it, and stores the record it decided on, if any, at the
-   * place read, then announces it on `Core` as an append is announced. The
+   * place read, then announces it on `Core`, beside the session's other
+   * announcements, never lost once stored, and waits for it. The
    * note names the open turn, and sits among its records, or on a free
    * session the next turn (`turns + 1`), which the next turn then opens
    * under. That turn may never open, and a note of a free session can be

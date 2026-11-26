@@ -171,17 +171,22 @@ kernel's rules:
   same plugin, at the holder's next write otherwise; the holder's next write
   is `NoOpenTurn` and its close stores nothing. A cancel returns once the
   session is free, but one said to come from a waiting listener of one of
-  the turn's records (`CancelOptions.fromListener`, the asker's word, never
-  guessed from its fiber), which returns once the end is stored. A turn's
-  end, a cancel's included, is heard after every record of the turn stored
-  before it (the turn's own appends and `transact`s, and a decision's live
-  events; notes beside it are not counted), within the plugin's one bound on
-  a turn's close: a listener slower than that may hear a record after the
-  end. A live event a `transact`'s `decide` publishes is held back until the
-  write lock is let go (`OpenSession.publish`). The sessions kit checks
+  the session's events (`CancelOptions.fromListener`, the asker's word,
+  never guessed from its fiber), which returns once the end is stored and
+  does not wait for its announcement. A session's events are announced in
+  one line, in the order stored or said, none lost or announced twice
+  whoever is interrupted (`Sessions`): a turn's end, a cancel's included, is
+  heard after its start, records and live events, within the plugin's one
+  bound on a turn's close, which cuts a slower listener short and hands each
+  event over all the same, in order; notes are announced beside the line. A
+  turn cancelled before its body runs never runs it (`NoOpenTurn`). A live
+  event a `transact`'s `decide` publishes is announced before the decision's
+  record, once the write lock is let go (`OpenSession.publish`). A handler
+  that throws as it is called is that listener's failure, never the
+  publisher's defect (`Core.on`). The sessions kit checks
   `cancel`, `cancel-closed`, `cancel-ordered` (a waiting listener of a
-  record cancels its turn, saying so: its cancel returns, and the end is
-  handed over after the record), `closed-pending` (a turn its own scope
+  record cancels its turn, saying so: its cancel returns before the end is
+  heard, the end is stored as cancelled and handed over after the record), `closed-pending` (a turn its own scope
   closed leaves `closed` pending, and a cancel asked while its end is
   announced gives false) and `cancel-other-turn`, each with a careless
   subject in `kits.test.ts`.

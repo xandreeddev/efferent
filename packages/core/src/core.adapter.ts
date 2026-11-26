@@ -108,7 +108,8 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
         onNone: () => Effect.fail(failed(event, "the event's data is not what the listener's definition describes")),
         // Whatever the handler ends with is its own failure, an interrupt it was not sent included (`Effect.interrupt`,
         // a join of an interrupted fiber): only the interruption of whoever waits for it is the cut, and `call` sees that.
-        onSome: (data): Effect.Effect<void, ListenerFailed> => handler({ ...event, data } as DeliveryOf<Definition>).pipe(
+        // A handler that throws as it is called, before it gives an effect, has that throw as its own failure too.
+        onSome: (data): Effect.Effect<void, ListenerFailed> => Effect.suspend(() => handler({ ...event, data } as DeliveryOf<Definition>)).pipe(
           Effect.catchCause((cause) => Effect.fail(failed(event, reasonOf(cause), Cause.squash(cause)))),
         ),
       })

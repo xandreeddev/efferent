@@ -147,8 +147,8 @@ const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, 
  * write (`cancel-closed`); a cancel of a free session, a closed turn or
  * another turn's number gives false and stores nothing (`cancel-other-turn`);
  * a cancel asked by a waiting listener of a record of the turn, saying so
- * (`fromListener`), returns, and the end is heard after that record
- * (`cancel-ordered`); a turn its own scope closed leaves its `closed`
+ * (`fromListener`), returns before the end is heard, the end stored as
+ * cancelled and heard after that record (`cancel-ordered`); a turn its own scope closed leaves its `closed`
  * pending, and a cancel asked by a waiting listener of its end gives false
  * (`closed-pending`).
  *
@@ -726,20 +726,29 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
         `a cancel of a turn whose body waits on closed gave ${cancelled}, and closed gave ${show(Option.getOrNull(closed))}`)
       yield* expect("cancel-closed", show(names(journal.events)) === show([STARTED, ENDED]), `a turn cancelled while it waited left ${show(journal.events)}`)
     })),
-    check("a turn cancelled by a waiting listener of one of its records has its end handed over after that record, the listener's cancel returning", "cancel-ordered", ({ core, sessions }) => Effect.gen(function* () {
+    check("a turn cancelled by a waiting listener of one of its records has its end handed over after that record, the listener's cancel returning before the end is heard", "cancel-ordered", ({ core, sessions }) => Effect.gen(function* () {
       const id = yield* sessions.create({ owner })
       const asked = yield* Deferred.make<Option.Option<boolean>>()
-      // Said to be asked by a waiting listener of the turn's record: it returns once the end is stored.
+      // What happened, in order: the listener's cancel returning, and the end heard by a waiting listener of it.
+      const log = yield* Ref.make<ReadonlyArray<string>>([])
+      // Said to be asked by a waiting listener of the turn's record: it returns once the end is stored, without waiting
+      // for the end's announcement, which comes after the record whose listener asks.
       const cancelled = Effect.match(sessions.cancel(id, TurnNumber.make(1), { fromListener: true }), { onFailure: () => false, onSuccess: (given) => given })
-      yield* core.on(markedEvent, () => Effect.flatMap(Effect.timeoutOption(cancelled, "2 seconds"), (given) => Deferred.succeed(asked, given)), { name: "kit-canceller", wait: true })
+      yield* core.on(markedEvent, () => Effect.flatMap(Effect.timeoutOption(cancelled, "2 seconds"), (given) =>
+        Effect.andThen(Option.isSome(given) ? Ref.update(log, (all) => [...all, "cancel returned"]) : Effect.void, Deferred.succeed(asked, given))), { name: "kit-canceller", wait: true })
+      yield* core.on(turnEndedEvent, (ended) => ended.session === id && ended.data.turn === 1 ? Ref.update(log, (all) => [...all, "end heard"]) : Effect.void, { name: "kit-end-listener", wait: true })
       // What the stream is handed, in the order handed: a background listener hears the same.
       const handed = yield* Effect.forkScoped(Stream.runCollect(Stream.take(Stream.filter(core.events, (event) => event._tag === "Stored" && event.session === id), 3)), { startImmediately: true })
       const late = yield* sessions.turn(id, (session) => Effect.andThen(session.append(mark("cancel me")), session.append(note("after")).pipe(Effect.as("stored"), Effect.catchTag("SessionRefused", (refused) => Effect.succeed(refused.reason)))))
       const given = yield* within(asked)
       const heard = Option.match(yield* Effect.timeoutOption(Fiber.join(handed), "3 seconds"), { onNone: () => [], onSome: (events) => Array.from(events, (event) => event.name) })
       yield* expect("cancel-ordered", Option.contains(Option.flatten(given), true), `a cancel asked by a waiting listener of a record of the turn gave ${show(Option.getOrNull(given))}`)
-      yield* expect("cancel-ordered", show(heard) === show([STARTED, markedEvent.name, ENDED]) && late === "NoOpenTurn",
-        `a turn cancelled by a listener of its record was heard as ${show(heard)}, its next write ${late}`)
+      const order = yield* Ref.get(log)
+      yield* expect("cancel-ordered", show(order) === show(["cancel returned", "end heard"]),
+        `a cancel asked by a waiting listener of a record, saying so, and the end it stored, happened as ${show(order)}: the cancel must return before the end is heard`)
+      const journal = yield* sessions.read(id)
+      yield* expect("cancel-ordered", show(heard) === show([STARTED, markedEvent.name, ENDED]) && late === "NoOpenTurn" && cancelledEnd(Option.fromNullishOr(journal.events.at(-1))),
+        `a turn cancelled by a listener of its record was heard as ${show(heard)}, its next write ${late}, its journal ${show(journal.events)}`)
       const next = yield* sessions.turn(id, (session) => Effect.succeed(session.turn))
       yield* expect("cancel-ordered", next === 2, `the turn after one cancelled by a listener was turn ${next}`)
     })),

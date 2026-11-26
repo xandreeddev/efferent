@@ -47,7 +47,7 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
     and leaves `closed` pending: the turn's scope closed it. The sessions kit's `closed-pending` asks one there.
 - **The holder after a cancel.** Its next write is refused (`NoOpenTurn`), and so is a `publish`. Its close stores
   nothing. For a cancel of this plugin it also announces and frees nothing: the cancel announced the end, as the
-  turn's own close would (a start never announced first), and freed the session before the end reached the background,
+  turn's own close would (in line after the turn's start and records), and freed the session before the end reached the background,
   so whoever hears of it there may start the next turn, which the late close must not free. For an end another writer
   stored, the close adopts the journal's end and announces it, as a close does today after a recovery.
 - **One step decides who holds the turn.** The plugin's map of held sessions says, in one `Ref.modify`, whether the
@@ -58,53 +58,70 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   hands over, and whatever became of the announcement), and a background listener that hears the end may claim the
   session for the next turn in between, which a release by session alone would then drop, routing a cancel of that
   next turn as another writer's.
-- **A start is announced once, and before the end.** A cancel of a turn of this plugin announces the end as the turn's
-  own close would, the start first when its announcement never began; the start's own announcement then announces
-  nothing. Where the start is (not begun, being announced, handed over, left to the end) is one value the start's
-  announcement and the cancel each move in one step, so only one of them announces it. "Handed over" means in the hub,
-  where the background and the stream hear it: the start is announced on a fiber of the plugin, which marks it so
-  only once its publish returned, so no end can be handed over between a start's listeners and its hand-over. An end
-  that finds the start still being announced (its scope closed from another fiber while a listener holds the start)
-  waits for that fiber within the close's `closeWait`, then cuts it, which hands the start over; it never announces
-  it again. A cancel made while the start is being announced waits for it the same way, then is `SessionBusy` if it
-  still is; one said to come from a listener (`fromListener`, below) is `SessionBusy` at once, since it may be the
-  start's own listener, which the start waits for. A cancel that takes a start not begun and then stores no end (`Contended`,
-  a storage failure, a turn closed by then) gives it back, in the same step under the turn's write lock; the start's
-  own announcement looks at it under that lock too, so it never finds the start taken by a cancel that then gives it
-  back, and the turn's records are never heard before its start.
-- **The end is heard after the turn's records.** Each record of the turn (its appends and `transact`s; notes beside
-  it, ADR 0040, are not the turn's and are not counted) is counted from its store, under the write lock, until its
-  announcement ends, however it ends; a turn's end, a cancel's included, is announced once none is left. A live event
-  a `transact`'s `decide` publishes on the turn is counted too: it is held back while the decision holds the write
-  lock and published once the lock is let go and the decision's record announced, so a waiting listener of it may
-  write to the turn (published under the lock, its listener would wait for the decision that waits for it); its
-  listeners' failures are reported rather than failing the decision.
+- **One line of announcements per session.** Every event of a session this plugin stores or says (a turn's start,
+  its appends and `transact` records, its live events, its end, a recovery's or a cancel's end) is put in line to be
+  announced in the same step that stored it, with no interrupt between the store's answer and the place in line: an
+  append, a start, an end, a recovery's and a cancel's store run uninterruptibly from the call to the store to the
+  place in line, so a writer interrupted while its store has not answered waits for the answer. Each announcement runs
+  on a fiber of the plugin once the one before it in the line has ended, publishes the event (its waiting listeners
+  heard, then the hand-over to the background and the stream), and only then lets the next one begin. Nothing else
+  publishes a session's events. So no stored event is lost or announced twice, whoever is interrupted, and no two
+  are heard out of the order stored: a start before its end, a turn's records before its end, an end before the next
+  turn's start. It is a line of fibers, each waiting for the one before, not one long-lived fiber per session; it is
+  dropped once its last announcement ended. Earlier designs kept the start's place in a state machine, counted the
+  records still being announced, and held back what a decision said; each closed one window between a store and its
+  announcement and left another (an interrupt between the two lost an event, or a racing cancel announced a start
+  twice, or after its end), so the line replaced them all.
+- **What waits, and what does not.** A writer waits for its own announcement (a waiting listener's failure is the
+  writer's, as before), and the opener of a turn waits for the start's. A writer inside the session does not: a
+  waiting listener of one of its announcements, and what that listener forks while the announcement runs, whose own
+  event is in line after the one it is inside of; and a `transact`'s `decide`, which holds the turn's write lock. Each
+  is marked by a `Context.Reference` that holds only while the announcement or the decision runs, so a worker a
+  listener leaves running writes as any other once it ended. Their events are announced in their place, their
+  listeners' failures reported (`core.listener.failed`). A live event a `decide` says is put in line before the
+  decision's record and announced once the lock is let go, so a waiting listener of it may write to the turn.
+- **Opening.** The start is stored, the turn registered as this plugin's, and the start put in line, in one step,
+  the last two under the turn's write lock: a cancel that finds the turn registered takes that lock before it stores
+  the end, so its end is never in line before the start. A live event is checked against the turn's close and put
+  in line under that lock too (a decision holds it already), so none comes after its turn's end.
+  The opener then waits for the start's announcement; if the turn was closed by then (a cancel, its scope closed
+  from another fiber), the opener is refused (`NoOpenTurn`) and the body never runs. A cancel asked by a waiting
+  listener of the start therefore cancels it: the body never runs. A cancel in the moment between the start's store
+  and its registration is `SessionBusy`.
 - **A cancel returns once the session is free, but one said to come from a listener.** A cancel of a turn of this
   plugin waits until the end was handed over and the session freed, so a host that stops a turn and then sends the
   next message finds the session free. The one exception is `cancel(id, turn, { fromListener: true })`
-  (`CancelOptions`), the asker's word that it is a waiting listener of one of the turn's records: the end waits for
-  that record's announcement, so that cancel returns once the end is stored, and the end is heard after the record,
-  the session freed only then. It is said, never guessed: a mark the plugin set on the fibers a record's announcement
-  runs would be inherited by a worker the listener starts and leaves running, whose own cancel would then return
-  before the session is free. A listener that leaves it out waits for the end, which waits for its record until the
-  close's `closeWait` runs out. The turn's own close, which stores nothing after a cancel, waits for the cancel's
-  announcement, so a host whose body returned on `closed` finds the session free for its next turn.
-- **One `closeWait` bounds the whole close.** The wait for the turn's records, the start, and the end's waiting
-  listeners share one `closeWait`, counted on the monotonic clock from the end's store: each takes what is left. A
-  publish whose time ran out is cut at once and still hands its event over; one cut before it even began handed
-  nothing over, which its own step before the hand-over tells, and is published again, so the end is never lost,
-  however late. The session is held at most
-  `closeWait` past the end's store, whatever its listeners do. A listener that holds a record or the start past it
-  may hear that record after the end, and the next turn's start before it: order is kept for listeners faster than
-  `closeWait`, never at the price of a session held without bound.
-- **A cancel of a turn of this plugin takes the turn's write lock.** Storing the end, marking the turn and starting
-  the announcement are one step no interrupt cuts, under that lock, so no write of the turn comes between and the
+  (`CancelOptions`), the asker's word that it is a waiting listener of one of the session's events: the end is in
+  line after that event, so that cancel only stores the end and puts it in line, and does not wait for its
+  announcement. It is said, never guessed: a worker the listener starts and leaves running that cancels on its own
+  leaves it out, and waits. Said from a host's own fiber, it returns before the session is free, so the host's next
+  turn opened at once may be `SessionBusy`. A listener that leaves it out waits for the end, which waits for that
+  listener until the close's `closeWait` cuts it. The turn's own close, which stores nothing after a cancel, waits for
+  the cancel's announcement, so a host whose body returned on `closed` finds the session free for its next turn.
+- **Ends and the claim.** An end's announcement gives the session back just before it hands the end over (and at
+  worst once it ended), and the end's caller (the turn's close, a cancel, a recovery) only waits for it: none of them
+  gives the claim back once the end is in line. So whoever hears of the end in the background may open the next
+  turn, whose start is in line after that end.
+- **One `closeWait` bounds the whole close.** An end, once stored, sets a deadline `closeWait` from its store on the
+  monotonic clock for every announcement in line up to it, its own included: past it, a waiting listener still
+  running is cut short (and reported), and each event is handed over all the same, in order. A publish cut before it
+  even began handed nothing over, which its own step before the hand-over tells, and is published again, its
+  listeners cut at once, so no event is lost however late. The session is held at most `closeWait` past the end's
+  store, whatever its listeners do. A waiting listener that never returns holds the announcements after it in the
+  line, a turn's later records and live events among them, until the next end's deadline; it never holds them past
+  it. Notes (ADR 0040) are announced beside the line, never lost once stored, so a listener of one holds up no turn,
+  and a note may be handed over out of the journal's order.
+- **A cancel of a turn of this plugin takes the turn's write lock.** Storing the end and putting it in line, marking
+  the turn, are one step no interrupt cuts, under that lock, so no write of the turn comes between and the
   turn's close, which takes the lock too, sees the mark. The cancel waits for a write under way; while a `transact`'s
   decision runs it is `SessionBusy`, so a `decide` that cancels its own turn is refused rather than waiting for
   itself. The claim of a free session and every step that gives it back run where no interrupt comes between (the
-  waits alone are interruptible), as `recover`'s do, and the announcement runs on a fiber of the plugin, so a cancel
-  cut short never leaves a session held: it is free once the end is handed over, `closeWait` at most after the end's
-  store.
+  waits alone are interruptible), as `recover`'s do, and the end's announcement gives the claim back, so a cancel or
+  a recovery cut short never leaves a session held, nor an end it stored unannounced: the session is free once the
+  end is handed over, `closeWait` at most after the end's store.
+- **A listener that throws.** A handler that throws as it is called, before it gives an effect, is that listener's
+  failure in `Core` (`ListenerFailed`, or a report in the background), never a defect of the publisher: it cannot stop
+  an announcement, nor a background listener's loop.
 - **A cancel that races a body that returned** records the turn as cancelled when its end is stored before the
   turn's own; the turn's close then stores nothing.
 
