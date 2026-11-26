@@ -11,9 +11,9 @@ import { chargeOf, outputBoundOf, priceOf, unchargeable } from "../model-spend/m
 import { DEFAULT_TIMEOUTS } from "../model-spend/model-spend.entity.js"
 import type { Charge, Reported } from "../model-spend/model-spend.entity.js"
 import type { Reading } from "./chat-wire.entity.js"
-import { chunkOf, completionOf, endReading, errorIn, failureOf, readChunk, reportedOf, requestBody, startReading, wholeAnswer } from "./chat-wire.entity.functions.js"
+import { chunkOf, completionOf, endReading, errorIn, failureOf, readChunk, reportedOf, requestBody, startReading, streamRefusal, wholeAnswer, wholeFinish } from "./chat-wire.entity.functions.js"
 import { OpenAiCompatibleRequest } from "./openai-compatible-request.port.js"
-import { OPENAI_COMPATIBLE } from "./openai-compatible.entity.js"
+import { OPENAI_COMPATIBLE, WHOLE_TIMEOUT } from "./openai-compatible.entity.js"
 import type { OpenAiCompatibleOptions } from "./openai-compatible.entity.js"
 
 /** The provider's two ways to send a call, which its failures name. */
@@ -58,10 +58,10 @@ const answerOf = (body: Stream.Stream<Uint8Array, unknown>, url: string, idle: D
     const end = Stream.unwrap(Effect.suspend(() => Option.match(reportedOf(reading.usage), { onNone: () => Effect.void, onSome: report }).pipe(
       Effect.map((): Stream.Stream<Response.StreamPartEncoded, AiError.AiError> => {
         if (reading.finish === undefined) return Stream.fail(lost("streamText", url, "the answer stopped before it was finished: the connection ended early"))
-        if (reading.finish === "length" && !reading.text && reading.calls.size === 0) {
-          return Stream.fail(failed("streamText", new AiError.UnknownError({ description: "the model used up its room for one answer before it wrote anything" })))
-        }
-        return Stream.fromIterable(endReading(reading))
+        return Option.match(streamRefusal(reading), {
+          onSome: (reason) => Stream.fail(failed("streamText", reason)),
+          onNone: () => Stream.fromIterable(endReading(reading)),
+        })
       }),
     )))
     return body.pipe(
@@ -89,21 +89,21 @@ const answerOf = (body: Stream.Stream<Uint8Array, unknown>, url: string, idle: D
   })
 
 /**
- * An answer asked for whole, read from the response's body within `idle`: the usage reported to the charge first,
- * however the answer then ends, then its parts. A body the provider failed in (`{ error }`), one that is no answer,
- * one with no choice, and an answer cut before any word or call each fail the call.
+ * An answer asked for whole, read from the response's body: the usage reported to the charge and the finish told to
+ * the call's span first, however the answer then ends, then its parts. A body the provider failed in (`{ error }`),
+ * one that is no answer, one with no choice, a refusal, and an answer cut at its cap each fail the call
+ * (`wholeAnswer`).
  */
-const wholeOf = (response: HttpClientResponse.HttpClientResponse, url: string, idle: Duration.Duration, report: (reported: Reported) => Effect.Effect<void>): Effect.Effect<ReadonlyArray<Response.PartEncoded>, AiError.AiError> =>
+const wholeOf = (response: HttpClientResponse.HttpClientResponse, url: string, span: Tracer.Span, report: (reported: Reported) => Effect.Effect<void>): Effect.Effect<ReadonlyArray<Response.PartEncoded>, AiError.AiError> =>
   response.text.pipe(
     Effect.mapError(() => lost("generateText", url, "the connection was lost while the answer was read")),
-    Effect.timeoutOrElse({ duration: idle, orElse: () => Effect.fail(lost("generateText", url, `the answer was not read whole within ${Duration.format(idle)}`)) }),
     Effect.flatMap((text) => Option.match(errorIn(text), {
       onSome: (words) => Effect.fail(failed("generateText", new AiError.InternalProviderError({ description: `the provider failed in its answer: ${words}` }))),
       onNone: () => Option.match(completionOf(text), {
         onNone: () => Effect.fail(failed("generateText", new AiError.InternalProviderError({ description: "the provider's answer could not be read as a chat completion" }))),
-        onSome: (completion) => Effect.andThen(
-          Option.match(reportedOf(completion.usage ?? undefined), { onNone: () => Effect.void, onSome: report }),
-          Result.match(wholeAnswer(completion), { onFailure: (reason) => Effect.fail(failed("generateText", reason)), onSuccess: Effect.succeed }),
+        onSome: (completion) => Option.match(reportedOf(completion.usage ?? undefined), { onNone: () => Effect.void, onSome: report }).pipe(
+          Effect.andThen(Effect.sync(() => annotated(span, wholeFinish(completion)))),
+          Effect.andThen(Result.match(wholeAnswer(completion), { onFailure: (reason) => Effect.fail(failed("generateText", reason)), onSuccess: Effect.succeed })),
         ),
       }),
     })),
@@ -127,14 +127,21 @@ const wholeOf = (response: HttpClientResponse.HttpClientResponse, url: string, i
 export const openAiCompatibleModel = (options: OpenAiCompatibleOptions): Layer.Layer<LanguageModel.LanguageModel, never, ModelSpend> =>
   Layer.effect(LanguageModel.LanguageModel, Effect.gen(function* () {
     const spend = yield* ModelSpend
-    const client = reaching(options.timeouts ?? {})(yield* HttpClient.HttpClient)
+    const http = yield* HttpClient.HttpClient
+    // A stream waits `response` for its headers; an answer asked for whole has them once it is made, so its client
+    // sets no wait of its own, and `whole` bounds all of it, from the request sent to the body read.
+    const clients: Readonly<Record<Method, HttpClient.HttpClient>> = {
+      streamText: reaching(options.timeouts ?? {})(http),
+      generateText: reaching({ response: Duration.infinity })(http),
+    }
     const charging: Charging = { spend, options: options.spend, model: options.model, operation: "chat", module: OPENAI_COMPATIBLE }
     const url = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`
     const idle = Duration.fromInputUnsafe(options.timeouts?.idle ?? DEFAULT_TIMEOUTS.idle)
+    const whole = Duration.fromInputUnsafe(options.timeouts?.whole ?? WHOLE_TIMEOUT)
     const bound = outputBoundOf(Option.fromNullishOr(options.maxOutputTokens), priceOf(options.spend, options.model))
     const headers = options.apiKey === undefined ? {} : { authorization: `Bearer ${Redacted.value(options.apiKey)}` }
     /** The request sent, its response checked: a refusal or failure the provider answered with fails the call. */
-    const post = (method: Method, body: string) => client.execute(HttpClientRequest.post(url, { headers, body: HttpBody.text(body, "application/json"), acceptJson: method === "generateText" })).pipe(
+    const post = (method: Method, body: string) => clients[method].execute(HttpClientRequest.post(url, { headers, body: HttpBody.text(body, "application/json"), acceptJson: method === "generateText" })).pipe(
       Effect.mapError(transportFailure(method, url)),
       Effect.flatMap((response) => response.status >= 400
         ? Effect.flatMap(Effect.option(response.text), (text) => Effect.fail(failureOf(OPENAI_COMPATIBLE, method, response.status, Option.getOrElse(text, () => ""))))
@@ -183,14 +190,17 @@ export const openAiCompatibleModel = (options: OpenAiCompatibleOptions): Layer.L
     /**
      * A call answered whole (`generateText`, and `generateObject` through it), one request with no `stream`, on its
      * span (Effect AI's `LanguageModel.generateText` or `generateObject`), said as a streamed call's is. Its headers
-     * come once the answer is made, so `timeouts.response` is the wait for the whole answer here.
+     * come once the answer is made, so `timeouts.whole` bounds it all, sent to read, a lost connection when it runs
+     * out.
      */
     const generateText = (provider: LanguageModel.ProviderOptions): Effect.Effect<Array<Response.PartEncoded>, AiError.AiError> =>
       Effect.flatMap(prepared("generateText", provider), (ready) => Result.match(ready, {
         onFailure: (error): Effect.Effect<Array<Response.PartEncoded>, AiError.AiError> => Effect.fail(error),
         onSuccess: ({ body, charge }) => Effect.suspend(() => {
           asked(provider.span)
-          return chargedEffect(charging, "generateText", charge, (report) => Effect.flatMap(post("generateText", body), (response) => wholeOf(response, url, idle, report))).pipe(
+          return chargedEffect(charging, "generateText", charge, (report) => Effect.flatMap(post("generateText", body), (response) => wholeOf(response, url, provider.span, report)).pipe(
+            Effect.timeoutOrElse({ duration: whole, orElse: () => Effect.fail(lost("generateText", url, `the answer did not come whole within ${Duration.format(whole)}`)) }),
+          )).pipe(
             Effect.map((parts): Array<Response.PartEncoded> => [{ type: "response-metadata", modelId: options.model }, ...parts]),
             Effect.tap((parts) => Effect.sync(() => parts.forEach((part) => annotated(provider.span, part)))),
           )

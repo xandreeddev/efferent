@@ -39,6 +39,7 @@ interface EmbedPrefixes
 interface OpenAiCompatibleEmbedderOptions
 interface OpenAiCompatibleOptions
 interface OpenAiCompatibleRequestOptions
+interface OpenAiCompatibleTimeouts
 interface OtlpSpanPolicy
 interface OtlpTelemetryOptions
 interface ProcessShellOptions

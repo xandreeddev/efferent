@@ -116,8 +116,14 @@ call recorder's `model.called` facts.
 OpenAI-compatible provider now carries what it refused, and the rest of this record stands:
 
 - `generateText` (and `generateObject` through it) sends one request with no `stream` and reads the
-  `chat.completion` whole, charged by `chargedEffect`; its headers come once the answer is made, so
-  `timeouts.response` is the wait for the whole answer there. A structured answer is asked for as
+  `chat.completion` whole, charged by `chargedEffect`; its headers come once the answer is made, so a wait of its own,
+  `timeouts.whole` (five minutes by default), bounds it from the request sent to the body read, a lost connection
+  (worth another try, settled at the hold) when it runs out; `response` and `idle` stay the stream's. An answer asked
+  for whole and cut at its cap (`finish_reason: "length"`) fails, text or object alike, as an `UnknownError`, not worth
+  another try: the same request would be cut again. The stream hands its words on as they come, so one cut after
+  some ends with its finish `length`, and only one cut before any word fails. The model's refusal (`refusal`, strict
+  mode) and a content filter (`finish_reason: "content_filter"`) are a `ContentPolicyError` with the refusal's
+  words, on both paths. A structured answer is asked for as
   `response_format: { type: "json_schema", json_schema: { name, strict: true, schema } }`, the schema and the
   answer's decoding both by Effect AI's `OpenAiStructuredOutput.toCodecOpenAI` (the layer's `codecTransformer`); a
   schema it cannot make strict is refused before anything is sent. No fallback for an endpoint without
@@ -136,6 +142,10 @@ OpenAI-compatible provider now carries what it refused, and the rest of this rec
 - Effect AI's `ProviderOptions` carries no provider's option per call, and its Anthropic provider reads a context
   service in its hooks for that; so does this one: `OpenAiCompatibleRequest`, a `Context.Reference` read as each call
   is sent, whose `body` goes over the layer's `extra` one level deep, a field a request is made of refused in either.
+  `n` and `best_of` are among those fields: several answers for one call would pass the output the hold is for.
+  `logprobs` and `top_logprobs` are not: they lengthen the response, not the tokens billed.
+- Every value of a body is checked as JSON before it is sent (a tool's schema, a call's parameters, a result, a
+  host's fields): one that is none is refused in words, never sent as a stand-in.
 
 ## Consequences
 
