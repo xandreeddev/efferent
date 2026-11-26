@@ -645,14 +645,29 @@ imports `node:path` and must be caught.
   `stopWaiting`), leaving a listener running, and the event is handed over;
   an end gives the claim back just before its hand-over and on settle (the
   token guard makes the second a no-op that frees no later claim), and its
-  caller only waits. Every store call goes through `answered`: a fiber of
-  its own, waited `storeWait` at most (30 seconds), then `Unavailable` and
-  the call interrupted behind. A plugin whose scope closed (`shut`, set by
-  its first finalizer) refuses every write before the store is asked
-  (`gone`, inside `appendAt` and at each entry; a publish `NoOpenTurn`). A
+  caller only waits. The plugin calls its store as it is and waits for the
+  answer: a store bounds its own calls, and its error means the write did
+  not happen (`JournalStorage`); there is no store bound in the plugin. Its
+  life is one `Ref` (`Life`: the phase, `Open`, `Draining` or `Gone`, the
+  held sessions, and `work`, the steps let in to write and the
+  announcements under way). A claim is refused unless `Open`, in the step
+  that claims; the close's first finalizer sets `Draining` and takes the
+  holds in one `Ref.modify`, waits `closeWait` for them, sets `Gone`, then
+  waits for `work` to come to none (`idle`), so every event in line is
+  announced before the line's scope closes. Every step that stores and
+  puts in line runs through `admitted` (let in and counted in one
+  `Ref.modify`, refused before the store once `Gone`; a publish
+  `NoOpenTurn`). `create`, `fork`, `note` and `recover` are refused once
+  not `Open` (`ending`). A waiter is told an event was heard only when its
+  publish handed it over (`notAnnounced`, a defect, otherwise). A
   cancel marks the turn closed between its store and its place in line
-  (`appendAndEnqueue`'s `marked`), and the opener reads `closed` under the
-  turn's lock. A cancel said to come from a
+  (`appendAndEnqueue`'s `marked`) and interrupts the body there
+  (`Turn.body`, `interruptUnsafe`, waited for by nobody); `turn` runs the
+  body with `runBody`, which reads `closed` and forks the body in one step
+  under the turn's lock (forked masked, then as interruptible as its
+  caller), waits for it (interrupted, it interrupts the body and waits),
+  and is `NoOpenTurn` for a body a cancel interrupted; `open`'s holder is
+  never interrupted. A cancel said to come from a
   waiting listener (`fromListener`) does not wait for the end's
   announcement; every other cancel does. The start is stored, the turn
   registered and the start put in line in one step (`claimTurn`,
@@ -672,9 +687,9 @@ imports `node:path` and must be caught.
   `NoOpenTurn`. The lock holds the store and not the announcement, so no
   listener holds the end; each event is announced after its own store.
   The place is unknown from the moment a store is asked until it reports
-  success: a write is never interrupted while its store has not answered
-  (`storeWait` bounds the wait), and one whose store failed or timed out
-  after it kept the event leaves the next write, the end's included, to
+  success: a write is never interrupted while its store has not answered,
+  and one whose store broke the rule (it failed after it kept the event)
+  leaves the next write, the end's included, to
   read the last place from the store, so the end is stored after it (such
   an event is in the journal and was never announced). Its end is stored,
   then announced with `listenerFailures: "report"` on a fiber of the
@@ -869,14 +884,21 @@ imports `node:path` and must be caught.
   session's; a listener waiting for a worker the body started, or one it
   forks, that writes to the turn, a
   start listener that never returns and a listener's write inside a
-  timeout, each let go at `listenWait`; a store that never answers, bounded
-  by `storeWait`, a cancel taking the turn after it and a host's timeout
-  returning within it; a cancel a start listener starts elsewhere, the body
-  never running once the end is in the journal however late the store
-  answers; a plugin whose scope closed refusing an end, an append, a
-  check-then-append, a publish, a note, a turn, a recovery and a cancel
-  before the store is asked, nothing announced (`closable`), and closed
-  while an append is under way, at every point, never hanging it; a cancel by the holding plugin of a turn
+  timeout, each let go at `listenWait`; a slow store waited for, its append
+  stored, announced and answered; a cancel a start listener starts
+  elsewhere, the body never running once the end is in the journal however
+  late the store answers; a body a cancel finds running interrupted, and
+  one that never returns, `turn` failing `NoOpenTurn`; a turn interrupted
+  at every point never leaving its body running past its end; a turn begun
+  as the scope closes, at every point, starting whole (stored and heard) or
+  refused before its store; a decision that never returns holding no
+  close past its bounds; a plugin whose
+  scope closed refusing an end, an append, a check-then-append, a publish,
+  a note, a turn, a recovery, a cancel, a create and a fork before the
+  store is asked, nothing announced (`closable`); its close publishing, in
+  order, every event in line before it answers their waiters; closed while
+  an append is under way, at every point, answering it truly (stored and
+  announced, or refused and not stored); a cancel by the holding plugin of a turn
   another plugin closed completing `closed` at once; read back by `turnsOf`;
   two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every

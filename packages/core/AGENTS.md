@@ -60,9 +60,13 @@ kernel's rules:
   the report from the listener's own interruption: an uninterruptible one
   never gets there. A publisher may also stop waiting without cutting
   anyone short (`PublishOptions.stopWaiting`): from that signal on, the
-  listener it waits for and each after it are called and left running, the
-  failure of one left so reported by a fiber of its own when it ends, and
-  the event is handed over. A waiting listener's call marks the listener's
+  listener it waits for and each after it are called and left running (none
+  raced against the signal once it came, so one that fails as it is called
+  fails nothing and skips none), the failure of one left so reported by a
+  fiber of its own when it ends, and the event is handed over. A listener
+  left running is not called again, by any publish, until it ends: each
+  event it misses is reported, so it is left once, never once per event;
+  the Core's close interrupts it and its watcher, waiting for neither. A waiting listener's call marks the listener's
   own fiber by its id (`waitingDelivery`, the event as published): a fiber
   it forks inherits the mark and is told apart by its own id, so never read
   "inside a listener" from a `Context.Reference` alone. Whatever a handler ends with is its own failure,
@@ -188,15 +192,24 @@ kernel's rules:
   another, past which a slower listener is left running and each event is
   handed over all the same, in order; notes are announced beside the line.
   Inside the session is a fiber (a waiting listener's own, or a decision's),
-  never what a fiber inherits. Every store call is bounded, and a plugin
-  whose scope closed refuses every write before the store is asked. A
+  never what a fiber inherits. A store bounds its own calls and its error
+  means the write did not happen (`JournalStorage`): the plugin waits for
+  its answer and never gives up on a call that may still commit. A plugin
+  whose scope is closing begins nothing new; once gone it refuses every
+  write before the store is asked, and it announces every event already in
+  line before it goes. A
   turn cancelled before its body runs never runs it (`NoOpenTurn`): a
-  cancel marks it closed in the step that stores its end. A live
+  cancel marks it closed in the step that stores its end, and interrupts a
+  body `turn` runs, which then fails with `NoOpenTurn`; a holder under
+  `open` is not interrupted. A listener a publisher stopped waiting for is
+  not called again until it ends, each event it misses reported, and the
+  Core's close interrupts it (`Core`). A live
   event a `transact`'s `decide` publishes is announced before the decision's
   record, once the write lock is let go (`OpenSession.publish`). A handler
   that throws as it is called is that listener's failure, never the
   publisher's defect (`Core.on`). The sessions kit checks
-  `cancel`, `cancel-closed`, `cancel-ordered` (a waiting listener of a
+  `cancel` and `cancel-closed` (under `open`), `cancel-interrupts` (a body
+  under `turn` interrupted, `turn` failing `NoOpenTurn`), `cancel-ordered` (a waiting listener of a
   record cancels its turn, saying so: its cancel returns before the end is
   heard, the end is stored as cancelled and handed over after the record), `closed-pending` (a turn its own scope
   closed leaves `closed` pending, and a cancel asked while its end is

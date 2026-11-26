@@ -60,19 +60,26 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   when it ends) and goes on, so a slower listener may hear later events
   before it finishes. A waiting listener's own fiber, and the fiber running
   a `decide`, write to the session without waiting for their own
-  announcement; a fiber either forks writes as any other. A new
-  `storeWait` (30 seconds when left out) bounds every call the plugin makes
-  to its store: past it the call fails as `Unavailable` and lets go of the
-  turn's lock, and what it asked may or may not be in the journal. A cancel
-  marks the turn closed in the step that stores its end, so a body that had
-  not begun never runs after it. Once the plugin's scope has closed, every
-  write, note, turn, end, recovery and cancel is refused before the store
-  is asked (`JournalStorageError`, `Unavailable`; a publish, `NoOpenTurn`),
-  so a turn whose scope outlives its plugin stays open in the journal until
-  a recovery. Notes are announced beside the line and may be handed over
-  out of the journal's order.
-  The sessions kit has `cancel`, `cancel-closed`, `cancel-ordered`,
-  `closed-pending` and `cancel-other-turn`.
+  announcement; a fiber either forks writes as any other. A waiting
+  listener a publisher stopped waiting for (`PublishOptions.stopWaiting`)
+  is not called again until it ends, each event it misses reported as
+  `core.listener.failed`, and `Core`'s close interrupts it. A store bounds
+  its own calls, and its error means the write did not happen
+  (`JournalStorage`): the session plugin waits for its store's answer and
+  never gives up on a call that may still commit. A cancel marks the turn
+  closed in the step that stores its end, so a body that had not begun
+  never runs after it, and interrupts a body `turn` runs: `turn` then
+  fails with `NoOpenTurn` where it returned the body's value before (a
+  body under `open` is not interrupted, and learns of it from `closed` or
+  its next write). As the plugin's scope closes it begins nothing new (a
+  turn, a note, a recovery, a create, a fork), then refuses every write
+  before the store is asked (`JournalStorageError`, `Unavailable`; a
+  publish, `NoOpenTurn`), so a turn whose scope outlives its plugin stays
+  open in the journal until a recovery, and it announces every event
+  already in line before it goes. Notes are announced beside the line and
+  may be handed over out of the journal's order.
+  The sessions kit has `cancel`, `cancel-closed`, `cancel-interrupts`,
+  `cancel-ordered`, `closed-pending` and `cancel-other-turn`.
 - `@xandreed/core`: a listener whose handler throws as it is called, before
   it gives an effect, fails as that listener (`ListenerFailed`, or a
   `core.listener.failed` report in the background), rather than as a defect

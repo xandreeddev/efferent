@@ -133,7 +133,7 @@ describe("a listener on the turn's end", () => {
     expect(result.names).toEqual([...FOUR, ...FOUR])
   })
 
-  test("that does not return in closeWait is left behind, never cut: the caller gets its reply, the session takes the next turn, and the listener, once it ends, is reported", async () => {
+  test("that does not return in closeWait is left behind, never cut: the caller gets its reply, the session takes the next turn, the listener is not called again while it runs, and once it ends it is reported", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const release = yield* Deferred.make<void>()
       const ended = yield* Ref.make(0)
@@ -143,16 +143,18 @@ describe("a listener on the turn's end", () => {
       const reply = yield* kernel.send(kernel.session, "Hello")
       const state = (yield* kernel.inspect(kernel.session)).state
       const again = yield* kernel.send(kernel.session, "Again")
-      // Both calls of the listener ran on, never interrupted: let them end.
+      // The first call of the listener ran on, never interrupted, and the second end was not given to it while it ran
+      // (reported so): let it end.
+      const skipped = yield* kernel.report
       yield* Deferred.succeed(release, undefined)
-      return { reply, state, again, reports: [yield* kernel.report, yield* kernel.report], ended: yield* Ref.get(ended), names: yield* kernel.names }
+      return { reply, state, again, reports: [skipped, yield* kernel.report], ended: yield* Ref.get(ended), names: yield* kernel.names }
     })).pipe(Effect.timeout("2 seconds")))
     expect(result.reply).toEqual("Hi.")
     expect(result.state).toEqual({ _tag: "Free", turns: 1 })
     expect(result.again).toEqual("Hi.")
-    expect(result.ended).toBe(2)
+    expect(result.ended).toBe(1)
     expect(result.reports).toEqual([
-      { listener: "stuck", event: "core.session.turn.ended", reason: "AuditFailed: late" },
+      { listener: "stuck", event: "core.session.turn.ended", reason: "not called: it is still running on an earlier event a publisher stopped waiting for" },
       { listener: "stuck", event: "core.session.turn.ended", reason: "AuditFailed: late" },
     ])
     expect(result.names).toEqual([...FOUR, ...FOUR])

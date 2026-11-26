@@ -36,7 +36,9 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   development fixture, recorded again with a cancelled turn, read through a copy of 0.24.0's schema, and an end as
   0.24.0 stored it read through today's. `turnsOf`'s `ClosedRead.outcome` carries the mark as it is.
 - **`OpenSession.closed: Effect<TurnOutcome>`**, and the same on `RunningTurn`: it completes when someone other than
-  the turn's own scope closed it, and never for a turn its scope closes. A host races its answer against it.
+  the turn's own scope closed it, and never for a turn its scope closes. A holder under `open`, or a turn another
+  writer closed, races its answer against it; a body `turn` runs is interrupted by its own plugin's cancel instead
+  (below).
   - A cancel of this plugin completes it at once: the plugin keeps, for each session, the turn it holds, and a cancel
     finds it there.
   - An end another writer stored (a cancel or a recovery of another process, or of another `Sessions` over the same
@@ -62,8 +64,8 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   its appends and `transact` records, its live events, its end, a recovery's or a cancel's end) is put in line to be
   announced in the same step that stored it, with no interrupt between the store's answer and the place in line: an
   append, a start, an end, a recovery's and a cancel's store run uninterruptibly from the call to the store to the
-  place in line, so a writer interrupted while its store has not answered waits for the answer, `storeWait` at most
-  (below). Each announcement runs
+  place in line, so a writer interrupted while its store has not answered waits for the answer, however long the
+  store takes (below). Each announcement runs
   on a fiber of the plugin once the one before it in the line has ended, publishes the event (its waiting listeners
   heard, then the hand-over to the background and the stream), and only then lets the next one begin. Nothing else
   publishes a session's events. So no stored event is lost or announced twice, whoever is interrupted, and no two
@@ -81,7 +83,8 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   by the id of the fiber that runs each and the session it is of (a `decide` may transact on another session on the
   same fiber), and core marks a waiting listener's call by the id of its fiber
   (`waitingDelivery`, the very event published, none on any other fiber). A fiber either of them forks (a worker, a
-  timeout, a race, a concurrent `forEach`) is not inside: it writes as any other writer does, a live event it says
+  timeout, a race, a concurrent `forEach`), and the body of a `turn` either opens (a fiber the plugin forks), are not
+  inside: each writes as any other writer does, a live event it says
   takes the turn's lock and is checked against its close there. So `decide` must not wait for a fiber that writes to
   the turn: it would wait for the lock `decide` holds, and that wait has no bound. A listener that waits for one waits until its own
   announcement stops waiting for it (`listenWait`, below). An earlier design marked a `Context.Reference` set around
@@ -120,31 +123,58 @@ finds there a turn another writer closed (`NoOpenTurn`). A stop can be a record 
   included. Past either, the announcement stops waiting (core's `PublishOptions.stopWaiting`): the listener it waits
   for is left running, not interrupted, each waiting listener after it is called and left running too, the event is
   handed over, and the line goes on. A listener left so reports its failure (`core.listener.failed`) when it ends,
-  and may hear later events before it finishes. So no waiting listener holds a session's later events past
+  and is not called again until it does: each event it misses is reported, so a stuck listener is left once, never
+  once per event, and the Core's close interrupts it. So no waiting listener holds a session's later events past
   `listenWait`: one that waits for a worker writing to the turn, whose write is in line behind the event it holds,
   and one that never lets a turn's start go, which would hold the body, are left behind and the line goes on. The
   publish is never interrupted to stop waiting, so the event is always handed over. The session is held at most
   `closeWait` past the end's store, whatever its listeners do. Notes (ADR 0040) are announced beside the line, each
   under the same `listenWait`, never lost once stored, so a listener of one holds up no turn, and a note may be
   handed over out of the journal's order.
-- **Every call to the store has a bound.** The plugin calls its store on a fiber of its own and waits `storeWait` at
-  most (30 seconds when left out): past it the call fails as `JournalStorageError` `Unavailable` at once and is
-  interrupted behind, whether or not the store can be. So a store that never answers holds the turn's write lock
-  `storeWait` at most: a cancel then takes it, and a caller's own timeout, which waits for the uninterruptible step of
-  a store and its place in line, returns within it. A write that timed out may or may not be in the journal: the
-  plugin does not know the place any more, and the next write reads the journal and goes on from what it holds, as
-  after any write whose answer was lost or a place another writer took (`SeqConflict`). An event the store kept after
-  its caller timed out is in the journal and never announced.
-- **A plugin that is gone writes nothing.** As the plugin's scope closes it first begins nothing new (a turn, a note,
-  a recovery) and gives the turns it holds `closeWait` to close, their ends stored and announced: Effect closes the
-  layers of one stack in parallel, so a plugin over this one (the tasks plugin, interrupting its tasks' turns) may be
-  closing its turns at that very moment, and refusing them would leave them open. Only then is it gone: its
-  announcements' scope, a child of its own, closes last. Once gone, a write, a check-then-append, a note,
-  a turn, its end, a recovery and a cancel are refused before the store is asked (`JournalStorageError`
-  `Unavailable`, the plugin named as closed; a `publish`, which cannot fail so, `NoOpenTurn`), rather than stored and
-  then never announced. A turn whose scope outlives the plugin therefore stays open in the journal, its end refused
-  (under `open`, a defect of the scope), until a recovery. A write that passed the check as the scope closed may
-  still be stored; its announcement, which the closed scope never starts, lets its waiter go at once.
+- **A store bounds its own calls; the plugin waits for its answer.** A store's error means the write did not happen,
+  and a store must bound its own calls atomically: a call that runs out of time has not committed and will not (a
+  database store sets its statement and lock timeouts inside the write's own transaction; a store in memory, in a
+  browser's storage or in a SQLite file answers in one step; `directoryJournal`'s lane on a local disk has no bound,
+  and holds its callers as long as the disk does). The plugin never gives up on a store call that may still commit:
+  the step that stores an event, marks what it marks (a cancel's turn closed) and puts the event in line is one, and
+  no interrupt and no timer cuts it. An earlier draft bounded each store call in the plugin (`storeWait`), failing the
+  caller as `Unavailable` and interrupting the call behind it; that is wrong, and is gone. A call the plugin gave up
+  on could still commit: a directory journal's append still in its lane would write a second record at the same place
+  after the next write read the file again, a cancel would let the turn's lock go without marking it closed while its
+  end landed, and two such writes would leave records in the journal that were never announced. So a store that
+  never answers now holds the turn's write lock, and a caller's own timeout, which waits for that step, without bound,
+  by design. A store that breaks the rule (it kept the event and reported a failure) is tolerated, not trusted: the
+  plugin then does not know the place, and the next write, the end's included, reads the journal and goes on from what
+  it holds; such an event is in the journal and was never announced.
+- **A cancel interrupts the body.** `turn` runs its body as a fiber the plugin owns: under the turn's lock, in one
+  step, the turn is read as still open and the body forked, so a body is never started once a cancel marked the turn
+  closed. A cancel of this plugin interrupts that fiber in the step that stores the end and marks the turn, the
+  signal sent at once and waited for by nobody, so nothing of the body runs after the end is stored but its
+  finalizers, and `turn` fails with `NoOpenTurn`. The body keeps its caller's interruptibility: one run where
+  interrupts are masked (the knowledge step's turns) is not cut by a cancel, and runs on with its writes refused.
+  `turn` interrupted itself interrupts the body and waits for it before the end is stored, as when the body ran on
+  the caller's fiber, and so does its close for a body it forked and never waited for (the caller interrupted as it
+  forked). Only this plugin's cancel interrupts a body: another writer's end is learned at the next write. A holder under `open` is the caller's own fiber, which the plugin does not interrupt: it learns
+  of the cancel from `closed` or at its next write, and a live event it says checks `closed` under the turn's lock,
+  the one the cancel marks it under.
+- **A plugin that is gone writes nothing, and drops nothing in line.** Its life is one `Ref`: a phase (open,
+  draining, gone), the sessions it holds, and a count of the steps let in to write and of the announcements under
+  way. As its scope closes it first, in one step, begins nothing new (a claim, so a turn or a cancel of a free
+  session; a note, a recovery, a create, a fork) and takes the turns it holds then, which it gives `closeWait` to
+  close, their ends stored and announced: Effect closes the layers of one stack in parallel, so a plugin over this
+  one (the tasks plugin, interrupting its tasks' turns) may be closing its turns at that very moment, and refusing
+  them would leave them open. Then it is gone: a step that writes and puts what it wrote in line is let in, counted,
+  only while the plugin is not gone, in one `Ref.modify`, so a start already admitted is stored, put in line and
+  announced whole, and one that is not is refused before its store (`JournalStorageError` `Unavailable`, the plugin
+  named as closed; a `publish`, which cannot fail so, `NoOpenTurn`). Then it waits for the count to come to none:
+  every event already in line is announced, in order, each under its own `listenWait` and its group's `closeWait`,
+  so a close can take one `listenWait` for each event in line. A live event a decision said waits in line for its
+  lock only until the plugin is gone, when the decision can store nothing more, so a `decide` that never returns does
+  not hold the close. Only then does its announcements' scope, a child of
+  its own, close, with nothing left in it, and every waiter has been answered by its own announcement. A waiter is
+  told an event was heard only when it was handed over: one whose publish was cut short (`Core` closed under the
+  plugin) gets the plugin's defect. A turn whose scope outlives the plugin stays open in the journal, its end
+  refused (under `open`, a defect of the scope), until a recovery.
 - **A cancel of a turn of this plugin takes the turn's write lock.** Storing the end, marking the turn closed and
   putting the end in line, in that order, are one step no interrupt cuts, under that lock, so no write of the turn comes between and the
   turn's close, which takes the lock too, sees the mark. The cancel waits for a write under way; while a `transact`'s
@@ -177,7 +207,8 @@ with that writer's end at once.
 ## Consequences
 
 - A host stops a turn from anywhere that reaches its store: a request handler beside the one that runs the turn calls
-  `cancel` on its own `Sessions`; the runner races its answer against `closed` and stops, and its close stores nothing.
+  `cancel` on its own `Sessions`; a body `turn` runs is interrupted, a runner under `open` races its answer against
+  `closed` and stops, and the turn's close stores nothing.
 - A turn whose body writes nothing and waits for no `closed` learns of a cancel from another process only at its
   close: it runs to its end, and its records after the cancel are refused. That is the price of a journal that is
   the only channel between writers.

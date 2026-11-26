@@ -102,9 +102,11 @@ export interface OpenSession {
    * end another writer stored (a cancel or a recovery of another process
    * or another `Sessions`), when a write of this turn finds the journal
    * closed. It never completes for a turn its own scope closes, a cancel
-   * asked while that close is under way included. A host races
-   * its answer against it: once it completes, every write of the turn is
-   * refused (`NoOpenTurn`) and its close stores nothing.
+   * asked while that close is under way included. A holder under `open`, or
+   * a turn whose end another writer stored, races its answer against it:
+   * once it completes, every write of the turn is refused (`NoOpenTurn`) and
+   * its close stores nothing. A body `turn` runs is interrupted by a cancel
+   * of its own plugin before it could see it complete.
    */
   readonly closed: Effect.Effect<TurnOutcome>
 }
@@ -154,11 +156,13 @@ export interface CancelOptions {
  * does the fiber running a `transact`'s `decide`; a fiber either forks (a
  * worker, a timeout, a race) writes as any other does. A note waits for no
  * turn and is announced beside them, so it may be handed over out of the
- * journal's order. Each call to the store is bounded by the plugin: past
- * the bound it fails (`JournalStorageError`, `Unavailable`), and what it
- * asked may or may not be in the journal. Once the plugin is gone (its
- * scope closed), every write is refused before the store is asked. A store
- * failure is a `JournalStorageError`, and a turn whose end cannot be stored
+ * journal's order. The plugin waits for its store's answer and never gives
+ * up on a call that may still commit: a store bounds its own calls, and its
+ * error means the write did not happen (`JournalStorage`). As its scope
+ * closes, the plugin begins nothing new (a turn, a note, a recovery, a
+ * create, a fork), gives its turns a bound to close, then writes nothing
+ * more, and announces every event already in line, in order, before it is
+ * gone. A store failure is a `JournalStorageError`, and a turn whose end cannot be stored
  * stays open, as the journal says it is. A store has one writer: `recover`
  * closes a turn whose writer is gone, and only a host knows that it is.
  * The open turn is not a journal's only writer (ADR 0040): a note is written
@@ -198,7 +202,11 @@ export class Sessions extends Context.Service<Sessions, {
    * before the end could be stored give false and store nothing. Unlike
    * `recover`, it does not refuse a turn this plugin holds: that turn's
    * `closed` completes at once, its next write is refused (`NoOpenTurn`),
-   * its close stores and announces nothing, and the session is free by the
+   * a body `turn` runs is interrupted in the step that stores the end (one
+   * run where interrupts are masked runs on, its writes refused), and
+   * `turn` then fails with `NoOpenTurn`; a holder under `open` is not
+   * interrupted, and learns of it from `closed` or its next write; the
+   * turn's close stores and announces nothing, and the session is free by the
    * time the cancel's end reaches a background listener and by the time the
    * cancel returns, so the host's next turn opens. A turn another
    * writer holds learns of it at its next write. A turn of this plugin
@@ -249,7 +257,9 @@ export class Sessions extends Context.Service<Sessions, {
    * Run `body` as the session's next turn: `open` in a scope of its own, the
    * body, and the close with the body's exit. Every exit of the body (its
    * value, its failure, an interrupt) stores `core.session.turn.ended` with
-   * the outcome and frees the session.
+   * the outcome and frees the session. A cancel of this plugin interrupts the
+   * body, and the turn fails with `NoOpenTurn` (`cancel`); interrupted itself,
+   * `turn` interrupts the body and waits for it before the close.
    */
   readonly turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => Effect.Effect<A, E | TurnFailure, R>
   /**

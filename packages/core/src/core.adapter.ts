@@ -1,4 +1,4 @@
-import { Cause, Context, Deferred, Effect, Fiber, Layer, Option, PubSub, Ref, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, PubSub, Ref, Stream } from "effect"
 import type { Schema } from "effect"
 import { Core } from "./core.port.js"
 import type { ListenOptions, PublishOptions } from "./core.port.js"
@@ -62,6 +62,17 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
   const keys = yield* Ref.make(0)
   const nextKey = Ref.getAndUpdate(keys, (next) => next + 1)
 
+  /**
+   * The waiting listeners left running by a publisher that stopped waiting (`stopWaiting`), by listener: each with the
+   * fiber that watches it, reports its failure and forgets it when it ends. A listener is left once at a time: while it
+   * is here it is not called again. The Core's close interrupts each, waiting for none.
+   */
+  const left = yield* Ref.make<ReadonlyMap<number, { readonly listener: Fiber.Fiber<void, ListenerFailed>; readonly watcher: Fiber.Fiber<void> }>>(new Map())
+  yield* Effect.addFinalizer(() => Effect.flatMap(Ref.getAndSet(left, new Map()), (all) => Effect.sync(() => all.forEach(({ listener, watcher }) => {
+    watcher.interruptUnsafe()
+    listener.interruptUnsafe()
+  }))))
+
   const hand = (event: KernelEvent) => PubSub.publish(hub, event)
 
   // A failure nobody can fail for becomes `core.listener.failed`, handed to the hub and waited for by nobody: no
@@ -71,28 +82,49 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
       ? Effect.logWarning(`a listener of ${event.name} failed`, failure.listener, failure.message)
       : Effect.asVoid(hand(listenerFailed(event, failure)))
 
+  /** A failure a listener ended with, reported; nothing for one that did not fail. */
+  const reportExit = (event: KernelEvent, exit: Exit.Exit<void, ListenerFailed>) =>
+    Exit.isFailure(exit) ? Option.match(Cause.findErrorOption(exit.cause), { onNone: () => Effect.void, onSome: (failure) => report(event, failure) }) : Effect.void
+
+  /**
+   * Leave a waiting listener's call running: a fiber of its own watches it, forgets it and reports the failure it ends
+   * with. A call already ended is reported at once and never left.
+   */
+  const leave = (key: number, event: KernelEvent, fiber: Fiber.Fiber<void, ListenerFailed>) => Effect.suspend(() => {
+    const ended = fiber.pollUnsafe()
+    if (ended !== undefined) return reportExit(event, ended)
+    const forget = Ref.update(left, (all) => all.get(key)?.listener === fiber ? new Map(Array.from(all).filter(([other]) => other !== key)) : all)
+    return Effect.flatMap(
+      Effect.forkDetach(Effect.flatMap(Fiber.await(fiber), (exit) => Effect.andThen(forget, reportExit(event, exit)))),
+      (watcher) => Ref.update(left, (all) => new Map([...all, [key, { listener: fiber, watcher }]])),
+    )
+  })
+
   /**
    * Call a listener on a fiber of its own and wait for it. When the wait is
    * interrupted it returns at once, whatever the listener is doing: `cut`
    * runs, and the listener is interrupted behind the one who waited. When
-   * `stopped` is done first, it returns at once too, and leaves the listener
-   * running: a fiber that holds nobody reports the failure it ends with. A
-   * waiting call marks the listener's own fiber (`waitingDelivery`).
+   * `stopped` is done first, or was done before the call, it returns at once
+   * too, and leaves the listener running (`leave`), whatever it did: one
+   * that failed as it was called is reported, and fails nobody. A waiting
+   * call marks the listener's own fiber (`waitingDelivery`).
    */
-  const call = (event: KernelEvent, run: Effect.Effect<void, ListenerFailed>, cut: Effect.Effect<void>, marked: boolean, stopped: Option.Option<Deferred.Deferred<void>>) =>
+  const call = (key: number, event: KernelEvent, run: Effect.Effect<void, ListenerFailed>, cut: Effect.Effect<void>, marked: boolean, stopped: Option.Option<Deferred.Deferred<void>>) =>
     Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
       const own = marked ? Effect.withFiber((fiber) => Effect.provideService(run, WaitingCall, Option.some({ fiber: fiber.id, event }))) : run
       // Started at once, so a listener that does not suspend is done before anything else runs, as if it were called in place.
       const fiber = yield* Effect.forkDetach(own, { startImmediately: true })
       const waited = Option.match(stopped, {
         onNone: () => Fiber.join(fiber),
-        onSome: (stop) => Effect.flatMap(
+        // Once the publisher stopped waiting, a call is left as the ones before it were: the race is not run, so a
+        // listener that ended at once does not win it, and fails nothing.
+        onSome: (stop) => Effect.flatMap(Deferred.isDone(stop), (already) => already ? leave(key, event, fiber) : Effect.flatMap(
           Effect.raceFirst(Effect.map(Fiber.await(fiber), Option.some), Effect.as(Deferred.await(stop), Option.none())),
           (ended) => Option.match(ended, {
             onSome: (exit) => exit,
-            onNone: () => Effect.asVoid(Effect.forkDetach(Fiber.join(fiber).pipe(Effect.catchTag("ListenerFailed", (failure) => report(event, failure))))),
+            onNone: () => leave(key, event, fiber),
           }),
-        ),
+        )),
       })
       return yield* restore(waited).pipe(
         Effect.onInterrupt(() => Effect.andThen(cut, Effect.forkDetach(Fiber.interrupt(fiber)))),
@@ -153,8 +185,12 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
     // `core.listener.failed` is never waited for: a report must not be held by the listeners it is for.
     if (options.wait === true && definition.name !== listenerFailedEvent.name) {
       // A waiting listener cut short is reported by name, by the publisher that stopped waiting: it was interrupted, or its limit ran out.
-      const waited = (event: KernelEvent, stopped: Option.Option<Deferred.Deferred<void>>) =>
-        ofDefinition(event) ? call(event, run(event), report(event, failed(event, "interrupted before it finished")), true, stopped) : Effect.void
+      // A listener still running on an event a publisher left it on is not called again until that call ends: the event
+      // it misses is reported, so a stuck listener is left once, never once per event.
+      // One whose left call has ended, its watcher not yet run, is called.
+      const waited = (event: KernelEvent, stopped: Option.Option<Deferred.Deferred<void>>) => !ofDefinition(event) ? Effect.void : Effect.flatMap(Ref.get(left), (now) => Option.exists(Option.fromNullishOr(now.get(key)), (entry) => entry.listener.pollUnsafe() === undefined)
+        ? report(event, failed(event, "not called: it is still running on an earlier event a publisher stopped waiting for"))
+        : call(key, event, run(event), report(event, failed(event, "interrupted before it finished")), true, stopped))
       yield* Effect.acquireRelease(
         Ref.update(waiting, (all) => [...all, { key, event: definition.name, run: waited }]),
         () => Ref.update(waiting, (all) => all.filter((entry) => entry.key !== key)),
@@ -166,7 +202,7 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
     // Its scope's close stops the wait for a call under way, and the call behind it: no report, the listener is going.
     yield* Effect.forkScoped(Effect.forever(PubSub.take(subscription).pipe(
       Effect.flatMap((next) => ofDefinition(next)
-        ? call(next, run(next), Effect.void, false, Option.none()).pipe(Effect.catchTag("ListenerFailed", (failure) => report(next, failure)))
+        ? call(key, next, run(next), Effect.void, false, Option.none()).pipe(Effect.catchTag("ListenerFailed", (failure) => report(next, failure)))
         : Effect.void),
     )))
   })

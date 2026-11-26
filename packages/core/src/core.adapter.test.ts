@@ -273,6 +273,68 @@ describe("a publisher that stops waiting (stopWaiting)", () => {
     }).pipe(Effect.timeout("2 seconds")))
     expect(failure).toMatchObject({ _tag: "ListenerFailed", listener: "timely" })
   })
+
+  test("once the signal came, a later listener that fails as it is called is left as the others are: the publish does not fail, and the one after it is called", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const reported = yield* Deferred.make<KernelEvent>()
+      const third = yield* Ref.make(0)
+      yield* core.on(listenerFailedEvent, (event) => event.data.listener === "throws" ? Deferred.succeed(reported, event) : Effect.void, { name: "host" })
+      yield* core.on(ticked, () => Effect.never, { wait: true, name: "stuck" })
+      yield* core.on(ticked, () => Effect.fail(new Broken({ message: "at once" })), { wait: true, name: "throws" })
+      yield* core.on(ticked, () => Ref.update(third, (count) => count + 1), { wait: true, name: "third" })
+      const published = yield* Effect.exit(core.publish(tick(1), { stopWaiting: Effect.sleep("20 millis") }))
+      return { published: published._tag, third: yield* Ref.get(third), report: yield* Deferred.await(reported) }
+    }).pipe(Effect.timeout("2 seconds")))
+    expect(result.published).toBe("Success")
+    expect(result.third).toBe(1)
+    expect(result.report).toMatchObject({ data: { listener: "throws", reason: "Broken: at once" } })
+  })
+
+  test("a listener still running on an event it was left on is not called again: each later event it misses is reported, and it is called once it ended", async () => {
+    const result = await run(Effect.gen(function* () {
+      const core = yield* makeCore()
+      const calls = yield* Ref.make<ReadonlyArray<number>>([])
+      const release = yield* Deferred.make<void>()
+      const reports = yield* Ref.make<ReadonlyArray<string>>([])
+      const late = yield* Deferred.make<void>()
+      yield* core.on(listenerFailedEvent, (event) => Effect.andThen(
+        Ref.update(reports, (all) => [...all, `${event.data.listener}: ${event.data.reason}`]),
+        event.data.reason === "Broken: late" ? Deferred.succeed(late, undefined) : Effect.void,
+      ), { name: "host" })
+      yield* core.on(ticked, (event) => Effect.andThen(
+        Ref.update(calls, (all) => [...all, event.data.n]),
+        event.data.n === 1 ? Effect.andThen(Deferred.await(release), Effect.fail(new Broken({ message: "late" }))) : Effect.void,
+      ), { wait: true, name: "stuck" })
+      yield* core.publish(tick(1), { stopWaiting: Effect.void })
+      yield* core.publish(tick(2), { stopWaiting: Effect.void })
+      yield* core.publish(tick(3))
+      yield* Deferred.succeed(release, undefined)
+      // The left call's failure is reported once it is forgotten: the next publish calls the listener again.
+      yield* Deferred.await(late)
+      yield* core.publish(tick(4))
+      const handed = yield* untilProbe(core)
+      yield* core.publish(probe)
+      yield* Fiber.join(handed)
+      return { calls: yield* Ref.get(calls), reports: yield* Ref.get(reports) }
+    }).pipe(Effect.timeout("2 seconds")))
+    expect(result.calls).toEqual([1, 4])
+    expect(result.reports.filter((line) => line.startsWith("stuck"))).toHaveLength(3)
+  })
+
+  test("a listener left running is interrupted when the Core's scope closes", async () => {
+    const interrupted = await Effect.runPromise(Effect.gen(function* () {
+      const scope = yield* Scope.make()
+      const core = yield* Scope.provide(makeCore(), scope)
+      const cut = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      yield* Scope.provide(core.on(ticked, () => Effect.andThen(Deferred.succeed(started, undefined), Effect.onInterrupt(Effect.never, () => Deferred.succeed(cut, undefined))), { wait: true, name: "left" }), scope)
+      yield* core.publish(tick(1), { stopWaiting: Deferred.await(started) })
+      yield* Scope.close(scope, Exit.void)
+      return Option.isSome(yield* Effect.timeoutOption(Deferred.await(cut), "1 second"))
+    }))
+    expect(interrupted).toBe(true)
+  })
 })
 
 describe("waitingDelivery", () => {

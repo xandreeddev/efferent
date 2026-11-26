@@ -43,10 +43,14 @@ export interface PublishOptions {
    * When the publisher stops waiting. Once this effect completes, the
    * publish waits for no waiting listener: the one it is waiting for is
    * left running, not interrupted, and each after it is called and left
-   * running too; the event is then handed over. A listener left so reports
-   * its failure (`core.listener.failed`) when it ends, and may hear later
-   * events before it finishes. Until then the publish waits as it always
-   * does. The session plugin bounds each of its announcements so.
+   * running too, none skipped and none failing the publish, even one that
+   * fails as it is called; the event is then handed over. A listener left so
+   * reports its failure (`core.listener.failed`) when it ends. While it runs
+   * it is not called again, by any publish: each event it misses is
+   * reported (`core.listener.failed`, "not called"), so a stuck listener is
+   * left once, never once per event. The Core's close interrupts a listener
+   * still left running, waiting for none. Until the signal the publish waits
+   * as it always does. The session plugin bounds each of its announcements so.
    */
   readonly stopWaiting?: Effect.Effect<void>
 }
@@ -80,7 +84,8 @@ export interface PublishOptions {
  * interruption of whoever waits cuts a listener short. A publisher that
  * would stop waiting without cutting its listeners short says when
  * (`PublishOptions.stopWaiting`): from then on it waits for none, leaves
- * them running and hands the event over. A waiting listener's own fiber is
+ * them running and hands the event over; a listener left running misses the
+ * events published until it ends, each reported. A waiting listener's own fiber is
  * marked for as long as it handles the event (`waitingDelivery`, by the
  * fiber's id, so a fiber it forks is not marked).
  */

@@ -913,19 +913,24 @@ included: past either, the announcement stops waiting and goes on (core's
 `stopWaiting`), leaving a listener still running to run on, its failure
 reported when it ends, so a listener slower than that may hear later
 events before it finishes, and the session is held at most `closeWait`.
+A listener left so is not called again until it ends, each event it misses
+reported, so a stuck listener is left once, never once per event.
 So whoever hears of the end in the background finds the session free.
 Until then the session is busy, and a turn asked for it is refused with
-`SessionBusy`. Every call the plugin makes to the store is bounded too,
-by `storeWait` (30 seconds when left out): past it the call fails as
-`Unavailable` and lets go of the turn's lock, and what it asked may or may
-not be in the journal, which the next write reads. As the plugin's own
-scope closes it begins nothing more and gives the turns it holds
+`SessionBusy`. The plugin waits for its store's answer and never gives up
+on a call that may still commit: a store bounds its own calls, and its
+error means the write did not happen (`JournalStorage`). A cancel of the
+plugin interrupts the body `turn` runs, which then fails with
+`NoOpenTurn`; a holder under `open` learns of it from `closed` or its
+next write. As the plugin's own scope closes it begins nothing more (a
+turn, a note, a recovery, a create, a fork) and gives the turns it holds
 `closeWait` to close (a plugin over it, closing at the same time, may be
-closing them); then it writes nothing more: a write, a note, a turn, its end,
-a recovery and a cancel are refused before the store is asked
-(`JournalStorageError`, `Unavailable`; a publish, `NoOpenTurn`), so a turn
-whose scope outlives the plugin stays open in the journal until a
-recovery, and nothing of it is announced after the plugin went.
+closing them); then it lets no write in: a write, a turn's end and a
+cancel are refused before the store is asked (`JournalStorageError`,
+`Unavailable`; a publish, `NoOpenTurn`), so a turn whose scope outlives
+the plugin stays open in the journal until a recovery. Before it is
+gone it announces every event already in line, in order, each under its
+own bound, so a close can take one `listenWait` for each.
 
 A host follows events by running the stream, which has no replay, so it
 starts reading before the turn it wants to see:
@@ -1093,8 +1098,10 @@ by then. It does not refuse a turn this plugin holds. The turn's
 `session.closed` (also on `RunningTurn`) completes with that outcome: at
 once for a cancel of the same plugin, and for another writer's end (a
 cancel or a recovery of another process or another `Sessions`) at the
-turn's next write, which is refused (`NoOpenTurn`). A host races its
-answer against `closed`; the turn's close stores nothing. A cancel returns
+turn's next write, which is refused (`NoOpenTurn`). A body `turn` runs is
+interrupted by a cancel of its own plugin, and `turn` fails with
+`NoOpenTurn`; a holder under `open`, or a turn another writer closed,
+races its answer against `closed`; the turn's close stores nothing. A cancel returns
 once the end was handed over and the session is free, so a host that stops a
 turn and then sends the next message opens the next turn. A cancel's end
 is in the session's line of announcements after every event stored or said
