@@ -6,7 +6,7 @@
   `PassageText`, `PASSAGE_LIMIT`, `PassageEntry`, `FoundPassage`, `PassageSearch`, `PassagesRefused`,
   `PassagesUnavailable`, `passagesOf`, `PassageSplit`, `indexPassages`, `findPassages`, `FoundPassages`,
   `FusedPassage`, `passageStoreConformance`, `PassageStoreSubject`; `inMemoryPassages`), `@xandreed/sdk/node` (new:
-  `postgresVectors`, `postgresPassages`, `PostgresIndexOptions`, `IndexOpenFailed`, `POSTGRES_VECTORS_STORE`,
+  `postgresVectors`, `postgresPassages`, `PostgresIndexOptions`, `PostgresVectorsOptions`, `IndexOpenFailed`, `POSTGRES_VECTORS_STORE`,
   `POSTGRES_PASSAGES_STORE`, `POSTGRES_INDEX_LAYOUT`), CI's Postgres service
 - **Takes up:** ADR 0021's "a store, Postgres with pgvector" and its "What would reopen this" (vectors of removed
   items that must be deleted), ADR 0036's "document retrieval and its Postgres store" (returned as a kernel

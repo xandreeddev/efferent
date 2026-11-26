@@ -6,7 +6,7 @@
   `OWNED_KNOWLEDGE_PREFIX`, `ownedKnowledgeId`, `ownedKnowledgeSession`, `ownedKnowledgeJournal`, `conversationOwner`,
   `knowledgeErasedEvent`, `erasedPlaces`, `eraseSources` (`ErasedSources`), `eraseKnowledgeOf`, the `Erased` outcome
   of `curate`; the wrappers `withOwnedKnowledge` and `withOwnedKnowledgeByMeaning`), `@xandreed/sdk/node` (new:
-  `postgresJournalErasure`)
+  `erasablePostgresJournal`)
 - **Takes up:** ADR 0014's "What would reopen this" (two agents on one store that must not share what they know, an
   owner the host names; a request to erase), ADR 0022's (a request to erase what was said) and ADR 0021's (vectors of
   removed items that must be deleted, which ADR 0047 answers for the store of vectors)
@@ -59,21 +59,23 @@ person asks: their right to erasure. Three things were missing.
   move, so an append, a pointer or a feed's cursor is what it was. Nothing is announced: what listeners heard was
   heard. `journalErasureConformance` holds it (`erase`, `erase-missing`, `erase-again`, `redact`, `redact-whole`,
   `redact-missing`). The stores that have it: `erasableInProcessJournal`, and on the Node entry
-  `postgresJournalErasure({ schema? })` over a schema `postgresJournal` opened (it checks the store row); the
-  directory, SQLite and web storage journals do not, yet.
+  `erasablePostgresJournal({ schema? })`, `postgresJournal` with its erasure over the same tables, built after it and
+  checking its store row (a redaction holds the session's row for its transaction); the directory, SQLite and web
+  storage journals do not, yet.
 - **Erasing an owner** (`eraseKnowledgeOf(owner)`) erases the owner's knowledge session. The host also drops the
   owner's vectors (`VectorSpaces.drop`) and passages (`PassageStore.erase`, ADR 0047): three calls, since each part is
   a contract a host may leave out, and a use case that took all three would make a host provide what it does not use.
 - **Erasing sources** (`eraseSources(session, sources)`) redacts, in a turn of the knowledge session (so no curation
   stores between the read and the redaction), every record that holds what a source said or what was made of it
   (`erasedPlaces`), each replaced by `plugin.knowledge.erased` (`knowledgeErasedEvent`: tagged `memory`, skippable, no
-  data): the source; every record that names it (entities, names, memories, restatements, ends, `curated` with what
-  its checks dropped, `failed` with its reason); every restatement or end that names a memory erased; and every name
-  of an entity erased. An entity a source named stays while a memory that stands on another source is about it,
-  since that memory names it; a memory a kept source said again goes with the source that first said it, with the
+  data but the ids of the sources erased): the source; every record that names it (entities, names, memories,
+  restatements, ends, `curated` with what its checks dropped, `failed` with its reason); every restatement or end
+  that names a memory erased; and every name of an entity erased. An entity a source named stays while a memory of
+  another source is about it, since that memory names it, and the fold keeps an entity whose source an erasure named
+  (`Knowledge.erased`); a memory a kept source said again goes with the source that first said it, with the
   restatement. A memory a source ended stands again. The fold of the redacted journal is the fold of a journal in
-  which the sources were never said, but for those two cases. A host finds the sources of a conversation in the fold
-  (`source.from.session`).
+  which the sources were never said, but for those two cases, and no erased source's id is given again (`nextIds`).
+  A host finds the sources of a conversation in the fold (`source.from.session`).
 - **A curation of an erased source stores nothing.** The records a curation makes are made over the knowledge as it
   stands when they are stored (ADR 0040); a source that is no longer there by then stores neither its records nor a
   `failed` record, and the step answers `Erased`. Erasing an owner while a curation runs leaves that curation's
@@ -106,8 +108,8 @@ person asks: their right to erasure. Three things were missing.
 - What listeners and feeds were sent before an erasure stays with them. A conversation's own journal still holds what
   the person said in it: erasing a conversation is `JournalErasure.erase` of it, the host's call.
 - The directory, SQLite and web storage journals cannot erase yet.
-- A source's id can be given again after the highest was erased (`nextIds` is one more than the highest held): no
-  record names an erased id after the erasure.
+- An entity's or a memory's id can be given again after the highest was erased (`nextIds` is one more than the
+  highest held): no record that stands names an erased one.
 
 ## What would reopen this
 

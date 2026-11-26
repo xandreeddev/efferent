@@ -1,0 +1,105 @@
+import { Array as Arr, Effect, Option, Result, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import type { SqlError, Statement } from "effect/sql"
+import { ExtensionRow, FoundSchema, IndexMarker, IndexOpenFailed, POSTGRES_INDEX_LAYOUT, StoreColumns } from "./postgres-index.entity.js"
+import { indexSchemaProblem, indexSqlMessageOf, quotedIdentifier } from "./postgres-index.entity.functions.js"
+
+const decodeFound = Schema.decodeUnknownResult(FoundSchema)
+const decodeColumns = Schema.decodeUnknownResult(StoreColumns)
+const decodeMarker = Schema.decodeUnknownResult(IndexMarker)
+const decodeExtension = Schema.decodeUnknownResult(ExtensionRow)
+
+/** The lock every index layer takes while it makes sure pgvector's extension is there: one for the whole database. */
+const EXTENSION_LOCK = "efferent.kernel:extension:vector"
+
+/** An index schema, opened: its client, its tables, and pgvector's type, operator and norm, qualified by their schema. */
+export interface OpenedIndex {
+  readonly sql: SqlClient.SqlClient
+  readonly schema: string
+  readonly table: (name: string) => Statement.Identifier
+  /** pgvector's `vector` type, to cast a vector's text to. */
+  readonly vector: Statement.Fragment
+  /** pgvector's cosine distance, `<=>`, as an operator. */
+  readonly distance: Statement.Fragment
+  /** pgvector's `vector_norm`. */
+  readonly norm: Statement.Fragment
+  /** One of the index's own transactions, at READ COMMITTED whatever the database's default, as the journal's are. */
+  readonly own: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SqlError.SqlError, R>
+}
+
+/**
+ * Open an index schema (ADR 0047): the client checked to be Postgres's; under a database-wide advisory lock, pgvector's
+ * extension created when it is not there and the schema it lives in read; then, under a lock of the schema's, the
+ * schema and its tables made when it holds none (`create`, then the store row), or checked to be this store's at
+ * `POSTGRES_INDEX_LAYOUT`. All in one transaction at READ COMMITTED. A schema of anything else is refused (`Format`)
+ * and left as it was; a database that fails or refuses is `Unavailable`, with its words.
+ */
+export const openIndex = Effect.fn("postgres_index.open")(function* (
+  schema: string,
+  store: string,
+  create: (index: OpenedIndex) => Effect.Effect<void, SqlError.SqlError>,
+): Effect.fn.Return<OpenedIndex, IndexOpenFailed, SqlClient.SqlClient> {
+  yield* Option.match(indexSchemaProblem(schema), { onNone: () => Effect.void, onSome: (problem) => Effect.die(new Error(problem)) })
+  // The host's client may rename columns as it reads them; the index's names are its own.
+  const sql = (yield* SqlClient.SqlClient).withoutTransforms()
+  const format = (message: string) => new IndexOpenFailed({ reason: "Format", schema, message })
+  if (!sql.onDialectOrElse({ pg: () => true, orElse: () => false })) {
+    return yield* Effect.fail(format(`the client of the index's schema ${schema} is not a Postgres client`))
+  }
+  const own = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+    sql.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED"))
+  const table = (name: string) => sql(`${schema}.${name}`)
+  const opened = Effect.gen(function* () {
+    yield* sql`SELECT pg_advisory_xact_lock(hashtext(${EXTENSION_LOCK}))`
+    yield* sql`CREATE EXTENSION IF NOT EXISTS vector`
+    const extension = yield* sql`SELECT n.nspname AS schema FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`
+    const where = yield* Effect.mapError(Effect.fromResult(decodeExtension(extension[0])), () => format("where pgvector's extension lives could not be read"))
+    const qualified = quotedIdentifier(where.schema)
+    const index: OpenedIndex = {
+      sql,
+      schema,
+      table,
+      vector: sql.literal(`${qualified}.vector`),
+      distance: sql.literal(`OPERATOR(${qualified}.<=>)`),
+      norm: sql.literal(`${qualified}.vector_norm`),
+      own,
+    }
+    yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${store}:${schema}`}))`
+    const read = yield* sql`
+      SELECT
+        EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ${schema}) AS there,
+        count(c.oid)::int AS tables,
+        coalesce(bool_or(c.relname = 'store'), false) AS marked
+      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = ${schema} AND c.relkind IN ('r', 'p', 'v', 'm', 'f')`
+    const found = yield* Effect.mapError(Effect.fromResult(decodeFound(read[0])), () => format(`what the schema ${schema} holds could not be read`))
+    if (found.tables === 0) {
+      if (!found.there) yield* sql`CREATE SCHEMA ${sql(schema)}`
+      yield* sql`CREATE TABLE ${table("store")} (store text NOT NULL, layout integer NOT NULL)`
+      yield* create(index)
+      yield* sql`INSERT INTO ${table("store")} (store, layout) VALUES (${store}, ${POSTGRES_INDEX_LAYOUT})`
+      return index
+    }
+    if (!found.marked) return yield* Effect.fail(format(`the schema ${schema} holds other tables and no index's store row: it is not this index's schema`))
+    const columns = yield* sql`
+      SELECT count(*)::int AS columns, count(*) FILTER (WHERE attname IN ('store', 'layout'))::int AS ours
+      FROM pg_catalog.pg_attribute
+      WHERE attrelid = to_regclass(${`${schema}.store`}) AND attnum > 0 AND NOT attisdropped`
+    const shape = yield* Effect.mapError(Effect.fromResult(decodeColumns(columns[0])), () => format(`what the store table of the schema ${schema} holds could not be read`))
+    if (shape.columns !== 2 || shape.ours !== 2) return yield* Effect.fail(format(`the schema ${schema} holds a store table that is not an index's: it is not this index's schema`))
+    const markers = yield* sql`SELECT store, layout FROM ${table("store")}`
+    const marker = Arr.match(markers, {
+      onEmpty: () => Result.fail("it has no row"),
+      onNonEmpty: (rows) => rows.length > 1 ? Result.fail("it has more than one row") : Result.mapError(decodeMarker(rows[0]), () => "its row is no store's"),
+    })
+    if (Result.isFailure(marker)) return yield* Effect.fail(format(`the store table of the schema ${schema} does not say what it holds: ${marker.failure}`))
+    if (marker.success.store !== store) return yield* Effect.fail(format(`the schema ${schema} is another store's (${marker.success.store}), not ${store}'s`))
+    if (marker.success.layout !== POSTGRES_INDEX_LAYOUT) {
+      return yield* Effect.fail(format(`the schema ${schema} is at layout ${marker.success.layout}; this release reads layout ${POSTGRES_INDEX_LAYOUT} only, and does not migrate`))
+    }
+    return index
+  })
+  return yield* own(opened).pipe(
+    Effect.catchTag("SqlError", (cause) => Effect.fail(new IndexOpenFailed({ reason: "Unavailable", schema, message: `the index's schema ${schema} could not be opened: ${indexSqlMessageOf(cause)}`, cause }))),
+  )
+})

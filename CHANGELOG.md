@@ -182,8 +182,46 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   Another writer's knowledge, of any name, stored between two of a
   curation's records is a defect, and nothing more of the curation is
   stored.
+- `@xandreed/sdk`: knowledge kept per owner (ADR 0046). An owner's knowledge
+  is a session of its own, read by its id (`ownedKnowledgeId`,
+  `OWNED_KNOWLEDGE_PREFIX`; `ownedKnowledgeSession` creates it,
+  `ownedKnowledgeJournal` reads it and creates none), never looked for in a
+  list; `knowledgeSession` never finds one. A conversation's owner is its
+  root's (`conversationOwner`), and `withOwnedKnowledge` and
+  `withOwnedKnowledgeByMeaning` recall from that owner's knowledge alone,
+  the second among the owner's vectors in `VectorSpaces`.
+- `@xandreed/sdk`: erasure (ADR 0046). `JournalErasure` beside
+  `JournalStorage`: `erase(id)` removes a session, `redact(id, places, stub)`
+  replaces events at their places, whole or nothing, with
+  `journalErasureConformance`, `redactedEvent` and `erasableInProcessJournal`.
+  `eraseKnowledgeOf(owner)` erases an owner's knowledge; `eraseSources`
+  redacts every record that holds what sources said or what was made of it
+  (`erasedPlaces`) as `plugin.knowledge.erased` (`knowledgeErasedEvent`,
+  skippable), a memory a source ended standing again and an entity a kept
+  memory is about kept. A curation of a source erased while its curator
+  was asked stores nothing and answers `Erased`.
+- `@xandreed/sdk`: `VectorSpaces` (ADR 0047), stores of vectors kept apart by
+  name and dropped whole (`SpaceName`, `vectorSpacesConformance`,
+  `inMemoryVectorSpaces`); and passages of documents (`contracts/passages`):
+  `PassageStore`, found by meaning and by words, per owner, listed and
+  erased by source or owner, with `passagesOf`, `indexPassages`,
+  `findPassages`, `passageStoreConformance` and `inMemoryPassages`.
+- `@xandreed/sdk/node`: `postgresVectors({ schema?, space? })` and
+  `postgresPassages({ schema? })` (ADR 0047), `VectorSpaces` with a
+  `VectorStore`, and `PassageStore`, in Postgres schemas of their own with
+  pgvector, exact searches, words by Postgres's `simple` text search
+  (`IndexOpenFailed`, `POSTGRES_VECTORS_STORE`, `POSTGRES_PASSAGES_STORE`,
+  `POSTGRES_INDEX_LAYOUT`); and `erasablePostgresJournal`, the Postgres
+  journal with its `JournalErasure`. CI's Postgres service is pgvector's
+  image, Postgres 17.
 
 ### Changed
+
+- `@xandreed/sdk`: `CurationOutcome` has a third case, `Erased`, and
+  `Knowledge` a field, `erased` (the ids of the sources an erasure took out);
+  `KNOWLEDGE_VOCABULARY` knows `plugin.knowledge.erased`. Code that matches
+  every case of the outcome handles `Erased`, and a `Knowledge` built by hand
+  adds `erased: []`.
 
 - `@xandreed/sdk/node`: `openAiCompatibleModel`'s `generateText` sends one
   request with no `stream` and reads the `chat.completion` whole, where it

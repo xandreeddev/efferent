@@ -49,3 +49,5 @@ record it amends or supersedes. The guide,
 | [0040](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0040-a-session-takes-notes-beside-its-turns.md) | A session takes notes beside its turns: a check-then-append outside a turn, which the open turn makes room for | accepted |
 | [0041](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0041-a-turn-is-cancelled-through-its-journal.md) | A turn is cancelled through its journal, whoever holds it | accepted |
 | [0042](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0042-a-session-keeps-a-stored-queue-of-input.md) | A session keeps a stored queue of input, built on notes | accepted |
+| [0046](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0046-what-an-agent-knows-is-kept-per-owner-and-can-be-erased.md) | What an agent knows is kept per owner, and can be erased | accepted |
+| [0047](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0047-vectors-and-passages-can-be-kept-in-postgres-per-owner.md) | Vectors and passages can be kept in Postgres, per owner | accepted |

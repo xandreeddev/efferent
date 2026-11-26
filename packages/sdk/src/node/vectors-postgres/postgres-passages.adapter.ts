@@ -1,0 +1,116 @@
+import { Array as Arr, Effect, Layer, Option, Order, Result, Schema } from "effect"
+import type { SqlClient, SqlError } from "effect/sql"
+import { FoundPassage, PassageSource, PassagesUnavailable } from "../../contracts/passages/passages.entity.js"
+import type { PassageSearch, PassagesRefused } from "../../contracts/passages/passages.entity.js"
+import { passageOrder, refusedLimit, refusedNearest, refusedPassagePut } from "../../contracts/passages/passages.entity.functions.js"
+import { PassageStore } from "../../contracts/passages/passages.port.js"
+import { openIndex } from "./postgres-index.adapter.js"
+import { DEFAULT_PASSAGES_SCHEMA, DimsRow, POSTGRES_PASSAGES_STORE } from "./postgres-index.entity.js"
+import type { IndexOpenFailed, PostgresIndexOptions } from "./postgres-index.entity.js"
+import { indexSqlMessageOf, isSqlError, vectorText } from "./postgres-index.entity.functions.js"
+
+const decodeDims = Schema.decodeUnknownResult(DimsRow)
+const decodeFound = Schema.decodeUnknownResult(FoundPassage)
+const decodeSource = Schema.decodeUnknownResult(Schema.Struct({ source: PassageSource }))
+
+/** A database's failure as the store's contract says it: the medium failed. */
+const unavailableOf = (what: string, error: SqlError.SqlError) => new PassagesUnavailable({ message: `${what}: ${indexSqlMessageOf(error)}`, cause: error })
+const unavailable = (what: string) => <A, R>(call: Effect.Effect<A, PassagesRefused | SqlError.SqlError, R>): Effect.Effect<A, PassagesRefused | PassagesUnavailable, R> =>
+  Effect.mapError(call, (error) => (isSqlError(error) ? unavailableOf(what, error) : error))
+/** The same, for a call the store refuses nothing of. */
+const medium = (what: string) => <A, R>(call: Effect.Effect<A, SqlError.SqlError, R>): Effect.Effect<A, PassagesUnavailable, R> =>
+  Effect.mapError(call, (error) => unavailableOf(what, error))
+
+/** Rows decoded, or the store's defect: a row the store wrote that does not read back is no medium's failure. */
+const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Result.Result<A, unknown>, what: string) =>
+  Effect.orDie(Effect.fromResult(Result.mapError(Result.all(rows.map(decode)), () => new Error(`${what} does not read back as the store wrote it`))))
+
+/**
+ * Passages in a schema of a Postgres database (ADR 0047), over the `SqlClient` the host provides and pgvector:
+ * `PassageStore`. Node 24 and Bun alike: it imports no driver.
+ *
+ * - Two tables in the schema (`efferent_passages` unless the host names another): `store`, its one row
+ *   (`POSTGRES_PASSAGES_STORE`, `POSTGRES_INDEX_LAYOUT`), and `passages`, a row a passage (its owner, source, place,
+ *   model, text and vector, the vector's length, and the text's words as a `tsvector` of Postgres's `simple`
+ *   configuration, kept beside it). Made as `postgresVectors` makes its own, under the same rules.
+ * - A put is one transaction at READ COMMITTED under a lock of its owner: the length of the owner's other vectors of
+ *   the model checked, the source's rows deleted, its passages inserted; whole or nothing.
+ * - A search by meaning is exact, as `postgresVectors`' is, among the owner's rows of the model; a search by words is
+ *   one `OR` of the words (`plainto_tsquery` of `simple`, its `&`s made `|`), the rows it matches ranked by
+ *   `ts_rank`. Both read the rows at or above the `limit`-th score and order them in code, ties by source in
+ *   code-unit order, then place.
+ *
+ * A database that fails is `PassagesUnavailable`, with its words.
+ *
+ * @public
+ */
+export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Layer<PassageStore, IndexOpenFailed, SqlClient.SqlClient> =>
+  Layer.effect(PassageStore, Effect.gen(function* () {
+    const { sql, table, vector, distance, norm, own, schema } = yield* openIndex(options.schema ?? DEFAULT_PASSAGES_SCHEMA, POSTGRES_PASSAGES_STORE, (index) =>
+      Effect.asVoid(index.sql`CREATE TABLE ${index.table("passages")} (
+        owner text NOT NULL,
+        source text NOT NULL,
+        place integer NOT NULL,
+        model text NOT NULL,
+        text text NOT NULL,
+        dims integer NOT NULL,
+        vector ${index.vector} NOT NULL,
+        words tsvector GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED,
+        CONSTRAINT index_passage PRIMARY KEY (owner, source, place)
+      )`))
+    const passages = table("passages")
+    /** The length of an owner's vectors of a model, among the rows of sources other than `except`. */
+    const dimensionOf = (owner: string, model: string, except: string | null) => Effect.flatMap(
+      sql`SELECT dims FROM ${passages} WHERE owner = ${owner} AND model = ${model} AND (${except}::text IS NULL OR source <> ${except}) LIMIT 1`,
+      (rows) => Effect.map(decoded(rows, decodeDims, "a vector's length"), (read) => Option.map(Arr.head(read), (row) => row.dims)),
+    )
+    const sourcesOf = (search: PassageSearch) => (search.sources === undefined ? sql.literal("TRUE") : sql.in("source", Arr.dedupe(search.sources)))
+    /** The rows at or above the `limit`-th score of `scored`, ordered here, the first `limit`. */
+    const best = (rows: ReadonlyArray<unknown>, search: PassageSearch) =>
+      Effect.map(decoded(rows, decodeFound, "a found passage"), (found) => Arr.sort(found, passageOrder).slice(0, search.limit))
+    return PassageStore.of({
+      put: (owner, source, model, entries) => unavailable(`the passages of ${source} could not be put`)(own(Effect.gen(function* () {
+        yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_PASSAGES_STORE}:${schema}:${owner}`}))`
+        yield* Option.match(refusedPassagePut(model, yield* dimensionOf(owner, model, source), entries), { onNone: () => Effect.void, onSome: Effect.fail })
+        yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
+        for (const [place, entry] of entries.entries()) {
+          yield* sql`INSERT INTO ${passages} (owner, source, place, model, text, dims, vector)
+            VALUES (${owner}, ${source}, ${place}, ${model}, ${entry.text}, ${entry.vector.length}, ${vectorText(entry.vector)}::${vector})`
+        }
+      }))),
+      nearest: (owner, model, searched, search) => unavailable(`the passages of ${owner} could not be searched`)(Effect.gen(function* () {
+        yield* Option.match(refusedNearest(yield* dimensionOf(owner, model, null), searched, search), { onNone: () => Effect.void, onSome: Effect.fail })
+        if (search.sources !== undefined && search.sources.length === 0) return []
+        const asked = vectorText(searched)
+        const rows = yield* sql`
+          WITH scored AS (
+            SELECT source, place, text, CASE WHEN ${norm}(vector) = 0 OR ${norm}(${asked}::${vector}) = 0 THEN 0::float8
+              ELSE 1 - (vector ${distance} ${asked}::${vector}) END AS score
+            FROM ${passages} WHERE owner = ${owner} AND model = ${model} AND ${sourcesOf(search)}
+          )
+          SELECT source, place, text, score FROM scored
+          WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
+        return yield* best(rows, search)
+      })),
+      matching: (owner, words, search) => unavailable(`the passages of ${owner} could not be searched`)(Effect.gen(function* () {
+        yield* Option.match(refusedLimit(search), { onNone: () => Effect.void, onSome: Effect.fail })
+        if (search.sources !== undefined && search.sources.length === 0) return []
+        const rows = yield* sql`
+          WITH asked AS (SELECT replace(plainto_tsquery('simple', ${words})::text, '&', '|')::tsquery AS query),
+          scored AS (
+            SELECT source, place, text, ts_rank(words, asked.query)::float8 AS score
+            FROM ${passages}, asked WHERE owner = ${owner} AND ${sourcesOf(search)} AND words @@ asked.query
+          )
+          SELECT source, place, text, score FROM scored
+          WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
+        return yield* best(rows, search)
+      })),
+      sources: (owner) => medium(`the sources of ${owner} could not be listed`)(Effect.flatMap(
+        sql`SELECT DISTINCT source FROM ${passages} WHERE owner = ${owner}`,
+        (rows) => Effect.map(decoded(rows, decodeSource, "a source"), (read) => Arr.sort(read.map((row) => row.source), Order.String)),
+      )),
+      erase: (owner, source) => medium(`the passages of ${owner} could not be erased`)(Effect.asVoid(source === undefined
+        ? sql`DELETE FROM ${passages} WHERE owner = ${owner}`
+        : sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`)),
+    })
+  }))

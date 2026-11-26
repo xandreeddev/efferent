@@ -255,6 +255,50 @@ imports `node:path` and must be caught.
   (`vectorStoreConformance`, `VectorStoreSubject`: `replace`, `order`,
   `ties`, `limit`, `among`, `has`, `dimension`, `empty`); vectors are an
   index of the journal, made again from it when lost, never read as truth;
+  `VectorSpaces` (`vector-spaces.port.ts`, ADR 0047: `space(name)`, a
+  `VectorStore` holding only its own vectors, its length its own first
+  vector's; `drop(name)`, the space emptied and any length taken again, the
+  others as they were; `SpaceName`, one or more characters) with its kit
+  (`vectorSpacesConformance`, `VectorSpacesSubject`: every store check run in
+  a space of its own beside a neighbour holding a vector of another length
+  under one of its keys, then `apart` and `drop`); `bestFirst`, the store's
+  order, which a store that ranks elsewhere sorts its rows with;
+  `contracts/erasure` holds erasing what a store keeps (ADR 0046):
+  `JournalErasure` (`erasure.port.ts`, key `@xandreed/sdk/JournalErasure`,
+  beside `JournalStorage`, which does not change: `erase(id)`, a session's
+  header and events removed, false for none; `redact(id, places, stub)`, each
+  event at a place replaced by the stub at its place, turn and time, whole or
+  nothing, a place not held `SeqConflict`, a session not there
+  `SessionMissing`; nothing announced), `redactedEvent`, `refusedPlaces`, and
+  its kit (`journalErasureConformance`, `JournalErasureSubject`: `erase`,
+  `erase-missing`, `erase-again`, `redact`, `redact-whole`,
+  `redact-missing`); `contracts/passages` holds documents kept as passages
+  (ADR 0047): `PassageStore` (`passages.port.ts`, key
+  `@xandreed/sdk/PassageStore`: `put(owner, source, model, entries)`, a
+  source's passages replaced in order, whole or nothing, the model kept
+  beside each vector and an owner's vectors of one model of one length;
+  `nearest(owner, model, vector, { limit, sources? })` by cosine, ties by
+  source then place; `matching(owner, words, …)`, the passages holding any
+  of the words without case, more of them first, none holding none;
+  `sources(owner)`; `erase(owner, source?)`), `PassageText` (1 to
+  `PASSAGE_LIMIT`, 4,000), `PassageSource`, `PassageEntry`, `FoundPassage`,
+  `PassagesRefused` (`text`, `vector`, `dimension`, `model`, `limit`),
+  `PassagesUnavailable` (a defect of the caller's call), the pure
+  `passagesOf(text, { size?, overlap? })` (pieces of at most 1,000
+  characters, 100 of overlap, from a word's start where one is in the
+  overlap, else where the one before was cut at white space, else by
+  characters, ending at the last white space of their second half, never
+  half a character; options that are none a `Result` failure in words),
+  `wordsOf`, `passageOrder`, `fusedPassages` (`1 / (10 + p)` each list),
+  `checkedFind`, the use cases (`passages.usecase.ts`: `indexPassages(owner,
+  source, text, split?)`, embedded 32 a call then put in one step;
+  `findPassages(owner, query, { limit?, pool?, sources? })`, by meaning and
+  by words fused, an `EmbedFailed` skipping the list by meaning and saying
+  why, a blank query finding nothing) and its kit
+  (`passageStoreConformance`, `PassageStoreSubject`: `replace`, `nearest`,
+  `words`, `limit`, `sources`, `owners`, `models`, `dimension`, `erase`,
+  `refused`; it pins no words' score past more before fewer, so Postgres's
+  `ts_rank` and the store in memory pass alike);
   `contracts/knowledge` holds memory kept by a curator
   (ADR 0022) and recalled from what a conversation names (ADR 0023):
   nothing in it is a `Layer`, a listener or a tool, and it calls no model.
@@ -277,8 +321,31 @@ imports `node:path` and must be caught.
   because the graph's `restatedEvent`, since removed, was exported beside it),
   `memoryEndedEvent` (`EndedWhy`: `changed`, `wrong` or `asked`, and what
   replaced it), `curatedEvent` and `curationFailedEvent`
-  (`plugin.knowledge.failed`), which the curation step writes;
-  `KNOWLEDGE_VOCABULARY` reads them. `USER_ENTITY` (`n1`, "the user",
+  (`plugin.knowledge.failed`), which the curation step writes, and
+  `knowledgeErasedEvent` (`plugin.knowledge.erased`, skippable, ADR 0046:
+  what stands at the place of a record an erasure took out, naming the
+  sources erased, `KnowledgeErasedData`); `KNOWLEDGE_VOCABULARY` reads them.
+  An owner's knowledge (ADR 0046) is a session of its own, read by its id
+  (`ownedKnowledgeId(owner)`: `OWNED_KNOWLEDGE_PREFIX`, `plugin.knowledge/`,
+  then core's `Owner`), never found in a list: `ownedKnowledgeSession(owner)`
+  reads it or creates it through `JournalStorage.create` under that id (its
+  header's owner `KNOWLEDGE_OWNER`, a racer's `SessionExists` the session
+  found), `ownedKnowledgeJournal(owner)` reads it and creates none, and
+  `knowledgeSession` and `knowledgeJournal` pass over a session under the
+  prefix (`isOwnedKnowledge`); `conversationOwner(id)` is a conversation's
+  root's owner after each `parent` (a task's and a helper's are their
+  caller's person's), a chain that goes round or past 64 a defect;
+  `eraseKnowledgeOf(owner)` erases the owner's session (`JournalErasure`);
+  `eraseSources(session, sources)` redacts, in a turn of the session waited
+  for as the curation step's are, every place `erasedPlaces(journal,
+  sources)` gives (the sources, every record naming them, restatements and
+  ends of their memories, ends whose replacement is one, names of entities
+  taken out; an entity they made stays while a memory of another source is
+  about it) as `plugin.knowledge.erased` (`ErasedSources`); the fold keeps an
+  entity whose source an erasure named and lists the erased ids
+  (`Knowledge.erased`), and `nextIds` gives no erased source's id again; a
+  curation whose source was erased while the curator was asked stores
+  nothing (neither its records nor `failed`) and answers `Erased`. `USER_ENTITY` (`n1`, "the user",
   also called "I" and "me": the prompt's English) is in every fold and in no
   record. `knowledgeOf(journal)` is pure and refuses no journal (`Knowledge`:
   `KnownEntity`s with their aliases, each once; every `KnownMemory` with its
@@ -469,7 +536,11 @@ imports `node:path` and must be caught.
   declare, no replacement API. A plugin's layer lives in an `.adapter.ts`;
   a `.usecase.ts` and an entity's functions hold no `Layer`.
 - A plugin is a folder under `plugins/`: `journal-in-process`
-  (`inProcessJournal`), `journal-web-storage` (`webStorageJournal`: a
+  (`inProcessJournal`, and `erasableInProcessJournal`, the same with its
+  `JournalErasure` over the same map, each erasure one change of it),
+  `passages-in-memory` (`inMemoryPassages()`, rows in one `Ref`, a put one
+  `Ref.modify`, words compared by `wordsOf` and scored by how many of the
+  query's a passage holds), `journal-web-storage` (`webStorageJournal`: a
   branch (`fork`) written events first and its header last, the events
   taken back when a write is refused; a
   browser's `localStorage` as a value with five members, `KeyValueStore`,
@@ -525,7 +596,14 @@ imports `node:path` and must be caught.
   cut at 80 characters with what was cut counted; vectors of two lengths,
   numbers that are no vector or a model with no name throw where written),
   `vectors-in-memory` (`inMemoryVectors()`, a map in a `Ref`, each put one
-  `Ref.modify`, whole or nothing), `knowledge` (`withKnowledge({ limit?, walk?,
+  `Ref.modify`, whole or nothing; `inMemoryVectorSpaces()`, a map of such
+  stores in one `Ref`, a drop one change), `knowledge` (`withOwnedKnowledge`
+  and `withOwnedKnowledgeByMeaning`, ADR 0046: `withKnowledge` and
+  `withKnowledgeByMeaning` over the conversation's owner's knowledge
+  (`conversationOwner`, then `ownedKnowledgeJournal`), the second searching
+  the owner's space of `VectorSpaces`, named `ownedKnowledgeId(owner)`, where
+  the first needs a `VectorStore`; no host value names the owner, so recall
+  cannot be pointed at another's; `withKnowledge({ limit?, walk?,
   speaker?, stopWords? })`, a memory wrapper needing `Sessions`: the
   knowledge session read, none created; `recallKnowledge` over the
   conversation's journal; `knowledgeNote` of what is sent added last;
@@ -790,7 +868,20 @@ imports `node:path` and must be caught.
   with the list off, the context `withKnowledge`'s; the wrapper kit;
   options refused; a model's name too long refused where the layer is
   built; `type-level:` the needs are `Sessions`, `Embedder` and
-  `VectorStore`), `tasks` (a task started in a turn and reported in one of
+  `VectorStore`), `knowledge-owners` (ADR 0046, over the real `sessions` and
+  `erasableInProcessJournal`, a scripted curator: two owners' conversations
+  curated into their own sessions and each request sent its owner's alone, a
+  task's session its caller's person's, an owner with none sent nothing and
+  given no session, the shared session never an owner's; an owner's session
+  made once by two at once; an owner erased, the other as it was; a source
+  erased, the memory it ended standing again and its words nowhere; a source
+  erased while its curator is asked, the curation storing nothing and
+  answering `Erased`; an owner erased while one is asked, the curation
+  failing and the session not made again; by meaning, each owner's vectors
+  in their own space, searched for their requests alone and dropped with
+  them), `passages` (ADR 0047: a document indexed and found by meaning and by
+  words; an embedder failing a query, words alone and why; one failing the
+  passages, the source as it was; a blank query), `tasks` (a task started in a turn and reported in one of
   its own, the program's loop and the helper quoted by `docs/kernel.md`;
   the report's words; reports in the order tasks end; a failed task's
   words; cancel; the running limit and the plugin's close; `type-level:`
@@ -912,9 +1003,19 @@ imports `node:path` and must be caught.
   `contracts/embedder/embedder.entity.functions.test.ts`: `cosine`;
   `contracts/vector-store/vector-store.entity.functions.test.ts`: the
   refusals' words and `ranked`;
+  `contracts/vector-store/vector-spaces.conformance.test.ts`,
+  `contracts/erasure/erasure.conformance.test.ts` and
+  `contracts/passages/passages.conformance.test.ts`: each kit's ids, its
+  stock plugin passing, and a careless one for each of its own checks
+  failing it alone; `contracts/passages/passages.entity.functions.test.ts`:
+  `passagesOf` (words, no white space, characters never cut, a short text,
+  white space alone, the refusals), `wordsOf` and the fusion;
   `contracts/knowledge/knowledge.entity.functions.test.ts`: `folded` in
   several scripts, the schemas' limits, the vocabulary, and the fold as a
-  table, every passed-over record among it;
+  table, every passed-over record among it; and `erasedPlaces` as a table (a
+  source whose entity a kept memory is about, one that ended a memory, one
+  whose entity goes, one that failed, two at once, none held), each
+  redacted journal's fold and that it holds none of the erased words;
   `contracts/knowledge/knowledge-source.entity.functions.test.ts`: a turn's
   parts, `leave`, each bound, long parameters, no user message;
   `contracts/knowledge/knowledge-shown.entity.functions.test.ts`: the
@@ -940,7 +1041,7 @@ imports `node:path` and must be caught.
   `send` returns the reply's text); `testing.port.ts` holds `Label`, a
   stand-in contract for `wrapping`, and `Helper`, the contract the
   `delegate` tool of `sub-agent` needs, quoted by `docs/kernel.md`. `scripts/kernel-consumer.fixture.mjs`
-  runs the storage, sessions, memory, files, embedder, vector store and feed kits, one turn of a host's own over a stack of layers,
+  runs the storage, sessions, memory, files, embedder, vector store, vector spaces, passage store, erasure and feed kits (the vector store's, the spaces', the passages' and the erasure's over Postgres too when `EFFERENT_TEST_POSTGRES_URL` is set), one turn of a host's own over a stack of layers,
   two messages queued with the inbox, a host's turn with tools (`toolTurn`)
   and a consumer's own contract
   composed as a layer, from the packed packages, on Node and on Bun
@@ -956,7 +1057,7 @@ that does). Each folder is a layer of its own, before `sdk-kernel`:
 `sdk-kernel-node-writer` (`writer/`, the one-writer lock the stores share),
 `sdk-kernel-node-model-spend` (`model-spend/`, the charge the model
 providers share), one per port (`journal-directory/`, `journal-sqlite/`,
-`journal-postgres/`, `model-openai-compatible/`, `model-anthropic/`, `embedder-openai-compatible/`, `media-directory/`, the feed's `feed-sse/`, and the workspace's
+`journal-postgres/`, `vectors-postgres/`, `model-openai-compatible/`, `model-anthropic/`, `embedder-openai-compatible/`, `media-directory/`, the feed's `feed-sse/`, and the workspace's
 `files-disk/` and `shell-process/`, which import the contract they implement
 from `sdk-kernel-contracts`), which imports core's kernel
 and the folder it shares and never another port's folder, and
@@ -1022,6 +1123,41 @@ the package roots.
   writers and no lock: the place's key refuses the second of two racing
   appends, so the turn's claim holds across processes; a dead writer's turn is
   the host's to close (`Sessions.recover`), never `recoverTurns` at start-up.
+  `erasablePostgresJournal({ schema? })` (ADR 0046, `postgres-erasure.adapter.ts`,
+  which imports the erasure contract) is the journal with its
+  `JournalErasure` built after it over the same tables, checking the store
+  row (a schema with no journal of this layout `Format`): an erase deletes
+  the session's events and header in one transaction; a redaction holds the
+  session's row (`FOR UPDATE`), checks the places, and writes each event again
+  as the stub at its place, turn and time, all at READ COMMITTED and a
+  savepoint inside the host's transaction, every `SqlError` `storageErrorOf`.
+- Vectors and passages in Postgres (`vectors-postgres/`, ADR 0047), each a
+  layer over the host's `SqlClient` and pgvector, importing the contracts it
+  implements: `postgresVectors({ schema?, space? })`
+  (`PostgresVectorsOptions`, `Layer<VectorSpaces | VectorStore,
+  IndexOpenFailed, SqlClient>`, its `VectorStore` the space `space`,
+  `default` unless named; tables `store` and `vectors`, a row a key of a
+  space with its length) and `postgresPassages({ schema? })`
+  (`PostgresIndexOptions`, `Layer<PassageStore, IndexOpenFailed, SqlClient>`;
+  `passages`, a row a passage with its model, length, vector and a `simple`
+  `tsvector` of its text kept beside it). Each opens its schema
+  (`efferent_vectors`, `efferent_passages`; `indexSchemaProblem`, the
+  journal's rule) in one transaction at READ COMMITTED (`openIndex`): under a
+  database-wide advisory lock `CREATE EXTENSION IF NOT EXISTS vector` and the
+  extension's schema read, every type, operator and function qualified with
+  it (`quotedIdentifier`); then under a lock of the schema's, the tables made
+  with a `store` row (`POSTGRES_VECTORS_STORE`, `POSTGRES_PASSAGES_STORE`,
+  `POSTGRES_INDEX_LAYOUT`) or checked, anything else `IndexOpenFailed`
+  (`Format`, left as it was; `Unavailable` with the server's words, a role
+  that may not create the extension included). A vector is passed as text
+  (`vectorText`) and cast. A search is exact: every candidate's cosine by
+  the database (`1 - <=>`, 0 for a vector of zeros), the rows at or above
+  the `limit`-th score read and ordered in code (`bestFirst`,
+  `passageOrder`), never by a collation; words are one `OR` of
+  `plainto_tsquery('simple', …)` ranked by `ts_rank`. A put is one
+  transaction under an advisory lock of its space or owner, whole or
+  nothing. A database's failure is `VectorsUnavailable` or
+  `PassagesUnavailable` (`isSqlError`, `indexSqlMessageOf`).
 - One writer per store (`writer/`, `holdWriter`): the store's layer takes the
   store as it is built, in a folder of holder files (`<n>.json`: pid, host,
   token, time), the highest number the holder; the next number is published
@@ -1261,8 +1397,19 @@ the package roots.
   unseen by another connection until the host commits, and gone when the
   host rolls back; the schemas refused, left as they were; rows that do not decode; the region `docs/kernel.md` quotes; and,
   with no database, `storageErrorOf` as a table, the schema names and a
-  client that is no Postgres client refused with nothing sent),
-  `writer/*.test.ts` (the verdict table; on each store, a second process
+  client that is no Postgres client refused with nothing sent;
+  `postgres-erasure.adapter.test.ts`: the erasure kit, a schema with no
+  journal refused, an owner's source erased and then the owner, counted by
+  the database: no row of the knowledge session holds their words and its
+  session row is gone), `vectors-postgres/*.test.ts` (the same database and
+  rules, helpers in `postgres.testing.ts`: the store's kit and the spaces'
+  kit; a vector of zeros scoring 0 and a dropped space leaving no row; four
+  layers built at once making the schema once; a journal's, a passages' and
+  another schema refused, left as they were; the passages' kit; a document
+  indexed and found by meaning and by Postgres's words, then erased by source
+  and by owner with no row left; with no database, the schema names, a
+  vector's text and a client that is no Postgres client refused with nothing
+  sent), `writer/*.test.ts` (the verdict table; on each store, a second process
   refused and the store taken over once the first is killed, a process
   refused while this one holds it; two handles of one process; another
   machine's holder, a stale one with this process's id, a file that names
@@ -1378,8 +1525,8 @@ the package roots.
 - The kernel is the package's `src` (ADR 0036): its root entry is `@xandreed/sdk`, its Node entry
   `@xandreed/sdk/node`. `quality/exports-have-consumers` runs on both (`CURATED_ENTRIES`): each export is imported by another package, a script or a doc code block, or
   is tagged `@public` at its declaration.
-- `@xandreed/sdk` (`src/index.ts`): the workflow contracts (memory's: `Memory` (`MemoryFailure`), `memoryConformance` (`MemorySubject`), `memoryWrapperConformance` (`MemoryWrapperSubject`), `Tokens`, `estimateTokens`, `estimateContext`, `messageText`, `promptMessage`, `paired`, `hostNote`, `framed`, `clipTo`, `clippedMarker`, `questionOf`, `OverBudget`, `isOverBudget`, `InvalidBudget`, `pointed` (`PointerOptions`), `resultText`, `ResultPage`, `READ_RESULT`, `READ_RESULT_PAGE`; the tool call's: `CurrentTurn`, `callTool` (`ModelToolCall`, `ToolNeeds`, `OwnTools`), `SentWhole`, `planned`, `retryable`, `AnswerCut`, `attemptEvent` (`AttemptData`), `turnsOf` (`TurnRead`, `StepRead`, `CallRead`, `ResultRead`, `MessageRead`, `ClosedRead`), and the tool `ReadResult` with its handler `readResult`; asking before acting: `Approval`, `approve`, `approveIn`, `grantsOf`, `ApprovalRequest`, `Decision`, `DecidedData`, `decidedEvent`, `APPROVAL_REFUSED` (`ApprovalRefusal`, the type `approve` fails with), `DETAIL_LIMIT`, and the wrapper `autoApprove`; skills: `defineSkill` (`Skill`, `SkillOptions`), `SkillId`, `catalogue`, `loadedOf`, `LoadedSkill`, `LOAD_SKILL`, the tool `LoadSkill`, and `skills(base, ...skills)` (`SkillSet`, `SkillTools`, `Offered`, `OwnSkills`), the one value over a host's tools and skills; the facts': `Fact`, `FactId`, `FactText`, `FACT_LIMIT`, `FACTS_OWNER`, `learnedEvent` (`LearnedData`), `forgottenEvent` (`ForgottenData`), `factsOf`, `relevant`, `factsNote`, `REMEMBER_FACT`, `FORGET_FACT`, `RememberedFact`, `FactsOptions`, and from the plugin the tools `RememberFact` and `ForgetFact`, `factTools`, `factHandlers`, `memorySession`, `rememberedFacts` and `withFacts`; the summary's: `Summarizer`, `SummaryFailed`, `summarizerConformance` (`SummarizerSubject`); what the UI shows: `View`, `TextView`, `ListView`, `TableView`, `CardView`, `ViewId`, `ViewData`, `viewEvent`, `showView`, `ProgressData`, `progressEvent`, `viewsOf` (`Shown`); the inbox's: `Inbox`, the types `InboxTurn`, `InboxTurnFailure` and `Queued`, `Ticket`, `InboxRefused`, `InboxClosed`, `inboxQueuedEvent` and its data), and the stock plugins, each a layer, with what a host needs beside them: `inProcessJournal`, `sessions` (`SessionsOptions`), `flatMemory`, `flatMemoryWith` (`FlatOptions`), `summaryMemory` (`SummaryOptions`, `summarizedEvent` and its data `SummarizedData`), `scriptedModel` (`ModelScript`, `ScriptedAnswer` with its `Calls` answer and its `Fails`, worth another try or not, before anything or after some pieces, `ScriptedCalls`), the model that follows a script, for kits and tests, the inbox: `inbox`, `inboxOf` (`InboxOptions`), and the workspace: `Files`, `FilePath`, `workspacePath`, `Expected`, `FileNotFound`, `FileChanged`, `FilesRefused`, `FilesUnavailable`, `FilePage`, `FileList`, `FileWritten`, `WrittenData`, `writtenEvent`, `FILE_PAGE`, `WRITE_LIMIT`, `LIST_LIMIT`, `PATH_LIMIT`, `READ_FILE`, `LIST_FILES`, `WRITE_FILE`, `EDIT_FILE`, `filesConformance` (`FilesSubject`), `inMemoryFiles`, and the tools `ReadFile`, `ListFiles`, `WriteFile`, `EditFile` with `fileTools` and `fileHandlers`, a shell: `Shell`, `RunRequest`, `Ran`, `RunEnded`, `ShellRefused`, `ShellUnavailable`, `CommandRun`, `RUN_COMMAND`, `COMMAND_TIMEOUT_LIMIT`, `shellConformance` (`ShellSubject`), `scriptedShell` (`ScriptedRun`), and the tool `RunCommand` with `shellTools` and `shellHandlers`, search: `Search`, `SearchQuery`, `SearchMatch`, `Found`, `PatternInvalid`, `PatternProblem`, `SearchUnavailable`, `LINE_SHOWN`, `LINE_BEFORE`, `PATTERN_LIMIT`, `SEARCH_LIMIT`, `SEARCH_FILES`, `searchConformance` (`SearchSubject`), `filesSearch` (`FilesSearchOptions`), and the tool `SearchFiles` with `searchTools` and `searchHandlers`, ranking by meaning: `Embedder`, `EmbedAs`, `EmbedFailed`, `Vector`, `cosine`, `embedderConformance` (`EmbedderSubject`), `recordedEmbedder` (`RecordedOptions`, `RecordedVectors`), `VectorStore`, `VectorKey`, `VectorEntry`, `Scored`, `SearchOptions`, `RefusedBecause`, `VectorsRefused`, `VectorsUnavailable`, `KEY_LIMIT`, `vectorStoreConformance` (`VectorStoreSubject`) and `inMemoryVectors`, knowledge kept by a curator: `Curator`, `CurationJob`, `CurationFailed`, `curatorConformance` (`CuratorSubject`), the ids and texts `SourceId`, `EntityId`, `MemoryId`, `USER_ENTITY`, `USER_NAME`, `USER_ALIASES`, `EntityName`, `EntityKind`, `ENTITY_KINDS`, `ENTITY_NAME_LIMIT`, `MemoryText`, `MemoryKind`, `MemoryDay`, `MEMORY_LIMIT`, `Quote`, `QUOTE_LIMIT`, `SourceText`, `SOURCE_LIMIT`, `SourceContext`, `CONTEXT_LIMIT`, `SaidBy`, `SourcePart`, `SourceCall`, the records `sourceEvent` (`SourceData`), `entityEvent` (`EntityData`), `aliasedEvent` (`AliasedData`), `memoryEvent` (`MemoryData`), `memoryRestatedEvent` (`MemoryRestatedData`), `memoryEndedEvent` (`MemoryEndedData`, `EndedWhy`), `curatedEvent` (`CuratedData`, `Dropped`, `DROPPED_SHOWN`), `curationFailedEvent` (`CurationFailedData`), `KNOWLEDGE_OWNER`, `KNOWLEDGE_VOCABULARY`, `KNOWLEDGE_PROMPT`, `KNOWLEDGE_CHECKS`, the fold `knowledgeOf` (`Knowledge`, `KnownEntity`, `KnownMemory`, `Ended`, `KnownSource`, `SourceState`), `standing`, `endedBy`, `nextIds` (`NextIds`), `folded`, `sourceText`, `turnSource` (`TurnSource`, `TurnSourceOptions`, `TURN_MESSAGE_SHOWN`, `TURN_RESULT_SHOWN`), `shownFor` (`ShownKnowledge`, `ShownLimits`, `SHOWN_LIMITS`), `curationPrompt` (`CurationOptions`), `reviewPrompt`, `curationOf` (`ReadCuration`, `Curation`, `CurationRef`), `staged` (`Staged`, `About`), `draftsOf`, the curation step `curate` and `curateAgain` (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`, `NOT_CURATED`), `knowledgeSession`, `knowledgeJournal`, `keptFrom` (`KeptRecords`), recall from the knowledge: `askedOf` (`Asked`), `seedsOf` (`Seed`, `SeedWay`), `keywordScores` (`ScoredMemory`), `recallKnowledge` (`KnowledgeRecall`, `FusedMemory`, `ListPlace`, `WalkedMemory`, `Bridge`, `SentMemory`), `knowledgeNote`, `knowledgeRecalledOf`, `knowledgeRecalledEvent` (`KnowledgeRecalledData`, `RecalledWhy`), `checkedKnowledgeOptions` (`KnowledgeOptions`, `KnowledgeRecallOptions`, `KNOWLEDGE_RECALL`), `KNOWLEDGE_SHOWN`, `ASKED_SHOWN`, `BEFORE_SHOWN`, and the wrapper `withKnowledge`; found by meaning too: `RecallWeights`, `WORDS_WEIGHTS`, `ByMeaning`, `FoundText`, `MeaningPlace`, `meaningTexts`, `meaningKey`, `MEANING_MODEL_LIMIT`, `SKIPPED_SHOWN`, `checkedMeaningOptions` (`MeaningOptions`, `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`) and the wrapper `withKnowledgeByMeaning`, and background tasks: `Tasks`, `TaskReports`, `TaskId`, `TaskReport`, `TaskOutcome`, `StartedTask`, `TaskRefused`, `TasksOptions`, `taskReport`, `TASKS_OWNER`, `TASK_LIMIT`, `REPORT_LIMIT`, `DEFAULT_RUNNING`, `START_TASK`, `CANCEL_TASK`, `tasks` (`TaskRun`), and the tools `StartTask`, `CancelTask` with `taskTools` and `taskHandlers`, and the stored queue (ADR 0042): `QueueId`, `Delivery`, `QueueInput`, `QueuedData`, `queuedEvent`, `QueueReceipt`, `WaitingInput`, `QueueConflict`, `QueueFull`, `QueueRefused`, `QUEUE_CAPACITY`, `INPUT_LIMIT`, `waitingOf`, `enqueued`, `takenDraft`, `steerable`, `enqueue`, `takeSteers`, `takeNext`. No loop and no tool service: the host writes its turn over these, core's conversation records and Effect AI's `Toolkit` (ADRs 0003 and 0004). A first cut: it changes as the parts it leaves out return.
-- `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`), `postgresJournal` (`PostgresJournalOptions`, `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`) and `JournalOpenFailed` (`OpenRefusal`); the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`, `OpenAiCompatibleTimeouts`, with `OpenAiCompatibleRequest` (`OpenAiCompatibleRequestOptions`), a call's own body fields, and `OPENAI_COMPATIBLE_FILE_LIMIT`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the feed's SSE peer `sseNodePeer` (`SseNodePeerOptions`, `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.
+- `@xandreed/sdk` (`src/index.ts`): the workflow contracts (memory's: `Memory` (`MemoryFailure`), `memoryConformance` (`MemorySubject`), `memoryWrapperConformance` (`MemoryWrapperSubject`), `Tokens`, `estimateTokens`, `estimateContext`, `messageText`, `promptMessage`, `paired`, `hostNote`, `framed`, `clipTo`, `clippedMarker`, `questionOf`, `OverBudget`, `isOverBudget`, `InvalidBudget`, `pointed` (`PointerOptions`), `resultText`, `ResultPage`, `READ_RESULT`, `READ_RESULT_PAGE`; the tool call's: `CurrentTurn`, `callTool` (`ModelToolCall`, `ToolNeeds`, `OwnTools`), `SentWhole`, `planned`, `retryable`, `AnswerCut`, `attemptEvent` (`AttemptData`), `turnsOf` (`TurnRead`, `StepRead`, `CallRead`, `ResultRead`, `MessageRead`, `ClosedRead`), and the tool `ReadResult` with its handler `readResult`; asking before acting: `Approval`, `approve`, `approveIn`, `grantsOf`, `ApprovalRequest`, `Decision`, `DecidedData`, `decidedEvent`, `APPROVAL_REFUSED` (`ApprovalRefusal`, the type `approve` fails with), `DETAIL_LIMIT`, and the wrapper `autoApprove`; skills: `defineSkill` (`Skill`, `SkillOptions`), `SkillId`, `catalogue`, `loadedOf`, `LoadedSkill`, `LOAD_SKILL`, the tool `LoadSkill`, and `skills(base, ...skills)` (`SkillSet`, `SkillTools`, `Offered`, `OwnSkills`), the one value over a host's tools and skills; the facts': `Fact`, `FactId`, `FactText`, `FACT_LIMIT`, `FACTS_OWNER`, `learnedEvent` (`LearnedData`), `forgottenEvent` (`ForgottenData`), `factsOf`, `relevant`, `factsNote`, `REMEMBER_FACT`, `FORGET_FACT`, `RememberedFact`, `FactsOptions`, and from the plugin the tools `RememberFact` and `ForgetFact`, `factTools`, `factHandlers`, `memorySession`, `rememberedFacts` and `withFacts`; the summary's: `Summarizer`, `SummaryFailed`, `summarizerConformance` (`SummarizerSubject`); what the UI shows: `View`, `TextView`, `ListView`, `TableView`, `CardView`, `ViewId`, `ViewData`, `viewEvent`, `showView`, `ProgressData`, `progressEvent`, `viewsOf` (`Shown`); the inbox's: `Inbox`, the types `InboxTurn`, `InboxTurnFailure` and `Queued`, `Ticket`, `InboxRefused`, `InboxClosed`, `inboxQueuedEvent` and its data), and the stock plugins, each a layer, with what a host needs beside them: `inProcessJournal`, `sessions` (`SessionsOptions`), `flatMemory`, `flatMemoryWith` (`FlatOptions`), `summaryMemory` (`SummaryOptions`, `summarizedEvent` and its data `SummarizedData`), `scriptedModel` (`ModelScript`, `ScriptedAnswer` with its `Calls` answer and its `Fails`, worth another try or not, before anything or after some pieces, `ScriptedCalls`), the model that follows a script, for kits and tests, the inbox: `inbox`, `inboxOf` (`InboxOptions`), and the workspace: `Files`, `FilePath`, `workspacePath`, `Expected`, `FileNotFound`, `FileChanged`, `FilesRefused`, `FilesUnavailable`, `FilePage`, `FileList`, `FileWritten`, `WrittenData`, `writtenEvent`, `FILE_PAGE`, `WRITE_LIMIT`, `LIST_LIMIT`, `PATH_LIMIT`, `READ_FILE`, `LIST_FILES`, `WRITE_FILE`, `EDIT_FILE`, `filesConformance` (`FilesSubject`), `inMemoryFiles`, and the tools `ReadFile`, `ListFiles`, `WriteFile`, `EditFile` with `fileTools` and `fileHandlers`, a shell: `Shell`, `RunRequest`, `Ran`, `RunEnded`, `ShellRefused`, `ShellUnavailable`, `CommandRun`, `RUN_COMMAND`, `COMMAND_TIMEOUT_LIMIT`, `shellConformance` (`ShellSubject`), `scriptedShell` (`ScriptedRun`), and the tool `RunCommand` with `shellTools` and `shellHandlers`, search: `Search`, `SearchQuery`, `SearchMatch`, `Found`, `PatternInvalid`, `PatternProblem`, `SearchUnavailable`, `LINE_SHOWN`, `LINE_BEFORE`, `PATTERN_LIMIT`, `SEARCH_LIMIT`, `SEARCH_FILES`, `searchConformance` (`SearchSubject`), `filesSearch` (`FilesSearchOptions`), and the tool `SearchFiles` with `searchTools` and `searchHandlers`, ranking by meaning: `Embedder`, `EmbedAs`, `EmbedFailed`, `Vector`, `cosine`, `embedderConformance` (`EmbedderSubject`), `recordedEmbedder` (`RecordedOptions`, `RecordedVectors`), `VectorStore`, `VectorKey`, `VectorEntry`, `Scored`, `SearchOptions`, `RefusedBecause`, `VectorsRefused`, `VectorsUnavailable`, `KEY_LIMIT`, `vectorStoreConformance` (`VectorStoreSubject`) and `inMemoryVectors`, spaces of vectors (ADR 0047): `VectorSpaces`, `SpaceName`, `vectorSpacesConformance` (`VectorSpacesSubject`) and `inMemoryVectorSpaces`, erasure (ADR 0046): `JournalErasure`, `redactedEvent`, `journalErasureConformance` (`JournalErasureSubject`) and `erasableInProcessJournal`, passages (ADR 0047): `PassageStore`, `PassageText`, `PASSAGE_LIMIT`, `PassageSource`, `PassageEntry`, `FoundPassage`, `PassageSearch`, `PassagesRefused` (`PassagesRefusedBecause`), `PassagesUnavailable`, `passagesOf` (`PassageSplit`), `passageOrder`, `indexPassages`, `findPassages` (`FindPassagesOptions`, `FoundPassages`, `FusedPassage`), `passageStoreConformance` (`PassageStoreSubject`) and `inMemoryPassages`, knowledge kept by a curator: `Curator`, `CurationJob`, `CurationFailed`, `curatorConformance` (`CuratorSubject`), the ids and texts `SourceId`, `EntityId`, `MemoryId`, `USER_ENTITY`, `USER_NAME`, `USER_ALIASES`, `EntityName`, `EntityKind`, `ENTITY_KINDS`, `ENTITY_NAME_LIMIT`, `MemoryText`, `MemoryKind`, `MemoryDay`, `MEMORY_LIMIT`, `Quote`, `QUOTE_LIMIT`, `SourceText`, `SOURCE_LIMIT`, `SourceContext`, `CONTEXT_LIMIT`, `SaidBy`, `SourcePart`, `SourceCall`, the records `sourceEvent` (`SourceData`), `entityEvent` (`EntityData`), `aliasedEvent` (`AliasedData`), `memoryEvent` (`MemoryData`), `memoryRestatedEvent` (`MemoryRestatedData`), `memoryEndedEvent` (`MemoryEndedData`, `EndedWhy`), `curatedEvent` (`CuratedData`, `Dropped`, `DROPPED_SHOWN`), `curationFailedEvent` (`CurationFailedData`), `knowledgeErasedEvent` (`KnowledgeErasedData`), `KNOWLEDGE_OWNER`, `KNOWLEDGE_VOCABULARY`, `KNOWLEDGE_PROMPT`, `KNOWLEDGE_CHECKS`, the fold `knowledgeOf` (`Knowledge`, `KnownEntity`, `KnownMemory`, `Ended`, `KnownSource`, `SourceState`), `standing`, `endedBy`, `nextIds` (`NextIds`), `folded`, `sourceText`, `turnSource` (`TurnSource`, `TurnSourceOptions`, `TURN_MESSAGE_SHOWN`, `TURN_RESULT_SHOWN`), `shownFor` (`ShownKnowledge`, `ShownLimits`, `SHOWN_LIMITS`), `curationPrompt` (`CurationOptions`), `reviewPrompt`, `curationOf` (`ReadCuration`, `Curation`, `CurationRef`), `staged` (`Staged`, `About`), `draftsOf`, the curation step `curate` and `curateAgain` (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`, `NOT_CURATED`), `knowledgeSession`, `knowledgeJournal`, `keptFrom` (`KeptRecords`), knowledge per owner (ADR 0046): `OWNED_KNOWLEDGE_PREFIX`, `ownedKnowledgeId`, `ownedKnowledgeSession`, `ownedKnowledgeJournal`, `conversationOwner`, `eraseKnowledgeOf`, `erasedPlaces`, `eraseSources` (`ErasedSources`), and the wrappers `withOwnedKnowledge` and `withOwnedKnowledgeByMeaning`, recall from the knowledge: `askedOf` (`Asked`), `seedsOf` (`Seed`, `SeedWay`), `keywordScores` (`ScoredMemory`), `recallKnowledge` (`KnowledgeRecall`, `FusedMemory`, `ListPlace`, `WalkedMemory`, `Bridge`, `SentMemory`), `knowledgeNote`, `knowledgeRecalledOf`, `knowledgeRecalledEvent` (`KnowledgeRecalledData`, `RecalledWhy`), `checkedKnowledgeOptions` (`KnowledgeOptions`, `KnowledgeRecallOptions`, `KNOWLEDGE_RECALL`), `KNOWLEDGE_SHOWN`, `ASKED_SHOWN`, `BEFORE_SHOWN`, and the wrapper `withKnowledge`; found by meaning too: `RecallWeights`, `WORDS_WEIGHTS`, `ByMeaning`, `FoundText`, `MeaningPlace`, `meaningTexts`, `meaningKey`, `MEANING_MODEL_LIMIT`, `SKIPPED_SHOWN`, `checkedMeaningOptions` (`MeaningOptions`, `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`) and the wrapper `withKnowledgeByMeaning`, and background tasks: `Tasks`, `TaskReports`, `TaskId`, `TaskReport`, `TaskOutcome`, `StartedTask`, `TaskRefused`, `TasksOptions`, `taskReport`, `TASKS_OWNER`, `TASK_LIMIT`, `REPORT_LIMIT`, `DEFAULT_RUNNING`, `START_TASK`, `CANCEL_TASK`, `tasks` (`TaskRun`), and the tools `StartTask`, `CancelTask` with `taskTools` and `taskHandlers`, and the stored queue (ADR 0042): `QueueId`, `Delivery`, `QueueInput`, `QueuedData`, `queuedEvent`, `QueueReceipt`, `WaitingInput`, `QueueConflict`, `QueueFull`, `QueueRefused`, `QUEUE_CAPACITY`, `INPUT_LIMIT`, `waitingOf`, `enqueued`, `takenDraft`, `steerable`, `enqueue`, `takeSteers`, `takeNext`. No loop and no tool service: the host writes its turn over these, core's conversation records and Effect AI's `Toolkit` (ADRs 0003 and 0004). A first cut: it changes as the parts it leaves out return.
+- `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`), `postgresJournal` (`PostgresJournalOptions`, `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), `erasablePostgresJournal` and `JournalOpenFailed` (`OpenRefusal`); vectors and passages in Postgres `postgresVectors` (`PostgresVectorsOptions`) and `postgresPassages` (`PostgresIndexOptions`), with `IndexOpenFailed`, `POSTGRES_VECTORS_STORE`, `POSTGRES_PASSAGES_STORE` and `POSTGRES_INDEX_LAYOUT`; the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`, `OpenAiCompatibleTimeouts`, with `OpenAiCompatibleRequest` (`OpenAiCompatibleRequestOptions`), a call's own body fields, and `OPENAI_COMPATIBLE_FILE_LIMIT`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the feed's SSE peer `sseNodePeer` (`SseNodePeerOptions`, `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.
 - `@xandreed/sdk`, the media store (ADR 0034): `MediaStore`, `MediaHash`, `MediaRefused` (`MediaRefusedBecause`), `MediaUnavailable`, `MediaDamaged`, `MEDIA_LIMIT`, `mediaHashOf`, `checkedBytes`, `mediaStoreConformance` (`MediaStoreSubject`) and `inMemoryMedia` (`InMemoryMediaOptions`). The contract (`contracts/media`): its entities, the pure SHA-256 and the byte check both stores call, and its kit, whose self-test (`media.conformance.test.ts`) holds the eight ids and a careless store for each, failing that check alone; `plugins/media-in-memory`: a map in a `Ref`.
 - `@xandreed/sdk`, a feed for a browser (ADR 0039): `Feed`, `FeedProjection`, `FeedFramesOptions`, `FeedFailure`, `SsePeer`, `FeedEvent`, `FeedData`, `FeedPayload`, `FeedRecord`, `FeedLive`, `FeedReady`, `FeedHeartbeat`, `FeedFrame`, `FeedRefused` (`FeedRefusedBecause`), `FeedPayloadInvalid`, `ssePreamble`, `LIVE_HELD`, `FEED_PAGE`, `encodeSse`, `payloadOf`, `afterOf`, `statusOf`, `ownedJournal`, `serveSse`, `feedConformance` (`FeedSubject`) and `feed` (`FeedOptions`, `FEED_TIMING`). Tests: `contracts/feed/feed.entity.functions.test.ts` (each frame's block pinned, a name that could end its line refused, `payloadOf`, `afterOf`, `nextPollMs`), `contracts/feed/feed.usecase.test.ts` (`serveSse`: the blocks and one end, a failure before the first frame answered 403, 503 or 500 with nothing written, a failure after a frame ending the response, a client that leaves never ended; `ownedJournal`'s refusals), `contracts/feed/feed.conformance.test.ts` (the seven ids, the stock feed passing, and a careless feed for each check failing it alone, `live` by three: live frames before ready, as records, with a seq), `plugins/feed/feed.adapter.test.ts` (the kit; a record stored inside the first read arriving at once with polls a minute apart, which fails when the wake is followed after the read; a record stored after ready arriving long before a poll; one another process stored arriving by polling; a projection's none moving the cursor; the longest duration; a heartbeat `heartbeatMs` after the last frame, a live one included, on Effect's test clock, which fails with the wait left to the poll; a cursor at the end, and one past it seeing only the record past it; a journal of 1,202 records projected 500 before its first frame; a live stream never pulled for a refused feed; a live stream that ends or fails; a payload no feed can send; the stream's services reaching the projection; options refused, a poll cap over the heartbeat among them).
 

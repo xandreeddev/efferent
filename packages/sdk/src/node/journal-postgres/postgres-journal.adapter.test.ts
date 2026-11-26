@@ -93,9 +93,9 @@ const storageSubject: JournalStorageSubject = {
 }
 
 const sessionsSubject: SessionsSubject = {
-  open: (core) => Effect.gen(function* () {
+  open: (core, around) => Effect.gen(function* () {
     const storage = yield* storageIn(yield* freshSchema)
-    const built = yield* Layer.build(sessions().pipe(Layer.provide(Layer.merge(Layer.succeed(Core, core), Layer.succeed(JournalStorage, storage)))))
+    const built = yield* Layer.build(sessions().pipe(Layer.provide(Layer.merge(Layer.succeed(Core, core), Layer.succeed(JournalStorage, around(storage))))))
     return { sessions: Context.get(built, Sessions), storage }
   }),
 }

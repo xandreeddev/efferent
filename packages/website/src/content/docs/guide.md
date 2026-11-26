@@ -1822,6 +1822,42 @@ name in a script written without spaces is not found as a run of whole
 words, and a memory about no entity is not shown to the curator again.
 ADR 0022 has the measurements and their limits.
 
+### Knowledge per owner, and erasing it
+
+A host that serves many people from one store keeps each person's knowledge
+in a session of its own, read by its id (`ownedKnowledgeId(owner)`: the
+prefix `plugin.knowledge/` and the owner), never looked for in a list
+(ADR 0046). A conversation's owner is its root's (`conversationOwner`: a
+task's session or a helper's is its caller's person's), and the host curates
+each turn into that owner's session:
+
+```ts
+/** After a turn is answered: the turn as a source, curated into the knowledge of the conversation's owner. */
+const keepTurn = (conversation: SessionId, turn: number) => Effect.gen(function* () {
+  const all = yield* Sessions
+  const said = turnSource(turnsOf((yield* all.read(conversation)).events), TurnNumber.make(turn))
+  if (Option.isNone(said)) return Option.none<CurationOutcome>()
+  const session = yield* ownedKnowledgeSession(yield* conversationOwner(conversation))
+  return Option.some(yield* curate(session, { said: said.value.said, context: said.value.context, at: NOON, from: { session: conversation, turn: TurnNumber.make(turn) } }))
+})
+```
+
+`withOwnedKnowledge` and `withOwnedKnowledgeByMeaning` recall for each
+request from the conversation's owner's knowledge alone, the second among
+the owner's vectors, kept in the space of `VectorSpaces` named after the
+owner's session; no option names the owner, so recall cannot be pointed at
+another's. A store that can erase gives `JournalErasure` beside
+`JournalStorage` (`erasableInProcessJournal`, and `erasablePostgresJournal`
+on the Node entry): `eraseKnowledgeOf(owner)` removes the owner's session,
+and `eraseSources(session, sources)` replaces, at their places, every record
+that holds what the sources said or what was made of it with
+`plugin.knowledge.erased`, so a memory a source ended stands again. The
+owner's vectors are an index of the journal: the host drops the owner's
+space, and the next request embeds what stands again. Documents a person
+brought are a `PassageStore`'s, by source (`indexPassages`,
+`findPassages`), erased by source or by owner (ADR 0047); on the Node entry
+`postgresVectors` and `postgresPassages` keep both in Postgres with pgvector.
+
 ## The inbox: queueing messages for a turn
 
 The inbox is a plugin over the host's own turn, and the proof that a plugin

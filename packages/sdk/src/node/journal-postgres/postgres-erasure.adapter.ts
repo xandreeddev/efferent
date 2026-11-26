@@ -1,0 +1,109 @@
+import { Effect, Layer, Option, Result, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import type { SqlError } from "effect/sql"
+import { JournalStorageError, StoredEvent } from "@xandreed/core"
+import type { JournalStorage } from "@xandreed/core"
+import type { SessionId } from "@xandreed/core"
+import { redactedEvent, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
+import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
+import { JournalOpenFailed } from "../writer/writer.entity.js"
+import { postgresJournal } from "./postgres-journal.adapter.js"
+import { DEFAULT_POSTGRES_SCHEMA, EventRow, PlaceRow, POSTGRES_LAYOUT, POSTGRES_STORE, PostgresMarker } from "./postgres-journal.entity.js"
+import type { PostgresJournalOptions } from "./postgres-journal.entity.js"
+import { schemaProblem, sqlMessageOf, storageErrorOf } from "./postgres-journal.entity.functions.js"
+
+const eventJson = Schema.fromJsonString(StoredEvent)
+const decodeEvent = Schema.decodeUnknownResult(eventJson)
+const encodeEvent = Schema.encodeUnknownEffect(eventJson)
+const decodeMarker = Schema.decodeUnknownResult(PostgresMarker)
+const decodeEventRow = Schema.decodeUnknownResult(EventRow)
+const decodePlace = Schema.decodeUnknownResult(PlaceRow)
+const decodeThere = Schema.decodeUnknownResult(Schema.Struct({ there: Schema.Boolean }))
+
+const missing = (id: SessionId) => new JournalStorageError({ reason: "SessionMissing", message: `no session ${id}` })
+const unreadable = (what: string) => new JournalStorageError({ reason: "Unreadable", message: `${what} is not a journal's` })
+
+/**
+ * Erasure of the journals in a Postgres schema (ADR 0046): `JournalErasure` over the tables `postgresJournal` keeps in
+ * the same schema (`efferent` unless the host names another), on the host's `SqlClient`. As the layer is built it
+ * checks the schema's `store` row: a schema that holds no journal of this layout is refused (`JournalOpenFailed`,
+ * `Format`), and nothing is written to it. It makes no table: `erasablePostgresJournal` builds it over the journal,
+ * which does.
+ *
+ * - `erase(id)`: the session's events and header deleted in one transaction.
+ * - `redact(id, places, stub)`: in one transaction, the session's place checked, each event at the places read and
+ *   written again as the stub at its place, with its turn and time (`redactedEvent`); a place the journal does not
+ *   hold refuses the whole (`SeqConflict`) before anything is written.
+ *
+ * Each runs at READ COMMITTED, and inside a transaction the host opened on the same client is a savepoint of it, as
+ * the journal's own calls are (ADR 0038). Every `SqlError` is the journal's `storageErrorOf`. Each call is one span,
+ * `journal_postgres.<call>`.
+ */
+export const postgresJournalErasure = (options: PostgresJournalOptions = {}): Layer.Layer<JournalErasure, JournalOpenFailed, SqlClient.SqlClient> => Layer.effect(JournalErasure, Effect.gen(function* () {
+  const schema = options.schema ?? DEFAULT_POSTGRES_SCHEMA
+  yield* Option.match(schemaProblem(schema), { onNone: () => Effect.void, onSome: (problem) => Effect.die(new Error(problem)) })
+  const sql = (yield* SqlClient.SqlClient).withoutTransforms()
+  const table = (name: string) => sql(`${schema}.${name}`)
+  const sessions = table("sessions")
+  const events = table("events")
+  const format = (message: string) => new JournalOpenFailed({ reason: "Format", store: schema, message })
+  if (!sql.onDialectOrElse({ pg: () => true, orElse: () => false })) {
+    return yield* Effect.fail(format(`the client of the journal's schema ${schema} is not a Postgres client`))
+  }
+  /** One of the erasure's own transactions, at READ COMMITTED, as the journal's are. */
+  const own = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+    sql.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED"))
+
+  // The schema must hold a journal of this layout: its store row is read, and nothing else is.
+  const marked = yield* sql`SELECT to_regclass(${`${schema}.store`}) IS NOT NULL AS there`.pipe(
+    Effect.flatMap((rows) => Result.getOrElse(decodeThere(rows[0]), () => ({ there: false })).there
+      ? sql`SELECT store, layout FROM ${table("store")}`
+      : Effect.succeed([])),
+    Effect.catchTag("SqlError", (cause) => Effect.fail(new JournalOpenFailed({ reason: "Unavailable", store: schema, message: `the journal's schema ${schema} could not be read: ${sqlMessageOf(cause)}`, cause }))),
+  )
+  const marker = marked.length === 1 ? decodeMarker(marked[0]) : Result.fail(undefined)
+  if (Result.isFailure(marker) || marker.success.store !== POSTGRES_STORE || marker.success.layout !== POSTGRES_LAYOUT) {
+    return yield* Effect.fail(format(`the schema ${schema} holds no journal of layout ${POSTGRES_LAYOUT}: there is nothing of a journal's to erase`))
+  }
+
+  /** A call's database failure as the contract says it. */
+  const refused = (what: string) => <A, R>(call: Effect.Effect<A, JournalStorageError | SqlError.SqlError, R>) =>
+    Effect.catchTag(call, "SqlError", (error) => Effect.fail(storageErrorOf(what, error)))
+
+  return JournalErasure.of({
+    erase: Effect.fn("journal_postgres.erase")(function* (id) {
+      return yield* refused(`session ${id} could not be erased`)(own(Effect.gen(function* () {
+        yield* sql`DELETE FROM ${events} WHERE session = ${id}`
+        const deleted = yield* sql`DELETE FROM ${sessions} WHERE id = ${id} RETURNING id`
+        return deleted.length > 0
+      })))
+    }),
+    redact: Effect.fn("journal_postgres.redact")(function* (id, places, stub) {
+      return yield* refused(`events of ${id} could not be redacted`)(own(Effect.gen(function* () {
+        // The session's row is held for the transaction, so its place does not move under the check.
+        const held = yield* sql`SELECT id FROM ${sessions} WHERE id = ${id} FOR UPDATE`
+        if (held.length === 0) return yield* Effect.fail(missing(id))
+        const place = yield* Effect.fromResult(Result.mapError(decodePlace((yield* sql`SELECT true AS there, (SELECT max(seq) FROM ${events} WHERE session = ${id}) AS last`)[0]), () => unreadable(`the place of ${id}`)))
+        yield* Option.match(refusedPlaces(id, place.last ?? 0, places), { onNone: () => Effect.void, onSome: Effect.fail })
+        if (places.length === 0) return
+        const rows = yield* sql`SELECT seq, event FROM ${events} WHERE session = ${id} AND seq IN ${sql.in([...new Set(places)])} FOR UPDATE`
+        for (const row of rows) {
+          const read = yield* Effect.fromResult(Result.mapError(decodeEventRow(row), () => unreadable(`an event row of ${id}`)))
+          const event = yield* Effect.fromResult(Result.mapError(decodeEvent(read.event), () => unreadable(`the event at place ${read.seq} of ${id}`)))
+          const text = yield* Effect.orDie(encodeEvent(redactedEvent(event, stub)))
+          yield* sql`UPDATE ${events} SET event = ${text} WHERE session = ${id} AND seq = ${read.seq}`
+        }
+      })))
+    }),
+  })
+}))
+
+/**
+ * Journals in a schema of a Postgres database that can also be erased (ADR 0046): `postgresJournal`, which makes or
+ * checks the schema as it is built, then its `JournalErasure` over the same tables (`postgresJournalErasure`), on the
+ * host's `SqlClient`. The options and the refusals are the journal's.
+ *
+ * @public
+ */
+export const erasablePostgresJournal = (options: PostgresJournalOptions = {}): Layer.Layer<JournalStorage | JournalErasure, JournalOpenFailed, SqlClient.SqlClient> =>
+  postgresJournalErasure(options).pipe(Layer.provideMerge(postgresJournal(options)))

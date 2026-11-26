@@ -1,0 +1,100 @@
+import { describe, expect, test } from "bun:test"
+import { Context, Effect, Exit, Layer } from "effect"
+import { Reactivity } from "effect/reactivity"
+import { SqlClient, Statement } from "effect/sql"
+import type { Scope } from "effect"
+import { SpaceName, VectorKey, VectorSpaces, vectorSpacesConformance, VectorStore, vectorStoreConformance } from "../../index.js"
+import { postgresJournal } from "../journal-postgres/postgres-journal.adapter.js"
+import { failedChecks } from "../testing.js"
+import { postgresPassages } from "./postgres-passages.adapter.js"
+import { POSTGRES_INDEX_LAYOUT, POSTGRES_VECTORS_STORE } from "./postgres-index.entity.js"
+import { indexSchemaProblem, vectorText } from "./postgres-index.entity.functions.js"
+import { postgresVectors } from "./postgres-vectors.adapter.js"
+import { freshSchema, onDatabase, pgClient, postgresOff, rowsHolding } from "./postgres.testing.js"
+
+/*
+ * Vectors in Postgres with pgvector (ADR 0047), over `@effect/sql-pg`, against the database `EFFERENT_TEST_POSTGRES_URL`
+ * names: the store's kit and the kit of spaces, a fresh schema per check; layers built at once over a new schema; a
+ * dropped space gone from the table; the schemas refused. The names and the vector's text run without a database.
+ */
+
+type SpacesShape = Context.Service.Shape<typeof VectorSpaces>
+
+/** The layer over a schema, on a client of its own, built in the scope. */
+const builtIn = (schema: string) => Effect.orDie(Layer.build(postgresVectors({ schema }).pipe(Layer.provide(pgClient()))))
+const spacesIn = (schema: string): Effect.Effect<SpacesShape, never, Scope.Scope> => Effect.map(builtIn(schema), (built) => Context.get(built, VectorSpaces))
+
+const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect))
+
+describe("vectors in Postgres", () => {
+  test("a schema's name is 1 to 63 lower-case letters, digits and underscores, and a vector is passed as its numbers' text", () => {
+    expect(["efferent_vectors", "_v2"].map(indexSchemaProblem).every((problem) => problem._tag === "None")).toBe(true)
+    expect(["", "Vectors", "2v", "a-b", "pg_vectors", "a".repeat(64)].map(indexSchemaProblem).every((problem) => problem._tag === "Some")).toBe(true)
+    expect(vectorText([1, -0.5, 0.25, 1e-7])).toBe("[1,-0.5,0.25,1e-7]")
+  })
+
+  test("a client that is no Postgres client is refused, and nothing is sent to it", async () => {
+    const sent = { statements: 0 }
+    const sqlite = Layer.effect(SqlClient.SqlClient, SqlClient.make({
+      acquirer: Effect.suspend(() => { sent.statements += 1; return Effect.die(new Error("no connection")) }),
+      compiler: Statement.makeCompilerSqlite(),
+      driver: "sqlite-stand-in",
+      spanAttributes: [],
+    })).pipe(Layer.provide(Reactivity.layer))
+    const refusal = await Effect.runPromise(Effect.scoped(Effect.flip(Layer.build(postgresVectors().pipe(Layer.provide(sqlite))))))
+    expect([refusal.reason, refusal.schema, refusal.message, sent.statements]).toEqual(["Format", "efferent_vectors", "the client of the index's schema efferent_vectors is not a Postgres client", 0])
+  })
+
+  test.skipIf(postgresOff)("its VectorStore passes the store's kit", async () => {
+    const checks = vectorStoreConformance({ open: Effect.flatMap(freshSchema, (schema) => Effect.map(builtIn(schema), (built) => Context.get(built, VectorStore))) })
+    expect(await failedChecks(checks)).toEqual([])
+  }, 60_000)
+
+  test.skipIf(postgresOff)("its spaces pass the kit of spaces", async () => {
+    expect(await failedChecks(vectorSpacesConformance({ open: Effect.flatMap(freshSchema, spacesIn) }))).toEqual([])
+  }, 60_000)
+
+  test.skipIf(postgresOff)("a vector of zeros scores 0, and a dropped space leaves no row of its own in the table", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const spaces = yield* spacesIn(schema)
+      const owner = spaces.space(SpaceName.make("plugin.knowledge/ana"))
+      yield* owner.put([{ key: VectorKey.make("owners-model\nAna Silva has parrot Pip."), vector: [0.9, 0.1] }, { key: VectorKey.make("zeros"), vector: [0, 0] }])
+      yield* spaces.space(SpaceName.make("plugin.knowledge/bruno")).put([{ key: VectorKey.make("owners-model\nBruno Reis has a cat."), vector: [0.1, 0.9] }])
+      const found = yield* owner.search([1, 0], { limit: 5 })
+      const zero = yield* owner.search([0, 0], { limit: 5 })
+      const before = yield* rowsHolding(schema, "vectors", "key", "parrot")
+      yield* spaces.drop(SpaceName.make("plugin.knowledge/ana"))
+      const after = yield* rowsHolding(schema, "vectors", "key", "parrot")
+      const left = yield* rowsHolding(schema, "vectors", "key", "cat")
+      return { found: found.map((one) => [one.key, Number(one.score.toFixed(6))]), zero: zero.map((one) => one.score), before, after, left }
+    }))
+    expect<unknown>(result).toEqual({ found: [["owners-model\nAna Silva has parrot Pip.", 0.993884], ["zeros", 0]], zero: [0, 0], before: 1, after: 0, left: 1 })
+  }, 30_000)
+
+  test.skipIf(postgresOff)("four layers built at once over a new schema make it once, and a fifth finds it as theirs", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      yield* Effect.all([builtIn(schema), builtIn(schema), builtIn(schema), builtIn(schema)], { concurrency: 4 })
+      yield* builtIn(schema)
+      return yield* onDatabase((sql) => sql<{ readonly store: string; readonly layout: number }>`SELECT store, layout FROM ${sql(`${schema}.store`)}`)
+    }))
+    expect(result).toEqual([{ store: POSTGRES_VECTORS_STORE, layout: POSTGRES_INDEX_LAYOUT }])
+  }, 60_000)
+
+  test.skipIf(postgresOff)("a schema of a journal, of passages, or of other tables is refused and left as it was", async () => {
+    const result = await run(Effect.gen(function* () {
+      const journal = yield* freshSchema
+      yield* Effect.orDie(Layer.build(postgresJournal({ schema: journal }).pipe(Layer.provide(pgClient()))))
+      const passages = yield* freshSchema
+      yield* Effect.orDie(Layer.build(postgresPassages({ schema: passages }).pipe(Layer.provide(pgClient()))))
+      const other = yield* freshSchema
+      yield* onDatabase((sql) => Effect.andThen(sql`CREATE SCHEMA ${sql(other)}`, sql`CREATE TABLE ${sql(`${other}.notes`)} (text text)`))
+      const refused = (schema: string) => Effect.map(Effect.exit(Layer.build(postgresVectors({ schema }).pipe(Layer.provide(pgClient())))), (exit) =>
+        Exit.match(exit, { onSuccess: () => "opened", onFailure: (cause) => (cause.reasons[0]?._tag === "Fail" ? `${cause.reasons[0].error.reason}` : "died") }))
+      const tables = yield* onDatabase((sql) => sql<{ readonly n: number }>`SELECT count(*)::int AS n FROM pg_catalog.pg_tables WHERE schemaname = ${other}`)
+      return { journal: yield* refused(journal), passages: yield* refused(passages), other: yield* refused(other), tables: tables[0]?.n }
+    }))
+    expect(result).toEqual({ journal: "Format", passages: "Format", other: "Format", tables: 1 })
+  }, 30_000)
+})
