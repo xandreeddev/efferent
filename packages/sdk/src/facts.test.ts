@@ -200,6 +200,20 @@ describe("facts", () => {
     expect(factsOf(held)).toEqual([])
   })
 
+  test("a fact stored while other writers keep taking the place of its turn's end is remembered: the tool answers with its id, and the turn closes", async () => {
+    const noted = storedEvent("notes", "taken", { data: Schema.Struct({}), skippable: true, tags: ["trace"] })
+    const { conversations, memory: held } = await Effect.runPromise(run(
+      [calls(remember("The user's name is Ana.")), says("Noted.")],
+      [["My name is Ana."]],
+      // The first end stored is the memory session's: its place is taken twenty times, more than any write but an end tries.
+      anotherWriterBefore("core.session.turn.ended", () => stored(noted, {}), 20),
+    ))
+    expect(results(conversations[0]?.journal ?? [])).toEqual([["rememberFact", { id: "f1" }, false]])
+    expect(factsOf(held).map((fact) => String(fact.id))).toEqual(["f1"])
+    expect(names(held).at(-1)).toBe("core.session.turn.ended")
+    expect(names(held).filter((name) => name === noted.name)).toHaveLength(20)
+  })
+
   test("a text that is no fact and an id no fact has are failed results in fixed words, and store nothing", async () => {
     const { conversations, memory: held } = await Effect.runPromise(run(
       [calls(remember("Two\nlines."), remember("x".repeat(301)), remember("   "), forget("f9"), forget("the name")), says("Sorry.")],

@@ -403,20 +403,17 @@ describe("a place another writer's note took (ADR 0040)", () => {
     expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Completed" } })
   })
 
-  test("taken every time the end tries, leaves the turn open, as the journal says: the caller gets Contended, and recover closes it", async () => {
+  test("taken however many times the end tries, has the end stored after them all: the body is stored, so the end never gives up, and the turn closes", async () => {
     const result = await run(Effect.gen(function* () {
-      const { plugins: [turns, other], taken, names } = yield* over(2)
-      if (turns === undefined || other === undefined) return yield* Effect.die("no session plugins")
+      const { plugins: [turns], taken, names } = yield* over(1)
+      if (turns === undefined) return yield* Effect.die("no session plugin")
       const id = yield* turns.create({ owner })
-      const refused = yield* Effect.flip(turns.turn(id, () => taken(ENDED, 8, note)))
-      const open = yield* names(id)
-      // The writer lives, and the turn is open in the journal: another plugin over the store closes it once the host says so.
-      const closed = yield* other.recover(id)
-      return { refused, open, closed, next: yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn))) }
+      const value = yield* turns.turn(id, (session) => Effect.andThen(session.append(stored(noted, {})), Effect.as(taken(ENDED, 40, note), "done")))
+      return { value, names: yield* names(id), last: (yield* turns.read(id)).events.at(-1)?.data, next: yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn))) }
     }))
-    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "Contended" })
-    expect(result.open).toEqual([STARTED, ...Array.from({ length: 8 }, () => noted.name)])
-    expect(result.closed).toEqual(Option.some(TurnNumber.make(1)))
+    expect(result.value).toBe("done")
+    expect(result.names.slice(0, 43)).toEqual([STARTED, noted.name, ...Array.from({ length: 40 }, () => noted.name), ENDED])
+    expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Completed" } })
     expect(result.next).toBe(2)
   })
 

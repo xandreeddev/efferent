@@ -67,19 +67,17 @@ const isBusy = (error: unknown): boolean =>
 const whenFree = <A, E, R>(turn: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.retry(turn, { while: isBusy, times: 400, schedule: Schedule.spaced("25 millis") })
 
-/** Whether two knowledges would give a new record the same ids: what a record made over one names stands in the other. */
-const sameIds = (one: Knowledge, other: Knowledge): boolean => {
-  const [a, b] = [nextIds(one), nextIds(other)]
-  return a.source === b.source && a.entity === b.entity && a.memory === b.memory
-}
+/** Whether a record is the knowledge contract's: named under its owner's prefix, whoever stored it. */
+const isKnowledge = (event: StoredEvent): boolean => event.name.startsWith(`${KNOWLEDGE_OWNER}.`)
 
 /**
  * Store records made over the knowledge, in the open turn of the knowledge session (ADR 0040). They are made over the
  * knowledge at the place the first is stored (`transact`): another writer's record there has them made again. Each
- * after it is stored while the knowledge would still give a new record the ids they were made for: a record of
- * another writer's between two of them is passed over unless it is knowledge too, whose ids the records already stored
- * would share; that, and a place taken every time once some are stored, are defects, never stored past, since the
- * records stored so far are not taken back.
+ * after it is stored only while no other writer has stored a record of knowledge since the first, of whatever name:
+ * one could take an id the records were made with, end a memory they restate, or name the source they curate, so the
+ * curation would no longer be the one made. A record of another writer's that is not knowledge (a note of a host's) is
+ * passed over. Knowledge stored by another writer, and a place taken every time once some are stored, are defects,
+ * never stored past, since the records stored so far are not taken back.
  */
 const storeMade = (open: OpenSession, make: (knowledge: Knowledge) => ReadonlyArray<StoredDraft>) => Effect.gen(function* () {
   const first = yield* open.transact((events) => {
@@ -88,10 +86,11 @@ const storeMade = (open: OpenSession, make: (knowledge: Knowledge) => ReadonlyAr
   })
   const kept: Array<StoredEvent> = [...Option.toArray(first.stored)]
   for (const draft of first.result.made.slice(1)) {
-    const expected = knowledgeOf([...first.result.read, ...kept])
-    const next = yield* open.transact((events) => sameIds(knowledgeOf(events), expected)
-      ? Effect.succeed({ draft: Option.some(draft), result: undefined })
-      : Effect.die(`another writer stored knowledge in session ${open.id} while a curation's records were being stored: its ids would be taken twice`)).pipe(
+    const ours = new Set(kept.map((event) => event.seq))
+    const since = Option.match(Option.fromNullishOr(kept[0]), { onNone: () => Number.POSITIVE_INFINITY, onSome: (event) => event.seq })
+    const next = yield* open.transact((events) => events.some((event) => event.seq > since && isKnowledge(event) && !ours.has(event.seq))
+      ? Effect.die(`another writer stored knowledge in session ${open.id} while a curation's records were being stored: the curation was made over the knowledge before it`)
+      : Effect.succeed({ draft: Option.some(draft), result: undefined })).pipe(
       Effect.catchIf((error) => isBusy(error), (error) => Effect.die(error)),
     )
     kept.push(...Option.toArray(next.stored))

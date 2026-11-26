@@ -3,8 +3,8 @@
 - **Status:** accepted, 26 November 2026
 - **Applies to:** `@xandreed/core` (new: `Sessions.note`, `OpenSession.transact`, `Decide`, `Decided`, `Noted`,
   `noteTurn`, the reasons `Contended` and `ConversationInTurn` of `SessionRefused`, the sessions kit's `note-beside`,
-  `note-free`, `note-redecide`, `note-reserved`, `transact-in-turn` and `note-conversation`, and its `format` check
-  for a note), the session plugin, `RunningTurn` (`transact`), `turnsOf`, the facts handlers and the knowledge step
+  `note-free`, `note-redecide`, `note-reserved`, `transact-in-turn`, `note-conversation`, `claim-note`, `end-note` and
+  `recover-note`, its `format` check for a note, and `SessionsSubject.open`'s `around`), the session plugin, `RunningTurn` (`transact`), `turnsOf`, the facts handlers and the knowledge step
   of `@xandreed/sdk`
 - **Amends:** ADR 0003 (a turn's body is no longer the only writer of a session's records), ADR 0007 (what work does
   with its turn includes a check-then-append), ADR 0010 (a recovery's end is stored after a note that took its place),
@@ -35,10 +35,15 @@ turn, as above. Nothing in between existed.
 - **A note names a turn.** `noteTurn(state)`: the open turn, or on a free session the next one (`turns + 1`), which
   the next `begin` then opens under. So the turns records name never go down along a journal: a record of turn N
   sits after the end of turn N - 1 and before the end of turn N. A note on a free session sits before its turn's
-  start; a note beside an open turn sits among its records.
+  start; a note beside an open turn sits among its records. A note on a free session after turn N is announced
+  stamped N + 1, and may reach a listener before turn N's end reaches the background listeners (the end is handed to
+  them after the session is free, and the note is announced from its own writer's fiber); turn N + 1 may never open.
+  A client that groups what it hears by turn does not take a note for the start of its turn, nor wait for a start
+  after it.
 - **A conflict is decided again.** When another writer took the place, the note reads the journal again and calls
   `decide` again on it, at most eight times in all; then it is refused with a new reason, `SessionRefused`
-  `Contended`. A failure of `decide` fails the note with nothing stored. Like an append, a note refuses a record
+  `Contended`, which always means that the write stored nothing. A failure of `decide` fails the note with nothing
+  stored. Like an append, a note refuses a record
   named under `core.` (`ReservedName`) and a value `stored` did not make (`NotADraft`); like a turn, it refuses a
   journal of another format (`FormatMismatch`).
 - **The conversation is the turn's to write while one is open.** A note whose draft is a record of the conversation
@@ -50,11 +55,20 @@ turn, as above. Nothing in between existed.
   itself); another writer's note between them has `decide` called again, eight times at most. `RunningTurn` gains it
   too, `decide`'s own failure kept and a refused or failed write a defect of the work, as its `append`'s is.
 - **The open turn makes room.** When a write of the turn finds its place taken and the journal, read again, still
-  holds the turn open, it is stored after what took the place, at most eight tries, then `Contended`; the end does
-  the same. A turn another writer closed is still `NoOpenTurn`. A `begin` whose claim finds its place taken reads the
-  journal again: a turn open there is `SessionBusy`, as before; a free session is claimed after the note, under the
-  number it now opens with. `recover`'s end, whose place a note took while the turn is still open, is stored after
-  it: `recover` is the host's word that the turn's writer is gone, so what wrote there is a note's writer.
+  holds the turn open, it is stored after what took the place, at most eight tries, then `Contended`. The end has no
+  bound: the body's records are stored, and a turn left open over them would hold the session until a recovery, and
+  have a caller told that a write it made was not; so the end tries again for as long as the journal holds the turn
+  open, yielding the fiber between tries, and is never `Contended`. It ends, since every try that fails follows a
+  record another writer stored, which is that writer's progress. A turn another writer closed is still `NoOpenTurn`.
+  A `begin` whose claim finds its place taken reads the journal again: a turn open there is `SessionBusy`, as before;
+  a free session is claimed after the note, under the number it now opens with. `recover`'s end, whose place a note
+  took while the turn is still open, is stored after it: `recover` is the host's word that the turn's writer is gone,
+  so what wrote there is a note's writer.
+- **`recover` cannot tell a live writer from a note.** It stores its end after any record stored while the turn is
+  open, between its read and its end, and nothing tells a note from a write of the turn's own writer, alive in
+  another process or another `Sessions` over the store: both are a record at the next place. A recovery called while
+  that writer lives closes its turn after its writes, as it did before over a store that had no notes; that writer's
+  next write is `NoOpenTurn`. `recover` is the host's word that the writer is gone, and only the host can know it.
 - **No format change.** A note is an ordinary record of its writer's definition, with the envelope every record has.
   Nothing a reader of today's format reads changes shape.
 - **One writer per store still holds.** The durable stores keep one writing process (ADR 0024). Notes are written
@@ -94,14 +108,18 @@ or that assumed a turn's records sit between its start and its end, or that only
   handlers make a fact's id (`nextFactId`) and read the fact to forget with `transact`, so another writer's fact
   between the read and the write has them decided again; the knowledge step makes a source's id with `transact`, and
   makes what a curation kept (`draftsOf`, then its `plugin.knowledge.curated`) over the knowledge at the place the
-  first record is stored, each record after it stored while the knowledge would still give a new record the ids they
-  were made for. Another writer's knowledge between two of a curation's records would give two records one id: that,
-  which no kernel writes, is a defect, never stored past.
+  first record is stored, each record after it stored only while no other writer has stored a record of knowledge
+  since the first. Another writer's knowledge between two of a curation's records, of whatever name, could take an
+  id they were made with, end a memory they restate or name the source they curate: the curation would no longer be
+  the one made. That, which no kernel writes, is a defect, never stored past; another writer's record that is not
+  knowledge is passed over.
 - **The inbox** serializes the turns it runs and reads no journal. A note takes no session, so it never delays or
   refuses an inbox turn. A turn's write can now fail with `Contended`, which the inbox's caller gets as the turn's
   failure. `Contended` counts as busy where `SessionBusy` is waited on or said: the knowledge step's turns are asked
   for again, and the facts tools say `MEMORY_BUSY`.
-- **`askedOf`** (recall) reads the turns of the person's messages: only a note of a conversation record moves it.
+- **`askedOf`** (recall) reads the turns of the person's messages: only a note of a conversation record moves it. A
+  person's message noted on a free session names the next turn, so it is the last message asked, and the turn
+  before it the one before.
 - **The journal fixtures** (`journal-compat.test.ts`): the format is unchanged, a note is a record of its writer's
   own, and released fixtures hold none. Unchanged.
 
@@ -109,8 +127,14 @@ or that assumed a turn's records sit between its start and its end, or that only
 that runs the turns and by a second one over the same store, is sent by each stock memory (flat, flat with pointers,
 summary) what it is sent without them, the place a pointer names aside; `turnsOf` reads the same turns with the
 notes among their records, the last one the turn that ran; a branch cut after a turn copies the notes of the turns
-it copies. `facts.test.ts` and `knowledge.test.ts` hold their writers to it: another writer's fact, forgotten fact,
-source and entity between a read and a write, and a place taken until the write is `Contended`.
+it copies; a person's message noted on a free session is asked by recall, kept out of the summary's fold, answered by
+the next turn and carried by a branch with that turn. `facts.test.ts` and `knowledge.test.ts` hold their writers to
+it: another writer's fact, forgotten fact, source and entity between a read and a write, a place taken until the
+write is `Contended`, a fact whose turn's end loses its place twenty times still remembered, and another writer's
+knowledge between two of a curation's records a defect. The sessions kit holds any `Sessions` to the claim and the
+end stored after a note taken at that moment (`claim-note`, `end-note`) and a recovery after notes (`recover-note`):
+its subject builds the plugin over the store as the kit's `around` gives it back, so the kit can take the place at
+the moment the plugin asks for it.
 
 ## Consequences
 
@@ -120,9 +144,11 @@ source and entity between a read and a write, and a place taken until the write 
   end was announced) is about turns.
 - **A listener still writes nothing to the journal of the turn it hears.** A note is a host's or a request's write,
   not a reaction to the turn's own events; the "do not add" of `kernel-architecture` stands.
-- **An end whose place is taken eight times leaves the turn open**, as an end the store refused does: the caller
-  gets `Contended`, and `recover` closes it once the host says so.
-- A hand-written `Sessions` gains `note`, a hand-written `OpenSession` and `RunningTurn` gain `transact`.
+- **A turn's end waits out the notes taken at its place**, however many: `Contended` from a turn is about a write
+  of its body or its claim, and the facts tools' `MEMORY_BUSY` and the knowledge step's waits only ever follow a
+  write that stored nothing.
+- A hand-written `Sessions` gains `note`, a hand-written `OpenSession` and `RunningTurn` gain `transact`, and a
+  sessions kit subject builds its plugin over `around(store)`.
 - **A write of a turn takes more steps of the fiber than it did** (a refusal checked as an effect, a conflict read as
   a value, a loop of tries). Effect yields a fiber to the scheduler after a budget of steps, so where a long run of
   writes first yields moved: the learn track's Load the world, run from a call that returns before it ends, first
@@ -143,8 +169,11 @@ source and entity between a read and a write, and a place taken until the write 
   conversation could not append in one step with it.
 - **A lease, or a writer id on the envelope.** It tells writers apart, which a note does not need: the store's
   conflict on a place already says that someone else wrote, and the journal read again says what.
-- **Retrying without a bound.** A writer that keeps taking the place would hold a turn or a note forever; eight is
-  more than a host that notes now and then ever meets, and `Contended` says what happened.
+- **Retrying without a bound, for every write.** A writer that keeps taking the place would hold a turn or a note
+  forever; eight is more than a host that notes now and then ever meets, and `Contended` says what happened and that
+  nothing was stored. The end alone has no bound, since what it closes is stored already.
+- **`recover` telling a live writer from a note.** It would need to know who wrote each record, which a lease or a
+  writer id gives and this record rejects above; the host knows whether the writer is gone.
 
 ## What would reopen this
 

@@ -33,9 +33,9 @@ const memoryStore = () => {
   }
 }
 const webOver = (store) => built(JournalStorage, webStorageJournal(store, { prefix: "consumer:" }), Layer.empty)
-/** The session plugin over a store, and that store: what the sessions kit asks for. */
-const sessionsOver = (core, store) => Effect.flatMap(built(JournalStorage, store, Layer.empty), (storage) =>
-  Effect.map(built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, storage))), (all) => ({ sessions: all, storage })))
+/** The session plugin over a store as the kit's `around` gives it back, and that store: what the sessions kit asks for. */
+const sessionsOver = (core, around, store) => Effect.flatMap(built(JournalStorage, store, Layer.empty), (storage) =>
+  Effect.map(built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage)))), (all) => ({ sessions: all, storage })))
 
 /** Where the durable journals of this run are kept: one folder, removed when the process exits. */
 const scratch = mkdtempSync(join(tmpdir(), "kernel-consumer-"))
@@ -82,8 +82,8 @@ const kits = {
     open: Effect.suspend(() => webOver(memoryStore())),
     pair: Effect.suspend(() => { const store = memoryStore(); return Effect.all([webOver(store), webOver(store)], { concurrency: 1 }) }),
   }),
-  sessions: sessionsConformance({ open: (core) => sessionsOver(core, inProcessJournal()) }),
-  sessionsOverWebStorage: sessionsConformance({ open: (core) => sessionsOver(core, webStorageJournal(memoryStore(), { prefix: "consumer:" })) }),
+  sessions: sessionsConformance({ open: (core, around) => sessionsOver(core, around, inProcessJournal()) }),
+  sessionsOverWebStorage: sessionsConformance({ open: (core, around) => sessionsOver(core, around, webStorageJournal(memoryStore(), { prefix: "consumer:" })) }),
   memory: memoryConformance({ name: "summary", budgetTokens, open: (core) => built(Memory, Layer.provide(summaryMemory({ budgetTokens }), shortSummaries), onCore(core)) }),
   flatMemory: memoryConformance({ name: "flat", open: (core) => built(Memory, flatMemory, onCore(core)) }),
   pointingMemory: memoryConformance({ name: "flat", pointers, open: (core) => built(Memory, flatMemoryWith({ pointers }), onCore(core)) }),
@@ -101,8 +101,8 @@ const kits = {
   mediaDirectory: mediaStoreConformance({ open: Effect.suspend(() => built(MediaStore, directoryMedia({ directory: fresh("media"), maxBytes: 4096 }), Layer.empty)) }),
   directoryStorage: journalStorageConformance(durableSubject("directory")),
   sqliteStorage: journalStorageConformance(durableSubject("sqlite")),
-  sessionsOverDirectory: sessionsConformance({ open: (core) => sessionsOver(core, durable.directory.layer(fresh("journal"))) }),
-  sessionsOverSqlite: sessionsConformance({ open: (core) => sessionsOver(core, durable.sqlite.layer(fresh("journal.db"))) }),
+  sessionsOverDirectory: sessionsConformance({ open: (core, around) => sessionsOver(core, around, durable.directory.layer(fresh("journal"))) }),
+  sessionsOverSqlite: sessionsConformance({ open: (core, around) => sessionsOver(core, around, durable.sqlite.layer(fresh("journal.db"))) }),
   ...workspaceKits,
 }
 /** Run a kit's checks one after another: how many ran, and what each failure said. */

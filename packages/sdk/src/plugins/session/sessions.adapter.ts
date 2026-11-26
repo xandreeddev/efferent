@@ -100,13 +100,14 @@ const busy = (id: SessionId, why: string) => new SessionRefused({ reason: "Sessi
 const reserved = (event: StoredDraft) => KERNEL_VOCABULARY.reads.some((prefix) => event.name.startsWith(prefix))
 
 /**
- * How many times a write tries a place before it is refused as `Contended` (ADR 0040): each try after the first
- * follows another writer's record stored at the place the write read.
+ * How many times a write tries again, after its first try, before it is refused as `Contended` (ADR 0040): each try
+ * again follows another writer's record stored at the place the write read. A write refused so stored nothing. The end
+ * of a turn has no such bound: its body is stored, and it tries until it is.
  */
-const TRIES = 8
+const RETRIES = 7
 
 const contended = (id: SessionId, what: string) =>
-  new SessionRefused({ reason: "Contended", message: `${what} of session ${id} found its place taken by another writer ${TRIES} times: try again later` })
+  new SessionRefused({ reason: "Contended", message: `${what} of session ${id} found its place taken by another writer ${RETRIES + 1} times, and stored nothing: try again later` })
 
 const conversationInTurn = (id: SessionId, event: StoredDraft, turn: TurnNumber) => new SessionRefused({
   reason: "ConversationInTurn",
@@ -179,10 +180,13 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * Read then, the journal must still hold the turn open; and a write the store refuses for its place is looked at
    * the same way, so a turn another writer closed is refused as closed (`NoOpenTurn`), not as a conflict. A place
    * taken while the journal still holds the turn open is another writer's note (ADR 0040): the event is stored after
-   * it, and a place taken every time it is tried is `Contended`.
+   * it. A write of the body whose place is taken every time it tries is `Contended`, and stored nothing. The end
+   * (`ending`) tries until it is stored, with no bound: the body's records are stored already, and a turn left open
+   * over them would hold the session until a recovery; every try that fails follows another writer's record, which is
+   * that writer's progress, and the fiber yields between tries.
    */
-  const store = Effect.fnUntraced(function* (open: Turn, event: StoredDraft) {
-    for (let tried = 1; ; tried++) {
+  const store = Effect.fnUntraced(function* (open: Turn, event: StoredDraft, ending: boolean) {
+    for (let retried = 0; ; retried++) {
       const place = yield* Option.match(yield* Ref.get(open.place), { onNone: () => Effect.map(stillOpen(open), placeOf), onSome: Effect.succeed })
       yield* Ref.set(open.place, Option.none())
       const stored = yield* appendAt(open.id, place, open.turn, event)
@@ -191,8 +195,9 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
         return stored.value
       }
       const now = yield* stillOpen(open)                            // closed by another writer: refused as closed
-      if (tried >= TRIES) return yield* Effect.fail(contended(open.id, `a write of turn ${open.turn}`))
+      if (!ending && retried >= RETRIES) return yield* Effect.fail(contended(open.id, `a write of turn ${open.turn}`))
       yield* Ref.set(open.place, Option.some(placeOf(now)))
+      if (ending) yield* Effect.yieldNow
     }
   })
 
@@ -200,7 +205,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
     const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
       if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
-      return yield* store(open, event)                              // in the journal first, after any note stored before it
+      return yield* store(open, event, false)                       // in the journal first, after any note stored before it
     }))
     yield* core.publish(announced(open, stored))                    // then announced, same name
     return stored
@@ -223,7 +228,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    */
   const transact = (open: Turn) => <A, E, R>(decide: Decide<A, E, R>): Effect.Effect<Noted<A>, E | JournalStorageError | ListenerFailed | SessionRefused, R> => Effect.gen(function* () {
     const noted = yield* open.writes.withPermits(1)(Effect.gen(function* () {
-      for (let tried = 1; ; tried++) {
+      for (let retried = 0; ; retried++) {
         if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
         const events = yield* stillOpen(open)
         const decided = yield* decide(events)
@@ -235,7 +240,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
           yield* Ref.set(open.place, Option.some(stored.value.seq))
           return { result: decided.result, stored }
         }
-        if (tried >= TRIES) return yield* Effect.fail(contended(open.id, `a check-then-append of turn ${open.turn}`))
+        if (retried >= RETRIES) return yield* Effect.fail(contended(open.id, `a check-then-append of turn ${open.turn}`))
       }
     }))
     yield* Option.match(noted.stored, { onNone: () => Effect.void, onSome: (event) => core.publish(announced(open, event)) })
@@ -249,7 +254,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * is announced after its store, as an append's.
    */
   const note = <A, E, R>(id: SessionId, decide: Decide<A, E, R>): Effect.Effect<Noted<A>, E | TurnFailure, R> => Effect.gen(function* () {
-    for (let tried = 1; ; tried++) {
+    for (let retried = 0; ; retried++) {
       const journal = yield* storage.read(id)
       yield* Effect.fromResult(currentFormat(journal.header))           // a journal of another format is not written to
       const state = yield* Effect.fromResult(sessionStateOf(journal.events))
@@ -265,7 +270,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
         yield* core.publish(announced({ id }, stored.value))
         return { result: decided.result, stored }
       }
-      if (tried >= TRIES) return yield* Effect.fail(contended(id, "a note"))
+      if (retried >= RETRIES) return yield* Effect.fail(contended(id, "a note"))
     }
   }).pipe(Effect.withSpan("session.note", { attributes: { [SESSION_ATTRIBUTE]: id } }))
 
@@ -282,16 +287,16 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * after it, under the number the session then opens with.
    */
   const claimTurn = Effect.fnUntraced(function* (id: SessionId) {
-    for (let tried = 1; ; tried++) {
+    for (let retried = 0; ; retried++) {
       const journal = yield* storage.read(id)
       yield* Effect.fromResult(currentFormat(journal.header))        // a journal of another format is not written to, or migrated
       const state = yield* Effect.fromResult(sessionStateOf(journal.events))
       const begun = beginTurn(state)                                // Free → TurnOpen, or SessionBusy
-      if (Result.isFailure(begun)) return yield* Effect.fail(tried === 1 ? begun.failure : busy(id, "another writer opened a turn"))
+      if (Result.isFailure(begun)) return yield* Effect.fail(retried === 0 ? begun.failure : busy(id, "another writer opened a turn"))
       const { turn } = begun.success
       const started = yield* appendAt(id, placeOf(journal.events), turn, turnStarted(turn))
       if (Option.isSome(started)) return { turn, started: started.value }
-      if (tried >= TRIES) return yield* Effect.fail(contended(id, "the start of a turn"))
+      if (retried >= RETRIES) return yield* Effect.fail(contended(id, "the start of a turn"))
     }
   })
 
@@ -340,7 +345,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     // In the journal first, after a write still under way. A turn whose end cannot be stored stays open, as the journal
     // says it is: the caller gets the failure. A turn another writer closed has its end in the journal already: nothing
     // is stored, and that end is the one announced here, so this process hears its turn close.
-    const ended = yield* open.turn.writes.withPermits(1)(store(open.turn, turnEnded(turn, outcomeOf(exit))).pipe(
+    const ended = yield* open.turn.writes.withPermits(1)(store(open.turn, turnEnded(turn, outcomeOf(exit)), true).pipe(
       Effect.catchTag("SessionRefused", (refused) => Effect.flatMap(storage.read(id), (journal) => Option.match(
         Arr.findLast(journal.events, (event) => event.name === turnEndedEvent.name && event.turn === turn),
         { onNone: () => Effect.fail(refused), onSome: Effect.succeed },
@@ -361,13 +366,13 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    */
   const closeAbandoned = Effect.fnUntraced(function* (id: SessionId, turn: TurnNumber, read: Seq) {
     let place = read
-    for (let tried = 1; ; tried++) {
+    for (let retried = 0; ; retried++) {
       const ended = yield* appendAt(id, place, turn, turnEnded(turn, { _tag: "Abandoned" }))
       if (Option.isSome(ended)) return ended.value
       const now = yield* storage.read(id)
       const state = yield* Effect.fromResult(sessionStateOf(now.events))
       if (!Option.contains(abandonedTurn(state), turn)) return yield* Effect.fail(busy(id, "another writer is writing to it"))
-      if (tried >= TRIES) return yield* Effect.fail(contended(id, `the end of abandoned turn ${turn}`))
+      if (retried >= RETRIES) return yield* Effect.fail(contended(id, `the end of abandoned turn ${turn}`))
       place = placeOf(now.events)
     }
   })

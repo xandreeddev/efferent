@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } from "effect"
 import type { Prompt } from "effect/ai"
 import { assistantMessage, Core, JournalStorage, kernel, readJournal, Sessions, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
 import type { SessionId, StoredDraft } from "@xandreed/core"
 import {
-  curate, curateAgain, CurationFailed, Curator, endedBy, EntityId, EntityKind, EntityName, entityEvent, flatMemory, inProcessJournal, KNOWLEDGE_OWNER, sourceEvent, KNOWLEDGE_VOCABULARY, knowledgeJournal, knowledgeOf, knowledgeRecalledEvent,
+  aliasedEvent, curate, curateAgain, curatedEvent, CurationFailed, Curator, endedBy, memoryEvent, USER_ENTITY, EntityId, EntityKind, EntityName, entityEvent, flatMemory, inProcessJournal, KNOWLEDGE_OWNER, sourceEvent, KNOWLEDGE_VOCABULARY, knowledgeJournal, knowledgeOf, knowledgeRecalledEvent,
   knowledgeSession, Memory, MemoryId, memoryWrapperConformance, NOT_CURATED, sessions, SourceId, standing, turnSource, turnsOf, withKnowledge,
 } from "./index.js"
 import type { CurationJob, CurationOutcome, KnowledgeRecalledData } from "./index.js"
@@ -223,6 +223,34 @@ describe("knowledge kept by a curator", () => {
       ["m1", "Ana Silva lives in Porto.", ["n3", "n4"]], ["m2", "Ana Silva is the user's friend.", ["n1", "n3"]],
     ])
     expect(outcome._tag === "Curated" ? Option.map(outcome.kept.curated, (one) => [String(one.source), one.kept]) : outcome).toEqual(Option.some(["s2", 4]))
+  })
+
+  test("knowledge another writer stores between two of a curation's records is a defect, whatever it names: nothing more of the curation is stored", async () => {
+    // Just before the step's first memory, once its entities are stored, another writer names the user by another name.
+    // It takes no id the curation's records were made with, and still the curation is no longer the one made over it.
+    const storage = Layer.effect(JournalStorage, Effect.gen(function* () {
+      const inner = yield* JournalStorage
+      const left = yield* Ref.make(true)
+      const alias = stored(aliasedEvent, { id: USER_ENTITY, alias: EntityName.make("the host's user"), source: SourceId.make("s1") })
+      return JournalStorage.of({
+        ...inner,
+        append: (id, place, turn, event) => Effect.andThen(
+          event.name !== memoryEvent.name ? Effect.void : Effect.flatMap(Ref.getAndSet(left, false), (first) => first ? Effect.asVoid(inner.append(id, place, turn, alias)) : Effect.void),
+          inner.append(id, place, turn, event),
+        ),
+      })
+    })).pipe(Layer.provide(inProcessJournal()))
+    const curator = scripted(() => Effect.succeed(REPLIES.s1 ?? "{}"))
+    const { exit, journal } = await Effect.runPromise(Effect.gen(function* () {
+      const session = yield* knowledgeSession
+      const exit = yield* Effect.exit(curate(session, { said: [{ by: "user", text: "My friend Ana Silva lives in Porto." }], at: MONDAY }, { review: false }))
+      return { exit, journal: (yield* Effect.flatMap(Sessions, (all) => all.read(session))).events }
+    }).pipe(Effect.provide(Layer.provideMerge(curator.layer, sessions().pipe(Layer.provideMerge(storage), Layer.provideMerge(kernel())))), Effect.orDie))
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
+    const names = journal.map((event) => String(event.name)).filter((name) => name.startsWith("plugin."))
+    expect(names).toEqual(["plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.entity", "plugin.knowledge.aliased"])
+    expect(names).not.toContain(curatedEvent.name)
+    expect(knowledgeOf(journal).sources.map((one) => one.state._tag)).toEqual(["Pending"])
   })
 
   test("a source whose place other writers keep taking is waited for as a busy session is: the step tries its turn again and keeps the source", async () => {

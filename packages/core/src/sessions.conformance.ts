@@ -24,13 +24,34 @@ type JournalStorageShape = Context.Service.Shape<typeof JournalStorage>
  * empty store of its own and the `Core` the kit hands it, released with
  * its scope. It gives that store too: the kit writes to it what another
  * writer would have left there (a turn never closed, a journal of another
- * format, an end stored under an open turn).
+ * format, an end stored under an open turn). It builds the plugin over the
+ * store as `around` gives it back, and gives the kit the store itself: the
+ * kit uses `around` to have another writer take a place at the moment the
+ * plugin asks for it (ADR 0040), and a check that needs it fails when the
+ * plugin never asked through it.
  *
  * @public
  */
 export interface SessionsSubject {
-  readonly open: (core: CoreShape) => Effect.Effect<{ readonly sessions: SessionsShape; readonly storage: JournalStorageShape }, never, Scope.Scope>
+  readonly open: (core: CoreShape, around: (store: JournalStorageShape) => JournalStorageShape) => Effect.Effect<{ readonly sessions: SessionsShape; readonly storage: JournalStorageShape }, never, Scope.Scope>
 }
+
+/**
+ * Another writer at the store, as the kit arms it: before the plugin's next append of a record named `name`, it
+ * stores `draft` at the place that append was to take, once.
+ */
+const anotherWriter = Effect.map(Ref.make(Option.none<{ readonly name: string; readonly draft: StoredDraft }>()), (armed) => ({
+  around: (inner: JournalStorageShape): JournalStorageShape => ({
+    ...inner,
+    append: (id, place, turn, event) => Effect.andThen(
+      Effect.flatMap(Ref.modify(armed, (now) => Option.exists(now, (one) => one.name === event.name) ? [now, Option.none()] as const : [Option.none(), now] as const), (fired) =>
+        Option.match(fired, { onNone: () => Effect.void, onSome: (one) => Effect.asVoid(inner.append(id, place, turn, one.draft)) })),
+      inner.append(id, place, turn, event),
+    ),
+  }),
+  arm: (name: string, draft: StoredDraft) => Ref.set(armed, Option.some({ name, draft })),
+  fired: Effect.map(Ref.get(armed), Option.isNone),
+}))
 
 const owner = Owner.make("kit-owner")
 
@@ -113,7 +134,11 @@ const watched: ReadonlyArray<EventDefinition<Schema.Json>> = [turnStartedEvent, 
  * refused once the turn closed (`transact-in-turn`); a note of a record of the
  * conversation is refused with `ConversationInTurn` while a turn is open, and
  * nothing is stored or announced, and taken on a free session
- * (`note-conversation`). The ADR is 0040.
+ * (`note-conversation`); a turn whose claim finds its place taken by a note
+ * at that moment opens after it (`claim-note`); a turn whose end finds its
+ * place taken so is closed after it, completed (`end-note`); a turn left open
+ * with a note beside it, and one taking the place of the recovery's end, is
+ * recovered after both (`recover-note`). The ADR is 0040.
  *
  * @public
  */
@@ -122,17 +147,26 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
   const check = (
     name: string,
     id: string,
-    body: (parts: { readonly core: CoreShape; readonly sessions: SessionsShape; readonly storage: JournalStorageShape; readonly seen: Effect.Effect<ReadonlyArray<KernelEvent>> }) => Effect.Effect<void, { readonly _tag: string; readonly message: string }, Scope.Scope>,
+    body: (parts: {
+      readonly core: CoreShape
+      readonly sessions: SessionsShape
+      readonly storage: JournalStorageShape
+      readonly seen: Effect.Effect<ReadonlyArray<KernelEvent>>
+      /** Have another writer take the place of the plugin's next append of `name`, and say whether it did. */
+      readonly takeBefore: (name: string, draft: StoredDraft) => Effect.Effect<void>
+      readonly taken: Effect.Effect<boolean>
+    }) => Effect.Effect<void, { readonly _tag: string; readonly message: string }, Scope.Scope>,
   ): ConformanceCheck => ({
     id,
     name,
     run: Effect.scoped(Effect.gen(function* () {
       const core = yield* makeCore()
       const seen = yield* Ref.make<ReadonlyArray<KernelEvent>>([])
-      const { sessions, storage } = yield* subject.open(core)
+      const writer = yield* anotherWriter
+      const { sessions, storage } = yield* subject.open(core, writer.around)
       yield* Effect.forEach(watched, (definition) =>
         core.on(definition, (event) => Ref.update(seen, (all) => [...all, event]), { wait: true, name: "kit-watch" }), { concurrency: 1, discard: true })
-      yield* body({ core, sessions, storage, seen: Ref.get(seen) })
+      yield* body({ core, sessions, storage, seen: Ref.get(seen), takeBefore: writer.arm, taken: writer.fired })
     })).pipe(unexpected(id)),
   })
   const names = (events: ReadonlyArray<{ readonly name: string }>) => events.map((event) => event.name)
@@ -491,7 +525,8 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
         `a turn with two notes beside it stored ${show(said(journal.events))} in the turns ${show(turns(journal.events))}`)
       yield* expect("note-beside", outcomeOf(Option.fromNullishOr(journal.events.at(-1))) === "Completed", `a turn with notes beside it ended ${show(journal.events.at(-1)?.data)}`)
       const heard = (yield* seen).filter((event) => event.name === markedEvent.name)
-      yield* expect("note-beside", heard.length >= 1 && heard.every((event) => event._tag === "Stored" && event.session === id && event.turn === 1) && heard.some((event) => event._tag === "Stored" && event.seq === 3),
+      // Of the two records beside the turn, the plugin stored and announced its own note, once; the other writer's was stored by the store alone.
+      yield* expect("note-beside", heard.length === 1 && heard.every((event) => event._tag === "Stored" && event.session === id && event.turn === 1 && event.seq === 3),
         `a note written beside turn 1 was heard as ${show(heard)}`)
       const next = yield* sessions.turn(id, (session) => Effect.succeed(session.turn))
       yield* expect("note-beside", next === 2, `the turn after one with notes beside it was turn ${next}`)
@@ -595,6 +630,42 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       // The turn it names is `note-free`'s to check.
       yield* expect("note-conversation", Option.exists(free.stored, (event) => event.name === userMessageEvent.name && event.seq === 5),
         `a note of a user's message on a free session was stored as ${show(Option.getOrNull(free.stored))}`)
+    })),
+    check("a turn whose claim finds its place taken by a note opens after it, under the number the session opens with", "claim-note", ({ sessions, takeBefore, taken }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      yield* sessions.turn(id, (session) => session.append(note("one")))
+      yield* takeBefore(STARTED, mark("taken at the claim"))
+      const next = yield* sessions.turn(id, (session) => Effect.succeed(session.turn))
+      yield* expect("claim-note", yield* taken, "the plugin never asked for a place through the store the kit gave it: build it over `around(store)`")
+      const journal = yield* sessions.read(id)
+      yield* expect("claim-note", next === 2 && show(said(journal.events)) === show([STARTED, "one", ENDED, "taken at the claim", STARTED, ENDED]),
+        `a turn whose claim lost its place to a note was turn ${next}, and left ${show(said(journal.events))}`)
+    })),
+    check("a turn whose end finds its place taken by a note is closed after it, completed, and the next turn opens", "end-note", ({ sessions, takeBefore, taken }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      const value = yield* sessions.turn(id, (session) => Effect.as(Effect.andThen(session.append(note("one")), takeBefore(ENDED, mark("taken at the end"))), "done"))
+      yield* expect("end-note", yield* taken, "the plugin never asked for a place through the store the kit gave it: build it over `around(store)`")
+      const journal = yield* sessions.read(id)
+      yield* expect("end-note", value === "done" && show(said(journal.events)) === show([STARTED, "one", "taken at the end", ENDED]) && outcomeOf(Option.fromNullishOr(journal.events.at(-1))) === "Completed",
+        `a turn whose end lost its place to a note returned ${show(value)} and left ${show(journal.events)}`)
+      const next = yield* sessions.turn(id, (session) => Effect.succeed(session.turn))
+      yield* expect("end-note", next === 2, `the turn after one whose end lost its place was turn ${next}`)
+    })),
+    check("a turn left open with a note beside it is recovered after the note, and after one taking the place of the recovery's end", "recover-note", ({ sessions, storage, takeBefore, taken }) => Effect.gen(function* () {
+      const id = yield* sessions.create({ owner })
+      const one = TurnNumber.make(1)
+      // What a writer that is gone left: a turn started and never ended; then a note beside it, and one at the recovery.
+      yield* storage.append(id, Seq.make(0), one, turnStarted(one))
+      const beside = yield* sessions.note(id, noting(mark("beside the abandoned turn")))
+      yield* takeBefore(ENDED, mark("taken at the recovery"))
+      const closed = yield* sessions.recover(id)
+      yield* expect("recover-note", yield* taken, "the plugin never asked for a place through the store the kit gave it: build it over `around(store)`")
+      const journal = yield* sessions.read(id)
+      yield* expect("recover-note", Option.contains(closed, one) && Option.exists(beside.stored, (event) => event.turn === 1)
+        && show(said(journal.events)) === show([STARTED, "beside the abandoned turn", "taken at the recovery", ENDED]) && outcomeOf(Option.fromNullishOr(journal.events.at(-1))) === "Abandoned",
+        `a recovery of a turn with notes beside it closed ${show(Option.getOrNull(closed))} and left ${show(journal.events)}`)
+      const next = yield* sessions.turn(id, (session) => Effect.succeed(session.turn))
+      yield* expect("recover-note", next === 2, `the turn after a recovered one was turn ${next}`)
     })),
   ]
 }

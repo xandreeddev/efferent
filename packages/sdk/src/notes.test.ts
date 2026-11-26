@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Context, Effect, Layer, Option, Schema } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { Core, dataOf, JournalStorage, kernel, Sessions, stored, storedEvent, toolResultEvent, TurnNumber, turnStarted, userMessage } from "@xandreed/core"
+import { Core, dataOf, JournalStorage, kernel, messageOf, Sessions, stored, storedEvent, toolResultEvent, TurnNumber, turnStarted, userMessage } from "@xandreed/core"
 import { runningTurn } from "./contracts/turn/running-turn.entity.functions.js"
 import type { SessionId, StoredEvent } from "@xandreed/core"
-import { callTool, flatMemory, flatMemoryWith, inProcessJournal, Memory, modelAnswer, scriptedModel, sessions, summarizedEvent, Summarizer, summaryMemory, turnSource, turnsOf } from "./index.js"
+import { askedOf, callTool, flatMemory, flatMemoryWith, inProcessJournal, Memory, modelAnswer, scriptedModel, sessions, summarizedEvent, Summarizer, summaryMemory, turnSource, turnsOf } from "./index.js"
 import type { ModelScript, TurnRead } from "./index.js"
 
 /*
@@ -184,6 +184,51 @@ describe("a conversation with notes beside and between its turns", () => {
       }))
     }).pipe(Effect.provide(store)))
     expect(outcome).toEqual({ read: 1, stored: Option.some(2), failed: "no room for a note", refused: true })
+  })
+
+  test("the person's message noted on a free session is the next turn's: recall asks it, the summary keeps it out of the fold, the turn answers it, and a branch carries it with that turn", async () => {
+    // The third message, said while the session is free: with `noted`, the host notes it between the turns and the third
+    // turn appends none; without, the third turn appends it as the others are.
+    const run = (noted: boolean) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { model, calls } = yield* scriptedModel(script)
+      const kept = yield* Effect.gen(function* () {
+        const all = yield* Sessions
+        const id = yield* all.create({ owner: "host" })
+        yield* answer(id, "What is 2 + 3?", () => Effect.void)
+        yield* answer(id, "Look it up.", () => Effect.void)
+        const note = noted ? yield* all.note(id, () => Effect.succeed({ draft: Option.some(userMessage(THANKS)), result: undefined })) : undefined
+        const asked = askedOf((yield* all.read(id)).events)
+        yield* Effect.scoped(Effect.gen(function* () {
+          const session = yield* all.open(id)
+          if (!noted) yield* session.append(userMessage(THANKS))
+          const prompt = Prompt.make([{ role: "system", content: "Use a tool when it helps." }, ...(yield* (yield* Memory).context(session))])
+          yield* modelAnswer((yield* LanguageModel.LanguageModel).streamText({ prompt, toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" }), session)
+        }))
+        const [through2, through3] = [yield* all.fork(id, { through: TurnNumber.make(2) }), yield* all.fork(id, { through: TurnNumber.make(3) })]
+        return {
+          noteTurn: Option.getOrNull(Option.flatMap(Option.fromNullishOr(note), (taken) => Option.map(taken.stored, (event): number => event.turn))),
+          asked,
+          journal: (yield* all.read(id)).events,
+          branches: [(yield* all.read(through2)).events, (yield* all.read(through3)).events],
+        }
+      }).pipe(Effect.provide(Layer.mergeAll(model, toolsLive, Layer.provideMerge(memories[2]![1], store))))
+      return { ...kept, sent: (yield* calls).map((prompt) => prompt.map((message) => message.text)) }
+    })))
+    const [plain, noted] = [await run(false), await run(true)]
+    const thanks = (events: ReadonlyArray<StoredEvent>) => events.filter((event) => event.name === userMessage(THANKS).name && Option.exists(messageOf(event), (message) => message._tag === "User" && message.text === THANKS))
+    // Stored under the turn it is the message of, the next of the free session: recall asks it, with the turn before.
+    expect(noted.noteTurn).toBe(3)
+    expect(noted.asked).toEqual({ last: THANKS, before: { user: "Look it up.", answer: "Found it." } })
+    // The summary folds the first two turns and sends the message after its note, as when the turn appended it.
+    expect(noted.journal.some((event) => event.name === summarizedEvent.name)).toBe(true)
+    expect(noted.sent).toEqual(plain.sent)
+    expect(noted.sent.at(-1)?.at(-1)).toBe(THANKS)
+    // turnsOf reads the turn as the one that appended it, the message before its start among its records.
+    const asked = userMessage(THANKS).name
+    expect(turnsOf(noted.journal).map(shape)).toEqual(turnsOf(plain.journal).map(shape).map((turn) =>
+      turn.turn === 3 ? { ...turn, records: [asked, ...turn.records.filter((name) => name !== asked)] } : turn))
+    // A branch through the second turn holds no part of the third; one through the third holds its message.
+    expect(noted.branches.map((branch) => thanks(branch).map((event): number => event.turn))).toEqual([[], [3]])
   })
 
   test("a branch cut after the second turn copies the notes of the turns it copies, and none that names the third", async () => {

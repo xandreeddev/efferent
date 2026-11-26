@@ -1027,7 +1027,7 @@ const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
   yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
   const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
     if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
-    return yield* store(open, event)                              // in the journal first, after any note stored before it
+    return yield* store(open, event, false)                       // in the journal first, after any note stored before it
   }))
   yield* core.publish(announced(open, stored))                    // then announced, same name
   return stored
@@ -1059,10 +1059,14 @@ nothing, so it is taken whether a turn is open or not, by the session
 plugin that runs the turns or by a second one over the same store. When
 another writer took the place, `decide` is called again on the journal as
 it stands then, eight times at most, then the note is refused
-(`SessionRefused`, `Contended`). A note names the open turn, among whose
-records it sits, or on a free session the next turn, which then opens under
-that number (`noteTurn`): the turns records name never go down along a
-journal. It is refused, as an append is, for a `core.` name
+(`SessionRefused`, `Contended`, which always means nothing was stored). A
+note names the open turn, among whose records it sits, or on a free session
+the next turn, which then opens under that number (`noteTurn`): the turns
+records name never go down along a journal. A note on a free session after
+turn N is announced stamped N + 1, and may reach a listener before turn N's
+end reaches the background listeners; turn N + 1 may never open, so a
+client that groups what it hears by turn does not wait for a start after
+it. It is refused, as an append is, for a `core.` name
 (`ReservedName`) or a value `stored` did not make (`NotADraft`), and on a
 journal of another format (`FormatMismatch`). The conversation is the
 turn's to write while one is open: a note of a record tagged
@@ -1085,10 +1089,13 @@ const noteOnce = (writer: Context.Service.Shape<typeof Sessions>, conversation: 
   }))
 ```
 
-The turn makes room for it: a write of the turn, its end included, whose
-place a note took is stored after the note while the journal still holds
-the turn open, eight tries at most, then `Contended` (an end refused so
-stays open, as the journal says). Inside a turn, the same check-then-append
+The turn makes room for it: a write of the turn whose place a note took is
+stored after the note while the journal still holds the turn open, eight
+tries at most, then `Contended`; its end, once the body's records are
+stored, tries for as long as the journal holds the turn open, and is never
+`Contended`. `recover` stores its end after any record stored while the
+turn is open: it is the host's word that the turn's writer is gone, and it
+does not and cannot tell a live writer's appends from notes. Inside a turn, the same check-then-append
 is `session.transact(decide)`, under the turn's write lock, so no write of
 that turn comes between the read and the store; `decide` must not append to
 the turn itself. A record a note writes is read by every fold as any record
@@ -1888,7 +1895,10 @@ when the host was wrong: a writer whose turn was closed under it finds that
 out at its next write, which reads the journal and is refused
 (`NoOpenTurn`), and its close stores nothing, taking the end the journal
 holds for its own. A turn this process holds is never recovered by it
-(`SessionBusy`). The session a header names as its parent is not checked
+(`SessionBusy`). Nor can `recover` find out that the host was wrong: a
+record stored while the turn is open is taken for a note (ADR 0040), and
+the end is stored after it, whether a note or a live writer's own append
+wrote it. The session a header names as its parent is not checked
 to exist: the parent may be in another store.
 
 ### On Node and Bun: a directory or a SQLite file
@@ -2765,7 +2775,7 @@ fail on a careless plugin written for it.
 | Contract | Kit | Or why none |
 |---|---|---|
 | `JournalStorage` | `journalStorageConformance`; with the subject's `pair` (two handles on one medium) it also checks that a second handle reads what the first wrote, which a store kept in the process has no way to show | |
-| `Sessions` | `sessionsConformance`, over the plugin and the store it runs on | |
+| `Sessions` | `sessionsConformance`, over the plugin and the store it runs on, the plugin built over the store as the kit's `around` gives it back | |
 | `Memory` | `memoryConformance`; a wrapper of it, `memoryWrapperConformance` | |
 | `Summarizer` | `summarizerConformance` | |
 | `Curator` | `curatorConformance` | |

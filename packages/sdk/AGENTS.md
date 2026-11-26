@@ -346,7 +346,7 @@ imports `node:path` and must be caught.
   taking its place (`Contended`, ADR 0040), every 25 ms for up to 10
   seconds; the source's id and what a curation kept are decided where they
   are stored (`transact`, a record at a time, another writer's knowledge
-  between two of a curation's records a defect); the source's
+  between two of a curation's records a defect, whatever it names); the source's
   fields are stored by name;
   `curateAgain(session, id)` takes up a source no curation kept, its try
   one more than those that failed; `knowledgeSession` (the first by
@@ -588,7 +588,9 @@ imports `node:path` and must be caught.
   its lock) store beside it, and a write of the turn, its end's and
   `recover`'s end included, whose place a note took is stored after it while
   the journal still holds the turn open; each tries eight times, then
-  `Contended`. A turn's start is announced inside the
+  `Contended` (`RETRIES` after the first try), which stored nothing, but the
+  end, which tries with no bound, yielding between tries, since the body's
+  records are stored. A turn's start is announced inside the
   turn; a turn interrupted as it opened, whose body never began, has its
   start announced by the end, before the end and within a `closeWait` of
   its own (`Opened.announcing`, set in the start's `beforeHandOver`), so
@@ -714,7 +716,9 @@ imports `node:path` and must be caught.
   last turn listed is the one that ran and its `turnSource` the one the
   conversation without notes gives;
   a branch carrying the notes of the turns it copies; `RunningTurn`'s
-  `transact`),
+  `transact`; the person's message noted on a free session, asked by
+  `askedOf`, kept out of the summary's fold, answered by the next turn and
+  carried by a branch with it),
   `model-plans` (a host's loop under a plan, quoted by
   `docs/kernel.md`: a retry that answers, a failure handed to the spare, an
   answer cut after a word, each call of a turn planned anew), `approvals` (a tool that asks, quoted by `docs/kernel.md`: approved,
@@ -744,7 +748,8 @@ imports `node:path` and must be caught.
   hand-over to a background listener that opens the next turn; a place
   another writer's note took: a write of the turn, its claim, its end and a
   recovery's end stored after it, eight tries then `Contended`, an end
-  taken every time leaving the turn open, and a note decided eight times;
+  taken forty times still stored and the turn closed, and a note decided
+  eight times;
   two session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact

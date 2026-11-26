@@ -28,6 +28,7 @@ import {
   TurnNumber,
   UnknownRecord,
   messageOf,
+  turnEndedEvent,
   userMessage,
 } from "@xandreed/core"
 import { memoryConformance } from "./contracts/memory/memory.conformance.js"
@@ -196,23 +197,24 @@ const redrafted = (event: { readonly data: Schema.Json; readonly skippable: bool
   stored(storedEvent(plugin, name, { data: Schema.Json, skippable: event.skippable, tags }), event.data, event.message === undefined ? {} : { message: event.message })
 
 describe("the sessions kit", () => {
-  /** The stock session plugin over a store, and that store: the in-process one when none is given. */
-  const stockOver = (core: CoreShape, store: Layer.Layer<JournalStorage> = inProcessJournal()) => Effect.gen(function* () {
+  type Around = (store: StorageShape) => StorageShape
+  /** The stock session plugin over a store as the kit's `around` gives it back, and that store: the in-process one when none is given. */
+  const stockOver = (core: CoreShape, around: Around, store: Layer.Layer<JournalStorage> = inProcessJournal()) => Effect.gen(function* () {
     const storage = yield* built(JournalStorage, store, Layer.empty)
-    const inner = yield* built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, storage)))
+    const inner = yield* built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage))))
     return { sessions: inner, storage }
   })
-  const stock: SessionsSubject = { open: (core) => stockOver(core) }
+  const stock: SessionsSubject = { open: (core, around) => stockOver(core, around) }
   /** The stock plugin with something about it changed. */
   const changed = (change: (inner: SessionsShape, core: CoreShape, storage: StorageShape) => SessionsShape): SessionsSubject => ({
-    open: (core) => Effect.map(stockOver(core), ({ sessions: inner, storage }) => ({ sessions: change(inner, core, storage), storage })),
+    open: (core, around) => Effect.map(stockOver(core, around), ({ sessions: inner, storage }) => ({ sessions: change(inner, core, storage), storage })),
   })
-  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation"]
+  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation", "claim-note", "end-note", "recover-note"]
   /** The stock plugin over the stock store with something about the store changed: what another writer, or the store, does. */
   const overStore = (change: (inner: StorageShape) => StorageShape): SessionsSubject => ({
-    open: (core) => Effect.gen(function* () {
+    open: (core, around) => Effect.gen(function* () {
       const storage = change(yield* built(JournalStorage, inProcessJournal(), Layer.empty))
-      return { sessions: yield* built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, storage))), storage }
+      return { sessions: yield* built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage)))), storage }
     }),
   })
   /** A turn's open session with something about it changed, in every turn the plugin runs. */
@@ -222,7 +224,7 @@ describe("the sessions kit", () => {
   }))
 
   test("passes on the stock session plugin over the web storage journal", async () => {
-    const overWeb: SessionsSubject = { open: (core) => stockOver(core, webStorageJournal(memoryStore(), { prefix: "kit:" })) }
+    const overWeb: SessionsSubject = { open: (core, around) => stockOver(core, around, webStorageJournal(memoryStore(), { prefix: "kit:" })) }
     expect(await failedChecks(sessionsConformance(overWeb))).toEqual([])
   })
 
@@ -234,11 +236,11 @@ describe("the sessions kit", () => {
   /** The checks each careless session plugin fails. */
   const careless = {
     // It announces on a bus of its own: nothing it stores reaches the listeners it was given.
-    private: (): SessionsSubject => ({ open: () => Effect.flatMap(Layer.build(kernel()), (own) => stockOver(Context.get(own, Core))) }),
+    private: (): SessionsSubject => ({ open: (_core, around) => Effect.flatMap(Layer.build(kernel()), (own) => stockOver(Context.get(own, Core), around)) }),
     // One busy flag for every session.
     oneFlag: (): SessionsSubject => ({
-      open: (core) => Effect.gen(function* () {
-        const { sessions: inner, storage } = yield* stockOver(core)
+      open: (core, around) => Effect.gen(function* () {
+        const { sessions: inner, storage } = yield* stockOver(core, around)
         const taken = yield* Ref.make(false)
         return { storage, sessions: Sessions.of({
           ...inner,
@@ -252,9 +254,9 @@ describe("the sessions kit", () => {
     }),
     // Two session plugins over one store, each turn on the other one: neither knows the other is still announcing an end.
     pooled: (): SessionsSubject => ({
-      open: (core) => Effect.gen(function* () {
+      open: (core, around) => Effect.gen(function* () {
         const storage = yield* built(JournalStorage, inProcessJournal(), Layer.empty)
-        const parts = Layer.merge(onCore(core), Layer.succeed(JournalStorage, storage))
+        const parts = Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage)))
         const pool = [yield* built(Sessions, sessions(), parts), yield* built(Sessions, sessions(), parts)]
         const turns = yield* Ref.make(0)
         const next = Effect.map(Ref.getAndUpdate(turns, (count) => count + 1), (count): SessionsShape => pool[count % 2] ?? pool[0] ?? Sessions.of({ create: () => Effect.die("empty pool"), read: () => Effect.die("empty pool"), list: Effect.die("empty pool"), recover: () => Effect.die("empty pool"), open: () => Effect.die("empty pool"), turn: () => Effect.die("empty pool"), fork: () => Effect.die("empty pool"), note: () => Effect.die("empty pool") }))
@@ -327,10 +329,36 @@ describe("the sessions kit", () => {
       fork: (id, options) => Effect.tap(inner.fork(id, options), (branch) => Effect.flatMap(inner.read(branch), (journal) =>
         Effect.forEach(journal.events, (event) => Effect.ignore(core.publish(announced({ id: branch }, event)), { log: "Debug", message: "a copied record announced" }), { concurrency: 1, discard: true }))),
     })),
+    // It takes a record another writer stored between its read of the journal and its claim for another turn: busy.
+    claimAsBusy: (): SessionsSubject => changed((inner) => Sessions.of({
+      ...inner,
+      turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => Effect.flatMap(inner.read(id), (before) => inner.turn(id, (session) =>
+        Effect.flatMap(session.journal, (now): Effect.Effect<A, E | SessionRefused | JournalStorageError, R> =>
+          now.length > before.events.length + 1 ? Effect.fail(new SessionRefused({ reason: "SessionBusy", message: "another writer took the place of the claim" })) : body(session)))),
+    })),
+    // It takes a record another writer stored between its body's last write and its end for a lost end: the turn fails.
+    endAsFailure: (): SessionsSubject => changed((inner) => Sessions.of({
+      ...inner,
+      turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => Effect.flatMap(Ref.make(Option.none<number>()), (bodyEnded) => Effect.flatMap(
+        inner.turn(id, (session) => Effect.tap(body(session), () => Effect.flatMap(session.journal, (events) => Ref.set(bodyEnded, Option.some(events.length))))),
+        (value) => Effect.flatMap(Effect.all([Ref.get(bodyEnded), inner.read(id)], { concurrency: 1 }), ([length, journal]) =>
+          Option.exists(length, (stored) => journal.events.findLastIndex((event) => event.name === turnEndedEvent.name) > stored)
+            ? Effect.fail(new SessionRefused({ reason: "Contended", message: "another writer took the place of the end" }))
+            : Effect.succeed(value)),
+      )),
+    })),
+    // It takes a record another writer stored between its read and its end for the abandoned turn's writer, alive: busy.
+    recoverAsBusy: (): SessionsSubject => changed((inner) => Sessions.of({
+      ...inner,
+      recover: (id) => Effect.flatMap(inner.read(id), (before) => Effect.flatMap(inner.recover(id), (closed) => Effect.flatMap(inner.read(id), (after) =>
+        Option.isSome(closed) && after.events.length > before.events.length + 1
+          ? Effect.fail(new SessionRefused({ reason: "SessionBusy", message: "another writer is writing to it" }))
+          : Effect.succeed(closed)))),
+    })),
     // A note waits for no turn and is refused while one of this plugin's is open: it takes a note for a turn of its own.
     turnsOnly: (): SessionsSubject => ({
-      open: (core) => Effect.gen(function* () {
-        const { sessions: inner, storage } = yield* stockOver(core)
+      open: (core, around) => Effect.gen(function* () {
+        const { sessions: inner, storage } = yield* stockOver(core, around)
         const holding = yield* Ref.make<ReadonlySet<SessionId>>(new Set())
         const leave = (id: SessionId) => Ref.update(holding, (now) => new Set(Array.from(now).filter((other) => other !== id)))
         return { storage, sessions: Sessions.of({
@@ -475,6 +503,9 @@ describe("the sessions kit", () => {
       renamingNotes: await failedChecks(sessionsConformance(careless.renamingNotes())),
       twoStep: await failedChecks(sessionsConformance(careless.twoStep())),
       conversationBeside: await failedChecks(sessionsConformance(careless.conversationBeside())),
+      claimAsBusy: await failedChecks(sessionsConformance(careless.claimAsBusy())),
+      endAsFailure: await failedChecks(sessionsConformance(careless.endAsFailure())),
+      recoverAsBusy: await failedChecks(sessionsConformance(careless.recoverAsBusy())),
     }
     // Its events, a published live one included, go to a Core of its own.
     // The end a recovery stores, the end another writer stored, a note and a check-then-append's record are announced there too.
@@ -487,6 +518,9 @@ describe("the sessions kit", () => {
     expect(failed.renamingNotes).toEqual(["note-reserved"])
     expect(failed.twoStep).toEqual(["transact-in-turn"])
     expect(failed.conversationBeside).toEqual(["note-conversation"])
+    expect(failed.claimAsBusy).toEqual(["claim-note"])
+    expect(failed.endAsFailure).toEqual(["end-note"])
+    expect(failed.recoverAsBusy).toEqual(["recover-note"])
     // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too.
     expect(failed.detached).toEqual(["fork", "open"])
     expect(failed.oneFlag).toEqual(["isolated"])
@@ -500,7 +534,7 @@ describe("the sessions kit", () => {
     expect(failed.trusting).toEqual(["invalid-session"])
     expect(failed.rootsOnly).toEqual(["list"])
     // It refuses no recovery either, a journal of another format's included.
-    expect(failed.neverRecovering).toEqual(["format", "recover"])
+    expect(failed.neverRecovering).toEqual(["format", "recover", "recover-note"])
     expect(failed.formatBlind).toEqual(["format"])
     expect(failed.insisting).toEqual(["recovered-writer"])
     // It reads no format either: a journal of another format is branched too.

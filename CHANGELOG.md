@@ -19,24 +19,32 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   stored). A note names the open turn, or on a free session the next one
   (`noteTurn`). When another writer took the place, `decide` is called
   again on the journal as it stands then, eight times at most, then the
-  note is refused with the new reason `SessionRefused` `Contended`. It
+  note is refused with the new reason `SessionRefused` `Contended`, which
+  always means that the write stored nothing. It
   refuses a `core.` name, a value `stored` did not make and a journal of
   another format. `OpenSession.transact(decide)` is the same inside a turn,
-  under the turn's write lock. The sessions kit has five new checks,
-  `note-beside`, `note-free`, `note-redecide`, `note-reserved` and
-  `transact-in-turn`, and its `format` check refuses a note too. A note of
+  under the turn's write lock. A note on a free session is announced
+  stamped with the next turn, which may never open, and possibly before the
+  previous turn's end reaches the background listeners. The sessions kit
+  has new checks, `note-beside`, `note-free`, `note-redecide`,
+  `note-reserved`, `transact-in-turn`, and `claim-note`, `end-note` and
+  `recover-note` (a turn's claim and its end stored after a note taken at
+  that moment, a recovery after notes), and its `format` check refuses a
+  note too. A note of
   a record of the conversation (tagged `conversation`) is refused while a
   turn is open, with the new reason `SessionRefused` `ConversationInTurn`
   and nothing stored, so it never lands between a tool call and its
   result; on a free session it is taken. The kit checks it
-  (`note-conversation`).
+  (`note-conversation`). `recover` takes a record stored while the turn is
+  open for a note: it is the host's word that the writer is gone, and
+  cannot tell a live writer's appends from notes.
 - `@xandreed/sdk`: the session plugin implements both, and its open turn
   makes room for other writers: a write of the turn, its end and
   `recover`'s end whose place a note took are stored after it while the
   journal still holds the turn open, and a `begin` whose claim a note took
   claims the turn after it instead of answering `SessionBusy`; each tries
-  eight times, then `Contended` (an end refused so leaves the turn open,
-  as the journal says). `RunningTurn` (what `CurrentTurn` gives) has
+  eight times, then `Contended`, but the end, which tries until it is
+  stored, since the body's records are. `RunningTurn` (what `CurrentTurn` gives) has
   `transact`, `decide`'s failure kept and a refused write a defect. No
   journal format change: a note is an ordinary record, and every stock
   memory sends what it sent without it. `turnsOf` leaves out records that
@@ -47,6 +55,9 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   with `transact`, so another writer's record between their read and their
   write has them decided again, and treat `Contended` as busy (the facts
   tools say `MEMORY_BUSY`; the knowledge step asks for its turn again).
+  Another writer's knowledge, of any name, stored between two of a
+  curation's records is a defect, and nothing more of the curation is
+  stored.
 
 ### Changed
 
@@ -54,8 +65,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   a `Sessions` of a host's own must add `note`, an `OpenSession` or a
   `RunningTurn` built by hand must add `transact`. A caller that matched
   every `SessionRefused` reason exhaustively must handle `Contended`, which
-  a turn's write, its claim, its end, a recovery and a note can now fail
-  with, and `ConversationInTurn`, which a note can.
+  a turn's write, its claim, a recovery and a note can now fail
+  with, and `ConversationInTurn`, which a note can. A sessions kit subject's
+  `open` takes a second argument, `around`, and builds its plugin over
+  `around(store)`.
 
 ## 0.24.0 — 2026-11-24
 

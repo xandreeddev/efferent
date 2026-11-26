@@ -144,14 +144,23 @@ kernel's rules:
   append is; it claims nothing and opens no turn. It names the turn
   `noteTurn` gives (the open one, or a free session's next), so the turns
   records name never go down along a journal. A conflict calls `decide`
-  again, eight times at most, then `SessionRefused` `Contended`.
+  again, eight times at most, then `SessionRefused` `Contended`, which
+  always means the write stored nothing.
   `OpenSession.transact(decide)` is the same inside a turn, under its write
   lock. A turn's writes, its claim and its end are stored after a note that
-  took their place. A note of a record tagged `conversation` is refused
-  while a turn is open (`ConversationInTurn`). The sessions kit checks
-  `note-beside`, `note-free`, `note-redecide`, `note-reserved`,
-  `transact-in-turn` and `note-conversation`, and a note in `format`; each
-  has a careless subject in `kits.test.ts` that fails it.
+  took their place; the end, whose body is stored, has no bound and is never
+  `Contended`. `recover` takes any record stored while the turn is open for
+  a note, and cannot tell a live writer's appends from one: it is the host's
+  word that the writer is gone. A note on a free session is announced
+  stamped with a turn that may never open. A note of a record tagged
+  `conversation` is refused while a turn is open (`ConversationInTurn`).
+  The sessions kit checks `note-beside`, `note-free`, `note-redecide`,
+  `note-reserved`, `transact-in-turn`, `note-conversation`, `claim-note`,
+  `end-note` and `recover-note`, and a note in `format`; each has a careless
+  subject in `kits.test.ts` that fails it. The last three take a place at
+  the moment the plugin asks for it, through the store its subject built it
+  over (`SessionsSubject.open(core, around)`: the plugin over
+  `around(store)`).
 - A contract carries a plugin's own tagged error as it was raised
   (`PluginFailure`), so core names no plugin's error.
 - `Sessions.create` takes the input as a host writes it

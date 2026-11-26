@@ -54,7 +54,8 @@ export interface OpenSession {
    * note stored by another writer while it is open takes the place this
    * append was to take, and the append is stored after it, as long as the
    * journal still holds the turn open; a place taken every time it is tried
-   * is refused (`Contended`).
+   * is refused (`Contended`), and the append stored nothing. The turn's end
+   * is never refused so: its body is stored, and it tries until it is.
    */
   readonly append: (event: StoredDraft) => Effect.Effect<StoredEvent, JournalStorageError | ListenerFailed | SessionRefused>
   /**
@@ -120,7 +121,11 @@ export class Sessions extends Context.Service<Sessions, {
    * It assumes the store has one writer, and the host is the one that
    * knows: called while another writer lives, it closes that writer's
    * turn, whose next write is refused (`NoOpenTurn`) and whose close
-   * stores nothing.
+   * stores nothing. It is the host's word that the writer is gone, and it
+   * cannot check it (ADR 0040): a record stored while the turn is open,
+   * between its read and its end, is taken for a note, and the end is
+   * stored after it, whether it is a note or a write of the turn's own
+   * writer, alive in another process or another `Sessions`.
    */
   readonly recover: (id: SessionId) => Effect.Effect<Option.Option<TurnNumber>, TurnFailure>
   /**
@@ -150,7 +155,10 @@ export class Sessions extends Context.Service<Sessions, {
    * place read, then announces it on `Core` as an append is announced. The
    * note names the open turn, and sits among its records, or on a free
    * session the next turn (`turns + 1`), which the next turn then opens
-   * under. When another writer took the place, `decide` is called again on
+   * under. That turn may never open, and a note of a free session can be
+   * announced before the end of the turn before it reaches the background
+   * listeners: a client that groups by turn does not take a note for a
+   * turn's start, nor wait for one after it. When another writer took the place, `decide` is called again on
    * the journal as it stands then, at most eight times in all, then the
    * note is refused (`SessionRefused`, `Contended`). A failure of `decide`
    * fails it, with nothing stored. A record named under `core.` is refused
