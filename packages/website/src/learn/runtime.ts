@@ -533,8 +533,10 @@ export class LessonRuntime {
     const heard = (event: KernelEvent) => this.emit({ _tag: "Event", event })
     const curating = this.curatingSources
     return Effect.gen(function* () {
-      // Waited for, so a prompt sent in a turn finds that turn here.
-      yield* core.on(turnStartedEvent, (event) => Effect.andThen(Effect.sync(() => started(sessionOf(event), event.data.turn)), named(sessionOf(event))), { name: "page-turns", wait: true })
+      // Waited for, so a prompt sent in a turn finds that turn here. Kept apart from the naming, which reads the store:
+      // a slow read leaves the naming listener behind, never the page's record of which turn is open.
+      yield* core.on(turnStartedEvent, (event) => Effect.sync(() => started(sessionOf(event), event.data.turn)), { name: "page-turns", wait: true })
+      yield* core.on(turnStartedEvent, (event) => named(sessionOf(event)), { name: "page-names", wait: true })
       yield* core.on(turnEndedEvent, (event) => Effect.sync(() => ended(sessionOf(event))), { name: "page-turns", wait: true })
       // Lesson 18: a source stored starts a curation, and the record that it was curated or failed ends it.
       yield* core.on(sourceEvent, (event) => Effect.sync(() => { curating.add(event.data.id) }), { name: "page-curations", wait: true })

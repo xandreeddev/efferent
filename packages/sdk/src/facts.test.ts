@@ -309,7 +309,8 @@ describe("facts", () => {
 
   test("a writer that died inside a turn on the memory session leaves it busy until the host recovers it; what it stored stands", async () => {
     const storage = storageOf()
-    const base = () => sessions().pipe(Layer.provideMerge(webStorageJournal(storage, { prefix: "agent:" })), Layer.provideMerge(kernel()))
+    // The plugin's close gives a turn it holds closeWait to close: the dead writer's never will.
+    const base = () => sessions({ closeWait: "10 millis" }).pipe(Layer.provideMerge(webStorageJournal(storage, { prefix: "agent:" })), Layer.provideMerge(kernel()))
     // A process that opened a turn on the memory session, stored a fact, and never closed the turn.
     const dead = await Effect.runPromise(Effect.gen(function* () {
       const all = yield* Sessions

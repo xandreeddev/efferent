@@ -121,22 +121,61 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `Interrupted` member takes the optional key `cancelled`, written only when
   true: no journal format change, since a reader of 0.24.0 reads the end as
   an interrupted turn. A cancel returns once the session is free, so the
-  host's next turn opens; only one a waiting listener of one of the turn's
-  records asks with `{ fromListener: true }` (`CancelOptions`, a third
-  argument of `Sessions.cancel`) returns once the end is stored. A turn's
-  end, a cancel's included, is heard after every record of the turn stored
-  before it (its own, not the notes beside it) and after its start, which
-  is never announced twice; a cancel while the turn's start is being
-  announced waits for it, and one from a listener, or while a `transact` of
-  the turn decides, is `SessionBusy`. A live event a `transact`'s `decide`
-  publishes is held back until the turn's write lock is let go, so its
-  listener may write to the turn. The session plugin's `closeWait` now
-  bounds a turn's whole close (the wait for its records, its start and the
-  end), counted on the monotonic clock from the end's store, rather than
-  each wait, and the end is handed over however late: a listener slower
-  than it may hear a record after the end.
-  The sessions kit has `cancel`, `cancel-closed`, `cancel-ordered`,
-  `closed-pending` and `cancel-other-turn`.
+  host's next turn opens; only one a waiting listener of one of the
+  session's events asks with `{ fromListener: true }` (`CancelOptions`, a
+  third argument of `Sessions.cancel`) returns once the end is stored,
+  without waiting for its announcement. A session's events (its turns'
+  starts, records, live events and ends) are announced in one line, in the
+  order stored or said: none is lost or announced twice, whoever is
+  interrupted, so a turn's end is heard after its start and its records and
+  before the next turn's start. A turn cancelled before its body runs never
+  runs it (`NoOpenTurn`); one while a `transact` of the turn decides is
+  `SessionBusy`. A live event a `transact`'s `decide` publishes is
+  announced before the decision's record, once the turn's write lock is let
+  go, so its listener may write to the turn. The session plugin's
+  `closeWait` now bounds a turn's whole close, counted on the monotonic
+  clock from the end's store, and a new `listenWait` (`closeWait` when left
+  out) bounds each announcement: past either, the announcement stops
+  waiting, leaves a listener still running to run on (its failure reported
+  when it ends) and goes on, so a slower listener may hear later events
+  before it finishes. A waiting listener's own fiber, and the fiber running
+  a `decide`, write to the session without waiting for their own
+  announcement; a fiber either forks writes as any other. A waiting
+  listener a publisher stopped waiting for (`PublishOptions.stopWaiting`)
+  is not called again for that session's events until it ends, what it
+  misses counted on that call and reported once as `core.listener.failed`
+  when it ends; with eight calls left running at once it is called for no
+  session until one ends, said once; its unregistering and `Core`'s close
+  interrupt them. A publish on a `Core` whose scope closed, before it or
+  while its listeners ran, is a defect whatever its listeners did, never a
+  success and never `ListenerFailed`; the session plugin closes before
+  `Core`, the order a stack composed over `kernel()` closes in. A store bounds
+  its own calls, and its error means the write did not happen
+  (`JournalStorage`): the session plugin waits for its store's answer and
+  never gives up on a call that may still commit. A cancel marks the turn
+  closed in the step that stores its end, so a body that had not begun
+  never runs after it, and interrupts a body `turn` runs: `turn` then
+  fails with `NoOpenTurn` where it returned the body's value before (a
+  body under `open` is not interrupted, and learns of it from `closed` or
+  its next write); a body that returned first is never interrupted, nor
+  what it started. As the plugin's scope closes it begins nothing new (a
+  turn, a note, a recovery, a create, a fork), then refuses every write
+  before the store is asked (`JournalStorageError`, `Unavailable`; a
+  publish, `NoOpenTurn`), so a turn whose scope outlives its plugin stays
+  open in the journal until a recovery, and it announces every event
+  already in line before it goes. Notes are announced beside the line and
+  may be handed over out of the journal's order.
+  The sessions kit has `cancel`, `cancel-closed`, `cancel-interrupts`,
+  `cancel-ordered`, `closed-pending` and `cancel-other-turn`.
+- `@xandreed/core`: a listener whose handler throws as it is called, before
+  it gives an effect, fails as that listener (`ListenerFailed`, or a
+  `core.listener.failed` report in the background), rather than as a defect
+  of its publisher that ends a background listener's loop.
+- `@xandreed/core`: `PublishOptions.stopWaiting`, a publisher's signal to
+  stop waiting for its waiting listeners without cutting them short: they
+  run on, a failure of one is reported when it ends, and the event is
+  handed over. `waitingDelivery` gives the event a waiting listener's own
+  fiber is handling, and none on any other fiber, one it forks included.
 - `@xandreed/sdk`: the session plugin implements both; `RunningTurn` has
   `closed`, and `turnsOf`'s `ClosedRead` carries the mark. The development
   journal fixture holds a cancelled turn.

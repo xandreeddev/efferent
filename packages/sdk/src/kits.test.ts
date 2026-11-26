@@ -210,7 +210,7 @@ describe("the sessions kit", () => {
   const changed = (change: (inner: SessionsShape, core: CoreShape, storage: StorageShape) => SessionsShape): SessionsSubject => ({
     open: (core, around) => Effect.map(stockOver(core, around), ({ sessions: inner, storage }) => ({ sessions: change(inner, core, storage), storage })),
   })
-  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation", "claim-note", "end-note", "recover-note", "cancel", "cancel-closed", "cancel-ordered", "closed-pending", "cancel-other-turn"]
+  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation", "claim-note", "end-note", "recover-note", "cancel", "cancel-closed", "cancel-interrupts", "cancel-ordered", "closed-pending", "cancel-other-turn"]
   /** The stock plugin over the stock store with something about the store changed: what another writer, or the store, does. */
   const overStore = (change: (inner: StorageShape) => StorageShape): SessionsSubject => ({
     open: (core, around) => Effect.gen(function* () {
@@ -280,14 +280,18 @@ describe("the sessions kit", () => {
         create: (input) => Effect.catchTag(inner.create(input), "InvalidSession", () => inner.create({ owner: "somebody" })),
     })),
     // An append after the turn closed is "helpfully" stored in a turn of its own.
-    reopening: (): SessionsSubject => changed((inner) => Sessions.of({
+    reopening: (): SessionsSubject => changed((inner) => {
+      const reopened = (id: SessionId, session: OpenSession): OpenSession => ({
+        ...session,
+        append: (event) => Effect.catchIf(session.append(event), (error) => error._tag === "SessionRefused" && error.reason === "NoOpenTurn", () =>
+          Effect.mapError(inner.turn(id, (again) => again.append(event)), (error) => error._tag === "UnknownRecord" ? new SessionRefused({ reason: "NoOpenTurn", message: error.message }) : error)),
+      })
+      return Sessions.of({
         ...inner,
-        turn: (id, body) => inner.turn(id, (session) => body({
-          ...session,
-          append: (event) => Effect.catchIf(session.append(event), (error) => error._tag === "SessionRefused" && error.reason === "NoOpenTurn", () =>
-            Effect.mapError(inner.turn(id, (again) => again.append(event)), (error) => error._tag === "UnknownRecord" ? new SessionRefused({ reason: "NoOpenTurn", message: error.message }) : error)),
-        })),
-    })),
+        turn: (id, body) => inner.turn(id, (session) => body(reopened(id, session))),
+        open: (id) => Effect.map(inner.open(id), (session) => reopened(id, session)),
+      })
+    }),
     // A turn opened in a scope is closed at once: what follows the open finds the turn already over.
     detached: (): SessionsSubject => changed((inner) => Sessions.of({
         ...inner,
@@ -364,8 +368,17 @@ describe("the sessions kit", () => {
         ? turnEnded(turn, { _tag: "Interrupted" })
         : event),
     })),
-    // Its turns' `closed` never completes: a body that waits for a cancel waits for ever.
-    closedNever: (): SessionsSubject => inTurn((session) => Effect.succeed({ ...session, closed: Effect.never })),
+    // Its turns' `closed` never completes: a holder that waits for a cancel waits for ever.
+    closedNever: (): SessionsSubject => changed((inner) => Sessions.of({
+      ...inner,
+      turn: (id, body) => inner.turn(id, (session) => body({ ...session, closed: Effect.never })),
+      open: (id) => Effect.map(inner.open(id), (session): OpenSession => ({ ...session, closed: Effect.never })),
+    })),
+    // It runs a turn's body under `open`, on its caller's fiber: a cancel refuses its next write, and never interrupts it.
+    uninterrupted: (): SessionsSubject => changed((inner) => Sessions.of({
+      ...inner,
+      turn: (id, body) => Effect.scoped(Effect.flatMap(inner.open(id), body)),
+    })),
     // Its cancel returns only once the end is on the stream: asked by a listener of a record the end must follow, it waits for itself.
     cancelWaitsForEnd: (): SessionsSubject => changed((inner, core) => Sessions.of({
       ...inner,
@@ -384,7 +397,12 @@ describe("the sessions kit", () => {
           Effect.ensuring(Deferred.succeed(returned, undefined)),
         ))),
     })),
-    // Its body records of the kit's marked kind are stored and announced beside the plugin's count: a cancel's end overtakes them.
+    // Its cancel drops what it is told about who asks: one asked by a waiting listener waits for the end's announcement too.
+    deaf: (): SessionsSubject => changed((inner) => Sessions.of({
+      ...inner,
+      cancel: (id, turn) => inner.cancel(id, turn),
+    })),
+    // Its body records of the kit's marked kind are stored and announced beside the plugin's line of announcements: a cancel's end overtakes them.
     uncounted: (): SessionsSubject => changed((inner, core, storage) => Sessions.of({
       ...inner,
       turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => inner.turn(id, (session) => body({
@@ -554,10 +572,12 @@ describe("the sessions kit", () => {
       recoverAsBusy: await failedChecks(sessionsConformance(careless.recoverAsBusy())),
       cancelUnmarked: await failedChecks(sessionsConformance(careless.cancelUnmarked())),
       closedNever: await failedChecks(sessionsConformance(careless.closedNever())),
+      uninterrupted: await failedChecks(sessionsConformance(careless.uninterrupted())),
       cancelsAnyTurn: await failedChecks(sessionsConformance(careless.cancelsAnyTurn())),
       cancelWaitsForEnd: await failedChecks(sessionsConformance(careless.cancelWaitsForEnd())),
       closedOnOwnEnd: await failedChecks(sessionsConformance(careless.closedOnOwnEnd())),
       uncounted: await failedChecks(sessionsConformance(careless.uncounted())),
+      deaf: await failedChecks(sessionsConformance(careless.deaf())),
     }
     // Its events, a published live one included, go to a Core of its own.
     // The end a recovery stores, the end another writer stored, a note, a check-then-append's record and a cancel's end are announced there too,
@@ -574,23 +594,29 @@ describe("the sessions kit", () => {
     expect(failed.claimAsBusy).toEqual(["claim-note"])
     expect(failed.endAsFailure).toEqual(["end-note"])
     expect(failed.recoverAsBusy).toEqual(["recover-note"])
-    expect(failed.cancelUnmarked).toEqual(["cancel"])
+    // A cancel asked by a listener stores its end unmarked as well.
+    expect(failed.cancelUnmarked).toEqual(["cancel", "cancel-ordered"])
     expect(failed.closedNever).toEqual(["cancel-closed"])
+    expect(failed.uninterrupted).toEqual(["cancel-interrupts"])
     expect(failed.cancelsAnyTurn).toEqual(["cancel-other-turn"])
     expect(failed.cancelWaitsForEnd).toEqual(["cancel-ordered"])
     expect(failed.closedOnOwnEnd).toEqual(["closed-pending"])
     expect(failed.uncounted).toEqual(["cancel-ordered"])
-    // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too.
-    expect(failed.detached).toEqual(["fork", "open"])
+    expect(failed.deaf).toEqual(["cancel-ordered"])
+    // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too, and a cancel
+    // of a turn held under `open` finds it closed.
+    expect(failed.detached).toEqual(["cancel", "cancel-closed", "fork", "open"])
     expect(failed.oneFlag).toEqual(["isolated"])
     // A recovery asked of the plugin that does not hold the open turn closes it under the one that does. A cancel asked
-    // of it is another writer's: the holder learns of it only at its next write, so its `closed` waits, and both announce the end.
-    expect(failed.pooled).toEqual(["cancel", "cancel-closed", "cancel-ordered", "ordered", "recover"])
+    // of it is another writer's: the holder learns of it only at its next write, so its `closed` waits, its body runs on,
+    // and both announce the end.
+    expect(failed.pooled).toEqual(["cancel", "cancel-closed", "cancel-interrupts", "cancel-ordered", "ordered", "recover"])
     expect(failed.renaming).toEqual(["reserved-name"])
     expect(failed.forgiving).toEqual(["not-a-draft"])
     expect(failed.late).toEqual(["publish"])
-    // An append to a turn another writer closed is refused the same way, and is "helpfully" stored too; so is one to a cancelled turn.
-    expect(failed.reopening).toEqual(["cancel", "cancel-ordered", "closed-append", "recovered-writer"])
+    // An append to a turn another writer closed is refused the same way, and is "helpfully" stored too; so is one to a
+    // cancelled turn held under `open` (a body under `turn` is interrupted by the cancel before it writes again).
+    expect(failed.reopening).toEqual(["cancel", "closed-append", "recovered-writer"])
     expect(failed.trusting).toEqual(["invalid-session"])
     expect(failed.rootsOnly).toEqual(["list"])
     // It refuses no recovery either, a journal of another format's included.

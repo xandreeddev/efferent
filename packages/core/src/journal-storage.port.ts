@@ -14,6 +14,23 @@ import type { Branch, SessionHeader } from "./session.entity.js"
  * stored value that is not a journal's (`Unreadable`), and a branch cut past
  * the end of the journal it is cut from (`SeqConflict`).
  * `journalStorageConformance` is the contract as runnable checks.
+ *
+ * A store's error means the write did not happen: a store never reports a
+ * failure for a write it kept, or may still keep. A store must bound its
+ * own calls, atomically: a call that runs out of time has not committed and
+ * will not (a database's statement and lock timeouts set inside the write's
+ * own transaction, say). Whoever calls a store waits for its answer and
+ * never gives up on a call that may still commit (the session plugin does
+ * not). A store in memory, in a browser's storage or in a SQLite file
+ * answers in one step and needs no bound; a store whose medium can stop
+ * answering (a remote database) bounds each call itself, and one that
+ * cannot (`directoryJournal`'s writes on a local disk) holds its callers
+ * for as long as the medium does. One exception is known: a medium that
+ * took the bytes and then failed to flush them (`directoryJournal`'s
+ * append, whose line reached the file before its sync failed) reports a
+ * failure for a write a later read may find. A caller treats a failed
+ * write's place as unknown and reads the journal before its next write,
+ * as the session plugin does.
  */
 export class JournalStorage extends Context.Service<JournalStorage, {
   /** Store a new session's header; refuses an id that already has one. */

@@ -50,10 +50,11 @@ const calls = (made: ReadonlyArray<readonly [string, unknown]>, stage: ReviewSta
       Effect.map(callTool(toolkit, { id: `c${index}`, name, params }, session), (record) => (record.message?._tag === "ToolResult" ? [record.message.result, record.message.isFailure] : record.message)), { concurrency: 1 })
     const kept = yield* Findings
     return { stored, findings: yield* kept.all("run-1"), verdict: yield* kept.verdictOf("run-1", CheckNumber.make(1)) }
-  }).pipe(Effect.provide(Layer.mergeAll(
+    // The turn closes with this scope, before the plugins it runs over close.
+  })).pipe(Effect.provide(Layer.mergeAll(
     reviewToolHandlers({ run: "run-1", repo, at: head, files, stage }),
     sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel())),
-  ).pipe(Layer.provideMerge(Layer.mergeAll(checkoutLayer, findingsInMemory)))))))
+  ).pipe(Layer.provideMerge(Layer.mergeAll(checkoutLayer, findingsInMemory))))))
 
 const one = async (name: string, params: unknown) => (await calls([[name, params]])).stored[0]
 
@@ -375,10 +376,11 @@ describe("a git command of a tool's that fails", () => {
       const toolkit = yield* reviewTools
       return yield* Effect.forEach(made, ([name, params], index) =>
         Effect.map(callTool(toolkit, { id: `c${index}`, name, params }, session), (record) => (record.message?._tag === "ToolResult" ? [record.message.result, record.message.isFailure] : record.message)), { concurrency: 1 })
-    }).pipe(Effect.provide(Layer.mergeAll(
+      // The turn closes with this scope, before the plugins it runs over close.
+    })).pipe(Effect.provide(Layer.mergeAll(
       reviewToolHandlers({ run: "run-1", repo, at: head, files: [], stage: { _tag: "Find", turn: TurnNumber.make(1) } }),
       sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel())),
-    ).pipe(Layer.provideMerge(Layer.mergeAll(checkout, findingsInMemory)))))))
+    ).pipe(Layer.provideMerge(Layer.mergeAll(checkout, findingsInMemory))))))
 
   test("answers in fixed words that name no host path: a search too long or too big says how to narrow it", async () => {
     const command = "git -C /home/user/.efferent-review/owner/project/mirror.git grep"

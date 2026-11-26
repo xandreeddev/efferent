@@ -1011,22 +1011,52 @@ event only once it was handed over, on fibers of their own, after the
 waiting listeners and the publisher's own step.
 
 The end of a turn is announced that way, and so is a message the inbox
-queues. The session plugin stores `core.session.turn.ended`, announces
-it, and frees the session once the listeners the announcement waits for are
-done or cut short, just before the end is handed to the background and the
-stream. A turn interrupted as it opened, its start stored but its body
-never begun, has its start announced there first, so no listener hears an
-end without its start; a start still being announced inside the turn is
-waited for, then cut short, and never announced twice. The whole close, the
-wait for the turn's own records still being announced, that start and the
-end, shares one `closeWait` (5 seconds when left out), counted on the
-monotonic clock from the end's store: what is left when it runs out is cut
-short and handed over at once, never lost, so the session is held at most
-that long, and a listener slower than it may hear a turn's record after the
-turn's end. So the events of one
-session, appended one after another, arrive in journal order, and whoever
-hears of the end in the background finds the session free. Until then the session is busy, and a
-turn asked for it is refused with `SessionBusy`.
+queues. The session plugin announces a session's events in one line, in
+the order it stored or said them: a turn's start, its records, its live
+events, its end, and the next turn's start. Each is put in line in the
+step that stored it, with no interrupt between the store's answer and its
+place in line, and each announcement, on a fiber of the plugin, begins once
+the one before it ended; nothing else publishes them. So no stored event is
+lost or announced twice, whoever is interrupted, and none is heard out of
+the order stored. The session is freed once the listeners the end's
+announcement waits for are done or left behind, just before the end is
+handed to the background and the stream, and the next turn's start is in
+line after that end. Each announcement waits for its listeners
+`listenWait` at most (`closeWait` when left out), and an end sets one
+deadline, `closeWait` (5 seconds when left out) on the monotonic clock
+from its store, for every announcement in line up to it, its own
+included: past either, the announcement stops waiting and goes on (core's
+`stopWaiting`), leaving a listener still running to run on, its failure
+reported when it ends, so a listener slower than that may hear later
+events before it finishes, and the session is held at most `closeWait`.
+A listener left so is not called again for that session's events until it
+ends, what it misses counted on that call and reported once when it ends,
+so a stuck listener is left once, never once per event; another session's
+events still reach it, until eight of its calls are left running at once,
+past which it is called for none (said once) until one ends. Unregistering
+it interrupts its calls left running, and so does the Core's close.
+So whoever hears of the end in the background finds the session free.
+Until then the session is busy, and a turn asked for it is refused with
+`SessionBusy`. The plugin waits for its store's answer and never gives up
+on a call that may still commit: a store bounds its own calls, and its
+error means the write did not happen (`JournalStorage`). A cancel of the
+plugin interrupts the body `turn` runs, which then fails with
+`NoOpenTurn`, unless the body returned first: the two are one step, so a
+cancel never cuts the fibers of a body that returned; a holder under `open`
+learns of it from `closed` or its next write. As the plugin's own scope closes it begins nothing more (a
+turn, a note, a recovery, a create, a fork) and gives the turns it holds
+`closeWait` to close (a plugin over it, closing at the same time, may be
+closing them); then it lets no write in: a write, a turn's end and a
+cancel are refused before the store is asked (`JournalStorageError`,
+`Unavailable`; a publish, `NoOpenTurn`), so a turn whose scope outlives
+the plugin stays open in the journal until a recovery. Before it is
+gone it announces every event already in line, in order, each under its
+own bound, so a close can take one `listenWait` for each. It closes before
+`Core`, which is the order a stack composed over `kernel()` closes in, since
+`sessions()` needs `Core`: `Core` is built first and closed last. A `Core`
+closed under the plugin, which only a host that builds the two in scopes of
+its own can do, hands nothing over, and every announcement still under way
+is a defect of its waiter (`Core.publish`), whatever its listeners did.
 
 A host follows events by running the stream, which has no replay, so it
 starts reading before the turn it wants to see:
@@ -1094,10 +1124,11 @@ folding it to the phase and appending `core.session.turn.started` at the
 next place. That append is its claim: the store refuses an append at a
 place that is taken, so of two writers that begin a turn of one session at
 once, one is refused with `SessionBusy`; a place a note took (below) is no
-other turn, and the turn is claimed after it. A write whose store did not report
-success, because its caller was interrupted while the store had not
-answered or because the store failed after it had kept the event (an
-uncertain acknowledgement, as a remote store may give), leaves the turn's
+other turn, and the turn is claimed after it. A write is not interrupted
+while its store has not answered: its caller waits for the answer, so an
+event the store kept is put in line to be announced. A write whose store
+failed after it had kept the event (an uncertain acknowledgement, as a
+remote store may give) leaves the turn's
 place unknown: the next write, the end's included, reads the last place
 from the store before it stores. Such an event may be in the journal and
 never announced. So a turn stays open in the journal only when its end
@@ -1107,10 +1138,11 @@ failure, or when its writer is gone; closing such a turn is `recover`
 in turn: two appends made at once are stored one after the other, and the
 end, once the body has returned, waits for an append still being stored
 and is stored after it. An append made after the end began is refused
-with `NoOpenTurn`. The lock holds the store, not the announcement: each
-event is announced after its own store, so the announcements of appends
-made at once can reach a listener that suspends in another order than the
-journal's. A stored fact is `session.append(...)`, which stores it through
+with `NoOpenTurn`. The lock holds the store and the event's place in the
+session's line of announcements, not the announcement: each append waits
+for its own, which follows those stored before it, so appends made at once
+reach every listener in the journal's order. A stored fact is
+`session.append(...)`, which stores it through
 `JournalStorage` and then publishes the stored event; a live fact is
 `Core.publish(...)`, which stores nothing. A part that holds the open
 session, a tool or a memory, publishes a live fact about its turn with
@@ -1121,15 +1153,14 @@ session, a tool or a memory, publishes a live fact about its turn with
 ```ts
 const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
   yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
-  const counted = yield* Ref.make(false)
-  return yield* Effect.gen(function* () {
-    const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
-      if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
-      return yield* Effect.tap(store(open, event, false), () => countedOn(open, counted))   // in the journal first, after any note before it
-    }))
-    yield* core.publish(announced(open, stored))                  // then announced, same name, before the turn's end
-    return stored
-  }).pipe(Effect.ensuring(countedOff(open, counted)))
+  yield* gone
+  const inside = yield* insideOf(open.id)
+  const kept = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
+    if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
+    return yield* store(open, event, false, told(!waits(inside)))  // in the journal, after any note before it, and in line to be announced
+  }))
+  if (waits(inside)) yield* heardBy(kept.announcement)            // then announced, in the order stored, before the turn's end
+  return kept.stored
 })
 ```
 
@@ -1203,30 +1234,32 @@ by then. It does not refuse a turn this plugin holds. The turn's
 `session.closed` (also on `RunningTurn`) completes with that outcome: at
 once for a cancel of the same plugin, and for another writer's end (a
 cancel or a recovery of another process or another `Sessions`) at the
-turn's next write, which is refused (`NoOpenTurn`). A host races its
-answer against `closed`; the turn's close stores nothing. A cancel returns
+turn's next write, which is refused (`NoOpenTurn`). A body `turn` runs is
+interrupted by a cancel of its own plugin, and `turn` fails with
+`NoOpenTurn`; a holder under `open`, or a turn another writer closed,
+races its answer against `closed`; the turn's close stores nothing. A cancel returns
 once the end was handed over and the session is free, so a host that stops a
-turn and then sends the next message opens the next turn. Every record of a
-turn (its own appends and `transact`s; a note beside it is not the turn's)
-is counted from its store until its announcement ends (`append` above), and
-a turn's end, a cancel's included, is announced once none is left, within
-the close's one `closeWait`. So a waiting listener of a record may cancel
-its turn by saying so, `sessions.cancel(id, turn, { fromListener: true })`:
-its cancel returns once the end is stored, without waiting for the
-announcement that waits for it, and the end is heard after the record. It
-is the asker's word, never guessed from the fiber: a worker the listener
+turn and then sends the next message opens the next turn. A cancel's end
+is in the session's line of announcements after every event stored or said
+before it (`append` above), the turn's start and records among them. So a
+waiting listener of one of them may cancel its turn by saying so,
+`sessions.cancel(id, turn, { fromListener: true })`: its cancel returns
+once the end is stored, without waiting for the end's announcement, which
+comes after the one it is part of, and the end is heard after that event.
+It is the asker's word, never guessed from the fiber: a worker the listener
 started that cancels on its own leaves it out and waits for the session to
-be free. A cancel asked once the turn's own end is stored gives false and
-leaves `closed` pending. A cancel while the turn's start is still being
-announced waits for it within `closeWait`, and is `SessionBusy` from a
-listener (the start's own may be asking); one while a `transact` of the
-turn decides is `SessionBusy`. Inside a turn, the same check-then-append
+be free; said from a host's own fiber, the host's next turn opened at once
+may be `SessionBusy`. A turn cancelled before its body runs, by a listener
+of its start say, never runs it: the opener is refused with `NoOpenTurn`.
+A cancel asked once the turn's own end is stored gives false and leaves
+`closed` pending. One while a `transact` of the turn decides is
+`SessionBusy`. Inside a turn, the same check-then-append
 is `session.transact(decide)`, under the turn's write lock, so no write of
 that turn comes between the read and the store; `decide` must not append to
-the turn itself. A live event `decide` publishes on the turn is held back
-until the lock is let go and the decision's record announced, so a waiting
-listener of it may write to the turn; its listeners' failures are reported
-rather than failing the decision. A record a note writes is read by every fold as any record
+the turn itself. A live event `decide` publishes on the turn is put in line
+before the decision's record and announced once the lock is let go, so a
+waiting listener of it may write to the turn; its listeners' failures are
+reported rather than failing the decision. A record a note writes is read by every fold as any record
 of its name, in the turn it names: the memories send what they sent without
 it, `turnsOf` holds it among that turn's records (a note after the last turn
 is no turn until the next opens, so the last turn listed is the one that
