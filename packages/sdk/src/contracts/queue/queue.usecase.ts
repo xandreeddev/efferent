@@ -38,13 +38,14 @@ export const takeSteers = Effect.fn("queue.take_steers")(function* (session: Ope
 
 /**
  * Take the oldest waiting input, of either delivery, as the open turn's message (ADR 0042): what a turn opened to
- * answer what waits stores first. None when nothing waits.
+ * answer what waits stores first. None when nothing waits, and none while a tool call of the turn's last answer waits
+ * for its result (`steerable`), so even one asked for mid-turn never lands between a call and its result.
  *
  * @public
  */
 export const takeNext = Effect.fn("queue.take_next")(function* (session: OpenSession) {
   const one = yield* session.transact((events) => {
-    const next = Option.fromNullishOr(waitingOf(events)[0])
+    const next = steerable(events) ? Option.fromNullishOr(waitingOf(events)[0]) : Option.none()
     return Effect.succeed({ draft: Option.map(next, takenDraft), result: next })
   })
   return one.result

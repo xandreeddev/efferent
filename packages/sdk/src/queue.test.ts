@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import type { Scope } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { Core, dataOf, JournalStorage, kernel, SessionId, Sessions, userMessage, userMessageEvent } from "@xandreed/core"
+import { assistantMessage, Core, dataOf, JournalStorage, kernel, SessionId, Sessions, toolResult, userMessage, userMessageEvent } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
 import {
   askedOf, callTool, enqueue, flatMemory, inProcessJournal, Memory, modelAnswer, QueueId, questionOf, reportText, scriptedModel, sessions, takeNext, takeSteers,
@@ -85,6 +85,24 @@ describe("a stored queue of input for a session", () => {
     expect(turnsOf(queuedBeside.value.journal)[0]?.messages.map((message) => message.text)).toEqual(["When does the shop open?", "Also say what day it is."])
     expect(askedOf(queuedBeside.value.journal).last).toBe("Also say what day it is.")
     expect(questionOf(queuedBeside.value.journal)).toBe("Also say what day it is.")
+  })
+
+  test("taking the next input mid-turn takes nothing while a tool call waits for its result, and takes it once the result is stored", async () => {
+    const result = await ran(Effect.gen(function* () {
+      const all = yield* Sessions
+      const conversation = yield* all.create({ owner: "host" })
+      yield* enqueue(conversation, id("cmd-1"), next("And tomorrow?"))
+      return yield* all.turn(conversation, (session) => Effect.gen(function* () {
+        const call = { id: "c1", name: "lookup", params: {} }
+        yield* session.append(userMessage("When does the shop open?"))
+        yield* session.append(assistantMessage("", { toolCalls: [call] }))
+        const waiting = yield* takeNext(session)
+        yield* session.append(toolResult(call, "The shop opens at nine.", false))
+        const answered = yield* takeNext(session)
+        return { waiting: Option.isSome(waiting), answered: Option.map(answered, (one) => String(one.id)) }
+      }))
+    }))
+    expect(result.value).toEqual({ waiting: false, answered: Option.some("cmd-1") })
   })
 
   test("a retry under one id stores nothing, other content under it is a conflict, and a full queue refuses", async () => {

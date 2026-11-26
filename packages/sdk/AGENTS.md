@@ -419,7 +419,8 @@ imports `node:path` and must be caught.
   case (`queue.usecase.ts`): `enqueue(session, id, input, options?)` over
   `Sessions.note`, `takeSteers(session)` (every waiting steer, a `transact`
   each, while `steerable`) and `takeNext(session)` (the oldest waiting input
-  as the turn's message); no layer and no service; `contracts/inbox` holds `Inbox`, its turn function
+  as the turn's message, none while a tool call waits for its result); no
+  layer and no service; `contracts/inbox` holds `Inbox`, its turn function
   (`InboxTurn`, failing with `InboxTurnFailure`), its ticket, refusals and
   event. A contract imports core's kernel and other contracts, never a
   plugin; a plugin imports contracts and core's kernel, never another
