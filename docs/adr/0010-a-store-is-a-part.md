@@ -79,3 +79,9 @@ journal starts as another's up to a place, copied as stored in one step. The sto
 store, a process, taking the store as their layer is built and refusing a second live process (`JournalOpenFailed`,
 `Held`). A host that has built one knows that every turn the store holds open was a dead writer's, and closes them all
 with `recoverTurns`, which calls `recover` on every session it reads. The host still calls it: the kernel never does.
+
+*Amended 26 November 2026 (ADR 0038).* A store with several writers by design has come: `postgresJournal`, a schema
+many processes write at once. The second of two appends at one place is refused by the database's key, so the turn's
+claim holds across processes and a race to open a turn is `SessionBusy`. It has no lease and no writer id yet: which
+writer is gone is still the host's to know, and the host calls `recover` for that writer's turn alone, never for every
+open turn of the store.

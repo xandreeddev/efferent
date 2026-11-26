@@ -3,7 +3,7 @@
   "version": "0.24.0",
   "engines": { "node": ">=24", "bun": ">=1.3.0" },
   "type": "module",
-  "description": "The Efferent kernel's agent parts, each an Effect layer: memory, tools, approvals, skills, facts, knowledge kept by a curator and recalled by words and meaning, background tasks, files, a shell and search; @xandreed/sdk/node adds journals on a disk, model providers and an embedder that charge a ledger, a media folder and OTLP export.",
+  "description": "The Efferent kernel's agent parts, each an Effect layer: memory, tools, approvals, skills, facts, knowledge kept by a curator and recalled by words and meaning, background tasks, files, a shell and search; @xandreed/sdk/node adds journals on a disk or in Postgres, model providers and an embedder that charge a ledger, a media folder and OTLP export.",
   "keywords": ["efferent", "effect", "agent", "ai", "llm", "tools", "memory", "rag", "openai", "anthropic", "opentelemetry"],
   "main": "./src/index.ts",
   "exports": {
@@ -14,5 +14,8 @@
     "@xandreed/core": "workspace:*",
     "effect": "4.0.7",
     "@effect/ai-anthropic": "4.0.7"
+  },
+  "devDependencies": {
+    "@effect/sql-pg": "4.0.7"
   }
 }

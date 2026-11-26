@@ -24,6 +24,25 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    # The Postgres journal's tests (packages/sdk/src/node/journal-postgres) and its kits in the packed consumer run
+    # against this database: each check in a fresh schema of its own. They skip on a workstation with no
+    # EFFERENT_TEST_POSTGRES_URL, and fail in CI without it; verify:packages runs the packed journal's kits when it
+    # is set, and skips them otherwise.
+    services:
+      journal-postgres:
+        image: postgres@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8 # postgres:16
+        env:
+          POSTGRES_PASSWORD: efferent_test
+          POSTGRES_DB: efferent_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d efferent_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      EFFERENT_TEST_POSTGRES_URL: postgres://postgres:efferent_test@127.0.0.1:5432/efferent_test
     steps:
       - uses: actions/checkout@v4
 

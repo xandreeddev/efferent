@@ -28,7 +28,7 @@ old engine.
 | `@xandreed/plugin-memory-digest` | 0.22.0 | None yet; a long tool result is sent as its start and a pointer (`pointed`, the `ReadResult` tool) |
 | `@xandreed/plugin-memory` | 0.22.0 | `curate` and `withKnowledge` (memory kept by a curator); `withFacts` with `factTools` (facts the model keeps itself); for its embedding model, an `Embedder`: `openAiCompatibleEmbedder` on `@xandreed/sdk/node` |
 | `@xandreed/plugin-rag` | 0.22.0 | `withKnowledgeByMeaning` over an `Embedder` and a `VectorStore` recalls memories by meaning; retrieval of a document's passages: none yet |
-| `@xandreed/plugin-knowledge-postgres` | 0.22.0 | None yet: vectors are an index of the journal (`inMemoryVectors`), and journals are kept on a disk (`directoryJournal`, `sqliteJournal`) |
+| `@xandreed/plugin-knowledge-postgres` | 0.22.0 | Vectors: none yet, they are an index of the journal (`inMemoryVectors`); journals can be kept in Postgres (`postgresJournal` on `@xandreed/sdk/node`, by many writers), as well as on a disk (`directoryJournal`, `sqliteJournal`) |
 | `@xandreed/plugin-tool-discovery` | 0.22.0 | Skills: `defineSkill`, `skills(base, ...skills)` and the `loadSkill` tool |
 | `@xandreed/plugin-models` | 0.22.0 | `openAiCompatibleModel` and `anthropicModel` on `@xandreed/sdk/node`, which charge the spend ledger; the router, the credential and settings stores and the subscription sign-ins: none yet |
 | `@xandreed/plugin-session-files` | 0.22.0 | `directoryJournal`; `directoryMedia` for its media folder |

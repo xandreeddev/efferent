@@ -6,7 +6,9 @@
 - **Amends:** ADR 0010 (one writer per store is enforced by the durable stores, not only assumed; the host's
   recovery is one call over the whole store)
 - **Amended:** 19 November 2026 by ADR 0036: the kernel moved to the package roots, so this entry is
-  `@xandreed/sdk/node` and the browser entry `@xandreed/sdk`, as decided below
+  `@xandreed/sdk/node` and the browser entry `@xandreed/sdk`, as decided below; 26 November 2026 by ADR 0038: a third
+  store, `postgresJournal`, has many writers and no holder, its turns' claims the store's key; claims that expire
+  are still later work, and the one-writer rule and `recoverTurns` below stay the directory's and SQLite's
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context

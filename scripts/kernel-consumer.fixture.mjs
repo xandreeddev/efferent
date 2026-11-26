@@ -6,9 +6,11 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
+import { SqlClient } from "effect/sql"
+import { PgClient } from "@effect/sql-pg"
 import { assistantMessage, Core, inspectionOf, JournalStorage, journalStorageConformance, kernel, ModelSpend, modelSpendMemory, Sessions, sessionsConformance, userMessage } from "@xandreed/core"
 import { callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
-import { anthropicModel, directoryJournal, directoryMedia, diskFiles, flushTelemetry, isSpendRefusal, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, processShell, sqliteJournal } from "@xandreed/sdk/node"
+import { anthropicModel, directoryJournal, directoryMedia, diskFiles, flushTelemetry, isSpendRefusal, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, processShell, sqliteJournal } from "@xandreed/sdk/node"
 
 const system = "You are a kit."
 const budgetTokens = 200
@@ -54,6 +56,23 @@ const durableSubject = (kind) => ({
   open: Effect.suspend(() => durableOver(kind, fresh(durable[kind].file))),
   pair: Effect.suspend(() => { const path = fresh(durable[kind].file); return Effect.all([durableOver(kind, path), durableOver(kind, path)], { concurrency: 1 }) }),
 })
+
+/**
+ * The Postgres journal (ADR 0038) over the database `EFFERENT_TEST_POSTGRES_URL` names (CI's service; without it,
+ * none of this runs): a schema of this process's per check, each on a pool of its own, dropped once the kits ran.
+ */
+const postgresUrl = process.env.EFFERENT_TEST_POSTGRES_URL ?? ""
+const postgresSchemas = []
+const freshSchema = () => { const schema = `efferent_consumer_${process.pid}_${postgresSchemas.length + 1}`; postgresSchemas.push(schema); return schema }
+const pgClient = () => PgClient.layer({ url: Redacted.make(postgresUrl), maxConnections: 2 })
+const postgresOver = (schema) => built(JournalStorage, postgresJournal({ schema }), pgClient())
+const postgresKits = postgresUrl === "" ? {} : {
+  postgresStorage: journalStorageConformance({
+    open: Effect.suspend(() => postgresOver(freshSchema())),
+    pair: Effect.suspend(() => { const schema = freshSchema(); return Effect.all([postgresOver(schema), postgresOver(schema)], { concurrency: 1 }) }),
+  }),
+  sessionsOverPostgres: sessionsConformance({ open: (core) => sessionsOver(core, Layer.provide(postgresJournal({ schema: freshSchema() }), pgClient())) }),
+}
 
 /** A fresh folder under the scratch folder, by its real path (what `pwd -P` prints). */
 const folder = () => { const path = fresh("workspace"); mkdirSync(path, { recursive: true }); return realpathSync(path) }
@@ -103,6 +122,7 @@ const kits = {
   sqliteStorage: journalStorageConformance(durableSubject("sqlite")),
   sessionsOverDirectory: sessionsConformance({ open: (core) => sessionsOver(core, durable.directory.layer(fresh("journal"))) }),
   sessionsOverSqlite: sessionsConformance({ open: (core) => sessionsOver(core, durable.sqlite.layer(fresh("journal.db"))) }),
+  ...postgresKits,
   ...workspaceKits,
 }
 /** Run a kit's checks one after another: how many ran, and what each failure said. */
@@ -117,6 +137,12 @@ for (const [name, checks] of Object.entries(kits)) {
   ran[name] = await run(checks)
   assert.deepEqual(ran[name].failed, [], `the ${name} kit failed on its stock plugin`)
   assert.ok(ran[name].checks >= 5, `the ${name} kit ran ${ran[name].checks} checks`)
+}
+if (postgresUrl !== "") {
+  await Effect.runPromise(Effect.scoped(Effect.flatMap(Layer.build(pgClient()), (services) => {
+    const sql = Context.get(services, SqlClient.SqlClient)
+    return Effect.forEach(postgresSchemas, (schema) => sql`DROP SCHEMA IF EXISTS ${sql(schema)} CASCADE`, { concurrency: 1 })
+  })))
 }
 
 /** A host's own turn: open it, store the message, ask memory for the context, call the model, store the answer. */
@@ -484,6 +510,7 @@ console.log(`kernel ${JSON.stringify({
   toolTurn: true,
   storeOutlives: true,
   durableKits: true,
+  postgresKits: postgresUrl !== "",
   crashRecovered: true,
   layersComposed: true,
   modelProviders: true,

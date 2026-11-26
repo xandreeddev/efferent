@@ -8,6 +8,35 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `@xandreed/sdk/node`: `postgresJournal({ schema? })` (`PostgresJournalOptions`,
+  `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), a `JournalStorage` in a
+  Postgres schema (`efferent` by default) over the `SqlClient` the host
+  provides, on Node and Bun (ADR 0038). Three tables, `store`, `sessions` and
+  `events`, a header and an event each a row of JSON text; an append and a
+  branch are each one transaction. It has many writers and takes no process
+  lock: the events' primary key refuses the second of two appends at one place
+  (`SeqConflict`, nothing written), so of two processes that race to open a
+  turn of one session, one gets `SessionBusy` (with a client that names the
+  constraint a unique violation broke, as `@effect/sql-pg` does). Its own
+  transactions run at READ COMMITTED whatever the database's default; inside
+  a transaction the host opened on the same client, a call commits or rolls
+  back with it. The schema and its tables are
+  made under an advisory lock as the layer is built, so layers built at once
+  make them once; a schema of another layout or store, or one holding other
+  tables, is refused (`JournalOpenFailed`, `Format`) and left as it was. A turn
+  whose writer died stays open until the host closes it with
+  `Sessions.recover`; `recoverTurns` at start-up is the directory's and
+  SQLite's step, not this one's. It passes the storage kit (with `reopens`)
+  and the sessions kit, in the sdk's tests and in the packed consumer on Node
+  and Bun; `@effect/sql-pg` is a dev dependency of the sdk for them, never a
+  dependency. CI runs a Postgres service again for these tests
+  (`EFFERENT_TEST_POSTGRES_URL`), which skip on a workstation without one and
+  fail in CI without one; `verify:packages` runs the packed kits when it is
+  set.
+  `JournalOpenFailed`'s `store` names the schema for this journal.
+
 ## 0.24.0 — 2026-11-24
 
 ### Added

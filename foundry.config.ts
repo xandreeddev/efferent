@@ -99,6 +99,7 @@ const SDK_KERNEL_TESTS = [
   "sdk-kernel-node-writer",
   "sdk-kernel-node-journal-directory",
   "sdk-kernel-node-journal-sqlite",
+  "sdk-kernel-node-journal-postgres",
   "sdk-kernel-node-model-spend",
   "sdk-kernel-node-model-openai-compatible",
   "sdk-kernel-node-model-anthropic",
@@ -347,7 +348,7 @@ const config: typeof GateSuiteConfig.Encoded = {
         name: "sdk-kernel-tests",
         path: `packages/sdk/src/${glob}`,
         canImport: [...SDK_KERNEL_TESTS],
-        externals: ["effect", "effect/ai", "effect/http", "node:", "bun:sqlite", "bun:test"],
+        externals: ["effect", "effect/ai", "effect/http", "effect/sql", "effect/reactivity", "node:", "bun:sqlite", "bun:test", "@effect/sql-pg"],
       })),
       // The kernel's Node entry (`packages/sdk/src/node`, `./node`, ADR 0024): the ports that need a
       // runtime's modules, which Node 24 and Bun both provide. One layer per folder: the one-writer lock
@@ -359,6 +360,10 @@ const config: typeof GateSuiteConfig.Encoded = {
       { name: "sdk-kernel-node-writer", path: "packages/sdk/src/node/writer/**", canImport: ["core-kernel"], externals: ["effect", "node:"] },
       { name: "sdk-kernel-node-journal-directory", path: "packages/sdk/src/node/journal-directory/**", canImport: ["sdk-kernel-node-writer", "core-kernel"], externals: ["effect", "node:"] },
       { name: "sdk-kernel-node-journal-sqlite", path: "packages/sdk/src/node/journal-sqlite/**", canImport: ["sdk-kernel-node-writer", "core-kernel"], externals: ["effect", "node:", "bun:sqlite"] },
+      // A journal in a Postgres schema (ADR 0038), over the `SqlClient` the host provides (`effect/sql`): it names no
+      // driver, and takes no writer lock, since a Postgres store has many writers; it imports the lock's folder for
+      // `JournalOpenFailed` alone. The tests run it over `@effect/sql-pg`.
+      { name: "sdk-kernel-node-journal-postgres", path: "packages/sdk/src/node/journal-postgres/**", canImport: ["sdk-kernel-node-writer", "core-kernel"], externals: ["effect", "effect/sql"] },
       // The model providers (ADR 0026): the spend charge both share (`model-spend/`, as the stores share the lock), and
       // a folder per provider. The Anthropic one is the only layer that names a provider
       // package (`@effect/ai-anthropic`); the OpenAI-compatible one speaks its wire itself.
@@ -379,7 +384,7 @@ const config: typeof GateSuiteConfig.Encoded = {
       // a layer around the host's program. It imports nothing of the kernel: the spans and metrics it sends are the
       // program's, whoever made them.
       { name: "sdk-kernel-node-telemetry-otlp", path: "packages/sdk/src/node/telemetry-otlp/**", canImport: [], externals: ["effect", "effect/ai", "effect/http", "effect/observability"] },
-      { name: "sdk-kernel-node", path: "packages/sdk/src/node/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-node-journal-directory", "sdk-kernel-node-journal-sqlite", "sdk-kernel-node-model-spend", "sdk-kernel-node-model-openai-compatible", "sdk-kernel-node-model-anthropic", "sdk-kernel-node-embedder-openai-compatible", "sdk-kernel-node-media-directory", "sdk-kernel-node-shell-process", "sdk-kernel-node-files-disk", "sdk-kernel-node-telemetry-otlp"], externals: [] },
+      { name: "sdk-kernel-node", path: "packages/sdk/src/node/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-node-journal-directory", "sdk-kernel-node-journal-sqlite", "sdk-kernel-node-journal-postgres", "sdk-kernel-node-model-spend", "sdk-kernel-node-model-openai-compatible", "sdk-kernel-node-model-anthropic", "sdk-kernel-node-embedder-openai-compatible", "sdk-kernel-node-media-directory", "sdk-kernel-node-shell-process", "sdk-kernel-node-files-disk", "sdk-kernel-node-telemetry-otlp"], externals: [] },
       { name: "sdk-kernel-contracts", path: "packages/sdk/src/contracts/**", canImport: ["core-kernel"], externals: ["effect", "effect/ai"] },
       { name: "sdk-kernel-plugin-inbox", path: "packages/sdk/src/plugins/inbox/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-journal-in-process", path: "packages/sdk/src/plugins/journal-in-process/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },

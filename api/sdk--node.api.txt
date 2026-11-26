@@ -11,6 +11,9 @@ const OpenRefusal
 const OtlpCompression
 const OtlpProtocol
 const OtlpTemporality
+const POSTGRES_LAYOUT
+const POSTGRES_STORE
+const PostgresMarker
 const SQLITE_APPLICATION_ID
 const SQLITE_SCHEMA
 const SpendOptions
@@ -26,6 +29,7 @@ const otlpTelemetry
 const otlpTelemetryFromEnv
 const otlpTelemetryFromEnvOver
 const otlpTelemetryOver
+const postgresJournal
 const processShell
 const spendRefusalOf
 const sqliteJournal
@@ -38,6 +42,7 @@ interface OpenAiCompatibleEmbedderOptions
 interface OpenAiCompatibleOptions
 interface OtlpSpanPolicy
 interface OtlpTelemetryOptions
+interface PostgresJournalOptions
 interface ProcessShellOptions
 interface SqliteJournalOptions
 interface Timeouts
@@ -48,4 +53,5 @@ type OpenRefusal
 type OtlpCompression
 type OtlpProtocol
 type OtlpTemporality
+type PostgresMarker
 type SpendOptions
