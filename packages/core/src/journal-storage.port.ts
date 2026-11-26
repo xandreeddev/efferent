@@ -12,7 +12,8 @@ import type { Branch, SessionHeader } from "./session.entity.js"
  * one never created (`SessionMissing`), an append that expected another
  * journal than the stored one (`SeqConflict`), which writes nothing, a
  * stored value that is not a journal's (`Unreadable`), and a branch cut past
- * the end of the journal it is cut from (`SeqConflict`).
+ * the end of the journal it is cut from (`SeqConflict`). `now` is the clock
+ * its appends are stamped with.
  * `journalStorageConformance` is the contract as runnable checks.
  */
 export class JournalStorage extends Context.Service<JournalStorage, {
@@ -40,4 +41,11 @@ export class JournalStorage extends Context.Service<JournalStorage, {
    * to publish.
    */
   readonly fork: (header: SessionHeader & { readonly branch: Branch }) => Effect.Effect<void, JournalStorageError>
+  /**
+   * The store's clock, in milliseconds since the epoch: the clock `append` stamps a record's `at` with (ADR 0043). A
+   * reader that compares a stored `at` with the time now reads it here, never from a clock of its own: a store with
+   * many writers (a database) reads its own, which every writer shares; a store one process writes reads Effect's
+   * `Clock`.
+   */
+  readonly now: Effect.Effect<number, JournalStorageError>
 }>()("@xandreed/core/JournalStorage") {}

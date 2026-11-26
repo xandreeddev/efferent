@@ -223,7 +223,10 @@ kernel's rules:
   a header's `parent`, `createdAt` and `format` read back as given.
 - A store is the `JournalStorage` contract and its kit (ADR 0010). `list`
   gives every header by `byCreation`, a function of the headers alone: a
-  store keeps no index. A store whose journals outlive its handle gives
+  store keeps no index. `now` is the store's clock, the one `append` stamps
+  `at` with (ADR 0043): Effect's `Clock` for a store one process writes, the
+  database's for one many write; a reader that compares a stored `at` with
+  the time now reads `now`, and the kit checks it (`clock`). A store whose journals outlive its handle gives
   the kit a `pair` and is held to `reopens`. A stored value that is not a
   journal's is `Unreadable`, never passed over. `Sessions.recover` closes
   a turn whose writer is gone as `Abandoned`; the kernel never calls it,

@@ -80,7 +80,7 @@ const built = <I, S, E, R>(key: Context.Key<I, S>, layer: Layer.Layer<I, E, R>, 
 
 describe("the storage kit", () => {
   const stock: JournalStorageSubject = { open: built(JournalStorage, inProcessJournal(), Layer.empty) }
-  const every = ["create", "append", "conflict", "read-from", "missing", "list", "fork"]
+  const every = ["create", "append", "conflict", "read-from", "missing", "list", "fork", "clock"]
 
   test("has the checks its doc comment lists, and passes on the in-process journal plugin", async () => {
     expect(ids(journalStorageConformance(stock))).toEqual(every)
@@ -95,6 +95,7 @@ describe("the storage kit", () => {
         read: (id) => Effect.succeed({ header: { id, owner: Owner.make("nobody"), createdAt: 0, format: 1 }, events: [] }),
         list: Effect.succeed([]),
         fork: () => Effect.void,
+        now: Effect.succeed(1),
       })),
     }
     expect(await failedChecks(journalStorageConformance(forgetful))).toEqual(sorted(every))

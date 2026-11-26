@@ -1,10 +1,11 @@
-import { Array as Arr, Clock, Effect, Layer, Option, Result, Schema } from "effect"
+import { Array as Arr, Effect, Layer, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { SqlError } from "effect/sql"
 import { byCreation, JournalStorage, JournalStorageError, Seq, SessionHeader, StoredEvent } from "@xandreed/core"
 import type { Journal, SessionId } from "@xandreed/core"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
 import {
+  ClockRow,
   DEFAULT_POSTGRES_SCHEMA,
   EventRow,
   FoundSchema,
@@ -32,6 +33,7 @@ const decodeMarker = Schema.decodeUnknownResult(PostgresMarker)
 const decodeSessionRow = Schema.decodeUnknownResult(SessionRow)
 const decodeEventRow = Schema.decodeUnknownResult(EventRow)
 const decodePlace = Schema.decodeUnknownResult(PlaceRow)
+const decodeClock = Schema.decodeUnknownResult(ClockRow)
 
 const missing = (id: SessionId) => new JournalStorageError({ reason: "SessionMissing", message: `no session ${id}` })
 const exists = (id: SessionId) => new JournalStorageError({ reason: "SessionExists", message: `session ${id} exists` })
@@ -64,8 +66,9 @@ const decodedRows = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => 
  *   with the constraint's name, as `@effect/sql-pg` does; with one that does
  *   not, the race's loser is `Unavailable`. A turn whose writer died stays
  *   open until the host closes it (`Sessions.recover`): which writers are
- *   gone is the host's to know (ADR 0038). An event's `at` is its writer's
- *   clock: across writers it may go down while `seq` goes up.
+ *   gone is the host's to know (ADR 0038). An event's `at` is the database's
+ *   clock (`clock_timestamp()`, read in the append's transaction), the clock
+ *   `now` reads, which every writer shares (ADR 0043).
  * - The schema and its tables are made as the layer is built, when they are
  *   not there, under an advisory lock, so layers built at once agree. The
  *   `store` table's one row (`POSTGRES_STORE`, `POSTGRES_LAYOUT`) is checked
@@ -168,6 +171,14 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
     sql`SELECT EXISTS (SELECT 1 FROM ${sessions} WHERE id = ${id}) AS there, (SELECT max(seq) FROM ${events} WHERE session = ${id}) AS last`,
     (rows) => Effect.fromResult(Result.mapError(decodePlace(rows[0]), () => unreadable(`the place of ${id}`))),
   )
+  /**
+   * The database's clock (ADR 0043), which every writer of the schema shares: `clock_timestamp()`, the time of the
+   * statement, never `now()`, which inside a transaction is the time it began.
+   */
+  const clock = Effect.flatMap(
+    sql`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
+    (rows) => Effect.fromResult(Result.mapBoth(decodeClock(rows[0]), { onFailure: () => unreadable("the database's clock"), onSuccess: (row) => row.now })),
+  )
   /** A call's database failure as the contract says it. */
   const refused = (what: string) => <A, R>(call: Effect.Effect<A, JournalStorageError | SqlError.SqlError, R>) =>
     Effect.catchTag(call, "SqlError", (error) => Effect.fail(storageErrorOf(what, error)))
@@ -178,14 +189,14 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
       yield* refused(`session ${header.id} could not be created`)(sql`INSERT INTO ${sessions} (id, header) VALUES (${header.id}, ${text})`)
     }),
     append: Effect.fn("journal_postgres.append")(function* (id, expectedSeq, turn, event) {
-      const at = yield* Clock.currentTimeMillis
-      const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
-      const text = yield* Effect.orDie(encodeEvent(stored))
       return yield* refused(`an event could not be appended to ${id}`)(own(Effect.gen(function* () {
         const place = yield* placeOf(id)
         if (!place.there) return yield* Effect.fail(missing(id))
         const last = place.last ?? 0
         if (last !== expectedSeq) return yield* Effect.fail(new JournalStorageError({ reason: "SeqConflict", message: `the journal is at ${last}, not ${expectedSeq}` }))
+        // Stamped with the database's clock, in the transaction that stores it: the clock `now` reads (ADR 0043).
+        const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at: yield* clock, turn, ...event }
+        const text = yield* Effect.orDie(encodeEvent(stored))
         yield* sql`INSERT INTO ${events} (session, seq, event) VALUES (${id}, ${stored.seq}, ${text})`
         return stored
       })))
@@ -236,5 +247,6 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
         yield* sql`INSERT INTO ${events} (session, seq, event) SELECT ${header.id}, seq, event FROM ${events} WHERE session = ${of} AND seq <= ${through}`
       })))
     }),
+    now: refused("the database's clock could not be read")(clock).pipe(Effect.withSpan("journal_postgres.now")),
   })
 }))

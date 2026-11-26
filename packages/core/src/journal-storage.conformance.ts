@@ -72,7 +72,9 @@ const refused = (id: string, what: string, reason: JournalStorageError["reason"]
  * turn, time and envelope), goes on from there while that session is
  * unchanged, and is listed; a branch under an id that exists, of a session
  * never created, or cut past the end, is refused and leaves no session
- * under its id (`fork`).
+ * under its id (`fork`); an append's time, as returned and as read back,
+ * lies between the store's `now` read before it and after it: the store
+ * stamps with the clock it tells (`clock`, ADR 0043).
  * For a subject with a `pair`: a second handle reads, lists and appends
  * after what the first wrote, and the first then meets the second's
  * append as a conflict (`reopens`).
@@ -181,6 +183,16 @@ export const journalStorageConformance = (subject: JournalStorageSubject): Reado
       const past = { ...branch, id: SessionId.make("kit-branch-past"), branch: { of: session, through: Seq.make(4) } }
       yield* refused("fork", "a branch cut past the end of the journal", "SeqConflict", storage.fork(past))
       yield* refused("fork", "a branch cut past the end left as it was refused", "SessionMissing", storage.read(past.id))
+    })),
+    check("an append is stamped with the store's clock: its time lies between the store's now read before it and after it", "clock", (storage) => Effect.gen(function* () {
+      yield* storage.create(header)
+      const before = yield* storage.now
+      const appended = yield* storage.append(session, Seq.make(0), turn, draft("timed"))
+      const after = yield* storage.now
+      const kept = yield* storage.read(session)
+      yield* expect("clock", Number.isFinite(before) && before <= appended.at && appended.at <= after,
+        `an append between the store's now of ${before} and of ${after} was stamped ${appended.at}: not the clock its now reads`)
+      yield* expect("clock", kept.events[0]?.at === appended.at, `an append stamped ${appended.at} read back stamped ${show(kept.events[0]?.at)}`)
     })),
     ...(subject.pair === undefined ? [] : [
       over(subject.pair)("a second handle on the same medium reads, lists and appends after what the first wrote", "reopens", ([first, second]) => Effect.gen(function* () {

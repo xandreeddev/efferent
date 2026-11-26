@@ -85,3 +85,7 @@ case its tests hold. What is missing is a store whose refusal of that append hol
 - Claims that expire: a turn's start carrying its writer and a lease the writer renews, so `recover` can check it
   and a host need not know which writers died.
 - A layout change: a second `POSTGRES_LAYOUT`, and a migration this record says there is none of.
+
+*Amended 26 November 2026 (ADR 0043).* An event's `at` is the database's clock, `clock_timestamp()` read in the
+append's transaction, no longer its writer's Effect `Clock`, and the store tells it (`JournalStorage.now`): across
+writers `at` follows one clock.

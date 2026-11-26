@@ -2001,8 +2001,9 @@ twice.
 
 ## A store that outlives its process
 
-A store is a part like any other: `JournalStorage` is five calls
-(`create`, `append`, `read`, `list`, and `fork`, for a branch) and a kit. `inProcessJournal()` keeps
+A store is a part like any other: `JournalStorage` is six calls
+(`create`, `append`, `read`, `list`, `fork`, for a branch, and `now`, the
+clock its appends are stamped with, ADR 0043) and a kit. `inProcessJournal()` keeps
 journals in the process, and they are gone with it. `webStorageJournal`
 keeps them in a browser's `localStorage`: one key for a session's header,
 one for each of its events, so an append writes one key. It is handed the
@@ -2146,8 +2147,9 @@ constraint a unique violation broke, as `@effect/sql-pg` does. What a call
 returns is committed, unless it was called inside a transaction the host
 opened on the same client: then it commits or rolls back with that
 transaction, so a host can put a turn's claim beside its own writes. An
-event's `at` is its writer's clock, so across writers it may go down while
-its place goes up.
+event's `at` is the database's clock (`clock_timestamp()`, read in the
+append's transaction), the clock the store's `now` reads, so every writer
+stamps by one clock ([ADR 0043](adr/0043-a-store-tells-the-time-it-stamps-with.md)).
 
 <!-- pinned: packages/sdk/src/node/journal-postgres/postgres-journal.adapter.test.ts#postgres -->
 
@@ -3009,7 +3011,7 @@ fail on a careless plugin written for it.
 
 | Contract | Kit | Or why none |
 |---|---|---|
-| `JournalStorage` | `journalStorageConformance`; with the subject's `pair` (two handles on one medium) it also checks that a second handle reads what the first wrote, which a store kept in the process has no way to show | |
+| `JournalStorage` | `journalStorageConformance`; its `clock` check holds an append's `at` between the store's `now` read before and after it (ADR 0043); with the subject's `pair` (two handles on one medium) it also checks that a second handle reads what the first wrote, which a store kept in the process has no way to show | |
 | `Sessions` | `sessionsConformance`, over the plugin and the store it runs on, the plugin built over the store as the kit's `around` gives it back | |
 | `Memory` | `memoryConformance`; a wrapper of it, `memoryWrapperConformance` | |
 | `Summarizer` | `summarizerConformance` | |

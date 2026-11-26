@@ -63,3 +63,5 @@ export const SessionRow = Schema.Struct({ header: Schema.String })
 export const EventRow = Schema.Struct({ seq: Schema.Int, event: Schema.String })
 /** Where a session's journal is: whether the session is there, and the place of its last event (none for no events). */
 export const PlaceRow = Schema.Struct({ there: Schema.Boolean, last: Schema.NullOr(Schema.Int) })
+/** The database's clock as it is read: milliseconds since the epoch (ADR 0043). */
+export const ClockRow = Schema.Struct({ now: Schema.Finite })

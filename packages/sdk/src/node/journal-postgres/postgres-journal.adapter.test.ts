@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, SqlError, Statement } from "effect/sql"
 import { PgClient } from "@effect/sql-pg"
@@ -159,6 +160,24 @@ describe("the Postgres journal", () => {
     expect(checks.map((check) => check.id)).toContain("reopens")
     expect(await failedChecks(checks)).toEqual([])
   }, 60_000)
+
+  test.skipIf(off)("stamps an append with the database's clock, which its now reads, whatever the writer's clock says (ADR 0043)", async () => {
+    // The writer's Effect clock is a test clock, pinned at 0: an append stamped by it would say 1970.
+    const result = await run(Effect.gen(function* () {
+      const storage = yield* storageIn(yield* freshSchema)
+      yield* storage.create(header)
+      const database = yield* onDatabase((sql) => sql<{ readonly now: number }>`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`)
+      const before = yield* storage.now
+      const appended = yield* storage.append(header.id, Seq.make(0), turn, stored(noted, { n: 1 }))
+      const after = yield* storage.now
+      const writer = yield* Clock.currentTimeMillis
+      return { writer, before, at: appended.at, after, database: database[0]?.now ?? 0 }
+    }).pipe(Effect.provide(TestClock.layer())))
+    expect(result.writer).toBe(0)
+    expect(result.before).toBeGreaterThanOrEqual(result.database)
+    expect(result.at).toBeGreaterThanOrEqual(result.before)
+    expect(result.after).toBeGreaterThanOrEqual(result.at)
+  }, 30_000)
 
   test.skipIf(off)("passes the sessions kit under the stock session plugin", async () => {
     expect(await failedChecks(sessionsConformance(sessionsSubject))).toEqual([])

@@ -260,5 +260,7 @@ export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<Journa
         })
       })
     }),
+    // The clock its appends are stamped with: Effect's, the one process's that holds the store (ADR 0043).
+    now: Clock.currentTimeMillis,
   })
 }))

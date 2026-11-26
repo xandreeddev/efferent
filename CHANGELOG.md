@@ -182,6 +182,13 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   Another writer's knowledge, of any name, stored between two of a
   curation's records is a defect, and nothing more of the curation is
   stored.
+- `@xandreed/core`: `JournalStorage.now`, the store's clock, the one its
+  appends stamp `at` with (ADR 0043), and the storage kit's `clock` check:
+  an append's `at` lies between `now` read before it and after it. The
+  in-process, web storage, directory and SQLite stores read Effect's
+  `Clock`; `postgresJournal` reads the database's `clock_timestamp()`, and
+  stamps an append's `at` with it inside the append's transaction, so every
+  writer of a schema stamps by one clock where each stamped by its own.
 
 ### Changed
 
@@ -206,6 +213,9 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `open` takes a second argument, `around`, and builds its plugin over
   `around(store)`. A `Sessions` of a host's own must add `cancel`, and an
   `OpenSession` or a `RunningTurn` built by hand `closed` (ADR 0041).
+- **Breaking for a hand-written `JournalStorage`:** a store of a host's own
+  must add `now`, the clock its appends stamp `at` with (over Effect's
+  clock, `Clock.currentTimeMillis`).
 
 ## 0.24.0 — 2026-11-24
 

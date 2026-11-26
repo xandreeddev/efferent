@@ -143,5 +143,7 @@ export const webStorageJournal = (storage: KeyValueStore, options: WebStorageJou
       Effect.forEach(found, ([key, value]) => Effect.map(decoded(decodeHeader, key, value), (one) => key === headerKey(one.id) ? [one] : []), { concurrency: 1 }),
       (headers) => Arr.sort(headers.flat(), byCreation),
     )),
+    // The clock its appends are stamped with: Effect's, the one tab's that holds the store (ADR 0043).
+    now: Clock.currentTimeMillis,
   }))
 }

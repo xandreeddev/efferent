@@ -47,5 +47,7 @@ export const inProcessJournal = (): Layer.Layer<JournalStorage> => Layer.effect(
       }
       return [Effect.void, new Map([...all, [header.id, { header, events: from.events.slice(0, header.branch.through) }]])]
     }).pipe(Effect.flatten),
+    // The clock its appends are stamped with: Effect's, the one process's that holds the store (ADR 0043).
+    now: Clock.currentTimeMillis,
   })
 }))

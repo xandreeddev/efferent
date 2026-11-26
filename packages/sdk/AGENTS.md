@@ -1013,7 +1013,9 @@ the package roots.
   `BEGIN ISOLATION LEVEL READ COMMITTED` (`SqlClient.BeginTransaction`),
   whatever the database's default, and inside the host's own transaction on
   the same client is a savepoint of it, committed or rolled back with it;
-  `list` sorts by `byCreation` in code. `SeqConflict` and `SessionExists`
+  `list` sorts by `byCreation` in code; `now` is the database's
+  `clock_timestamp()` (`ClockRow`), which an append reads in its own
+  transaction to stamp `at`, so every writer stamps by one clock (ADR 0043). `SeqConflict` and `SessionExists`
   need a client that names the constraint a unique violation broke, as
   `@effect/sql-pg` does. Every `SqlError`
   becomes a `JournalStorageError` in `storageErrorOf`: a violation of

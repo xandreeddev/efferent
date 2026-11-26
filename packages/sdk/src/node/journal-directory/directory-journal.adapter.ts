@@ -325,5 +325,7 @@ export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<
         yield* publish(header.id, [line, ...file.lines.slice(1, through + 1).map(lineOf)])
       }))
     }),
+    // The clock its appends are stamped with: Effect's, the one process's that holds the store (ADR 0043).
+    now: Clock.currentTimeMillis,
   })
 }))
