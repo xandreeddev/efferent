@@ -75,6 +75,7 @@ const EntityName
 const Expected
 const FACTS_OWNER
 const FACT_LIMIT
+const FEED_PAGE
 const FEED_TIMING
 const FILE_PAGE
 const FORGET_FACT
@@ -322,6 +323,7 @@ const sourceText
 const ssePreamble
 const staged
 const standing
+const statusOf
 const summarizedEvent
 const summarizerConformance
 const summaryMemory

@@ -74,8 +74,9 @@ export class Feed extends Context.Service<Feed, {
 
 /**
  * One client of a feed over SSE, whatever the server: `write` sends a chunk of text, `closed` completes when the
- * client leaves, and `end` ends the response after the last frame. The Node entry's `sseNodePeer` is one over a
- * `node:http` response; a host on another server writes its own.
+ * client leaves, `end` ends the response after the last frame, and `refuse` answers a response nothing was written to
+ * with a status of its own. The Node entry's `sseNodePeer` is one over a `node:http` response; a host on another
+ * server writes its own.
  *
  * @public
  */
@@ -86,4 +87,6 @@ export interface SsePeer {
   readonly closed: Effect.Effect<void>
   /** End the response once the last frame was written; never run for a client that left. */
   readonly end: Effect.Effect<void>
+  /** End a response nothing was written to with `status` and no body (a peer that already wrote ends it as `end` does). */
+  readonly refuse: (status: number) => Effect.Effect<void>
 }

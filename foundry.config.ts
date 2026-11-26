@@ -349,7 +349,7 @@ const config: typeof GateSuiteConfig.Encoded = {
         name: "sdk-kernel-tests",
         path: `packages/sdk/src/${glob}`,
         canImport: [...SDK_KERNEL_TESTS],
-        externals: ["effect", "effect/ai", "effect/http", "node:", "bun:sqlite", "bun:test"],
+        externals: ["effect", "effect/ai", "effect/http", "effect/testing", "node:", "bun:sqlite", "bun:test"],
       })),
       // The kernel's Node entry (`packages/sdk/src/node`, `./node`, ADR 0024): the ports that need a
       // runtime's modules, which Node 24 and Bun both provide. One layer per folder: the one-writer lock

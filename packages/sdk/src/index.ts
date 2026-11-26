@@ -76,9 +76,9 @@ export type { InMemoryMediaOptions } from "./plugins/media-in-memory/in-memory-m
 export { Feed } from "./contracts/feed/feed.port.js"
 export type { FeedFailure, FeedFramesOptions, FeedProjection, SsePeer } from "./contracts/feed/feed.port.js"
 export {
-  FeedData, FeedEvent, FeedFrame, FeedHeartbeat, FeedLive, FeedPayload, FeedPayloadInvalid, FeedReady, FeedRecord, FeedRefused, FeedRefusedBecause, LIVE_HELD, ssePreamble,
+  FEED_PAGE, FeedData, FeedEvent, FeedFrame, FeedHeartbeat, FeedLive, FeedPayload, FeedPayloadInvalid, FeedReady, FeedRecord, FeedRefused, FeedRefusedBecause, LIVE_HELD, ssePreamble,
 } from "./contracts/feed/feed.entity.js"
-export { afterOf, encodeSse, payloadOf } from "./contracts/feed/feed.entity.functions.js"
+export { afterOf, encodeSse, payloadOf, statusOf } from "./contracts/feed/feed.entity.functions.js"
 export { ownedJournal, serveSse } from "./contracts/feed/feed.usecase.js"
 export { feedConformance } from "./contracts/feed/feed.conformance.js"
 export type { FeedSubject } from "./contracts/feed/feed.conformance.js"

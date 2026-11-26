@@ -1,9 +1,9 @@
-import { Effect, Exit, Ref, Stream } from "effect"
+import { Cause, Effect, Exit, Ref, Stream } from "effect"
 import { JournalStorage } from "@xandreed/core"
 import type { Journal, JournalStorageError, Owner, Seq, SessionId } from "@xandreed/core"
 import { ssePreamble } from "./feed.entity.js"
 import type { FeedFrame, FeedRefused } from "./feed.entity.js"
-import { encodeSse, ownedBy, refusalOf } from "./feed.entity.functions.js"
+import { encodeSse, ownedBy, refusalOf, statusOf } from "./feed.entity.functions.js"
 import type { SsePeer } from "./feed.port.js"
 
 /**
@@ -23,9 +23,10 @@ export const ownedJournal = Effect.fn("feed.owned_journal")(function* (session: 
 /**
  * Serve a feed's frames to one SSE client: the preamble, then a block for each frame (`encodeSse`), until the frames
  * end or the client leaves (`peer.closed`); then the response is ended (`peer.end`), never for a client that left.
- * Nothing is written before the first frame: a feed that fails before it (a refusal, a store that cannot be read)
- * writes nothing and fails with that failure, so the host still answers the response its own way (a 403, a 404). A
- * failure after the first frame ends the response, then is the call's failure, for the host to log.
+ * Nothing is written before the first frame, so a feed that fails before it is answered with a status of its own
+ * (`peer.refuse(statusOf(failure))`: 403 for a refusal, 503 for a store that cannot be reached, 500 otherwise) and no
+ * stream a browser would reconnect to. A feed that fails after its first frame ends the response. Either way the
+ * response is ended, and the failure is the call's, for the host to log.
  *
  * @public
  */
@@ -39,7 +40,7 @@ export const serveSse = <E, R>(frames: Stream.Stream<FeedFrame, E, R>, peer: Sse
       Effect.flatMap((exit) => Effect.flatMap(Ref.get(started), (wrote) => Exit.match(exit, {
         // Frames that ended with none still make a response, its preamble alone.
         onSuccess: () => Effect.andThen(wrote ? Effect.void : peer.write(ssePreamble), peer.end),
-        onFailure: () => Effect.andThen(wrote ? peer.end : Effect.void, exit),
+        onFailure: (cause) => Effect.andThen(wrote ? peer.end : peer.refuse(statusOf(Cause.findErrorOption(cause))), exit),
       }))),
     )
   }).pipe(Effect.raceFirst(peer.closed), Effect.withSpan("feed.serve_sse"))

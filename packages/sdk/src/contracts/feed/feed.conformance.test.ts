@@ -53,6 +53,8 @@ const careless: ReadonlyArray<readonly [string, string, (real: FeedShape) => Fra
       real.frames(session, owner, after, project, {}),
       options.live.pipe(Stream.map((live) => FeedRecord.make({ seq: Seq.make(0), event: live.event, data: live.data }))),
     )],
+  ["live", "gives live frames a seq", (real) => (session, owner, after, project, options) =>
+    real.frames(session, owner, after, project, options).pipe(Stream.map((frame) => (frame._tag === "FeedLive" ? { ...frame, seq: Seq.make(0) } : frame)))],
   ["owner", "sends a refused feed's frames as if it were caught up", (real) => (session, owner, after, project, options) =>
     real.frames(session, owner, after, project, options).pipe(Stream.catchTag("FeedRefused", () => Stream.concat(Stream.make(FeedReady.make({})), Stream.never)))],
   ["heartbeat", "never sends a heartbeat", (real) => (session, owner, after, project, options) =>

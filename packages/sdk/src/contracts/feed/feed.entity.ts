@@ -121,3 +121,11 @@ export const ssePreamble = "retry: 1000\n\n"
  * @public
  */
 export const LIVE_HELD = 256
+
+/**
+ * How many records a feed projects and sends at a time: a read that finds more (a client catching up on a long
+ * journal) is sent in pages of this many, the next page taken once the client has taken the last.
+ *
+ * @public
+ */
+export const FEED_PAGE = 500

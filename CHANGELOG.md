@@ -20,17 +20,24 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `FeedLive` frames after ready with no id. `encodeSse`, `ssePreamble`,
   `payloadOf`, `afterOf` (a `Last-Event-ID` as a cursor), `ownedJournal`
   (the feed's check as a read, for a host's own snapshot or history) and
-  `serveSse`, which writes nothing before the first frame so a refused
-  feed is the host's to answer; the kit `feedConformance` (`resume`,
-  `order`, `names`, `live`, `owner`, `heartbeat`, `later`); and the stock
-  plugin `feed(options)` (`FeedOptions`, `FEED_TIMING`) over
-  `JournalStorage.read` and `Core`'s announcements, followed before its
-  first read, polling between them for a record another process stored.
+  `serveSse`, which always ends its response: a feed that fails before
+  its first frame is answered with a status alone (`statusOf`: 403 for a
+  refusal, 503 for a store out of reach, 500 otherwise); the kit
+  `feedConformance` (`resume`, `order`, `names`, `live`, `owner`,
+  `heartbeat`, `later`); and the stock plugin `feed(options)`
+  (`FeedOptions`, `FEED_TIMING`) over `JournalStorage.read` and `Core`'s
+  announcements, followed before its first read, polling between them for
+  a record another process stored, a heartbeat due `heartbeatMs` after
+  the last frame of any kind (a `maxPollMs` over `heartbeatMs` refused),
+  a long catch-up sent `FEED_PAGE` (500) records at a time, and the
+  host's live stream followed only once the owner check passed.
   `@xandreed/sdk/node`: `sseNodePeer(response, { headers?, writeTimeout?,
   acceptEncoding? })`, the peer over a `node:http` response, its headers
-  written with the first chunk, Brotli or gzip by `Accept-Encoding`
-  (`sseContentEncodingOf`), each frame flushed, and a client that left
-  told on Node and on Bun. This returns the old render plugin's SSE feed
+  written with the first chunk (`refuse(status)` for a response nothing
+  was written to), Brotli or gzip by `Accept-Encoding`
+  (`sseContentEncodingOf`), each frame flushed, a client that left told
+  on Node and on Bun, a pipelined response waiting for its socket, and no
+  listener left on a socket kept alive. This returns the old render plugin's SSE feed
   in the kernel; its snapshot fold and its WebSocket transport do not
   return.
 

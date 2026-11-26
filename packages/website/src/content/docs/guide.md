@@ -807,24 +807,28 @@ project, options?)` is a stream of frames over Server-Sent Events:
   and the cursor passes the record all the same. `names` limits the records
   it is given.
 - One `FeedReady` follows the records the journal held when the feed first
-  read it; then each record stored after, as it is stored; a
-  `FeedHeartbeat` when the feed has sent nothing for `heartbeatMs`. The
-  stream ends after `maxDurationMs`, and the browser reconnects from its
-  cursor.
+  read it, sent `FEED_PAGE` (500) at a time; then each record stored after,
+  as it is stored; a `FeedHeartbeat` when the feed has sent nothing, no
+  record and no live frame, for `heartbeatMs`. The stream ends after
+  `maxDurationMs`, and the browser reconnects from its cursor.
 - `live`, a stream of the host's own `FeedLive` frames (a reply as it
-  streams), is followed before the journal is read and sent after the ready
-  frame, with no `id`: a live frame never moves a client's cursor, and a
-  client that reconnects gets only what the journal kept.
+  streams), is followed once the owner check passed and sent after the
+  ready frame, with no `id`: a live frame never moves a client's cursor, and
+  a client that reconnects gets only what the journal kept.
 
 The stock plugin, `feed(options)`, reads with `JournalStorage.read(id,
 from)` from the cursor on, and wakes on `Core`'s announcement of a record of
 the session, which it follows before its first read, so a record stored
 while it reads is not missed. Between announcements it polls (`pollMs`,
-backing off to `maxPollMs`), so a record another process stored arrives
-too. It reads and never writes. `encodeSse` writes a frame as one block and
-`serveSse(frames, peer)` serves a stream to one client: nothing is written
-before the first frame, so a refused feed leaves the response to the host,
-and a client that leaves stops it. On the Node entry, `sseNodePeer` is that
+backing off to `maxPollMs`, which may not be more than `heartbeatMs`), so a
+record another process stored arrives too, and it wakes when a heartbeat
+comes due. It reads and never writes. `encodeSse` writes a frame as one
+block and `serveSse(frames, peer)` serves a stream to one client and always
+ends its response: nothing is written before the first frame, so a feed
+that fails before it is answered with a status alone (`statusOf`: 403 for a
+refusal, 503 for a store that cannot be reached, 500 otherwise) rather than
+a stream a browser would reconnect to, and a client that leaves stops it. On
+the Node entry, `sseNodePeer` is that
 peer over a `node:http` response, compressed when the request's
 `Accept-Encoding` takes Brotli or gzip, each frame flushed as it is written:
 
@@ -850,9 +854,8 @@ const serve = (request: IncomingMessage, response: ServerResponse) => {
   const owner = Owner.make(String(request.headers["x-user"]))      // the host's own sign-in: the feed checks the owner it is given
   return Effect.gen(function* () {
     const peer = yield* sseNodePeer(response, { acceptEncoding: request.headers["accept-encoding"] ?? "" })
+    // The response is ended however the feed ends: refused before its first frame with a 403, failed with a 500.
     yield* serveSse(feed.frames(session, owner, after, project), peer).pipe(
-      // Refused before its first frame: nothing was written, so the host answers the response its own way.
-      Effect.catchTag("FeedRefused", () => Effect.sync(() => { response.writeHead(403).end() })),
       Effect.catch((failure) => Effect.logWarning("the feed ended", failure)),
     )
   })
@@ -861,8 +864,9 @@ const serve = (request: IncomingMessage, response: ServerResponse) => {
 
 `sse-node-peer.adapter.test.ts` runs it in a `node:http` server: a client
 that names record 2 gets record 3 and ready, another person gets a 403 with
-nothing of the feed written, gzip and Brotli carry each frame as it is
-written, and a client that leaves stops the serving. What a page starts
+nothing of the feed written, a projection that fails while the client
+catches up ends the response with a 500, gzip and Brotli carry each frame as
+it is written, and a client that leaves stops the serving. What a page starts
 from, the kernel leaves to the host: one that draws a fold of the journal
 instead of replaying it reads the journal with `ownedJournal(session,
 owner)`, the feed's own check, folds it, sends the fold as a record frame

@@ -1,11 +1,10 @@
-import { Deferred, Effect, Exit, Fiber, Option, Schema, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Option, Order, Schema, Stream } from "effect"
 import type { Context, Scope } from "effect"
 import { Owner, Seq, SessionId, stored, storedEvent } from "@xandreed/core"
 import type { ConformanceCheck, ConformanceFailure, Sessions, StoredEvent } from "@xandreed/core"
 import { expect, fail, show, unexpected } from "../conformance.entity.functions.js"
 import { FeedEvent, FeedLive } from "./feed.entity.js"
 import type { FeedFrame, FeedPayload } from "./feed.entity.js"
-import { encodeSse } from "./feed.entity.functions.js"
 import type { Feed, FeedFailure, FeedFramesOptions } from "./feed.port.js"
 
 type FeedShape = Context.Service.Shape<typeof Feed>
@@ -92,7 +91,9 @@ const checks: ReadonlyArray<readonly [string, string, Check]> = [
     const lives = got.flatMap((frame) => (frame._tag === "FeedLive" ? [frame] : []))
     yield* expect("live", ready >= 0 && got.every((frame, at) => frame._tag !== "FeedLive" || at > ready), `a live frame came before the ready frame: ${describe(got)}`)
     yield* expect("live", show(lives) === show(given), `the live frames came as ${show(lives)}, not as given, ${show(given)}`)
-    yield* expect("live", lives.every((frame) => !encodeSse(frame).includes("id:")), "a live frame's block names an id")
+    // What the feed gave, as it gave it: a live frame carries its event and data and nothing a cursor could be read from.
+    const carried = lives.map((frame) => show(Object.keys(frame).toSorted(Order.String)))
+    yield* expect("live", carried.every((keys) => keys === show(["_tag", "data", "event"])), `a live frame carried ${carried.join(", ")}, not its tag, event and data alone`)
     yield* expect("live", show(seqsOf(got)) === show(range(1, 3)), `beside the live frames the records came as ${describe(got)}`)
   }).pipe(unexpected("live"))],
   ["owner", "another owner's session, and one that does not exist, are refused before any frame", ({ feed, sessions }, waitMs) => Effect.gen(function* () {

@@ -89,3 +89,26 @@ export const refusalOf = (session: SessionId) => (error: JournalStorageError): F
  */
 export const nextPollMs = (lastMs: number, options: { readonly pollMs: number; readonly maxPollMs: number }, received: boolean): number =>
   received ? options.pollMs : Math.min(options.maxPollMs, Math.max(options.pollMs, lastMs * 2))
+
+/**
+ * How long a caught-up feed waits before it reads again, from `now`: its poll's wait, cut short when a heartbeat
+ * comes due (`heartbeatDue`, the last frame of any kind and the heartbeat interval) or the feed's time ends; never
+ * below 0.
+ */
+export const nextWaitMs = (now: number, at: { readonly delayMs: number; readonly heartbeatDue: number; readonly endsAt: number }): number =>
+  Math.max(0, Math.min(at.delayMs, at.heartbeatDue - now, at.endsAt - now))
+
+/**
+ * The status a response gets for a feed that failed before it wrote anything: 403 for a refusal (another owner's
+ * session and one that does not exist alike, so a refusal says nothing of which), 503 for a store that cannot be
+ * reached now, 500 for anything else (a store that cannot be read, a projection or a live stream that failed, a
+ * defect).
+ *
+ * @public
+ */
+export const statusOf = (failure: Option.Option<unknown>): number => Option.match(failure, {
+  onNone: () => 500,
+  onSome: (error) => Predicate.isTagged(error, "FeedRefused")
+    ? 403
+    : Predicate.isTagged(error, "JournalStorageError") && Predicate.hasProperty(error, "reason") && error.reason === "Unavailable" ? 503 : 500,
+})

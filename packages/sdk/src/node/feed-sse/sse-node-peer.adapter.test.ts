@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { Agent, createServer, get } from "node:http"
+import { EventEmitter } from "node:events"
+import { createServer, get } from "node:http"
 import type { IncomingMessage, Server, ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { createBrotliDecompress, createGunzip } from "node:zlib"
-import { Context, Deferred, Effect, Layer, Option, Schema, Scope, Exit } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope } from "effect"
 import { assistantMessage, kernel, messageOf, Owner, Seq, Sessions, userMessage } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import { messageText } from "../../contracts/memory/memory.entity.functions.js"
@@ -50,16 +51,19 @@ beforeAll(async () => {
     const owner = Owner.make(String(request.headers["x-user"]))      // the host's own sign-in: the feed checks the owner it is given
     return Effect.gen(function* () {
       const peer = yield* sseNodePeer(response, { acceptEncoding: request.headers["accept-encoding"] ?? "" })
+      // The response is ended however the feed ends: refused before its first frame with a 403, failed with a 500.
       yield* serveSse(feed.frames(session, owner, after, project), peer).pipe(
-        // Refused before its first frame: nothing was written, so the host answers the response its own way.
-        Effect.catchTag("FeedRefused", () => Effect.sync(() => { response.writeHead(403).end() })),
         Effect.catch((failure) => Effect.logWarning("the feed ended", failure)),
       )
     })
   }
   // #endregion serve
+  /** A projection that fails on the answer, while the client catches up. */
+  const failing: FeedProjection<string> = (record) => (record.seq === 3 ? Effect.fail("the answer could not be drawn") : project(record).pipe(Effect.mapError((error) => error.message)))
+  const broken = (response: ServerResponse) => Effect.flatMap(sseNodePeer(response), (peer) =>
+    serveSse(feed.frames(session, Owner.make("ana"), Seq.make(0), failing), peer).pipe(Effect.catch((failure) => Effect.logDebug("the feed failed", failure))))
   server = createServer((request, response) => {
-    Effect.runFork(serve(request, response).pipe(Effect.ensuring(Effect.suspend(() => Option.match(Option.fromNullishOr(served.get(String(request.headers["x-request"]))), {
+    Effect.runFork((request.headers["x-break"] === undefined ? serve(request, response) : broken(response)).pipe(Effect.ensuring(Effect.suspend(() => Option.match(Option.fromNullishOr(served.get(String(request.headers["x-request"]))), {
       onNone: () => Effect.void,
       onSome: (done) => Deferred.succeed(done, undefined),
     })))))
@@ -124,9 +128,16 @@ describe("sseNodePeer and serveSse over node:http", () => {
     expect(got.text).toBe(`retry: 1000\n\nid: 2\nevent: conversation.user.message\ndata: {"text":"Hello"}\n\n${answer}${ready}`)
   })
 
-  test("another owner's feed is refused before anything is written: the host answers 403", async () => {
+  test("another owner's feed is answered 403 and ended, with nothing of a stream written", async () => {
     const got = await ask({ "x-user": "someone-else" }, "")
     expect(got.status).toBe(403)
+    expect(got.headers["content-type"]).toBeUndefined()
+    expect(got.text).toBe("")
+  })
+
+  test("a projection that fails while the client catches up ends the response with a 500, never leaving it open", async () => {
+    const got = await ask({ "x-break": "yes" }, "")
+    expect(got.status).toBe(500)
     expect(got.headers["content-type"]).toBeUndefined()
     expect(got.text).toBe("")
   })
@@ -149,32 +160,71 @@ describe("sseNodePeer and serveSse over node:http", () => {
   })
 })
 
-describe("a socket kept alive across responses", () => {
-  test("keeps no listener of a response that ended, however many came before", async () => {
-    const counts: Array<number> = []
-    const peerServer = createServer((_request, response) => {
-      Effect.runFork(Effect.gen(function* () {
-        const peer = yield* sseNodePeer(response, { acceptEncoding: "gzip" })
-        yield* Effect.forkChild(peer.closed)
-        yield* peer.write("event: ready\ndata: {}\n\n")
-        yield* peer.end
-        counts.push(response.socket?.listenerCount("close") ?? -1)
-      }))
-    })
-    await new Promise<void>((resolve) => peerServer.listen(0, "127.0.0.1", () => resolve()))
-    const agent = new Agent({ keepAlive: true, maxSockets: 1 })
-    const one = () => new Promise<void>((resolve, reject) => {
-      get({ host: "127.0.0.1", port: (peerServer.address() as AddressInfo).port, path: "/", agent }, (response) => {
-        response.resume()
-        response.on("end", () => resolve())
-      }).on("error", reject)
-    })
-    for (let i = 0; i < 5; i++) await one()
-    agent.destroy()
-    peerServer.closeAllConnections()
-    await new Promise<void>((resolve) => peerServer.close(() => resolve()))
-    expect(counts.length).toBe(5)
-    expect(new Set(counts).size).toBe(1)
+/**
+ * A response as `sseNodePeer` uses one, on a socket the test holds: it finishes without closing, as Bun's does, so a
+ * listener left on the socket stays there; and it may have no socket yet, as a pipelined response waiting its turn.
+ */
+class FakeResponse extends EventEmitter {
+  closed = false
+  writableFinished = false
+  socket: EventEmitter | null
+  readonly written: Array<string> = []
+  status = 0
+  constructor(socket: EventEmitter | null) {
+    super()
+    this.socket = socket
+  }
+  writeHead(status: number) {
+    this.status = status
+    return this
+  }
+  write(chunk: string | Uint8Array, taken?: unknown) {
+    this.written.push(String(chunk))
+    if (typeof taken === "function") taken()
+    return true
+  }
+  end() {
+    this.writableFinished = true
+    this.emit("finish")
+    return this
+  }
+  destroy() {
+    this.closed = true
+    this.emit("close")
+  }
+}
+
+describe("sseNodePeer's client", () => {
+  test("a response that ended leaves no listener on a socket kept alive for the next request", async () => {
+    const socket = Object.assign(new EventEmitter(), { destroyed: false })
+    const response = new FakeResponse(socket)
+    // Compressed, so the compressor listens for the client too; nobody waits on `closed`, as a host that serves to the end.
+    await Effect.runPromise(Effect.flatMap(sseNodePeer(response as never, { acceptEncoding: "gzip" }), (peer) =>
+      Effect.andThen(peer.write("event: ready\ndata: {}\n\n"), peer.end)))
+    expect(response.writableFinished).toBe(true)
+    expect(socket.listenerCount("close")).toBe(0)
+  })
+
+  test("a pipelined response with no socket yet has not left; it leaves when the socket it is given closes", async () => {
+    const response = new FakeResponse(null)
+    const got = await Effect.runPromise(Effect.gen(function* () {
+      const peer = yield* sseNodePeer(response as never)
+      const leaving = yield* Effect.forkChild(peer.closed)
+      const early = yield* Fiber.join(leaving).pipe(Effect.timeoutOption("50 millis"))
+      const socket = Object.assign(new EventEmitter(), { destroyed: false })
+      response.socket = socket
+      response.emit("socket", socket)
+      socket.emit("close")
+      const late = yield* Fiber.join(leaving).pipe(Effect.timeoutOption("1 second"))
+      return { early: Option.isSome(early), late: Option.isSome(late) }
+    }))
+    expect(got).toEqual({ early: false, late: true })
+  })
+
+  test("a response nothing was written to is refused with its status alone", async () => {
+    const response = new FakeResponse(Object.assign(new EventEmitter(), { destroyed: false }))
+    await Effect.runPromise(Effect.flatMap(sseNodePeer(response as never), (peer) => peer.refuse(503)))
+    expect({ status: response.status, written: response.written, finished: response.writableFinished }).toEqual({ status: 503, written: [], finished: true })
   })
 })
 

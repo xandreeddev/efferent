@@ -502,7 +502,8 @@ const fed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
   const feedServer = createServer((request, response) => {
     const after = Option.getOrElse(afterOf(request.headers["last-event-id"]), () => 0)
     Effect.runFork(Effect.flatMap(sseNodePeer(response), (peer) => serveSse(feedOf.frames(session, String(request.headers["x-user"]), after, project), peer)).pipe(
-      Effect.catchTag("FeedRefused", () => Effect.sync(() => { response.writeHead(403).end() })),
+      // A refused feed was answered 403 by serveSse itself; what failed is the host's to log.
+      Effect.catch((failure) => Effect.logDebug("the feed ended", failure)),
       Effect.ensuring(Effect.sync(() => { stopped.push(request.headers["x-user"]) })),
     ))
   })
