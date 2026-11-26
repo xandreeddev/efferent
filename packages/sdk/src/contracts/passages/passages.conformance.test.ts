@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test"
+import { Array as Arr, Context, Effect, Layer, Order } from "effect"
+import { Owner } from "@xandreed/core"
+import type { ConformanceCheck } from "@xandreed/core"
+import { inMemoryPassages } from "../../plugins/passages-in-memory/in-memory-passages.adapter.js"
+import { passageStoreConformance } from "./passages.conformance.js"
+import type { PassageStoreSubject } from "./passages.conformance.js"
+import { PassageStore } from "./passages.port.js"
+
+/*
+ * The passage store kit (ADR 0047): its checks, the store in memory passing them, and a careless store for each check
+ * that fails it and no other.
+ */
+
+type StoreShape = Context.Service.Shape<typeof PassageStore>
+
+const failedChecks = (checks: ReadonlyArray<ConformanceCheck>) =>
+  Effect.runPromise(Effect.forEach(checks, (check) => Effect.result(check.run).pipe(
+    Effect.map((result) => result._tag === "Failure" ? [result.failure.check === check.id ? check.id : `${check.id} reported as ${result.failure.check}`] : [])), { concurrency: 1 }))
+    .then((failed) => Arr.sort(failed.flat(), Order.String))
+
+/** The store in memory, changed by `change`, given the stock one. */
+const careless = (change: (stock: StoreShape) => Partial<StoreShape>): PassageStoreSubject => ({
+  open: Effect.map(Effect.orDie(Layer.build(inMemoryPassages())), (built) => {
+    const stock = Context.get(built, PassageStore)
+    return PassageStore.of({ ...stock, ...change(stock) })
+  }),
+})
+
+const scratch = Owner.make("kit-scratch")
+const ana = Owner.make("kit-ana")
+const bruno = Owner.make("kit-bruno")
+
+describe("the passage store kit", () => {
+  test("has the checks its doc comment lists, and passes on the store in memory", async () => {
+    const stock = careless(() => ({}))
+    expect(passageStoreConformance(stock).map((check) => check.id)).toEqual(["replace", "nearest", "words", "limit", "sources", "owners", "models", "dimension", "erase", "refused"])
+    expect(await failedChecks(passageStoreConformance(stock))).toEqual([])
+  })
+
+  test("each careless store fails the check of what it is careless about, and between them every check", async () => {
+    const failed = {
+      // A source put again keeps what it had, once the put is one the store takes.
+      keeping: await failedChecks(passageStoreConformance(careless((stock) => ({
+        put: (owner, source, model, entries) => Effect.gen(function* () {
+          yield* stock.put(scratch, source, model, entries)
+          yield* stock.erase(scratch)
+          if (!(yield* stock.sources(owner)).includes(source)) yield* stock.put(owner, source, model, entries)
+        }),
+      })))),
+      // Halves every cosine.
+      halving: await failedChecks(passageStoreConformance(careless((stock) => ({
+        nearest: (owner, model, vector, search) => Effect.map(stock.nearest(owner, model, vector, search), (found) => found.map((one) => ({ ...one, score: one.score / 2 }))),
+      })))),
+      // Tells words apart by their case.
+      cased: await failedChecks(passageStoreConformance(careless((stock) => ({
+        matching: (owner, words, search) => Effect.map(stock.matching(owner, words, search), (found) => {
+          const asked = words.split(/\s+/).filter((word) => word.length > 0)
+          return found.filter((one) => asked.some((word) => one.text.split(/[^\p{L}\p{N}]+/u).includes(word)))
+        }),
+      })))),
+      // Takes no limit.
+      boundless: await failedChecks(passageStoreConformance(careless((stock) => ({
+        nearest: (owner, model, vector, search) => stock.nearest(owner, model, vector, { ...search, limit: 100 }),
+        matching: (owner, words, search) => stock.matching(owner, words, { ...search, limit: 100 }),
+      })))),
+      // Searches every source, whatever it is kept to.
+      unkept: await failedChecks(passageStoreConformance(careless((stock) => ({
+        nearest: (owner, model, vector, search) => stock.nearest(owner, model, vector, { limit: search.limit }),
+        matching: (owner, words, search) => stock.matching(owner, words, { limit: search.limit }),
+      })))),
+      // Lists the first owner's sources among the second's.
+      sharing: await failedChecks(passageStoreConformance(careless((stock) => ({
+        sources: (owner) => owner === bruno
+          ? Effect.map(Effect.all([stock.sources(bruno), stock.sources(ana)], { concurrency: 1 }), ([one, two]) => Arr.sort(Arr.dedupe([...one, ...two]), Order.String))
+          : stock.sources(owner),
+      })))),
+      // Searches by meaning among one model's vectors, whatever the model asked.
+      modelBlind: await failedChecks(passageStoreConformance(careless((stock) => ({
+        nearest: (owner, _model, vector, search) => stock.nearest(owner, "kit-model", vector, search),
+      })))),
+      // Takes a put of another length for one that keeps nothing.
+      lenient: await failedChecks(passageStoreConformance(careless((stock) => ({
+        put: (owner, source, model, entries) => stock.put(owner, source, model, entries).pipe(Effect.catchIf((error) => error._tag === "PassagesRefused" && error.reason === "dimension", () => Effect.void)),
+      })))),
+      // Erases an owner, never one source.
+      wholesale: await failedChecks(passageStoreConformance(careless((stock) => ({
+        erase: (owner, source) => (source === undefined ? stock.erase(owner) : Effect.void),
+      })))),
+      // Takes a text that is no passage for one that keeps nothing.
+      textBlind: await failedChecks(passageStoreConformance(careless((stock) => ({
+        put: (owner, source, model, entries) => stock.put(owner, source, model, entries).pipe(Effect.catchIf((error) => error._tag === "PassagesRefused" && error.reason === "text", () => Effect.void)),
+      })))),
+    }
+    expect(failed).toEqual({
+      keeping: ["replace"],
+      halving: ["nearest"],
+      cased: ["words"],
+      boundless: ["limit"],
+      unkept: ["sources"],
+      sharing: ["owners"],
+      modelBlind: ["models"],
+      lenient: ["dimension"],
+      wholesale: ["erase"],
+      textBlind: ["refused"],
+    })
+  })
+})

@@ -389,6 +389,24 @@ export type CurationFailedData = typeof CurationFailedData.Type
 export const curationFailedEvent = storedEvent("knowledge", "failed", { data: CurationFailedData, skippable: false, tags: ["memory"] })
 
 /**
+ * The data of `plugin.knowledge.erased`: the sources an erasure erased (`eraseSources`), by their ids alone.
+ *
+ * @public
+ */
+export const KnowledgeErasedData = Schema.Struct({ sources: Schema.Array(SourceId) })
+export type KnowledgeErasedData = typeof KnowledgeErasedData.Type
+
+/**
+ * `plugin.knowledge.erased` (ADR 0046): what stands at the place of a record an erasure took out, the record's own
+ * words gone. It names the sources erased, so the fold keeps an entity one of them named while a memory of a kept
+ * source is about it, and no source's id is given again. Tagged `memory`, skippable: a reader that does not know it
+ * reads what the erasure left.
+ *
+ * @public
+ */
+export const knowledgeErasedEvent = storedEvent("knowledge", "erased", { data: KnowledgeErasedData, skippable: true, tags: ["memory"] })
+
+/**
  * The owner of the knowledge session: the journal that holds what a curator keeps.
  *
  * @public
@@ -396,13 +414,21 @@ export const curationFailedEvent = storedEvent("knowledge", "failed", { data: Cu
 export const KNOWLEDGE_OWNER = "plugin.knowledge"
 
 /**
- * The vocabulary of the knowledge session: core's own records and the eight of this contract. A journal read with
+ * What the id of an owner's knowledge session starts with (ADR 0046): `ownedKnowledgeId(owner)` is this, then the
+ * owner. The shared knowledge session (`knowledgeSession`) is never one of these.
+ *
+ * @public
+ */
+export const OWNED_KNOWLEDGE_PREFIX = "plugin.knowledge/"
+
+/**
+ * The vocabulary of the knowledge session: core's own records and the nine of this contract. A journal read with
  * it (`readJournal`) passes over a skippable record it does not know and refuses any other.
  *
  * @public
  */
 export const KNOWLEDGE_VOCABULARY: Vocabulary = vocabularyOf("knowledge", [
-  sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent, curationFailedEvent,
+  sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent, curationFailedEvent, knowledgeErasedEvent,
 ])
 
 /**
@@ -505,6 +531,8 @@ export interface Knowledge {
   readonly entities: ReadonlyArray<KnownEntity>
   readonly memories: ReadonlyArray<KnownMemory>
   readonly sources: ReadonlyArray<KnownSource>
+  /** The ids of the sources an erasure took out (`plugin.knowledge.erased`, ADR 0046), each once. */
+  readonly erased: ReadonlyArray<SourceId>
 }
 
 /**
@@ -748,6 +776,23 @@ export type CurationOutcome =
     readonly calls: CurationCalls
     readonly reason: string
   }
+  | {
+    /** The source was erased while the curator was asked (ADR 0046): nothing of the curation was stored. */
+    readonly _tag: "Erased"
+    readonly source: SourceData
+    readonly attempt: number
+    readonly calls: CurationCalls
+  }
+
+/**
+ * What `eraseSources` did: the sources it erased (those the session held), and how many records it took out.
+ *
+ * @public
+ */
+export interface ErasedSources {
+  readonly sources: ReadonlyArray<SourceId>
+  readonly records: number
+}
 
 /**
  * Why a curation's try failed when the curator answered: its reply, or the review's, held no JSON object. A failed

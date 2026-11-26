@@ -22,6 +22,15 @@ export const VectorKey = Schema.String.check(Schema.isMinLength(1), Schema.isMax
 export type VectorKey = typeof VectorKey.Type
 
 /**
+ * The name of a space of a `VectorSpaces` (ADR 0047): any text of one or more characters, the caller's own. Recall
+ * per owner names an owner's space after the owner's knowledge session (`ownedKnowledgeId`).
+ *
+ * @public
+ */
+export const SpaceName = Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand("SpaceName"))
+export type SpaceName = typeof SpaceName.Type
+
+/**
  * A vector to keep, under its key.
  *
  * @public

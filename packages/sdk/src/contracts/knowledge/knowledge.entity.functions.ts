@@ -1,9 +1,9 @@
 import { Option } from "effect"
-import { dataOf } from "@xandreed/core"
-import type { StoredEvent } from "@xandreed/core"
+import { dataOf, SessionId } from "@xandreed/core"
+import type { Owner, Seq, StoredEvent } from "@xandreed/core"
 import {
-  aliasedEvent, curatedEvent, curationFailedEvent, EntityId, entityEvent, memoryEndedEvent, memoryEvent, MemoryId, memoryRestatedEvent, SourceId, sourceEvent, SourceState,
-  USER_ALIASES, USER_ENTITY, USER_NAME,
+  aliasedEvent, curatedEvent, curationFailedEvent, EntityId, entityEvent, knowledgeErasedEvent, memoryEndedEvent, memoryEvent, MemoryId, memoryRestatedEvent,
+  OWNED_KNOWLEDGE_PREFIX, SourceId, sourceEvent, SourceState, USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./knowledge.entity.js"
 import type { KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NextIds, SaidBy, SourcePart } from "./knowledge.entity.js"
 
@@ -87,6 +87,9 @@ const USER: KnownEntity = { id: USER_ENTITY, name: USER_NAME, kind: "person", al
  *   `plugin.knowledge.curated` names it, or `Failed` with how many tries and why the last failed. A source that
  *   was curated stays so, whatever failed before or after.
  *
+ * - `erased`: the sources an erasure took out (`plugin.knowledge.erased`, ADR 0046). An entity one of them named
+ *   stands, since the erasure kept it for a memory of a kept source that is about it.
+ *
  * A record it does not know is passed over. So is a record that names an id no earlier record made (a memory about
  * an entity that is not there, an end of a memory that is not there), one whose own id is taken, a second end of a
  * memory, and a restatement of a memory that ended.
@@ -97,12 +100,16 @@ export const knowledgeOf = (journal: ReadonlyArray<StoredEvent>): Knowledge => {
   const sources = new Map<SourceId, KnownSource>()
   const entities = new Map<EntityId, KnownEntity>([[USER.id, USER]])
   const memories = new Map<MemoryId, KnownMemory>()
+  const erased = new Set<SourceId>()
   for (const event of journal) {
+    Option.map(dataOf(knowledgeErasedEvent, event), (data) => {
+      for (const source of data.sources) erased.add(source)
+    })
     Option.map(dataOf(sourceEvent, event), (source) => {
       if (!sources.has(source.id)) sources.set(source.id, { source, stored: event.at, state: PENDING })
     })
     Option.map(dataOf(entityEvent, event), ({ id, name, kind, source }) => {
-      if (!entities.has(id) && sources.has(source)) entities.set(id, { id, name, kind, aliases: [], source: Option.some(source) })
+      if (!entities.has(id) && (sources.has(source) || erased.has(source))) entities.set(id, { id, name, kind, aliases: [], source: Option.some(source) })
     })
     Option.map(dataOf(aliasedEvent, event), ({ id, alias, source }) => {
       const entity = entities.get(id)
@@ -150,7 +157,7 @@ export const knowledgeOf = (journal: ReadonlyArray<StoredEvent>): Knowledge => {
       })
     })
   }
-  return { entities: [...entities.values()], memories: [...memories.values()], sources: [...sources.values()] }
+  return { entities: [...entities.values()], memories: [...memories.values()], sources: [...sources.values()], erased: [...erased] }
 }
 
 /**
@@ -175,12 +182,12 @@ const numberAfter = (ids: ReadonlyArray<string>): number => 1 + ids.reduce((high
 /**
  * The ids the next source, entity and memory take: one more than the highest the knowledge holds of each. The
  * user's entity is `n1`, so the first stored entity is `n2`; a memory that ended is still held, so its id is not
- * given again.
+ * given again, and neither is an erased source's.
  *
  * @public
  */
 export const nextIds = (knowledge: Knowledge): NextIds => ({
-  source: SourceId.make(`s${numberAfter(knowledge.sources.map((one) => one.source.id))}`),
+  source: SourceId.make(`s${numberAfter([...knowledge.sources.map((one) => one.source.id), ...knowledge.erased])}`),
   entity: EntityId.make(`n${numberAfter(knowledge.entities.map((one) => one.id))}`),
   memory: MemoryId.make(`m${numberAfter(knowledge.memories.map((one) => one.id))}`),
 })
@@ -204,4 +211,58 @@ export const keptFrom = (journal: ReadonlyArray<StoredEvent>, source: SourceId):
     curated: Option.fromNullishOr(of((event) => dataOf(curatedEvent, event))[0]),
     failed: of((event) => dataOf(curationFailedEvent, event)),
   }
+}
+
+/**
+ * The id of an owner's knowledge session (ADR 0046): `OWNED_KNOWLEDGE_PREFIX`, then the owner. It is read by this id,
+ * never looked for in a list, and an owner's vectors are kept in the space of the same name.
+ *
+ * @public
+ */
+export const ownedKnowledgeId = (owner: Owner): SessionId => SessionId.make(`${OWNED_KNOWLEDGE_PREFIX}${owner}`)
+
+/** Whether a session's id is an owner's knowledge session's. */
+export const isOwnedKnowledge = (id: SessionId): boolean => id.startsWith(OWNED_KNOWLEDGE_PREFIX)
+
+/**
+ * The places of a knowledge session's journal that hold what `sources` said or what was made of it (ADR 0046), in
+ * order: what `eraseSources` redacts. Pure.
+ *
+ * - Every record of one of the sources: the source itself, and each entity, name, memory, restatement, end,
+ *   `curated` (with what its checks dropped) and `failed` (with its reason) that names it.
+ * - Every restatement or end of a memory taken out, and every end whose replacement is one.
+ * - Every name of an entity taken out.
+ *
+ * An entity one of the sources made stays while a memory of another source is about it: that memory names it. A
+ * memory a kept source said again goes with the source that said it first, and the restatement with it.
+ *
+ * @public
+ */
+export const erasedPlaces = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>): ReadonlyArray<Seq> => {
+  const erased = new Set<SourceId>(sources)
+  const goneMemories = new Set<MemoryId>()
+  const keptAbout = new Set<EntityId>()
+  for (const event of journal) {
+    Option.map(dataOf(memoryEvent, event), ({ id, about, source }) => {
+      if (erased.has(source)) goneMemories.add(id)
+      else for (const entity of about) keptAbout.add(entity)
+    })
+  }
+  const goneEntities = new Set<EntityId>()
+  for (const event of journal) {
+    Option.map(dataOf(entityEvent, event), ({ id, source }) => {
+      if (erased.has(source) && !keptAbout.has(id)) goneEntities.add(id)
+    })
+  }
+  const named = (source: SourceId) => erased.has(source)
+  const holds = (event: StoredEvent): boolean =>
+    Option.exists(dataOf(sourceEvent, event), (data) => named(data.id))
+    || Option.exists(dataOf(entityEvent, event), (data) => goneEntities.has(data.id))
+    || Option.exists(dataOf(aliasedEvent, event), (data) => named(data.source) || goneEntities.has(data.id))
+    || Option.exists(dataOf(memoryEvent, event), (data) => named(data.source))
+    || Option.exists(dataOf(memoryRestatedEvent, event), (data) => named(data.source) || goneMemories.has(data.id))
+    || Option.exists(dataOf(memoryEndedEvent, event), (data) => named(data.source) || goneMemories.has(data.id) || (data.by !== undefined && goneMemories.has(data.by)))
+    || Option.exists(dataOf(curatedEvent, event), (data) => named(data.source))
+    || Option.exists(dataOf(curationFailedEvent, event), (data) => named(data.source))
+  return journal.filter(holds).map((event) => event.seq)
 }

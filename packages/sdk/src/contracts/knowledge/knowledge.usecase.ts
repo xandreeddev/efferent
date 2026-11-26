@@ -1,22 +1,24 @@
-import { Effect, Option, Predicate, Result, Schedule } from "effect"
-import { currentFormat, Sessions, stored } from "@xandreed/core"
+import { Clock, Effect, Option, Predicate, Result, Schedule } from "effect"
+import { currentFormat, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
 import type { InvalidSession, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
+import { JournalErasure } from "../erasure/erasure.port.js"
 import { Curator } from "./curator.port.js"
-import { curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, NOT_CURATED, sourceEvent, SourceState } from "./knowledge.entity.js"
-import type { CurateOptions, CurationOutcome, Knowledge, NewSource, SourceData, SourceId } from "./knowledge.entity.js"
-import { keptFrom, knowledgeOf, nextIds } from "./knowledge.entity.functions.js"
+import { curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, knowledgeErasedEvent, NOT_CURATED, sourceEvent, SourceState } from "./knowledge.entity.js"
+import type { CurateOptions, CurationOutcome, ErasedSources, Knowledge, NewSource, SourceData, SourceId } from "./knowledge.entity.js"
+import { erasedPlaces, isOwnedKnowledge, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId } from "./knowledge.entity.functions.js"
 import { curationOf, draftsOf, staged } from "./knowledge-curation.entity.functions.js"
 import { curationPrompt, reviewPrompt } from "./knowledge-prompt.entity.functions.js"
 import { shownFor } from "./knowledge-shown.entity.functions.js"
 
 /**
  * The knowledge session among a store's headers: the first by creation whose owner is `KNOWLEDGE_OWNER`, that
- * continues no other, and that this kernel reads. One written in another journal format is passed over, as the
- * facts' memory session is: old journals are not migrated.
+ * continues no other, that is no owner's (ADR 0046), and that this kernel reads. One written in another journal format
+ * is passed over, as the facts' memory session is: old journals are not migrated.
  */
 const knowledgeAmong = (headers: ReadonlyArray<SessionHeader>): Option.Option<SessionId> =>
   Option.map(
-    Option.fromNullishOr(headers.find((header) => header.owner === KNOWLEDGE_OWNER && header.parent === undefined && Result.isSuccess(currentFormat(header)))),
+    Option.fromNullishOr(headers.find((header) =>
+      header.owner === KNOWLEDGE_OWNER && header.parent === undefined && !isOwnedKnowledge(header.id) && Result.isSuccess(currentFormat(header)))),
     (header) => header.id,
   )
 
@@ -48,6 +50,80 @@ export const knowledgeJournal: Effect.Effect<ReadonlyArray<StoredEvent>, Journal
     onNone: () => Effect.succeed<ReadonlyArray<StoredEvent>>([]),
     onSome: (id) => Effect.map(sessions.read(id), (journal) => journal.events),
   })
+})
+
+/** A store's refusal of a call because the session is not there (`SessionMissing`). */
+const isMissing = (error: JournalStorageError): boolean => error.reason === "SessionMissing"
+
+/**
+ * An owner's knowledge session (ADR 0046): the session `ownedKnowledgeId(owner)`, read by its id, never looked for in
+ * a list. When the store has none, it is created under that id through `JournalStorage.create` (its header's owner
+ * `KNOWLEDGE_OWNER`); a second writer that created it first is the session found. A host curates an owner's sources
+ * into it (`curate`).
+ *
+ * @public
+ */
+export const ownedKnowledgeSession = Effect.fn("knowledge.owned_session")(function* (owner: Owner) {
+  const storage = yield* JournalStorage
+  const id = ownedKnowledgeId(owner)
+  const found = yield* storage.read(id).pipe(
+    Effect.as(true),
+    Effect.catchIf(isMissing, () => Effect.succeed(false)),
+  )
+  if (found) return id
+  const createdAt = yield* Clock.currentTimeMillis
+  yield* storage.create({ id, owner: Owner.make(KNOWLEDGE_OWNER), createdAt, format: JOURNAL_FORMAT }).pipe(
+    Effect.catchIf((error) => error.reason === "SessionExists", () => Effect.void),
+  )
+  return id
+})
+
+/**
+ * An owner's knowledge session's journal, or none when the store holds none: reading stores nothing, and no session
+ * is created. What owned recall folds (`withOwnedKnowledge`).
+ *
+ * @public
+ */
+export const ownedKnowledgeJournal = Effect.fn("knowledge.owned_journal")(function* (owner: Owner) {
+  const sessions = yield* Sessions
+  return yield* sessions.read(ownedKnowledgeId(owner)).pipe(
+    Effect.map((journal): ReadonlyArray<StoredEvent> => journal.events),
+    Effect.catchIf(isMissing, () => Effect.succeed<ReadonlyArray<StoredEvent>>([])),
+  )
+})
+
+/** The most sessions `conversationOwner` follows up a parent chain: a chain longer than this is the store's defect. */
+const OWNER_CHAIN = 64
+
+/**
+ * Whose a conversation is (ADR 0046): its root's owner, after each `parent` to the first session that has none, so a
+ * task's session and a helper's are their caller's person's. A branch keeps its owner and parent. A chain that goes
+ * round, or is longer than 64 sessions, is a defect.
+ *
+ * @public
+ */
+export const conversationOwner = Effect.fn("knowledge.conversation_owner")(function* (id: SessionId) {
+  const sessions = yield* Sessions
+  const seen = new Set<SessionId>()
+  let header = (yield* sessions.read(id)).header
+  while (header.parent !== undefined) {
+    if (seen.has(header.id) || seen.size >= OWNER_CHAIN) return yield* Effect.die(new Error(`the parents of session ${id} go round, or past ${OWNER_CHAIN} sessions`))
+    seen.add(header.id)
+    header = (yield* sessions.read(header.parent)).header
+  }
+  return header.owner
+})
+
+/**
+ * Erase an owner's knowledge (ADR 0046): their knowledge session removed from the store (`JournalErasure.erase`),
+ * true when there was one. Their vectors and passages are their own contracts' (`VectorSpaces.drop` of
+ * `ownedKnowledgeId(owner)`, `PassageStore.erase(owner)`), which a host calls beside it.
+ *
+ * @public
+ */
+export const eraseKnowledgeOf = Effect.fn("knowledge.erase_owner")(function* (owner: Owner) {
+  const erasure = yield* JournalErasure
+  return yield* erasure.erase(ownedKnowledgeId(owner))
 })
 
 /**
@@ -120,9 +196,15 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
       Effect.catchTag("CurationFailed", (failed) => Effect.succeed<Result.Result<string, string>>(Result.fail(failed.message))),
     )
   }
-  const failed = (reason: string) => Effect.as(
-    whenFree(Effect.uninterruptible(sessions.turn(session, (open) => open.append(stored(curationFailedEvent, { source: source.id, attempt, reason }))))),
-    { _tag: "Failed" as const, source, attempt, calls: calls(), reason },
+  /** Whether the journal still holds the source: an erasure (ADR 0046) may have taken it out while the curator was asked. */
+  const held = (events: ReadonlyArray<StoredEvent>) => knowledgeOf(events).sources.some((one) => one.source.id === source.id)
+  const erased = (): CurationOutcome => ({ _tag: "Erased", source, attempt, calls: calls() })
+  const failed = (reason: string) => Effect.map(
+    whenFree(Effect.uninterruptible(sessions.turn(session, (open) => open.transact((events) => Effect.succeed({
+      draft: held(events) ? Option.some(stored(curationFailedEvent, { source: source.id, attempt, reason })) : Option.none(),
+      result: undefined,
+    }))))),
+    (noted): CurationOutcome => (Option.isSome(noted.stored) ? { _tag: "Failed", source, attempt, calls: calls(), reason } : erased()),
   )
   // What the curator is shown is read from the knowledge as it stands now, the source stored.
   const shown = shownFor(knowledgeOf((yield* sessions.read(session)).events), source)
@@ -142,14 +224,18 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
   const stage = staged(read.curation, source, shown)
   // What passed is stored in one turn, over the knowledge as it stands now: it may have moved while the model answered.
   // The turn is not cut short, so its records are never stored without the one that says the source was curated.
+  // A source erased while the curator was asked (ADR 0046) stores nothing: the records are made over the knowledge as
+  // it stands when they are stored, and it no longer holds the source.
   const kept = yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
-    yield* storeMade(open, (knowledge) => {
+    const made = yield* storeMade(open, (knowledge) => {
+      if (!knowledge.sources.some((one) => one.source.id === source.id)) return []
       const drafts = draftsOf(stage, knowledge, source)
       return [...drafts, stored(curatedEvent, { source: source.id, calls: prompts.length, kept: drafts.length, dropped: stage.dropped.slice(0, DROPPED_SHOWN) })]
     })
-    return keptFrom(yield* open.journal, source.id)
+    return made.length === 0 ? Option.none() : Option.some(keptFrom(yield* open.journal, source.id))
   }))))
-  const outcome: CurationOutcome = { _tag: "Curated", source, attempt, calls: calls(), shown, malformed: read.malformed, dropped: stage.dropped, kept }
+  if (Option.isNone(kept)) return erased()
+  const outcome: CurationOutcome = { _tag: "Curated", source, attempt, calls: calls(), shown, malformed: read.malformed, dropped: stage.dropped, kept: kept.value }
   return outcome
 })
 
@@ -164,7 +250,8 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
  * review exists to catch. The model calls run outside any turn of the knowledge session. Each of its turns waits while
  * another turn holds the session (`SessionBusy`), every 25 ms for up to 10 seconds, and fails as it is after that.
  *
- * It answers what came of it (`CurationOutcome`); a store or a session that fails is its failure. An interruption
+ * It answers what came of it (`CurationOutcome`); a store or a session that fails is its failure. A source erased
+ * while the curator was asked (`eraseSources`, ADR 0046) stores nothing more, and answers `Erased`. An interruption
  * stores neither record, so the source stays `Pending` and `curateAgain` can take it up; the turns that store the
  * records are not cut short once begun, so what a curation kept is never stored without its `plugin.knowledge.curated`.
  *
@@ -206,4 +293,29 @@ export const curateAgain = Effect.fn("knowledge.curate_again")(function* (sessio
   }))
   if (known === undefined || Option.isNone(attempt)) return Option.none<CurationOutcome>()
   return Option.some(yield* curateStored(session, known.source, attempt.value, options))
+})
+
+/**
+ * Erase sources from a knowledge session (ADR 0046): in a turn of the session, so no curation stores between the read
+ * and the redaction, every record that holds what the sources said or what was made of it (`erasedPlaces`) is
+ * replaced at its place by `plugin.knowledge.erased`, naming the sources (`JournalErasure.redact`, whole or nothing).
+ * A source the session does not hold is passed over; with none held, nothing is redacted. The turn waits while
+ * another holds the session, as the curation step's do. What a source ended stands again; an entity it named stays
+ * while a memory of a kept source is about it. The vectors of the session's memories are an index of it: a host that
+ * keeps them per owner drops the owner's space (`VectorSpaces.drop`), and the next request embeds what stands again.
+ *
+ * @public
+ */
+export const eraseSources = Effect.fn("knowledge.erase_sources")(function* (session: SessionId, sources: ReadonlyArray<SourceId>) {
+  const sessions = yield* Sessions
+  const erasure = yield* JournalErasure
+  return yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
+    const events = yield* open.journal
+    const known = new Set(knowledgeOf(events).sources.map((one) => one.source.id))
+    const held = sources.filter((id, at) => known.has(id) && sources.indexOf(id) === at)
+    const places = held.length === 0 ? [] : erasedPlaces(events, held)
+    if (places.length > 0) yield* erasure.redact(session, places, stored(knowledgeErasedEvent, { sources: held }))
+    const done: ErasedSources = { sources: held, records: places.length }
+    return done
+  }))))
 })

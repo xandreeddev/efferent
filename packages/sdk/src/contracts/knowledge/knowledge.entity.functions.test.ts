@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { Option, Result, Schema } from "effect"
 import { readJournal, stored, storedEvent, userMessage } from "@xandreed/core"
-import { EntityKind, EntityName, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, Quote, SourceData, sourceEvent, USER_ENTITY } from "./knowledge.entity.js"
-import { dayOf, endedBy, evidenceOf, folded, holdsRun, keptFrom, knowledgeOf, nextIds, quoted, sourceText, standing } from "./knowledge.entity.functions.js"
+import type { StoredEvent } from "@xandreed/core"
+import { Owner } from "@xandreed/core"
+import { redactedEvent } from "../erasure/erasure.entity.functions.js"
+import {
+  EntityKind, EntityName, knowledgeErasedEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, Quote, SourceData, sourceEvent, SourceId, USER_ENTITY,
+} from "./knowledge.entity.js"
+import {
+  dayOf, endedBy, erasedPlaces, evidenceOf, folded, holdsRun, isOwnedKnowledge, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, quoted, sourceText, standing,
+} from "./knowledge.entity.functions.js"
 import { aliased, called, curated, ended, entity, failed, journalOf, memory, noon, parts, restated, source } from "./knowledge.testing.js"
 
 const texts = (knowledge: ReturnType<typeof knowledgeOf>) => knowledge.memories.map((one) => `${one.id}: ${one.text}`)
@@ -97,11 +104,12 @@ describe("the schemas of what is stored", () => {
       .toEqual([true, true, false, false, true, false])
   })
 
-  test("the vocabulary knows the eight records, passes over a skippable one it does not know and refuses any other", () => {
+  test("the vocabulary knows the nine records, passes over a skippable one it does not know and refuses any other", () => {
     expect<unknown>(KNOWLEDGE_VOCABULARY.knows.filter((name) => name.startsWith("plugin.knowledge."))).toEqual([
       "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.aliased", "plugin.knowledge.memory", "plugin.knowledge.restated", "plugin.knowledge.ended",
-      "plugin.knowledge.curated", "plugin.knowledge.failed",
+      "plugin.knowledge.curated", "plugin.knowledge.failed", "plugin.knowledge.erased",
     ])
+    expect(knowledgeErasedEvent.skippable).toBe(true)
     const later = (skippable: boolean) => stored(storedEvent("knowledge", "weighed", { data: Schema.Json, skippable, tags: ["memory"] }), {})
     const read = readJournal(KNOWLEDGE_VOCABULARY)
     expect<unknown>(Result.map(read(journalOf(source("s1"), later(true), entity("n2", "Ana Silva"))), (known) => known.map((event) => event.name)))
@@ -118,7 +126,7 @@ describe("what a knowledge session's journal holds", () => {
 
   test("an empty journal holds the user and nothing else", () => {
     const knowledge = knowledgeOf([])
-    expect(knowledge).toEqual({ entities: [{ id: USER_ENTITY, name: "the user", kind: "person", aliases: ["I", "me"], source: Option.none() }], memories: [], sources: [] })
+    expect(knowledge).toEqual({ entities: [{ id: USER_ENTITY, name: "the user", kind: "person", aliases: ["I", "me"], source: Option.none() }], memories: [], sources: [], erased: [] })
     expect<unknown>(nextIds(knowledge)).toEqual({ source: "s1", entity: "n2", memory: "m1" })
   })
 
@@ -246,5 +254,67 @@ describe("what a curation stored for a source", () => {
       failed: [{ source: "s2", attempt: 1, reason: "The curator's reply holds no JSON object." }],
     })
     expect(Option.isNone(keptFrom(journal, SourceData.fields.id.make("s9")).curated)).toBe(true)
+  })
+})
+
+describe("what an erasure of sources takes out (ADR 0046)", () => {
+  // s1 names Ana Silva and says she lives in Porto; s2 says she moved to Braga, ending it; s3 says the move again and
+  // names her parrot; s4 failed.
+  const journal = journalOf(
+    source("s1", parts(["user", "My sister Ana Silva lives in Porto."])), entity("n2", "Ana Silva"), aliased("n2", "Ana"),
+    memory("m1", "Ana Silva lives in Porto.", ["n2"], { quote: "Ana Silva lives in Porto" }), curated("s1", 3),
+    source("s2", parts(["user", "She moved to Braga last month."])), memory("m2", "Ana Silva lives in Braga.", ["n2"], { from: "s2", quote: "moved to Braga" }),
+    ended("m1", "changed", { by: "m2", from: "s2" }), curated("s2", 2),
+    source("s3", parts(["user", "Ana is in Braga now, with her parrot Pip."])), restated("m2", "s3", "in Braga now"), entity("n3", "Pip", "animal", "s3"),
+    memory("m3", "Ana Silva has a parrot called Pip.", ["n2", "n3"], { from: "s3", quote: "her parrot Pip" }), curated("s3", 3),
+    source("s4", parts(["user", "A secret the curator never read."])), failed("s4", 1, "the model is down"),
+  )
+  const ids = (...names: ReadonlyArray<string>) => names.map((name) => SourceId.make(name))
+  /** The journal with the places `erasedPlaces` gives redacted as `eraseSources` redacts them. */
+  const erased = (...names: ReadonlyArray<string>): ReadonlyArray<StoredEvent> => {
+    const places = new Set<number>(erasedPlaces(journal, ids(...names)))
+    return journal.map((event) => (places.has(event.seq) ? redactedEvent(event, stored(knowledgeErasedEvent, { sources: ids(...names) })) : event))
+  }
+  const placesOf = (...names: ReadonlyArray<string>) => erasedPlaces(journal, ids(...names)).map((place) => `${place}:${journal[place - 1]?.name.slice("plugin.knowledge.".length)}`)
+
+  test("a source that named an entity a kept memory is about: its words, its name for her and its memory go, the end it caused with them; the entity stays", () => {
+    expect(placesOf("s1")).toEqual(["1:source", "3:aliased", "4:memory", "5:curated", "8:ended"])
+    const after = erased("s1")
+    const knowledge = knowledgeOf(after)
+    expect(knowledge.entities.map((one) => `${one.id} ${one.name} [${one.aliases.join(", ")}]`)).toEqual(["n1 the user [I, me]", "n2 Ana Silva []", "n3 Pip []"])
+    expect(texts(knowledge)).toEqual(["m2: Ana Silva lives in Braga.", "m3: Ana Silva has a parrot called Pip."])
+    expect<unknown>(knowledge.sources.map((one) => one.source.id)).toEqual(["s2", "s3", "s4"])
+    expect<unknown>(knowledge.erased).toEqual(["s1"])
+    expect(JSON.stringify(after)).not.toContain("Porto")
+    expect(JSON.stringify(after)).not.toContain("sister")
+    // No erased source's id is given again.
+    expect<unknown>(nextIds(knowledge).source).toBe("s5")
+  })
+
+  test("a source that ended a memory: the memory stands again, and what said it again goes with the source", () => {
+    expect(placesOf("s2")).toEqual(["6:source", "7:memory", "8:ended", "9:curated", "11:restated"])
+    const knowledge = knowledgeOf(erased("s2"))
+    expect(standing(knowledge).map((one) => one.text)).toEqual(["Ana Silva lives in Porto.", "Ana Silva has a parrot called Pip."])
+    expect(JSON.stringify(erased("s2"))).not.toContain("Braga last month")
+  })
+
+  test("a source whose entity no kept memory is about: the entity goes with its memory", () => {
+    expect(placesOf("s3")).toEqual(["10:source", "11:restated", "12:entity", "13:memory", "14:curated"])
+    const knowledge = knowledgeOf(erased("s3"))
+    expect(knowledge.entities.map((one) => one.name)).toEqual(["the user", "Ana Silva"])
+    expect(JSON.stringify(erased("s3"))).not.toContain("Pip")
+  })
+
+  test("a source that failed: its words and its reason go; two sources at once; a source the journal does not hold takes out nothing", () => {
+    expect(placesOf("s4")).toEqual(["15:source", "16:failed"])
+    expect(JSON.stringify(erased("s4"))).not.toContain("the model is down")
+    expect(placesOf("s1", "s3")).toEqual(["1:source", "3:aliased", "4:memory", "5:curated", "8:ended", "10:source", "11:restated", "12:entity", "13:memory", "14:curated"])
+    expect(placesOf("s9")).toEqual([])
+  })
+
+  test("an owner's knowledge session is named after the owner, and is told from the shared one by its id", () => {
+    const id = ownedKnowledgeId(Owner.make("operator-7"))
+    expect<unknown>(id).toBe("plugin.knowledge/operator-7")
+    expect(isOwnedKnowledge(id)).toBe(true)
   })
 })

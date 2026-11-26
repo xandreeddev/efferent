@@ -1,16 +1,55 @@
 import { Array as Arr, Effect, Layer, Option, Predicate, Ref, Result } from "effect"
+import type { Context } from "effect"
 import { Sessions } from "@xandreed/core"
+import type { JournalStorageError, OpenSession, StoredEvent } from "@xandreed/core"
 import type { EmbedFailed, Vector } from "../../contracts/embedder/embedder.entity.js"
 import { Embedder } from "../../contracts/embedder/embedder.port.js"
-import { knowledgeOf } from "../../contracts/knowledge/knowledge.entity.functions.js"
+import { knowledgeOf, ownedKnowledgeId } from "../../contracts/knowledge/knowledge.entity.functions.js"
 import {
   askedOf, checkedKnowledgeOptions, checkedMeaningOptions, checkedModel, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge,
 } from "../../contracts/knowledge/knowledge-recall.entity.functions.js"
 import { knowledgeRecalledEvent } from "../../contracts/knowledge/knowledge-recall.entity.js"
-import type { FoundText, KnowledgeOptions, MeaningOptions } from "../../contracts/knowledge/knowledge-recall.entity.js"
-import { knowledgeJournal } from "../../contracts/knowledge/knowledge.usecase.js"
+import type { FoundText, KnowledgeOptions, MeaningOptions, MeaningRecallOptions } from "../../contracts/knowledge/knowledge-recall.entity.js"
+import { conversationOwner, knowledgeJournal, ownedKnowledgeJournal } from "../../contracts/knowledge/knowledge.usecase.js"
 import { Memory } from "../../contracts/memory/memory.port.js"
+import { SpaceName } from "../../contracts/vector-store/vector-store.entity.js"
+import { VectorSpaces } from "../../contracts/vector-store/vector-spaces.port.js"
 import { VectorStore } from "../../contracts/vector-store/vector-store.port.js"
+
+type SessionsShape = Context.Service.Shape<typeof Sessions>
+type StoreShape = Context.Service.Shape<typeof VectorStore>
+type MemoryShape = Context.Service.Shape<typeof Memory>
+
+/** How a wrapper reads the knowledge a request recalls from: the shared knowledge session's, or the conversation's owner's. */
+type KnowledgeRead = (sessions: SessionsShape, session: OpenSession) => Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError>
+
+/** The shared knowledge session's journal (ADR 0023). */
+const sharedKnowledge: KnowledgeRead = (sessions) => Effect.provideService(knowledgeJournal, Sessions, sessions)
+
+/** The knowledge of the conversation's owner (ADR 0046): its root's owner, and that owner's knowledge session. */
+const ownersKnowledge: KnowledgeRead = (sessions, session) =>
+  Effect.provideService(Effect.flatMap(conversationOwner(session.id), ownedKnowledgeJournal), Sessions, sessions)
+
+/** Recall by words over the knowledge `read` gives, on top of the memory below. */
+const byWords = (options: KnowledgeOptions, read: KnowledgeRead) => {
+  const checked = Result.getOrThrowWith(checkedKnowledgeOptions(options), (problem) => new Error(problem))
+  return <E, R>(memory: Layer.Layer<Memory, E, R>): Layer.Layer<Memory, E, R | Sessions> =>
+    Layer.effect(Memory, Effect.gen(function* () {
+      const below = yield* Memory
+      const sessions = yield* Sessions
+      return Memory.of({
+        context: Effect.fnUntraced(function* (session) {
+          const context = yield* below.context(session)
+          const knowledge = knowledgeOf(yield* read(sessions, session))
+          const recall = recallKnowledge(knowledge, askedOf(yield* session.journal), checked)
+          const note = recall.sent.length === 0 ? Option.none<string>() : Option.some(knowledgeNote(recall.sent))
+          yield* session.publish(knowledgeRecalledEvent, knowledgeRecalledOf(recall, checked, note))
+            .pipe(Effect.ignoreCause({ log: "Warn", message: "what recall from the knowledge did could not be said" }))
+          return Option.match(note, { onNone: () => context, onSome: (content) => [...context, { role: "user" as const, content }] })
+        }),
+      })
+    })).pipe(Layer.provide(memory))
+}
 
 /**
  * A wrapper of `Memory` (ADR 0005, ADR 0023): for each request it reads the knowledge session (none is created),
@@ -26,25 +65,18 @@ import { VectorStore } from "../../contracts/vector-store/vector-store.port.js"
  *
  * @public
  */
-export const withKnowledge = (options: KnowledgeOptions = {}) => {
-  const checked = Result.getOrThrowWith(checkedKnowledgeOptions(options), (problem) => new Error(problem))
-  return <E, R>(memory: Layer.Layer<Memory, E, R>): Layer.Layer<Memory, E, R | Sessions> =>
-    Layer.effect(Memory, Effect.gen(function* () {
-      const below = yield* Memory
-      const sessions = yield* Sessions
-      return Memory.of({
-        context: Effect.fnUntraced(function* (session) {
-          const context = yield* below.context(session)
-          const knowledge = knowledgeOf(yield* Effect.provideService(knowledgeJournal, Sessions, sessions))
-          const recall = recallKnowledge(knowledge, askedOf(yield* session.journal), checked)
-          const note = recall.sent.length === 0 ? Option.none<string>() : Option.some(knowledgeNote(recall.sent))
-          yield* session.publish(knowledgeRecalledEvent, knowledgeRecalledOf(recall, checked, note))
-            .pipe(Effect.ignoreCause({ log: "Warn", message: "what recall from the knowledge did could not be said" }))
-          return Option.match(note, { onNone: () => context, onSome: (content) => [...context, { role: "user" as const, content }] })
-        }),
-      })
-    })).pipe(Layer.provide(memory))
-}
+export const withKnowledge = (options: KnowledgeOptions = {}) => byWords(options, sharedKnowledge)
+
+/**
+ * `withKnowledge` for a host that serves many owners (ADR 0046): the knowledge read for each request is the
+ * conversation's owner's (`conversationOwner`, then `ownedKnowledgeJournal`), never another's, and none is created.
+ * The owner is read from the conversation's sessions, so no host value can point recall at another owner's knowledge:
+ * a host curates into `ownedKnowledgeSession(conversationOwner(conversation))`, and the two agree. The options, the
+ * lists, the note and the event are `withKnowledge`'s.
+ *
+ * @public
+ */
+export const withOwnedKnowledge = (options: KnowledgeOptions = {}) => byWords(options, ownersKnowledge)
 
 /**
  * The most texts embedded in one call: a request that stops lands between two calls, and a service over the network
@@ -66,6 +98,80 @@ const reasonOf = (failed: EmbedFailed): string => {
     .flatMap((value) => (Predicate.hasProperty(value, "_tag") && Predicate.isString(value._tag) ? [value._tag] : []))
   return tags.length > 0 ? tags.join("/") : failed.message
 }
+
+/** What a request recalls by meaning from: the knowledge's records, and the store its vectors are kept in. */
+type MeaningRead = (sessions: SessionsShape, session: OpenSession) => Effect.Effect<{ readonly events: ReadonlyArray<StoredEvent>; readonly store: StoreShape }, JournalStorageError>
+
+/** Recall by words and by meaning over what `read` gives, on top of the memory below. */
+const meaningContext = (
+  checked: MeaningRecallOptions,
+  below: MemoryShape,
+  sessions: SessionsShape,
+  embedder: Context.Service.Shape<typeof Embedder>,
+  read: MeaningRead,
+) => Effect.gen(function* () {
+  const model = yield* Result.match(checkedModel(embedder.model), { onFailure: (problem) => Effect.die(new Error(problem)), onSuccess: Effect.succeed })
+  const unavailable = { VectorsUnavailable: Effect.die } as const
+  // The last message embedded in a turn, and its vector: the steps of a turn ask with the same message.
+  const lastAsked = yield* Ref.make(Option.none<{ readonly turn: string; readonly text: string; readonly vector: Vector }>())
+  const warned = yield* Ref.make<ReadonlySet<string>>(new Set())
+  /** Warn of an embedder's failure the first time its reason is met, at most `WARNED_REASONS` reasons. */
+  const warnOnce = (failed: EmbedFailed) => Effect.flatMap(Ref.modify(warned, (seen): readonly [boolean, ReadonlySet<string>] => {
+    const reason = reasonOf(failed)
+    return seen.has(reason) || seen.size >= WARNED_REASONS ? [false, seen] : [true, new Set([...seen, reason])]
+  }), (first) => (first
+    ? Effect.logWarning(`recall by meaning is skipped: the embedder ${model} failed, so memories are found by their words alone until it works (${reasonOf(failed)})`)
+    : Effect.void))
+  /** The last message's vector: kept for the steps of one turn while the message is the same, else embedded as a query. */
+  const queryVector = (turn: string, last: string) => Effect.flatMap(Ref.get(lastAsked), (kept) => Option.match(Option.filter(kept, (one) => one.turn === turn && one.text === last), {
+    onSome: (one) => Effect.succeed(one.vector),
+    onNone: () => Effect.flatMap(embedder.embed([last], "query"), (vectors) => {
+      const vector = vectors[0]
+      return vector === undefined
+        ? Effect.die(new Error("the embedder gave no vector for the last message"))
+        : Effect.as(Ref.set(lastAsked, Option.some({ turn, text: last, vector })), vector)
+    }),
+  }))
+  /** The texts nearest the last message among those given, `pool` of them: what is missing embedded and put first. */
+  const nearest = Effect.fnUntraced(function* (store: StoreShape, texts: ReadonlyArray<string>, last: string, turn: string) {
+    // Every key is made from a model checked where the layer was built and a text the journal held to its limit.
+    const keyed = yield* Effect.orDie(Effect.fromResult(Result.all(texts.map((text) => Result.map(meaningKey(model, text), (key) => ({ text, key }))))))
+    const keys = keyed.map(({ key }) => key)
+    const textOf = new Map(keyed.map(({ text, key }) => [key, text]))
+    const stored = new Set(yield* store.has(keys).pipe(Effect.catchTags(unavailable)))
+    const missing = keyed.filter(({ key }) => !stored.has(key))
+    yield* Effect.forEach(Arr.chunksOf(missing, EMBED_CHUNK), (chunk) => Effect.gen(function* () {
+      const vectors = yield* embedder.embed(chunk.map(({ text }) => text), "passage")
+      if (vectors.length !== chunk.length) return yield* Effect.die(new Error(`the embedder gave ${vectors.length} vectors for ${chunk.length} texts`))
+      yield* store.put(chunk.map(({ key }, at) => ({ key, vector: vectors[at] ?? [] }))).pipe(Effect.catchTags(unavailable))
+    }), { concurrency: 1, discard: true })
+    const asked = yield* queryVector(turn, last)
+    const found = yield* store.search(asked, { limit: checked.pool, among: keys }).pipe(Effect.catchTags(unavailable))
+    return found.flatMap(({ key, score }): ReadonlyArray<FoundText> => Option.toArray(Option.map(Option.fromNullishOr(textOf.get(key)), (text) => ({ text, cosine: score }))))
+  })
+  return Memory.of({
+    context: Effect.fnUntraced(function* (session) {
+      const context = yield* below.context(session)
+      const { events, store } = yield* read(sessions, session)
+      const knowledge = knowledgeOf(events)
+      const asked = askedOf(yield* session.journal)
+      const texts = meaningTexts(knowledge)
+      // An embedder that fails (a model not loaded, a service down or over its budget) costs the request the list by
+      // meaning, and nothing else: recall runs by its other lists, and the event says why.
+      const ranked = checked.weights.meaning > 0 && asked.last.trim().length > 0 && texts.length > 0
+        ? yield* nearest(store, texts, asked.last, `${session.id} ${session.turn}`).pipe(
+          Effect.map((found) => ({ found, skipped: Option.none<string>() })),
+          Effect.catchTag("EmbedFailed", (failed) => Effect.as(warnOnce(failed), { found: [], skipped: Option.some(failed.message) })),
+        )
+        : { found: [], skipped: Option.none<string>() }
+      const recall = recallKnowledge(knowledge, asked, checked, Option.some({ model, pool: checked.pool, weights: checked.weights, floor: checked.floor, ...ranked }))
+      const note = recall.sent.length === 0 ? Option.none<string>() : Option.some(knowledgeNote(recall.sent))
+      yield* session.publish(knowledgeRecalledEvent, knowledgeRecalledOf(recall, checked, note))
+        .pipe(Effect.ignoreCause({ log: "Warn", message: "what recall from the knowledge did could not be said" }))
+      return Option.match(note, { onNone: () => context, onSome: (content) => [...context, { role: "user" as const, content }] })
+    }),
+  })
+})
 
 /**
  * A wrapper of `Memory` (ADRs 0005, 0023 and 0025): `withKnowledge`, with a third list, ranked by meaning, fused by
@@ -103,69 +209,30 @@ export const withKnowledgeByMeaning = (options: MeaningOptions = {}) => {
   const checked = Result.getOrThrowWith(checkedMeaningOptions(options), (problem) => new Error(problem))
   return <E, R>(memory: Layer.Layer<Memory, E, R>): Layer.Layer<Memory, E, R | Sessions | Embedder | VectorStore> =>
     Layer.effect(Memory, Effect.gen(function* () {
-      const below = yield* Memory
-      const sessions = yield* Sessions
-      const embedder = yield* Embedder
       const store = yield* VectorStore
-      const model = yield* Result.match(checkedModel(embedder.model), { onFailure: (problem) => Effect.die(new Error(problem)), onSuccess: Effect.succeed })
-      const unavailable = { VectorsUnavailable: Effect.die } as const
-      // The last message embedded in a turn, and its vector: the steps of a turn ask with the same message.
-      const lastAsked = yield* Ref.make(Option.none<{ readonly turn: string; readonly text: string; readonly vector: Vector }>())
-      const warned = yield* Ref.make<ReadonlySet<string>>(new Set())
-      /** Warn of an embedder's failure the first time its reason is met, at most `WARNED_REASONS` reasons. */
-      const warnOnce = (failed: EmbedFailed) => Effect.flatMap(Ref.modify(warned, (seen): readonly [boolean, ReadonlySet<string>] => {
-        const reason = reasonOf(failed)
-        return seen.has(reason) || seen.size >= WARNED_REASONS ? [false, seen] : [true, new Set([...seen, reason])]
-      }), (first) => (first
-        ? Effect.logWarning(`recall by meaning is skipped: the embedder ${model} failed, so memories are found by their words alone until it works (${reasonOf(failed)})`)
-        : Effect.void))
-      /** The last message's vector: kept for the steps of one turn while the message is the same, else embedded as a query. */
-      const queryVector = (turn: string, last: string) => Effect.flatMap(Ref.get(lastAsked), (kept) => Option.match(Option.filter(kept, (one) => one.turn === turn && one.text === last), {
-        onSome: (one) => Effect.succeed(one.vector),
-        onNone: () => Effect.flatMap(embedder.embed([last], "query"), (vectors) => {
-          const vector = vectors[0]
-          return vector === undefined
-            ? Effect.die(new Error("the embedder gave no vector for the last message"))
-            : Effect.as(Ref.set(lastAsked, Option.some({ turn, text: last, vector })), vector)
-        }),
-      }))
-      /** The texts nearest the last message among those given, `pool` of them: what is missing embedded and put first. */
-      const nearest = Effect.fnUntraced(function* (texts: ReadonlyArray<string>, last: string, turn: string) {
-        // Every key is made from a model checked where the layer was built and a text the journal held to its limit.
-        const keyed = yield* Effect.orDie(Effect.fromResult(Result.all(texts.map((text) => Result.map(meaningKey(model, text), (key) => ({ text, key }))))))
-        const keys = keyed.map(({ key }) => key)
-        const textOf = new Map(keyed.map(({ text, key }) => [key, text]))
-        const stored = new Set(yield* store.has(keys).pipe(Effect.catchTags(unavailable)))
-        const missing = keyed.filter(({ key }) => !stored.has(key))
-        yield* Effect.forEach(Arr.chunksOf(missing, EMBED_CHUNK), (chunk) => Effect.gen(function* () {
-          const vectors = yield* embedder.embed(chunk.map(({ text }) => text), "passage")
-          if (vectors.length !== chunk.length) return yield* Effect.die(new Error(`the embedder gave ${vectors.length} vectors for ${chunk.length} texts`))
-          yield* store.put(chunk.map(({ key }, at) => ({ key, vector: vectors[at] ?? [] }))).pipe(Effect.catchTags(unavailable))
-        }), { concurrency: 1, discard: true })
-        const asked = yield* queryVector(turn, last)
-        const found = yield* store.search(asked, { limit: checked.pool, among: keys }).pipe(Effect.catchTags(unavailable))
-        return found.flatMap(({ key, score }): ReadonlyArray<FoundText> => Option.toArray(Option.map(Option.fromNullishOr(textOf.get(key)), (text) => ({ text, cosine: score }))))
-      })
-      return Memory.of({
-        context: Effect.fnUntraced(function* (session) {
-          const context = yield* below.context(session)
-          const knowledge = knowledgeOf(yield* Effect.provideService(knowledgeJournal, Sessions, sessions))
-          const asked = askedOf(yield* session.journal)
-          const texts = meaningTexts(knowledge)
-          // An embedder that fails (a model not loaded, a service down or over its budget) costs the request the list by
-          // meaning, and nothing else: recall runs by its other lists, and the event says why.
-          const ranked = checked.weights.meaning > 0 && asked.last.trim().length > 0 && texts.length > 0
-            ? yield* nearest(texts, asked.last, `${session.id} ${session.turn}`).pipe(
-              Effect.map((found) => ({ found, skipped: Option.none<string>() })),
-              Effect.catchTag("EmbedFailed", (failed) => Effect.as(warnOnce(failed), { found: [], skipped: Option.some(failed.message) })),
-            )
-            : { found: [], skipped: Option.none<string>() }
-          const recall = recallKnowledge(knowledge, asked, checked, Option.some({ model, pool: checked.pool, weights: checked.weights, floor: checked.floor, ...ranked }))
-          const note = recall.sent.length === 0 ? Option.none<string>() : Option.some(knowledgeNote(recall.sent))
-          yield* session.publish(knowledgeRecalledEvent, knowledgeRecalledOf(recall, checked, note))
-            .pipe(Effect.ignoreCause({ log: "Warn", message: "what recall from the knowledge did could not be said" }))
-          return Option.match(note, { onNone: () => context, onSome: (content) => [...context, { role: "user" as const, content }] })
-        }),
-      })
+      return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder,
+        (sessions, session) => Effect.map(sharedKnowledge(sessions, session), (events) => ({ events, store })))
+    })).pipe(Layer.provide(memory))
+}
+
+/**
+ * `withKnowledgeByMeaning` for a host that serves many owners (ADRs 0046 and 0047): the knowledge read for each request
+ * is the conversation's owner's (`conversationOwner`, then `ownedKnowledgeJournal`), and its vectors are kept in the
+ * owner's space of `VectorSpaces`, named `ownedKnowledgeId(owner)`, never another's. It needs `VectorSpaces` where
+ * `withKnowledgeByMeaning` needs a `VectorStore`; the options, the lists, the note, the event and what an embedder's
+ * failure costs are its.
+ *
+ * @public
+ */
+export const withOwnedKnowledgeByMeaning = (options: MeaningOptions = {}) => {
+  const checked = Result.getOrThrowWith(checkedMeaningOptions(options), (problem) => new Error(problem))
+  return <E, R>(memory: Layer.Layer<Memory, E, R>): Layer.Layer<Memory, E, R | Sessions | Embedder | VectorSpaces> =>
+    Layer.effect(Memory, Effect.gen(function* () {
+      const spaces = yield* VectorSpaces
+      return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder, (sessions, session) => Effect.provideService(Effect.gen(function* () {
+        const owner = yield* conversationOwner(session.id)
+        const events = yield* ownedKnowledgeJournal(owner)
+        return { events, store: spaces.space(SpaceName.make(ownedKnowledgeId(owner))) }
+      }), Sessions, sessions))
     })).pipe(Layer.provide(memory))
 }
