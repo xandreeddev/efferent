@@ -2,13 +2,20 @@ import { Clock, Effect, Option, Predicate, Result, Schedule } from "effect"
 import type { Context } from "effect"
 import { isReservedOwner, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
 import type { Journal, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
+import type { OwnerId } from "../erasure/erasure.entity.js"
+import { ownerIdOf } from "../erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../erasure/erasure.port.js"
 import { SpaceName } from "../vector-store/vector-store.entity.js"
 import { VectorSpaces } from "../vector-store/vector-spaces.port.js"
 import { Curator } from "./curator.port.js"
-import { curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, NOT_CURATED, OwnerRefused, sourceEvent, SourceState } from "./knowledge.entity.js"
-import type { CurateOptions, CurationOutcome, ErasedSources, Knowledge, NewSource, OwnerId, SourceData, SourceId } from "./knowledge.entity.js"
-import { contextErased, erasureOf, erasureOfAll, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, ownerIdOf } from "./knowledge.entity.functions.js"
+import {
+  curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeTombstoneEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, sourceEvent,
+  SourceState,
+} from "./knowledge.entity.js"
+import type { CurateOptions, CurationOutcome, ErasedSources, Knowledge, Lineage, NewSource, SourceData, SourceId } from "./knowledge.entity.js"
+import {
+  contextHeld, erasureOf, erasureOfAll, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, ownLineage, tombstoned, tombstoneOf,
+} from "./knowledge.entity.functions.js"
 import { curationOf, draftsOf, staged } from "./knowledge-curation.entity.functions.js"
 import { curationPrompt, reviewPrompt } from "./knowledge-prompt.entity.functions.js"
 import { shownFor } from "./knowledge-shown.entity.functions.js"
@@ -124,8 +131,39 @@ export const conversationOwner = Effect.fn("knowledge.conversation_owner")(funct
   }
   return yield* Result.match(ownerIdOf(root), {
     onFailure: (problem) => Effect.fail(new OwnerRefused({ reason: "NotAnOwner", message: problem })),
-    onSuccess: Effect.succeed,
+    onSuccess: (owner) => Effect.succeed<OwnerId>(owner),
   })
+})
+
+/**
+ * Where a session's turns were first said (`Lineage`, ADR 0048): the session, then, while it is a branch, the session
+ * it was cut from up to the turn of its cut, and so on. A session the store does not hold ends the lineage there; a
+ * chain that goes round, or past 64 sessions, is a defect.
+ */
+const lineageOf = (sessions: Context.Service.Shape<typeof Sessions>, session: SessionId) => Effect.gen(function* () {
+  const lineage: Array<{ readonly session: SessionId; readonly through: number }> = [...ownLineage(session)]
+  let journal = yield* heldJournal(sessions, session)
+  let through = Number.POSITIVE_INFINITY
+  while (Option.isSome(journal) && journal.value.header.branch !== undefined) {
+    if (lineage.length > OWNER_CHAIN) return yield* Effect.die(new Error(`the branches of session ${session} go round, or past ${OWNER_CHAIN} sessions`))
+    const branch = journal.value.header.branch
+    const parent = yield* heldJournal(sessions, branch.of)
+    if (Option.isNone(parent)) break
+    const cut = parent.value.events.find((event) => event.seq === branch.through)?.turn ?? 0
+    through = Math.min(through, cut)
+    lineage.push({ session: branch.of, through })
+    journal = parent
+  }
+  const done: Lineage = lineage
+  return done
+})
+
+/** The lineage of every conversation `journal`'s sources came from, read once each, for the pure rules. */
+const lineagesOf = (sessions: Context.Service.Shape<typeof Sessions>, journal: ReadonlyArray<StoredEvent>) => Effect.gen(function* () {
+  const named = [...new Set(knowledgeOf(journal).sources.flatMap((one) => (one.source.from === undefined ? [] : [one.source.from.session])))]
+  const read = yield* Effect.forEach(named, (one) => Effect.map(lineageOf(sessions, one), (lineage) => [one, lineage] as const), { concurrency: 1 })
+  const map = new Map(read)
+  return (session: SessionId): Lineage => map.get(session) ?? ownLineage(session)
 })
 
 /** A session's journal, or none when the store does not hold it. */
@@ -133,13 +171,15 @@ const heldJournal = (sessions: Context.Service.Shape<typeof Sessions>, session: 
   sessions.read(session).pipe(Effect.map(Option.some), Effect.catchIf(isMissing, () => Effect.succeed(Option.none<Journal>())))
 
 /**
- * Erase an owner's knowledge (ADR 0046): in a turn of their knowledge session, waited for as the curation step's are,
- * every record that is not core's own replaced by `plugin.knowledge.erased`, each source it held named once, at its
- * own record (`erasureOfAll`, `JournalErasure.redact`, whole or nothing). The session stays, with no words of what it held: its
- * stubs tell a curation asked before the erasure that its source is gone, so it stores nothing, and no source's id is
- * given again, so nothing curated before is taken for something said after. True when there was a session. Their
- * vectors and passages are their own contracts' (`VectorSpaces.drop` of `ownedKnowledgeId(owner)`,
- * `PassageStore.erase(owner)`): `eraseOwnedKnowledge` drops the vectors too.
+ * Erase an owner's knowledge (ADRs 0046 and 0048): in a turn of their knowledge session, waited for as the curation
+ * step's are, a `plugin.knowledge.tombstone` of every turn it held appended, then every record that is not core's own
+ * replaced by `plugin.knowledge.erased`, each source it held named once, at its own record, and every failed turn's
+ * reason left as `erased` (`erasureOfAll`, `JournalErasure.redact`, whole or nothing). The tombstone comes first: a
+ * failure between the two costs a curation a refusal, never erased words with no tombstone. The session stays, with no
+ * words of what it held, its places, turns and times kept: a curation asked before the erasure stores nothing, no
+ * source's id is given again, and none of its turns is curated again. True when there was a session. Their vectors and
+ * passages are their own contracts' (`VectorSpaces.drop` of `ownedKnowledgeId(owner)`, `PassageStore.erase(owner)`):
+ * `eraseOwnedKnowledge` drops the vectors too.
  *
  * @public
  */
@@ -149,7 +189,10 @@ export const eraseKnowledgeOf = Effect.fn("knowledge.erase_owner")(function* (ow
   const session = ownedKnowledgeId(owner)
   if (Option.isNone(yield* heldJournal(sessions, session))) return false
   yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
-    const changes = erasureOfAll(yield* open.journal)
+    const events = yield* open.journal
+    const all = knowledgeOf(events).sources.map((one) => one.source.id)
+    yield* open.append(stored(knowledgeTombstoneEvent, tombstoneOf(events, all, yield* lineagesOf(sessions, events))))
+    const changes = erasureOfAll(events)
     if (changes.length > 0) yield* erasure.redact(session, changes)
   }))))
   return true
@@ -204,16 +247,36 @@ const storeMade = (open: OpenSession, make: (knowledge: Knowledge) => ReadonlyAr
 })
 
 /**
+ * Whether a curation may still store: its source is held, is no turn an erasure took out, and no erasure came since it
+ * read the knowledge (ADR 0048).
+ */
+type Standing = "current" | "erased" | "stale" | "tombstoned"
+
+/** The reason a curation that may not store answers with. */
+const NOT_STORED: Record<Exclude<Standing, "current">, string> = { erased: NOT_CURATED.erased, stale: NOT_CURATED.stale, tombstoned: NOT_CURATED.tombstoned }
+
+/**
  * One try at a stored source: the curator asked, the reply checked, and what passed stored with the record that the
  * source was curated; or, when a call fails or a reply holds no JSON object, the record that the try failed. The
- * model calls run outside any turn of the knowledge session, which takes one turn at a time.
+ * model calls run outside any turn of the knowledge session, which takes one turn at a time. The source and the
+ * knowledge's generation (`Erasures.generation`, ADR 0048) are read from the journal the prompt is made from, so an
+ * erasure between the source's store and this read is in both: the source as an erasure left it (its context rewritten),
+ * and a generation that holds it. Each store checks both again where it stores: a source no longer held stores nothing
+ * (`NOT_CURATED.erased`), and a generation that moved stores nothing either (`NOT_CURATED.stale`: the source stays,
+ * pending, for `curateAgain`), since what the curator was shown, and so what it answered, may hold what was erased.
  */
-const curateStored = (session: SessionId, source: SourceData, attempt: number, options: CurateOptions) => Effect.gen(function* () {
+const curateStored = (session: SessionId, id: SourceId, attempt: number, options: CurateOptions) => Effect.gen(function* () {
   const sessions = yield* Sessions
   const curator = yield* Curator
   const prompts: Array<string> = []
   const replies: Array<string> = []
   const calls = () => ({ prompts: [...prompts], replies: [...replies] })
+  const knowledge = knowledgeOf((yield* sessions.read(session)).events)
+  const known = knowledge.sources.find((one) => one.source.id === id)
+  if (known === undefined) return Option.none<CurationOutcome>()
+  const source = known.source
+  const generation = knowledge.erasures.generation
+  const lineage = source.from === undefined ? [] : yield* lineageOf(sessions, source.from.session)
   /** A call to the curator, its prompt and its reply kept; a failed call is its reason. */
   const ask = (prompt: string, purpose: "extract" | "review") => {
     prompts.push(prompt)
@@ -225,47 +288,58 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
       Effect.catchTag("CurationFailed", (failed) => Effect.succeed<Result.Result<string, string>>(Result.fail(failed.message))),
     )
   }
-  /** Whether the journal still holds the source: an erasure (ADR 0046) may have taken it out while the curator was asked. */
-  const held = (events: ReadonlyArray<StoredEvent>) => knowledgeOf(events).sources.some((one) => one.source.id === source.id)
-  const erased = (): CurationOutcome => ({ _tag: "Failed", source, attempt, calls: calls(), reason: NOT_CURATED.erased })
+  /** Whether the curation may store over the knowledge as it stands now. */
+  const standingIn = (now: Knowledge): Standing =>
+    !now.sources.some((one) => one.source.id === source.id)
+      ? "erased"
+      : source.from !== undefined && tombstoned(now.erasures, source.from, lineage)
+      ? "tombstoned"
+      : now.erasures.generation === generation
+      ? "current"
+      : "stale"
+  const refused = (standing: Exclude<Standing, "current">): CurationOutcome => ({ _tag: "Failed", source, attempt, calls: calls(), reason: NOT_STORED[standing] })
+  // A turn an erasure took out is never curated again, whatever source id it came under (ADR 0048).
+  const before = standingIn(knowledge)
+  if (before !== "current") return Option.some(refused(before))
   const failed = (reason: string) => Effect.map(
-    whenFree(Effect.uninterruptible(sessions.turn(session, (open) => open.transact((events) => Effect.succeed({
-      draft: held(events) ? Option.some(stored(curationFailedEvent, { source: source.id, attempt, reason })) : Option.none(),
-      result: undefined,
-    }))))),
-    (noted): CurationOutcome => (Option.isSome(noted.stored) ? { _tag: "Failed", source, attempt, calls: calls(), reason } : erased()),
+    whenFree(Effect.uninterruptible(sessions.turn(session, (open) => open.transact((events) => {
+      const standing = standingIn(knowledgeOf(events))
+      return Effect.succeed({ draft: standing === "current" ? Option.some(stored(curationFailedEvent, { source: source.id, attempt, reason })) : Option.none(), result: standing })
+    })))),
+    (noted): CurationOutcome => (noted.result === "current" ? { _tag: "Failed", source, attempt, calls: calls(), reason } : refused(noted.result)),
   )
-  // What the curator is shown is read from the knowledge as it stands now, the source stored.
-  const shown = shownFor(knowledgeOf((yield* sessions.read(session)).events), source)
+  // What the curator is shown is read from the knowledge as it stood when the source was read.
+  const shown = shownFor(knowledge, source)
   const prompt = curationPrompt(source, shown, options.prompt ?? {})
   const first = yield* ask(prompt, "extract")
-  if (Result.isFailure(first)) return yield* failed(first.failure)
+  if (Result.isFailure(first)) return Option.some(yield* failed(first.failure))
   const proposal = curationOf(first.success)
-  if (Option.isNone(proposal)) return yield* failed(NOT_CURATED.reply)
+  if (Option.isNone(proposal)) return Option.some(yield* failed(NOT_CURATED.reply))
   let read = proposal.value
   if (options.review !== false) {
     const second = yield* ask(reviewPrompt(prompt, first.success), "review")
-    if (Result.isFailure(second)) return yield* failed(second.failure)
+    if (Result.isFailure(second)) return Option.some(yield* failed(second.failure))
     const reviewed = curationOf(second.success)
-    if (Option.isNone(reviewed)) return yield* failed(NOT_CURATED.review)
+    if (Option.isNone(reviewed)) return Option.some(yield* failed(NOT_CURATED.review))
     read = reviewed.value
   }
   const stage = staged(read.curation, source, shown)
   // What passed is stored in one turn, over the knowledge as it stands now: it may have moved while the model answered.
   // The turn is not cut short, so its records are never stored without the one that says the source was curated.
-  // A source erased while the curator was asked (ADR 0046) stores nothing: the records are made over the knowledge as
-  // it stands when they are stored, and it no longer holds the source.
+  // A source erased, or any erasure, while the curator was asked (ADRs 0046 and 0048) stores nothing: the records are
+  // made over the knowledge as it stands when they are stored, which no longer holds the source or is a generation on.
   const kept = yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
-    const made = yield* storeMade(open, (knowledge) => {
-      if (!knowledge.sources.some((one) => one.source.id === source.id)) return []
-      const drafts = draftsOf(stage, knowledge, source)
+    const made = yield* storeMade(open, (now) => {
+      if (standingIn(now) !== "current") return []
+      const drafts = draftsOf(stage, now, source)
       return [...drafts, stored(curatedEvent, { source: source.id, calls: prompts.length, kept: drafts.length, dropped: stage.dropped.slice(0, DROPPED_SHOWN) })]
     })
-    return made.length === 0 ? Option.none() : Option.some(keptFrom(yield* open.journal, source.id))
+    const events = yield* open.journal
+    return made.length === 0 ? Result.fail(standingIn(knowledgeOf(events))) : Result.succeed(keptFrom(events, source.id))
   }))))
-  if (Option.isNone(kept)) return erased()
-  const outcome: CurationOutcome = { _tag: "Curated", source, attempt, calls: calls(), shown, malformed: read.malformed, dropped: stage.dropped, kept: kept.value }
-  return outcome
+  if (Result.isFailure(kept)) return Option.some(refused(kept.failure === "current" ? "stale" : kept.failure))
+  const outcome: CurationOutcome = { _tag: "Curated", source, attempt, calls: calls(), shown, malformed: read.malformed, dropped: stage.dropped, kept: kept.success }
+  return Option.some(outcome)
 })
 
 /**
@@ -280,33 +354,63 @@ const curateStored = (session: SessionId, source: SourceData, attempt: number, o
  * another turn holds the session (`SessionBusy`), every 25 ms for up to 10 seconds, and fails as it is after that.
  *
  * It answers what came of it (`CurationOutcome`); a store or a session that fails is its failure. A source erased
- * while the curator was asked (`eraseSources`, ADR 0046) stores nothing more, and answers `Failed` with the reason `NOT_CURATED.erased`. An interruption
- * stores neither record, so the source stays `Pending` and `curateAgain` can take it up; the turns that store the
- * records are not cut short once begun, so what a curation kept is never stored without its `plugin.knowledge.curated`.
+ * while the curator was asked (`eraseSources`, ADR 0046) stores nothing more, and answers `Failed` with the reason
+ * `NOT_CURATED.erased`; any other erasure meanwhile stores nothing either (`NOT_CURATED.stale`, ADR 0048), the source
+ * left for `curateAgain`. A source that is a turn an erasure took out, by where it was first said (a branch's copy
+ * of it too), is not stored (`NOT_CURATED.tombstoned`), and a context that may hold one is stored without it. Into
+ * an owner's knowledge (`ownedKnowledgeId`), a source of a conversation whose owner (`conversationOwner`) is not that
+ * owner, or cannot be told, is not stored (`NOT_CURATED.otherOwner`), whoever asks: a `plugin.` session is a trusted
+ * host's, run only for the person whose root it is under. An interruption stores neither record, so the source stays
+ * `Pending` and `curateAgain` can take it up; the turns that store the records are not cut short once begun, so what a
+ * curation kept is never stored without its `plugin.knowledge.curated`.
  *
  * @public
  */
 export const curate = Effect.fn("knowledge.curate")(function* (session: SessionId, source: NewSource, options: CurateOptions = {}) {
   const sessions = yield* Sessions
+  const from = source.from
+  const lineage = from === undefined ? [] : yield* lineageOf(sessions, from.session)
+  const owned = session.startsWith(OWNED_KNOWLEDGE_PREFIX)
+  // An owner's knowledge keeps only its owner's turns (ADR 0048): the conversation's owner is told by its root.
+  const ownersOwn = !owned || (from !== undefined && Option.exists(
+    yield* conversationOwner(from.session).pipe(
+      Effect.map(Option.some),
+      Effect.catchTag("OwnerRefused", () => Effect.succeed(Option.none<OwnerId>())),
+      Effect.catchIf((error) => Predicate.isTagged(error, "JournalStorageError") && isMissing(error), () => Effect.succeed(Option.none<OwnerId>())),
+    ),
+    (owner) => ownedKnowledgeId(owner) === session,
+  ))
   // The source's id is decided on the journal at the place it is stored (ADR 0040): another writer's source between
   // the read and the write has it decided again.
   const made = yield* whenFree(sessions.turn(session, (open) => Effect.map(open.transact((events) => {
     const knowledge = knowledgeOf(events)
-    // A context that may hold an erased turn's words (ADR 0046: a turn of the conversation an erasure took out, read
-    // again from the conversation by the host) is not stored: the erasure decides by conversation and turn.
-    const context = source.context !== undefined && !contextErased(knowledge, Option.fromNullishOr(source.from)) ? source.context : undefined
+    const refusal = !ownersOwn
+      ? Option.some(NOT_CURATED.otherOwner)
+      : from !== undefined && tombstoned(knowledge.erasures, from, lineage)
+      ? Option.some(NOT_CURATED.tombstoned)
+      : Option.none<string>()
+    // A context that may hold an erased turn's words (ADR 0048: a turn of its lineage an erasure took out, read again
+    // from the conversation by the host) is not stored: the erasure decides by where turns were first said.
+    const context = source.context !== undefined && !contextHeld(knowledge.erasures, Option.fromNullishOr(from), lineage) ? source.context : undefined
     // The source's own fields, by name: a host's value may hold more (a `TurnSource`'s text), which is never stored.
     const data: SourceData = {
       id: nextIds(knowledge).source,
       said: source.said,
       at: source.at,
       ...(context === undefined ? {} : { context }),
-      ...(source.from === undefined ? {} : { from: source.from }),
+      ...(from === undefined ? {} : { from }),
       ...(source.meta === undefined ? {} : { meta: source.meta }),
     }
-    return Effect.succeed({ draft: Option.some(stored(sourceEvent, data)), result: data })
+    return Effect.succeed({ draft: Option.isNone(refusal) ? Option.some(stored(sourceEvent, data)) : Option.none(), result: { data, refusal } })
   }), (done) => done.result)))
-  return yield* curateStored(session, made, 1, options)
+  if (Option.isSome(made.refusal)) {
+    const refused: CurationOutcome = { _tag: "Failed", source: made.data, attempt: 1, calls: { prompts: [], replies: [] }, reason: made.refusal.value }
+    return refused
+  }
+  return yield* Effect.flatMap(curateStored(session, made.data.id, 1, options), Option.match({
+    onSome: Effect.succeed,
+    onNone: () => Effect.succeed<CurationOutcome>({ _tag: "Failed", source: made.data, attempt: 1, calls: { prompts: [], replies: [] }, reason: NOT_CURATED.erased }),
+  }))
 })
 
 /**
@@ -325,16 +429,18 @@ export const curateAgain = Effect.fn("knowledge.curate_again")(function* (sessio
     Failed: ({ attempts }) => Option.some(attempts + 1),
   }))
   if (known === undefined || Option.isNone(attempt)) return Option.none<CurationOutcome>()
-  return Option.some(yield* curateStored(session, known.source, attempt.value, options))
+  return yield* curateStored(session, known.source.id, attempt.value, options)
 })
 
 /**
- * Erase sources from a knowledge session (ADR 0046): in a turn of the session, so no curation stores between the read
- * and the redaction, what `erasureOf` gives is changed (`JournalErasure.redact`, whole or nothing): every record that
+ * Erase sources from a knowledge session (ADRs 0046 and 0048): in a turn of the session, so no curation stores between
+ * the read and the redaction, a `plugin.knowledge.tombstone` of the turns they were (each named where it was first
+ * said) appended, then what `erasureOf` gives changed (`JournalErasure.redact`, whole or nothing): every record that
  * holds what the sources said or what was made of it replaced at its place by `plugin.knowledge.erased`, and every
- * kept source whose context may hold an erased turn's words (of the same conversation and not before it, or of no
- * known turn: by conversation and turn, never by place, ADR 0048) rewritten without it. A
- * source the session does not hold is passed over; with none held, or no session, nothing is redacted. The turn waits while
+ * kept source whose context may hold an erased turn's words (`contextHeld`: by where turns were first said, never by
+ * place) rewritten without it. Every other source that is, or copies, one of those turns is erased with them, and
+ * answered among `sources`. A source the session does not hold is passed over; with none held, or no session, nothing
+ * is appended or redacted. The turn waits while
  * another holds the session, as the curation step's do. What a source ended stands again; an entity it named stays
  * while a memory of a kept source is about it. The vectors of the session's memories are an index of it: a host that
  * keeps them per owner drops the owner's space (`VectorSpaces.drop`), and the next request embeds what stands again.
@@ -350,9 +456,22 @@ export const eraseSources = Effect.fn("knowledge.erase_sources")(function* (sess
   if (!present) return none
   return yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
     const events = yield* open.journal
-    const known = new Set(knowledgeOf(events).sources.map((one) => one.source.id))
-    const held = sources.filter((id, at) => known.has(id) && sources.indexOf(id) === at)
-    const changes = held.length === 0 ? [] : erasureOf(events, held)
+    const knowledge = knowledgeOf(events)
+    const known = new Set(knowledge.sources.map((one) => one.source.id))
+    const asked = sources.filter((id, at) => known.has(id) && sources.indexOf(id) === at)
+    if (asked.length === 0) return none
+    const lineages = yield* lineagesOf(sessions, events)
+    const tombstone = tombstoneOf(events, asked, lineages)
+    // A turn is erased whatever source it was kept under (ADR 0048): every source that is, or copies, an erased turn.
+    const erased: Knowledge["erasures"] = { generation: 1, turns: tombstone.turns, unplaced: false }
+    const same = knowledge.sources
+      .map((one) => one.source)
+      .filter((one) => !asked.includes(one.id) && one.from !== undefined && tombstoned(erased, one.from, lineages(one.from.session)))
+      .map((one) => one.id)
+    const held = [...asked, ...same]
+    // The tombstone comes first: a failure before the redaction leaves a generation on and no words unmarked.
+    yield* open.append(stored(knowledgeTombstoneEvent, tombstone))
+    const changes = erasureOf(events, held, lineages)
     if (changes.length > 0) yield* erasure.redact(session, changes)
     const done: ErasedSources = { sources: held, records: changes.length }
     return done

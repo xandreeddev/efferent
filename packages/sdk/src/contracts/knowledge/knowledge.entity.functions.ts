@@ -1,13 +1,15 @@
-import { Option, Result, Schema } from "effect"
-import { dataOf, SessionId, stored } from "@xandreed/core"
+import { Option } from "effect"
+import { dataOf, SessionId, stored, turnEnded, turnEndedEvent } from "@xandreed/core"
 import type { Seq, StoredDraft, StoredEvent } from "@xandreed/core"
-import type { Redaction } from "../erasure/erasure.entity.js"
-import { mediaHashOf } from "../media/media.entity.functions.js"
+import type { OwnerId, Redaction } from "../erasure/erasure.entity.js"
+import { ownerKeyOf } from "../erasure/erasure.entity.functions.js"
 import {
-  aliasedEvent, curatedEvent, curationFailedEvent, EntityId, entityEvent, knowledgeErasedEvent, memoryEndedEvent, memoryEvent, MemoryId, memoryRestatedEvent,
-  OWNED_KNOWLEDGE_PREFIX, OwnerId, SourceId, sourceEvent, SourceState, USER_ALIASES, USER_ENTITY, USER_NAME,
+  aliasedEvent, curatedEvent, curationFailedEvent, EntityId, entityEvent, knowledgeErasedEvent, knowledgeTombstoneEvent, memoryEndedEvent, memoryEvent, MemoryId,
+  memoryRestatedEvent, OWNED_KNOWLEDGE_PREFIX, SourceId, sourceEvent, SourceState, USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./knowledge.entity.js"
-import type { ErasedSource, ErasedTurn, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NextIds, SaidBy, SourceFrom, SourcePart } from "./knowledge.entity.js"
+import type {
+  Erasures, KeptRecords, Knowledge, KnowledgeTombstoneData, KnownEntity, KnownMemory, KnownSource, Lineage, NextIds, SaidBy, SourceFrom, SourcePart,
+} from "./knowledge.entity.js"
 
 /**
  * A text as names and quotes are compared: its words in lower case, one space between them. Case, accent marks
@@ -102,15 +104,18 @@ export const knowledgeOf = (journal: ReadonlyArray<StoredEvent>): Knowledge => {
   const sources = new Map<SourceId, KnownSource>()
   const entities = new Map<EntityId, KnownEntity>([[USER.id, USER]])
   const memories = new Map<MemoryId, KnownMemory>()
-  const erased = new Map<SourceId, ErasedSource>()
+  const erased = new Set<SourceId>()
+  let generation = 0
+  const tombstones: Array<SourceFrom> = []
+  let unplaced = false
   for (const event of journal) {
     Option.map(dataOf(knowledgeErasedEvent, event), (data) => {
-      for (const source of data.sources) {
-        const turn = data.turns?.find((one) => one.source === source)
-        const from = Option.map(Option.fromNullishOr(turn), ({ session, turn: number }): SourceFrom => ({ session, turn: number }))
-        const known = erased.get(source)
-        if (known === undefined || (Option.isNone(known.from) && Option.isSome(from))) erased.set(source, { id: source, from })
-      }
+      for (const source of data.sources) erased.add(source)
+    })
+    Option.map(dataOf(knowledgeTombstoneEvent, event), (data) => {
+      generation += 1
+      tombstones.push(...data.turns)
+      unplaced = unplaced || data.unplaced
     })
     Option.map(dataOf(sourceEvent, event), (source) => {
       if (!sources.has(source.id)) sources.set(source.id, { source, stored: event.at, state: PENDING })
@@ -164,7 +169,13 @@ export const knowledgeOf = (journal: ReadonlyArray<StoredEvent>): Knowledge => {
       })
     })
   }
-  return { entities: [...entities.values()], memories: [...memories.values()], sources: [...sources.values()], erased: [...erased.values()] }
+  return {
+    entities: [...entities.values()],
+    memories: [...memories.values()],
+    sources: [...sources.values()],
+    erased: [...erased],
+    erasures: { generation, turns: tombstones, unplaced },
+  }
 }
 
 /**
@@ -194,7 +205,7 @@ const numberAfter = (ids: ReadonlyArray<string>): number => 1 + ids.reduce((high
  * @public
  */
 export const nextIds = (knowledge: Knowledge): NextIds => ({
-  source: SourceId.make(`s${numberAfter([...knowledge.sources.map((one) => one.source.id), ...knowledge.erased.map((one) => one.id)])}`),
+  source: SourceId.make(`s${numberAfter([...knowledge.sources.map((one) => one.source.id), ...knowledge.erased])}`),
   entity: EntityId.make(`n${numberAfter(knowledge.entities.map((one) => one.id))}`),
   memory: MemoryId.make(`m${numberAfter(knowledge.memories.map((one) => one.id))}`),
 })
@@ -228,33 +239,67 @@ export const keptFrom = (journal: ReadonlyArray<StoredEvent>, source: SourceId):
  *
  * @public
  */
-export const ownedKnowledgeId = (owner: OwnerId): SessionId => SessionId.make(`${OWNED_KNOWLEDGE_PREFIX}${mediaHashOf(new TextEncoder().encode(owner))}`)
+export const ownedKnowledgeId = (owner: OwnerId): SessionId => SessionId.make(`${OWNED_KNOWLEDGE_PREFIX}${ownerKeyOf(owner)}`)
 
 /**
- * An owner as the owned knowledge takes it (`OwnerId`), or why it is none, in words.
+ * A session's lineage when nothing more is known of it: its own turns, all of them.
  *
  * @public
  */
-export const ownerIdOf = (owner: string): Result.Result<OwnerId, string> => Result.mapError(
-  Schema.decodeUnknownResult(OwnerId)(owner),
-  () => `an owner's knowledge is kept for an owner that is not blank, of at most 200 code units of well-formed Unicode, and not a plugin's (plugin.): ${JSON.stringify(owner.slice(0, 80))} is none`,
-)
+export const ownLineage = (session: SessionId): Lineage => [{ session, through: Number.POSITIVE_INFINITY }]
 
 /**
- * Whether a source's context may hold what an erased source said: they are turns of one conversation and the erased
- * one is not after it, or either is no turn the erasure can place (no `from`), which is taken as the worst case.
- */
-const contextHolds = (kept: Option.Option<SourceFrom>, erased: Option.Option<SourceFrom>): boolean =>
-  Option.isNone(kept) || Option.isNone(erased) || (kept.value.session === erased.value.session && erased.value.turn <= kept.value.turn)
-
-/**
- * Whether a source's context may hold what an erased source said (ADR 0046): by the sources' conversation and turn,
- * never by where they were stored. A source stored after an erasure is stored without its context when it does.
+ * Where a turn was first said (ADR 0048): the turn of the deepest session of its lineage whose cut holds it. A branch's
+ * copied turn is the turn it copies.
  *
  * @public
  */
-export const contextErased = (knowledge: Knowledge, from: Option.Option<SourceFrom>): boolean =>
-  knowledge.erased.some((one) => contextHolds(from, one.from))
+export const originOf = (from: SourceFrom, lineage: Lineage): SourceFrom => {
+  const deepest = [...lineage].reverse().find((entry) => from.turn <= entry.through)
+  return deepest === undefined ? from : { session: deepest.session, turn: from.turn }
+}
+
+/** Whether the turn `turn` of a session of `lineage` is, or copies, the turn `said`. */
+const traces = (lineage: Lineage, turn: number, said: SourceFrom): boolean =>
+  said.turn === turn && lineage.some((entry) => entry.session === said.session && turn <= entry.through)
+
+/**
+ * Whether a turn is one an erasure took out (ADR 0048), by where it was first said: a turn of a branch that copies an
+ * erased turn is erased too, whatever session and source id it comes under.
+ *
+ * @public
+ */
+export const tombstoned = (erasures: Erasures, from: SourceFrom, lineage: Lineage): boolean =>
+  erasures.turns.some((said) => traces(lineage, from.turn, said))
+
+/**
+ * Whether a source's context may hold a turn an erasure took out (ADRs 0046 and 0048): one of its own lineage's turns
+ * not after it, by where each was first said and never by where a source was stored; or a source with no turn when
+ * anything was erased, or after an erasure of a source that was no turn, taken as the worst case.
+ *
+ * @public
+ */
+export const contextHeld = (erasures: Erasures, from: Option.Option<SourceFrom>, lineage: Lineage): boolean =>
+  erasures.unplaced
+  || Option.match(from, {
+    onNone: () => erasures.generation > 0,
+    onSome: (at) => erasures.turns.some((said) => said.turn <= at.turn && traces(lineage, said.turn, said)),
+  })
+
+/**
+ * The tombstone an erasure of `sources` appends (ADR 0048): each source that was a turn as the turn it was first said,
+ * and whether one was no turn. Pure, given each conversation's lineage.
+ *
+ * @public
+ */
+export const tombstoneOf = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>, lineageOf: (session: SessionId) => Lineage = ownLineage): KnowledgeTombstoneData => {
+  const named = new Set(sources)
+  const held = knowledgeOf(journal).sources.filter((one) => named.has(one.source.id)).map((one) => one.source)
+  return {
+    turns: held.flatMap((one) => (one.from === undefined ? [] : [originOf(one.from, lineageOf(one.from.session))])),
+    unplaced: held.some((one) => one.from === undefined),
+  }
+}
 
 /**
  * What `eraseSources` changes in a knowledge session's journal to erase `sources` (ADR 0046), in order. Pure.
@@ -263,30 +308,33 @@ export const contextErased = (knowledge: Knowledge, from: Option.Option<SourceFr
  *   source itself, and each entity, name, memory, restatement, end, `curated` with what its checks dropped and
  *   `failed` with its reason that names it); every restatement or end of a memory taken out, and every end whose
  *   replacement is one; every name of an entity taken out.
- * - Rewritten: every kept source whose context may hold what an erased source said, without its `context`: a turn of
- *   the same conversation after the erased one, or a source the erasure cannot place (with no `from`, or erased with
- *   none), told by the sources' conversation and turn and never by where they were stored; and the `curated` record
- *   of each, without what its checks dropped (the curator's words, made over that context). Nothing reads a context
- *   but a curation of its source; a kept source not yet curated is curated without it.
+ * - Rewritten: every kept source whose context may hold what an erased source said (`contextHeld` over this erasure's
+ *   tombstone: a turn whose lineage holds an erased turn not after it, or a source the erasure cannot place), told by
+ *   where the turns were first said and never by where sources were stored; and the `curated` record of each, without
+ *   what its checks dropped (the curator's words, made over that context). Nothing reads a context but a curation of
+ *   its source; a kept source not yet curated is curated without it.
  *
  * An entity an erased source made, this erasure's or an earlier one's, stays while a memory of a kept source is about
  * it: that memory names it; once none is, it goes. A memory a kept source said again goes with the source that said
- * it first, and the restatement with it. The stub at a source's own record names it and, when it was a turn, its
- * conversation and turn (`ErasedTurn`), never what it said; every other stub names none, so an erasure of many
- * sources stores each once.
+ * it first, and the restatement with it. The stub at a source's own record names it, never what it said; every other
+ * stub names none, so an erasure of many sources stores each once. `lineageOf` gives each conversation's lineage
+ * (`ownLineage` when it is not given).
  *
  * @public
  */
-export const erasureOf = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>): ReadonlyArray<Redaction> => {
+export const erasureOf = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>, lineageOf: (session: SessionId) => Lineage = ownLineage): ReadonlyArray<Redaction> => {
   const named = new Set(sources)
-  const held = knowledgeOf(journal).sources.filter((one) => named.has(one.source.id))
-  const erasedFrom = held.map((one) => Option.fromNullishOr(one.source.from))
+  const tombstone = tombstoneOf(journal, sources, lineageOf)
+  const held = knowledgeOf(journal).sources.some((one) => named.has(one.source.id))
+  const erasures: Erasures = { generation: held ? 1 : 0, turns: tombstone.turns, unplaced: tombstone.unplaced }
   const gone = new Set<number>(erasedPlaces(journal, sources))
   const stub = stubOf(named)
   const rewritten = new Set<SourceId>()
   for (const event of journal) {
     Option.map(dataOf(sourceEvent, event), (data) => {
-      if (!gone.has(event.seq) && data.context !== undefined && erasedFrom.some((from) => contextHolds(Option.fromNullishOr(data.from), from))) rewritten.add(data.id)
+      const from = Option.fromNullishOr(data.from)
+      const lineage = Option.match(from, { onNone: () => [], onSome: (at) => lineageOf(at.session) })
+      if (!gone.has(event.seq) && data.context !== undefined && contextHeld(erasures, from, lineage)) rewritten.add(data.id)
     })
   }
   return journal.flatMap((event): ReadonlyArray<Redaction> => {
@@ -301,41 +349,41 @@ export const erasureOf = (journal: ReadonlyArray<StoredEvent>, sources: Readonly
   })
 }
 
+/** The reason a failed turn of an erased owner's knowledge session is left with: no words of what failed. */
+const ERASED_REASON = "erased"
+
 /**
- * What `eraseKnowledgeOf` changes in an owner's knowledge session to erase all of it (ADR 0046): every record that is
- * not core's own and not already a stub, replaced by `plugin.knowledge.erased`, the stub at each source's record
- * naming that source (with its conversation and turn when it was one). The session stays, its records' places too: its stubs are
- * what tells a later curation that its source is gone, and no source's id is given again. Pure.
+ * What `eraseKnowledgeOf` changes in an owner's knowledge session to erase all of it (ADRs 0046 and 0048): every record
+ * that is not core's own and not a stub or a tombstone, replaced by `plugin.knowledge.erased`, the stub at each
+ * source's record naming that source; and every failed turn's end left with the reason `erased`, a failure's words
+ * being what a curation held. The session stays, its records' places, turns and times too (no words of what it held):
+ * its stubs are what tells a later curation that its source is gone, and no source's id is given again. Pure.
  *
  * @public
  */
 export const erasureOfAll = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<Redaction> => {
   const stub = stubOf(new Set(knowledgeOf(journal).sources.map((one) => one.source.id)))
-  return journal
-    .filter((event) => !event.name.startsWith("core.") && event.name !== knowledgeErasedEvent.name)
-    .map((event) => ({ place: event.seq, draft: stub(event) }))
+  return journal.flatMap((event): ReadonlyArray<Redaction> => {
+    if (event.name === knowledgeErasedEvent.name || event.name === knowledgeTombstoneEvent.name) return []
+    if (!event.name.startsWith("core.")) return [{ place: event.seq, draft: stub(event) }]
+    return Option.toArray(Option.flatMap(dataOf(turnEndedEvent, event), (data) => (data.outcome._tag === "Failed" && data.outcome.reason !== ERASED_REASON
+      ? Option.some({ place: event.seq, draft: turnEnded(data.turn, { _tag: "Failed", reason: ERASED_REASON }) })
+      : Option.none())))
+  })
 }
 
 /**
- * The stub that takes a record's place: at an erased source's own record it names that source and, when it was a turn,
- * its conversation and turn; every other stub names none. A source's record comes before every record made from it,
- * so the fold knows it erased before it meets them, and an erasure of many sources stores each once.
+ * The stub that takes a record's place: at an erased source's own record it names that source; every other stub names
+ * none. A source's record comes before every record made from it, so the fold knows it erased before it meets them,
+ * and an erasure of many sources stores each once.
  */
-const stubOf = (erased: ReadonlySet<SourceId>) => (event: StoredEvent): StoredDraft => {
-  const source = Option.filter(dataOf(sourceEvent, event), (data) => erased.has(data.id))
-  return Option.match(source, {
-    onNone: () => stored(knowledgeErasedEvent, { sources: [] }),
-    onSome: (data) => {
-      const turns: ReadonlyArray<ErasedTurn> = data.from === undefined ? [] : [{ source: data.id, ...data.from }]
-      return stored(knowledgeErasedEvent, turns.length === 0 ? { sources: [data.id] } : { sources: [data.id], turns })
-    },
-  })
-}
+const stubOf = (erased: ReadonlySet<SourceId>) => (event: StoredEvent): StoredDraft =>
+  stored(knowledgeErasedEvent, { sources: Option.toArray(Option.filter(Option.map(dataOf(sourceEvent, event), (data) => data.id), (id) => erased.has(id))) })
 
 /** The places of a knowledge session's journal that hold what `sources` said or what was made of it, in order. */
 const erasedPlaces = (journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>): ReadonlyArray<Seq> => {
   // An entity an earlier erasure's source made is erased with the last memory about it too.
-  const erased = new Set<SourceId>([...sources, ...knowledgeOf(journal).erased.map((one) => one.id)])
+  const erased = new Set<SourceId>([...sources, ...knowledgeOf(journal).erased])
   const goneMemories = new Set<MemoryId>()
   const keptAbout = new Set<EntityId>()
   for (const event of journal) {

@@ -5,7 +5,8 @@ import type { JournalStorageError, OpenSession, StoredEvent } from "@xandreed/co
 import type { EmbedFailed, Vector } from "../../contracts/embedder/embedder.entity.js"
 import { Embedder } from "../../contracts/embedder/embedder.port.js"
 import { Generation } from "../../contracts/erasure/erasure.entity.js"
-import type { OwnerId } from "../../contracts/knowledge/knowledge.entity.js"
+import type { OwnerId } from "../../contracts/erasure/erasure.entity.js"
+import { mediaHashOf } from "../../contracts/media/media.entity.functions.js"
 import { knowledgeOf, ownedKnowledgeId } from "../../contracts/knowledge/knowledge.entity.functions.js"
 import {
   askedOf, checkedKnowledgeOptions, checkedMeaningOptions, checkedModel, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge,
@@ -117,9 +118,15 @@ const reasonOf = (failed: EmbedFailed): string => {
 
 /**
  * What a request recalls by meaning from: the knowledge's records, the store its vectors are kept in, and the store's
- * generation (`epoch`), read before the records: what the layer keeps for a request is kept for that generation.
+ * generation (`epoch`), read before the records, and how to read it again (`epochNow`): what the layer keeps for a
+ * request is kept for that generation, and only while it is still the store's.
  */
-type MeaningRead = (sessions: SessionsShape, session: OpenSession) => Effect.Effect<{ readonly events: ReadonlyArray<StoredEvent>; readonly store: StoreShape; readonly epoch: string }, JournalStorageError>
+type MeaningRead = (sessions: SessionsShape, session: OpenSession) => Effect.Effect<{
+  readonly events: ReadonlyArray<StoredEvent>
+  readonly store: StoreShape
+  readonly epoch: string
+  readonly epochNow: Effect.Effect<string>
+}, JournalStorageError>
 
 /** Recall by words and by meaning over what `read` gives, on top of the memory below. */
 const meaningContext = (
@@ -131,8 +138,9 @@ const meaningContext = (
 ) => Effect.gen(function* () {
   const model = yield* Result.match(checkedModel(embedder.model), { onFailure: (problem) => Effect.die(new Error(problem)), onSuccess: Effect.succeed })
   const unavailable = { VectorsUnavailable: Effect.die } as const
-  // The last message embedded in a turn, and its vector: the steps of a turn ask with the same message.
-  const lastAsked = yield* Ref.make(Option.none<{ readonly turn: string; readonly text: string; readonly vector: Vector }>())
+  // The last message embedded in a turn, by its hash and never its words, its vector, and the store's generation it was
+  // asked under: the steps of a turn ask with the same message.
+  const lastAsked = yield* Ref.make(Option.none<{ readonly turn: string; readonly hash: string; readonly epoch: string; readonly vector: Vector }>())
   const warned = yield* Ref.make<ReadonlySet<string>>(new Set())
   /** Warn of an embedder's failure the first time its reason is met, at most `WARNED_REASONS` reasons. */
   const warnOnce = (failed: EmbedFailed) => Effect.flatMap(Ref.modify(warned, (seen): readonly [boolean, ReadonlySet<string>] => {
@@ -143,19 +151,24 @@ const meaningContext = (
     : Effect.void))
   /**
    * The last message's vector: kept for the steps of one turn while the message and the store's generation are the
-   * same, else embedded as a query. An erasure moves the generation, so nothing kept outlives it.
+   * same, else embedded as a query. An erasure moves the generation (ADR 0048): what was kept under an earlier one is
+   * dropped at the next request, never used, and a vector whose embedding ends after the generation moved is not kept.
    */
-  const queryVector = (turn: string, last: string) => Effect.flatMap(Ref.get(lastAsked), (kept) => Option.match(Option.filter(kept, (one) => one.turn === turn && one.text === last), {
-    onSome: (one) => Effect.succeed(one.vector),
-    onNone: () => Effect.flatMap(embedder.embed([last], "query"), (vectors) => {
-      const vector = vectors[0]
-      return vector === undefined
-        ? Effect.die(new Error("the embedder gave no vector for the last message"))
-        : Effect.as(Ref.set(lastAsked, Option.some({ turn, text: last, vector })), vector)
-    }),
-  }))
+  const queryVector = (turn: string, last: string, epoch: string, epochNow: Effect.Effect<string>) => Effect.gen(function* () {
+    const hash = mediaHashOf(new TextEncoder().encode(last))
+    const kept = yield* Ref.modify(lastAsked, (one) => {
+      const current = Option.filter(one, (entry) => entry.epoch === epoch)
+      return [Option.filter(current, (entry) => entry.turn === turn && entry.hash === hash), current] as const
+    })
+    if (Option.isSome(kept)) return kept.value.vector
+    const vector = (yield* embedder.embed([last], "query"))[0]
+    if (vector === undefined) return yield* Effect.die(new Error("the embedder gave no vector for the last message"))
+    const still = (yield* epochNow) === epoch
+    yield* Ref.set(lastAsked, still ? Option.some({ turn, hash, epoch, vector }) : Option.none())
+    return vector
+  })
   /** The texts nearest the last message among those given, `pool` of them: what is missing embedded and put first. */
-  const nearest = Effect.fnUntraced(function* (store: StoreShape, texts: ReadonlyArray<string>, last: string, turn: string) {
+  const nearest = Effect.fnUntraced(function* (store: StoreShape, texts: ReadonlyArray<string>, last: string, turn: string, epoch: string, epochNow: Effect.Effect<string>) {
     // Every key is made from a model checked where the layer was built and a text the journal held to its limit.
     const keyed = yield* Effect.orDie(Effect.fromResult(Result.all(texts.map((text) => Result.map(meaningKey(model, text), (key) => ({ text, key }))))))
     const keys = keyed.map(({ key }) => key)
@@ -167,14 +180,14 @@ const meaningContext = (
       if (vectors.length !== chunk.length) return yield* Effect.die(new Error(`the embedder gave ${vectors.length} vectors for ${chunk.length} texts`))
       yield* store.put(chunk.map(({ key }, at) => ({ key, vector: vectors[at] ?? [] }))).pipe(Effect.catchTags(unavailable))
     }), { concurrency: 1, discard: true })
-    const asked = yield* queryVector(turn, last)
+    const asked = yield* queryVector(turn, last, epoch, epochNow)
     const found = yield* store.search(asked, { limit: checked.pool, among: keys }).pipe(Effect.catchTags(unavailable))
     return found.flatMap(({ key, score }): ReadonlyArray<FoundText> => Option.toArray(Option.map(Option.fromNullishOr(textOf.get(key)), (text) => ({ text, cosine: score }))))
   })
   return Memory.of({
     context: Effect.fnUntraced(function* (session) {
       const context = yield* below.context(session)
-      const { events, store, epoch } = yield* read(sessions, session)
+      const { events, store, epoch, epochNow } = yield* read(sessions, session)
       const knowledge = knowledgeOf(events)
       const asked = askedOf(yield* session.journal)
       const texts = meaningTexts(knowledge)
@@ -184,7 +197,7 @@ const meaningContext = (
       // request read it (ADR 0046: the knowledge was erased meanwhile) refuses the put, and the request recalls
       // nothing: what it read is no longer the owner's.
       const ranked = checked.weights.meaning > 0 && asked.last.trim().length > 0 && texts.length > 0
-        ? yield* nearest(store, texts, asked.last, `${session.id} ${session.turn} ${epoch}`).pipe(
+        ? yield* nearest(store, texts, asked.last, `${session.id} ${session.turn}`, epoch, epochNow).pipe(
           Effect.map((found) => Option.some({ found, skipped: Option.none<string>() })),
           Effect.catchTag("EmbedFailed", (failed) => Effect.as(warnOnce(failed), Option.some({ found: [], skipped: Option.some(failed.message) }))),
           Effect.catchTag("VectorsRefused", (refused) => (refused.reason === "erased" ? Effect.succeed(Option.none()) : Effect.fail(refused))),
@@ -238,7 +251,7 @@ export const withKnowledgeByMeaning = (options: MeaningOptions = {}) => {
     Layer.effect(Memory, Effect.gen(function* () {
       const store = yield* VectorStore
       return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder,
-        (sessions, session) => Effect.map(sharedKnowledge(sessions, session), (events) => ({ events, store, epoch: "shared" })))
+        (sessions, session) => Effect.map(sharedKnowledge(sessions, session), (events) => ({ events, store, epoch: "shared", epochNow: Effect.succeed("shared") })))
     })).pipe(Layer.provide(memory))
 }
 
@@ -259,12 +272,13 @@ export const withOwnedKnowledgeByMeaning = (options: MeaningOptions = {}) => {
       // The space's generation is read before the owner's knowledge, so a put made from knowledge an erasure took out
       // meanwhile is refused (ADR 0046): the erasure redacts the journal, then drops the space.
       return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder, (sessions, session) => Effect.flatMap(ownerOf(sessions, session), Option.match({
-        onNone: () => Effect.succeed({ events: [], store: spaces.space(SpaceName.make(NO_OWNER), Generation.make(0)), epoch: NO_OWNER }),
+        onNone: () => Effect.succeed({ events: [], store: spaces.space(SpaceName.make(NO_OWNER), Generation.make(0)), epoch: NO_OWNER, epochNow: Effect.succeed(NO_OWNER) }),
         onSome: (owner) => Effect.gen(function* () {
           const name = SpaceName.make(ownedKnowledgeId(owner))
+          const epochOf = Effect.map(Effect.orDie(spaces.generation(name)), (at) => `${name} ${at}`)
           const at = yield* Effect.orDie(spaces.generation(name))
           const events = yield* Effect.provideService(ownedKnowledgeJournal(owner), Sessions, sessions)
-          return { events, store: spaces.space(name, at), epoch: `${name} ${at}` }
+          return { events, store: spaces.space(name, at), epoch: `${name} ${at}`, epochNow: epochOf }
         }),
       })))
     })).pipe(Layer.provide(memory))

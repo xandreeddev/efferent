@@ -2,13 +2,16 @@ import { describe, expect, test } from "bun:test"
 import { Option, Result, Schema } from "effect"
 import { dataOf, readJournal, SessionId, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
-import { redactedEvent } from "../erasure/erasure.entity.functions.js"
+import { OwnerId } from "../erasure/erasure.entity.js"
+import { ownerIdOf, redactedEvent } from "../erasure/erasure.entity.functions.js"
 import {
-  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, OwnerId, Quote, SourceData, sourceEvent, SourceId,
-  USER_ENTITY,
+  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, knowledgeTombstoneEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, Quote, SourceData, sourceEvent,
+  SourceId, USER_ENTITY,
 } from "./knowledge.entity.js"
+import type { Lineage } from "./knowledge.entity.js"
 import {
-  contextErased, dayOf, endedBy, erasureOf, erasureOfAll, evidenceOf, folded, holdsRun, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, ownerIdOf, quoted, sourceText, standing,
+  contextHeld, dayOf, endedBy, erasureOf, erasureOfAll, evidenceOf, folded, holdsRun, keptFrom, knowledgeOf, nextIds, originOf, ownedKnowledgeId, ownLineage, quoted, sourceText,
+  standing, tombstoned, tombstoneOf,
 } from "./knowledge.entity.functions.js"
 import { aliased, called, curated, ended, entity, failed, journalOf, memory, noon, parts, restated, source } from "./knowledge.testing.js"
 
@@ -104,12 +107,13 @@ describe("the schemas of what is stored", () => {
       .toEqual([true, true, false, false, true, false])
   })
 
-  test("the vocabulary knows the nine records, passes over a skippable one it does not know and refuses any other", () => {
+  test("the vocabulary knows the ten records, passes over a skippable one it does not know and refuses any other", () => {
     expect<unknown>(KNOWLEDGE_VOCABULARY.knows.filter((name) => name.startsWith("plugin.knowledge."))).toEqual([
       "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.aliased", "plugin.knowledge.memory", "plugin.knowledge.restated", "plugin.knowledge.ended",
-      "plugin.knowledge.curated", "plugin.knowledge.failed", "plugin.knowledge.erased",
+      "plugin.knowledge.curated", "plugin.knowledge.failed", "plugin.knowledge.erased", "plugin.knowledge.tombstone",
     ])
     expect(knowledgeErasedEvent.skippable).toBe(true)
+    expect(knowledgeTombstoneEvent.skippable).toBe(true)
     const later = (skippable: boolean) => stored(storedEvent("knowledge", "weighed", { data: Schema.Json, skippable, tags: ["memory"] }), {})
     const read = readJournal(KNOWLEDGE_VOCABULARY)
     expect<unknown>(Result.map(read(journalOf(source("s1"), later(true), entity("n2", "Ana Silva"))), (known) => known.map((event) => event.name)))
@@ -126,7 +130,7 @@ describe("what a knowledge session's journal holds", () => {
 
   test("an empty journal holds the user and nothing else", () => {
     const knowledge = knowledgeOf([])
-    expect(knowledge).toEqual({ entities: [{ id: USER_ENTITY, name: "the user", kind: "person", aliases: ["I", "me"], source: Option.none() }], memories: [], sources: [], erased: [] })
+    expect(knowledge).toEqual({ entities: [{ id: USER_ENTITY, name: "the user", kind: "person", aliases: ["I", "me"], source: Option.none() }], memories: [], sources: [], erased: [], erasures: { generation: 0, turns: [], unplaced: false } })
     expect<unknown>(nextIds(knowledge)).toEqual({ source: "s1", entity: "n2", memory: "m1" })
   })
 
@@ -294,7 +298,7 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
     expect(knowledge.entities.map((one) => `${one.id} ${one.name} [${one.aliases.join(", ")}]`)).toEqual(["n1 the user [I, me]", "n2 Ana Silva []", "n3 Pip []"])
     expect(texts(knowledge)).toEqual(["m2: Ana Silva lives in Braga.", "m3: Ana Silva has a parrot called Pip."])
     expect<unknown>(knowledge.sources.map((one) => one.source.id)).toEqual(["s2", "s3", "s4"])
-    expect<unknown>(knowledge.erased).toEqual([{ id: "s1", from: Option.none() }])
+    expect<unknown>(knowledge.erased).toEqual(["s1"])
     expect(JSON.stringify(after)).not.toContain("Porto")
     expect(JSON.stringify(after)).not.toContain("sister")
     // No erased source's id is given again.
@@ -355,17 +359,49 @@ describe("what an erasure of sources takes out (ADR 0046)", () => {
     const changes = erasureOf(journal, [SourceId.make("s2")]).map((change) => `${change.place}:${change.draft.name === knowledgeErasedEvent.name ? "erased" : "rewritten"}`)
     expect(changes).toEqual(["1:rewritten", "2:erased"])
     const stub = erasureOf(journal, [SourceId.make("s2")]).find((change) => change.place === 2)?.draft.data
-    expect<unknown>(stub).toEqual({ sources: ["s2"], turns: [{ source: "s2", session: "conversation-1", turn: 1 }] })
-    // A source curated after the erasure: one of a later turn of that conversation is stored without its context;
-    // one of another conversation keeps it.
-    const after = journal.map((event) => Option.match(Option.fromNullishOr(new Map(erasureOf(journal, [SourceId.make("s2")]).map((change) => [change.place, change.draft])).get(event.seq)), {
-      onNone: () => event,
-      onSome: (draft) => redactedEvent(event, draft),
-    }))
-    const knowledge = knowledgeOf(after)
-    expect(contextErased(knowledge, Option.some(at(3)))).toBe(true)
-    expect(contextErased(knowledge, Option.some({ session: SessionId.make("conversation-2"), turn: TurnNumber.make(5) }))).toBe(false)
-    expect(contextErased(knowledge, Option.none())).toBe(true)
+    expect<unknown>(stub).toEqual({ sources: ["s2"] })
+    // The erasure's tombstone names the turn, never its words; a source curated after it: one of a later turn of that
+    // conversation is stored without its context, one of another conversation keeps it.
+    const tombstone = tombstoneOf(journal, [SourceId.make("s2")])
+    expect<unknown>(tombstone).toEqual({ turns: [{ session: "conversation-1", turn: 1 }], unplaced: false })
+    const erasures = { generation: 1, ...tombstone }
+    expect(contextHeld(erasures, Option.some(at(3)), ownLineage(conversation))).toBe(true)
+    const other = SessionId.make("conversation-2")
+    expect(contextHeld(erasures, Option.some({ session: other, turn: TurnNumber.make(5) }), ownLineage(other))).toBe(false)
+    expect(contextHeld(erasures, Option.none(), [])).toBe(true)
+    // Turn 1 itself, under any source id, is the erased turn.
+    expect(tombstoned(erasures, at(1), ownLineage(conversation))).toBe(true)
+    expect(tombstoned(erasures, at(2), ownLineage(conversation))).toBe(false)
+  })
+
+  test("a branch's copied turn is the turn it copies: erased in one, it is erased in the other, and so is the context that holds it", () => {
+    const origin = SessionId.make("conversation-1")
+    const fork = SessionId.make("conversation-1-fork")
+    // The fork copies the origin's turns 1 to 3, then says its own from turn 4.
+    const lineage: Lineage = [{ session: fork, through: Number.POSITIVE_INFINITY }, { session: origin, through: 3 }]
+    expect<unknown>(originOf({ session: fork, turn: TurnNumber.make(2) }, lineage)).toEqual({ session: origin, turn: 2 })
+    expect<unknown>(originOf({ session: fork, turn: TurnNumber.make(5) }, lineage)).toEqual({ session: fork, turn: 5 })
+    // Turn 2 of the fork, erased, is named as the origin's turn 2.
+    const journal = journalOf(source("s1", parts(["user", "My sister lives in Porto."]), { from: { session: fork, turn: TurnNumber.make(2) } }))
+    const erasures = { generation: 1, ...tombstoneOf(journal, [SourceId.make("s1")], (session) => (session === fork ? lineage : ownLineage(session))) }
+    expect<unknown>(erasures.turns).toEqual([{ session: origin, turn: 2 }])
+    // The origin's turn 2 is not curated again, and its turn 4 keeps no context; the fork's turn 5 keeps none either.
+    expect(tombstoned(erasures, { session: origin, turn: TurnNumber.make(2) }, ownLineage(origin))).toBe(true)
+    expect(contextHeld(erasures, Option.some({ session: origin, turn: TurnNumber.make(4) }), ownLineage(origin))).toBe(true)
+    expect(contextHeld(erasures, Option.some({ session: fork, turn: TurnNumber.make(5) }), lineage)).toBe(true)
+    // A turn of the origin erased after the cut is no turn of the fork.
+    const late = { generation: 1, turns: [{ session: origin, turn: TurnNumber.make(4) }], unplaced: false }
+    expect(tombstoned(late, { session: fork, turn: TurnNumber.make(4) }, lineage)).toBe(false)
+    expect(contextHeld(late, Option.some({ session: fork, turn: TurnNumber.make(6) }), lineage)).toBe(false)
+  })
+
+  test("each tombstone is one generation more, and the turns of all of them are kept", () => {
+    const turn = (n: number) => ({ session: SessionId.make("c"), turn: TurnNumber.make(n) })
+    const knowledge = knowledgeOf(journalOf(
+      stored(knowledgeTombstoneEvent, { turns: [turn(1)], unplaced: false }),
+      stored(knowledgeTombstoneEvent, { turns: [turn(3)], unplaced: true }),
+    ))
+    expect<unknown>(knowledge.erasures).toEqual({ generation: 2, turns: [turn(1), turn(3)], unplaced: true })
   })
 
   test("an owner's whole knowledge erased: every record but core's own is a stub naming each source, and the session's places stay", () => {

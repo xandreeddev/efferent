@@ -22,3 +22,27 @@ export interface Redaction {
  */
 export const Generation = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(Schema.brand("Generation"))
 export type Generation = typeof Generation.Type
+
+/**
+ * The longest owner's id what is kept per owner takes, in UTF-16 code units.
+ *
+ * @public
+ */
+export const OWNER_LIMIT = 200
+
+/**
+ * An owner whose knowledge and passages are kept apart (ADRs 0046 and 0048), as a host names a person: not blank, at
+ * most `OWNER_LIMIT` code units, well-formed Unicode (no surrogate alone, which two drivers could each store as
+ * U+FFFD), and no reserved owner (`plugin.`, `RESERVED_OWNER_PREFIX`), so a person can never be a plugin's sessions'
+ * owner. Every function and store that keeps something per owner takes one; what it keeps is keyed by the SHA-256 of
+ * it (`ownerKeyOf`), whatever it holds.
+ *
+ * @public
+ */
+export const OwnerId = Schema.String.check(
+  Schema.isPattern(/\S/),
+  Schema.isMaxLength(OWNER_LIMIT),
+  Schema.isPattern(/^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/),
+  Schema.isPattern(/^(?!plugin\.)/),
+).pipe(Schema.brand("OwnerId"))
+export type OwnerId = typeof OwnerId.Type

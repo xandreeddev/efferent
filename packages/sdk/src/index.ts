@@ -71,9 +71,9 @@ export { SpaceName } from "./contracts/vector-store/vector-store.entity.js"
 export { vectorSpacesConformance } from "./contracts/vector-store/vector-spaces.conformance.js"
 export type { VectorSpacesSubject } from "./contracts/vector-store/vector-spaces.conformance.js"
 export { JournalErasure } from "./contracts/erasure/erasure.port.js"
-export { redactedEvent } from "./contracts/erasure/erasure.entity.functions.js"
+export { ownerIdOf, ownerKeyOf, redactedEvent } from "./contracts/erasure/erasure.entity.functions.js"
 export type { Redaction } from "./contracts/erasure/erasure.entity.js"
-export { Generation } from "./contracts/erasure/erasure.entity.js"
+export { Generation, OWNER_LIMIT, OwnerId } from "./contracts/erasure/erasure.entity.js"
 export { journalErasureConformance } from "./contracts/erasure/erasure.conformance.js"
 export type { JournalErasureSubject } from "./contracts/erasure/erasure.conformance.js"
 export { PassageStore } from "./contracts/passages/passages.port.js"
@@ -103,19 +103,19 @@ export type { FeedSubject } from "./contracts/feed/feed.conformance.js"
 export { FEED_TIMING, feed } from "./plugins/feed/feed.adapter.js"
 export type { FeedOptions } from "./plugins/feed/feed.adapter.js"
 export type {
-  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSource, ErasedSources, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds, ReadCuration,
-  ShownKnowledge, ShownLimits, Staged, TurnSource, TurnSourceOptions,
+  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSources, Erasures, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, Lineage, NewSource, NextIds,
+  ReadCuration, ShownKnowledge, ShownLimits, Staged, TurnSource, TurnSourceOptions,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
   AliasedData, aliasedEvent, CONTEXT_LIMIT, CuratedData, curatedEvent, Curation, CurationFailedData, curationFailedEvent, CurationRef, Dropped, DROPPED_SHOWN, EndedWhy,
-  ENTITY_KINDS, ENTITY_NAME_LIMIT, EntityData, entityEvent, EntityId, EntityKind, EntityName, ErasedTurn, KNOWLEDGE_CHECKS, KNOWLEDGE_OWNER, KNOWLEDGE_PROMPT, KNOWLEDGE_SESSION,
-  KNOWLEDGE_VOCABULARY, KnowledgeErasedData, knowledgeErasedEvent, MEMORY_LIMIT, MemoryData, MemoryDay, MemoryEndedData, memoryEndedEvent, memoryEvent, MemoryId, MemoryKind,
-  MemoryRestatedData, memoryRestatedEvent, MemoryText, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OWNER_LIMIT, OwnerId, OwnerRefused, Quote, QUOTE_LIMIT, SaidBy, SHOWN_LIMITS,
+  ENTITY_KINDS, ENTITY_NAME_LIMIT, EntityData, entityEvent, EntityId, EntityKind, EntityName, KNOWLEDGE_CHECKS, KNOWLEDGE_OWNER, KNOWLEDGE_PROMPT, KNOWLEDGE_SESSION,
+  KNOWLEDGE_VOCABULARY, KnowledgeErasedData, knowledgeErasedEvent, KnowledgeTombstoneData, knowledgeTombstoneEvent, MEMORY_LIMIT, MemoryData, MemoryDay, MemoryEndedData, memoryEndedEvent, memoryEvent, MemoryId, MemoryKind,
+  MemoryRestatedData, memoryRestatedEvent, MemoryText, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, Quote, QUOTE_LIMIT, SaidBy, SHOWN_LIMITS,
   SOURCE_LIMIT, SourceCall, SourceContext, SourceData, sourceEvent, SourceFrom, SourceId, SourcePart, SourceState, SourceText, TURN_MESSAGE_SHOWN, TURN_RESULT_SHOWN,
   USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
-  contextErased, endedBy, erasureOf, erasureOfAll, folded, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, ownerIdOf, sourceText, standing,
+  contextHeld, endedBy, erasureOf, erasureOfAll, folded, keptFrom, knowledgeOf, nextIds, originOf, ownedKnowledgeId, ownLineage, sourceText, standing, tombstoned, tombstoneOf,
 } from "./contracts/knowledge/knowledge.entity.functions.js"
 export {
   conversationOwner, curate, curateAgain, eraseKnowledgeOf, eraseOwnedKnowledge, eraseOwnedSources, eraseSources, knowledgeJournal, knowledgeSession, ownedKnowledgeJournal,

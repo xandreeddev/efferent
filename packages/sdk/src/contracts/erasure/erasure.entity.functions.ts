@@ -1,7 +1,27 @@
-import { Option } from "effect"
+import { Option, Result, Schema } from "effect"
 import { JournalStorageError } from "@xandreed/core"
 import type { Seq, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
+import { mediaHashOf } from "../media/media.entity.functions.js"
+import { OwnerId } from "./erasure.entity.js"
 import type { Redaction } from "./erasure.entity.js"
+
+/**
+ * An owner as what is kept per owner takes it (`OwnerId`), or why it is none, in words.
+ *
+ * @public
+ */
+export const ownerIdOf = (owner: string): Result.Result<OwnerId, string> => Result.mapError(
+  Schema.decodeUnknownResult(OwnerId)(owner),
+  () => `an owner's knowledge is kept for an owner that is not blank, of at most 200 code units of well-formed Unicode, and not a plugin's (plugin.): ${JSON.stringify(owner.slice(0, 80))} is none`,
+)
+
+/**
+ * What a store keys an owner's things by (ADR 0048): the SHA-256 of the owner's UTF-8 bytes in hexadecimal, 64
+ * characters, so a store keeps no owner's name in a key and two owners never share one.
+ *
+ * @public
+ */
+export const ownerKeyOf = (owner: OwnerId): string => mediaHashOf(new TextEncoder().encode(owner))
 
 /** The draft each place of `changes` takes, the last change of a place kept. */
 export const draftsByPlace = (changes: ReadonlyArray<Redaction>): ReadonlyMap<Seq, StoredDraft> => new Map(changes.map((change) => [change.place, change.draft]))
