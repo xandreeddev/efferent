@@ -753,7 +753,8 @@ export interface CurationCalls {
  * What the curation step came to for one source (`curate`): `Curated`, with what the curator was shown, how many
  * items of the reply it read had the wrong shape, what the checks dropped (all of it; the stored record keeps the
  * first `DROPPED_SHOWN`) and what was stored; or `Failed`, a `plugin.knowledge.failed` stored with the try and the
- * reason. Either way the source, the try and the calls made. A source whose curation was interrupted gets neither,
+ * reason, but for a source erased while the curator was asked (ADR 0046), which stores nothing and answers the
+ * reason `NOT_CURATED.erased`. Either way the source, the try and the calls made. A source whose curation was interrupted gets neither,
  * and stays `Pending`.
  *
  * @public
