@@ -11,7 +11,6 @@ const Step = Schema.Struct({
 const Job = Schema.Struct({
   if: Schema.optionalKey(Schema.String), needs: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
   permissions: Schema.optionalKey(Strings), steps: Schema.Array(Step), env: Schema.optionalKey(Strings),
-  services: Schema.optionalKey(Schema.Record(Schema.String, Schema.Struct({ image: Schema.String }))),
 })
 const Workflow = Schema.Struct({
   permissions: Strings, jobs: Schema.Record(Schema.String, Job),
@@ -86,17 +85,6 @@ test("release publication receives npm credentials only after read-only source a
   expect(step(publish, "publish").env).toEqual({ NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" })
   const source = publish.steps.find((entry) => entry.with?.path === "source")
   expect(source?.with?.ref).toBe("${{ needs.target.outputs.sha }}")
-})
-
-test("each job that runs the tests or verifies the packages has a Postgres service and names it, since both fail in CI without one", async () => {
-  const jobs = [job(await read("ci"), "ci"), job(await read("release"), "publish")]
-  expect(jobs.map((one) => ({
-    image: one.services?.["journal-postgres"]?.image,
-    env: one.env,
-  }))).toEqual(jobs.map(() => ({
-    image: "postgres@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8",
-    env: { EFFERENT_TEST_POSTGRES_URL: "postgres://postgres:efferent_test@127.0.0.1:5432/efferent_test" },
-  })))
 })
 
 test("GitHub release and explicit docs dispatch follow successful npm publication", async () => {

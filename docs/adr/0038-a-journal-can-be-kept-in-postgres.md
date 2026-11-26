@@ -74,9 +74,9 @@ case its tests hold. What is missing is a store whose refusal of that append hol
 - A host's request that loses the race gets `SessionBusy` and decides whether to wait, retry or refuse its caller.
 - A writer that dies inside a turn leaves its session busy until the host recovers it: a host without a way to know
   its writers are gone keeps a list of open turns it started, or waits for claims that expire.
-- CI runs a Postgres service again (ADR 0036 had removed the old one) and sets `EFFERENT_TEST_POSTGRES_URL`, and so
-  does the release's publish job, which verifies the packages; the tests and `verify:packages` skip without it on a
-  workstation and fail without it in CI, and the packed consumer runs the store's kits on Node and on Bun.
+- CI runs a Postgres service again (ADR 0036 had removed the old one) and sets `EFFERENT_TEST_POSTGRES_URL`; the tests
+  skip without it on a workstation and fail without it in CI, and `verify:packages` runs the store's kits in the
+  packed consumer on Node and on Bun when it is set (CI's run) and skips them otherwise (the release's).
 - `JournalStorage` and the kits do not change: the store passes `journalStorageConformance` (with `reopens`, two
   pools over one schema) and `sessionsConformance` as they are.
 

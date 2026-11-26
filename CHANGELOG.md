@@ -31,9 +31,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   SQLite's step, not this one's. It passes the storage kit (with `reopens`)
   and the sessions kit, in the sdk's tests and in the packed consumer on Node
   and Bun; `@effect/sql-pg` is a dev dependency of the sdk for them, never a
-  dependency. CI and the release's publish job run a Postgres service for
-  these tests and `verify:packages` (`EFFERENT_TEST_POSTGRES_URL`), which skip
-  on a workstation without one and fail in CI without one.
+  dependency. CI runs a Postgres service again for these tests
+  (`EFFERENT_TEST_POSTGRES_URL`), which skip on a workstation without one and
+  fail in CI without one; `verify:packages` runs the packed kits when it is
+  set.
   `JournalOpenFailed`'s `store` names the schema for this journal.
 
 ## 0.24.0 — 2026-11-24
