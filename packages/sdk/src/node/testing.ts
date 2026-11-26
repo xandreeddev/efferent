@@ -41,6 +41,7 @@ export const storageSubject = (store: StoreAt, file: string): JournalStorageSubj
  */
 export const sessionsSubject = (store: StoreAt, file: string): SessionsSubject => ({
   admits: true,
+  claims: true,
   open: (core, around, options) => Effect.gen(function* () {
     const directory = yield* scratch
     const storage = yield* storageAt(store, join(directory, file))

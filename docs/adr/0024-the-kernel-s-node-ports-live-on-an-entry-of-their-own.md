@@ -8,7 +8,11 @@
 - **Amended:** 19 November 2026 by ADR 0036: the kernel moved to the package roots, so this entry is
   `@xandreed/sdk/node` and the browser entry `@xandreed/sdk`, as decided below; 26 November 2026 by ADR 0038: a third
   store, `postgresJournal`, has many writers and no holder, its turns' claims the store's key; claims that expire
-  are still later work, and the one-writer rule and `recoverTurns` below stay the directory's and SQLite's
+  are still later work, and the one-writer rule and `recoverTurns` below stay the directory's and SQLite's;
+  26 November 2026 by ADRs 0043 and 0044: every store tells the clock it stamps with (`JournalStorage.now`), and a
+  turn's claim expires by that clock for a session plugin built with one (`sessions({ claim: { holdFor } })`), so
+  the later work below has come for every store; the one-writer rule and `recoverTurns` still stay the directory's
+  and SQLite's
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context
@@ -166,3 +170,12 @@ knowledge) included.
   process ids.
 - A Bun release whose SQLite driver holds its locks across processes does not change the lock: one lock for both
   stores is simpler than two.
+
+*Amended 26 November 2026 (ADRs 0043 and 0044).* Claims that expire, the later work of "Several writers per store",
+have come, though not as a lease the holder renews: every store tells the clock it stamps a record's `at` with
+(`JournalStorage.now`, the database's own for Postgres), and a session plugin built with a claim
+(`sessions({ claim: { holdFor } })`) takes a turn open past its start's `at` plus `holdFor` for its writer's, gone:
+the next turn, open or note of the session closes it as `Abandoned`, and the holder's next write is refused. A
+turn's writes do not renew it. The holder files of the directory and SQLite stores stay: a claim says a turn is
+abandoned, not that a store's writer process is gone, and those stores still take one writing process, whose
+`recoverTurns` at start-up is still the right step.

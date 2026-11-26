@@ -50,4 +50,5 @@ record it amends or supersedes. The guide,
 | [0041](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0041-a-turn-is-cancelled-through-its-journal.md) | A turn is cancelled through its journal, whoever holds it | accepted |
 | [0042](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0042-a-session-keeps-a-stored-queue-of-input.md) | A session keeps a stored queue of input, built on notes | accepted |
 | [0043](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0043-a-store-tells-the-time-it-stamps-with.md) | A store tells the time it stamps a record with | accepted |
+| [0044](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0044-a-turn-s-claim-expires.md) | A turn's claim expires, by the store's clock | accepted |
 | [0045](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0045-a-host-admits-a-turn-around-its-start.md) | A host admits a turn around its start | accepted |

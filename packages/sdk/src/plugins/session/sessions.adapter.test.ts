@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Order, Ref, Scheduler, Schema, Stream } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Order, Ref, Scheduler, Schema, Stream } from "effect"
 import type { Scope } from "effect"
+import { TestClock } from "effect/testing"
 import { Core, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, Owner, Seq, SessionId, SessionRefused, Sessions, JournalStorage, JournalStorageError, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
 import type { Admit, StoredDraft, TurnOutcome } from "@xandreed/core"
 import { inProcessJournal } from "../journal-in-process/journal.adapter.js"
@@ -927,6 +928,87 @@ describe("a host's admission of a turn (ADR 0045)", () => {
     expect(result.ran).toBe(false)
     expect(result.after).toEqual([])
     expect(result.next).toBe(1)
+  })
+})
+
+describe("a turn's claim (ADR 0044), on a test clock", () => {
+  const claim = { holdFor: "1 minute" } as const
+  /**
+   * A turn of `holder` that appends, waits for `go`, then tries to append again: what came of it and, for a write that
+   * was refused, what its closed gave, which must have completed by then (the test's bound cuts a wait that never ends).
+   */
+  const holding = (holder: Context.Service.Shape<typeof Sessions>, id: SessionId) => Effect.gen(function* () {
+    const inside = yield* Deferred.make<void>()
+    const go = yield* Deferred.make<void>()
+    const fiber = yield* Effect.forkScoped(holder.turn(id, (session) => Effect.gen(function* () {
+      yield* session.append(stored(noted, {}))
+      yield* Deferred.succeed(inside, undefined)
+      yield* Deferred.await(go)
+      const late = yield* session.append(stored(noted, {})).pipe(Effect.as("stored"), Effect.catchTag("SessionRefused", (refused) => Effect.succeed(refused.reason)))
+      const closed = late === "stored" ? "not asked" : yield* session.closed
+      return { late, closed }
+    })), { startImmediately: true })
+    yield* Deferred.await(inside)
+    return Effect.andThen(Deferred.succeed(go, undefined), Fiber.join(fiber))
+  })
+
+  test("past it, held by another plugin over the store, is closed as abandoned by the other's next turn: the holder's next write is refused, its closed completes, and its close adopts the end", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [holder, next], names, storage } = yield* over(2, { claim })
+      if (holder === undefined || next === undefined) return yield* Effect.die("no session plugins")
+      const id = yield* holder.create({ owner })
+      const release = yield* holding(holder, id)
+      yield* TestClock.adjust("1 minute")
+      const turn = yield* next.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      const held = yield* release
+      const ends = (yield* storage.read(id)).events.filter((event) => event.name === ENDED).map((event) => event.data)
+      return { turn, held, names: yield* names(id), ends }
+    }).pipe(Effect.provide(TestClock.layer())))
+    expect(result.turn).toBe(2)
+    expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Abandoned" } })
+    expect(result.names).toEqual([STARTED, noted.name, ENDED, STARTED, ENDED])
+    expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
+  })
+
+  test("a millisecond short of it, still holds the session: the other's turn is busy, and the holder's write is stored", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [holder, next], names } = yield* over(2, { claim })
+      if (holder === undefined || next === undefined) return yield* Effect.die("no session plugins")
+      const id = yield* holder.create({ owner })
+      const release = yield* holding(holder, id)
+      yield* TestClock.adjust("59999 millis")
+      const refused = yield* Effect.flip(next.turn(id, () => Effect.void))
+      const held = yield* release
+      return { refused, held, names: yield* names(id) }
+    }).pipe(Effect.provide(TestClock.layer())))
+    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "SessionBusy" })
+    expect(result.held).toEqual({ late: "stored", closed: "not asked" })
+    expect(result.names).toEqual([STARTED, noted.name, noted.name, ENDED])
+  })
+
+  test("is not renewed by the holder's writes: a turn that writes every half minute is past it a minute after its start", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [turns], storage } = yield* over(1, { claim })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const writes = yield* turns.turn(id, (session) => Effect.gen(function* () {
+        const first = yield* session.append(stored(noted, {})).pipe(Effect.as("stored"))
+        yield* TestClock.adjust("30 seconds")
+        const second = yield* session.append(stored(noted, {})).pipe(Effect.as("stored"))
+        yield* TestClock.adjust("30 seconds")
+        const third = yield* session.append(stored(noted, {})).pipe(Effect.as("stored"), Effect.catchTag("SessionRefused", (refused) => Effect.succeed(refused.reason)))
+        return [first, second, third]
+      }))
+      return { writes, last: (yield* storage.read(id)).events.at(-1)?.data }
+    }).pipe(Effect.provide(TestClock.layer())))
+    expect(result.writes).toEqual(["stored", "stored", "NoOpenTurn"])
+    expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Abandoned" } })
+  })
+
+  test("of no time, or of a time that never ends, dies where the layer is built", async () => {
+    const built = (holdFor: Duration.Input) => Effect.runPromiseExit(Effect.scoped(Layer.build(sessions({ claim: { holdFor } }).pipe(Layer.provide(Layer.provideMerge(inProcessJournal(), kernel()))))))
+    const exits = await Promise.all([built(0), built(Duration.infinity), built("1 minute")])
+    expect(exits.map((exit) => Exit.isFailure(exit) && Exit.hasDies(exit))).toEqual([true, true, false])
   })
 })
 

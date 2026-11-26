@@ -198,6 +198,21 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `SessionRefused` with the new reason `NotAdmitted` in the host's words,
   storing, announcing and holding nothing. The sessions kit checks it
   (`admit-refused`) for a subject that `admits`.
+- `@xandreed/core` and `@xandreed/sdk`: a turn's claim expires (ADR 0044).
+  `sessions({ claim: { holdFor } })` (`SessionClaim`) holds each turn's
+  session for `holdFor`, counted from its start's `at` by the store's
+  clock: past it, the next `open`, `turn` or `note` of the session, on any
+  instance over the store, closes the turn as `Abandoned` (stored and
+  announced as any end) and goes on, and the holder's next write is refused
+  (`NoOpenTurn`) while its `closed` completes with `Abandoned`; a body that
+  returns past it ends `Abandoned`. A turn's writes do not renew it. A
+  `holdFor` that is not a finite time above zero dies where the layer is
+  built. The sessions kit checks it (`expiry-held`, `expiry`,
+  `expiry-write`) for a subject that `claims`, passing time through the
+  store it hands the plugin (`around`). Over Postgres, two instances of a
+  host are held to one turn at a time, a cancel by one reaching the other's
+  turn, a claim run out by the database's clock letting the other take the
+  session, and a feed on one following what the other writes, by its poll.
 
 ### Changed
 
@@ -227,9 +242,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   clock, `Clock.currentTimeMillis`).
 - **Breaking for a sessions kit subject and an exhaustive match of
   `SessionRefused`:** a subject's `open` is handed a third argument, the
-  kit's options (`SessionsSubjectOptions`: `admit`), and a subject that sets
-  `admits` builds its plugin with it; a caller that matched every reason
-  must handle `NotAdmitted`.
+  kit's options (`SessionsSubjectOptions`: `admit`, and `claim` for the
+  checks of a claim), and a subject that sets `admits` or `claims` builds
+  its plugin with them; a caller that matched every reason must handle
+  `NotAdmitted`.
 
 ## 0.24.0 — 2026-11-24
 

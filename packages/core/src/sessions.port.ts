@@ -1,5 +1,5 @@
 import { Context } from "effect"
-import type { Effect, Option, Schema, Scope } from "effect"
+import type { Duration, Effect, Option, Schema, Scope } from "effect"
 import type { ListenerFailed, LiveDefinition, StoredDraft, StoredEvent } from "./event.entity.js"
 import type { SessionId, TurnNumber } from "./ids.entity.js"
 import type { Journal, JournalStorageError, UnknownRecord } from "./journal.entity.js"
@@ -57,6 +57,18 @@ export interface Admission {
  * @public
  */
 export type Admit = <A, E>(start: Effect.Effect<A, E>, admission: Admission) => Effect.Effect<A, E | SessionRefused | JournalStorageError>
+
+/**
+ * How long a turn's claim holds its session (ADR 0044): `holdFor`, counted from the `at` of the turn's start, by the
+ * store's clock (`JournalStorage.now`). Past it the turn is expired: the next turn, open or note of its session
+ * closes it as `Abandoned`, and its holder's next write is refused. Its writes do not renew it: `holdFor` is the
+ * run's whole deadline.
+ *
+ * @public
+ */
+export interface SessionClaim {
+  readonly holdFor: Duration.Input
+}
 
 /** A session with its turn open: what a turn reads and writes. */
 export interface OpenSession {
@@ -136,7 +148,11 @@ export type TurnFailure = SessionRefused | JournalStorageError | UnknownRecord |
  * stays open, as the journal says it is. A store has one writer: `recover`
  * closes a turn whose writer is gone, and only a host knows that it is.
  * The open turn is not a journal's only writer (ADR 0040): a note is written
- * beside it, or between turns, and the turn goes on after it.
+ * beside it, or between turns, and the turn goes on after it. A plugin
+ * built with a claim (`SessionClaim`, ADR 0044) says from the journal alone
+ * that a writer is gone: a turn open past its `holdFor` is closed as
+ * `Abandoned` by the next `open`, `turn` or `note` of its session, and its
+ * holder's next write is refused.
  * `sessionsConformance` is the contract as runnable checks.
  */
 export class Sessions extends Context.Service<Sessions, {

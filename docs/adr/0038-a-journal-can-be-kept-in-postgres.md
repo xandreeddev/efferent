@@ -89,3 +89,9 @@ case its tests hold. What is missing is a store whose refusal of that append hol
 *Amended 26 November 2026 (ADR 0043).* An event's `at` is the database's clock, `clock_timestamp()` read in the
 append's transaction, no longer its writer's Effect `Clock`, and the store tells it (`JournalStorage.now`): across
 writers `at` follows one clock.
+
+*Amended 26 November 2026 (ADRs 0044 and 0045).* Claims that expire have come, by the database's clock and with no
+renewal: a session plugin built with `claim: { holdFor }` closes a turn open past its start's `at` plus `holdFor` as
+`Abandoned` at the next turn, open or note of its session, on whatever instance, so a dead writer's turn need not wait
+for the host's `recover`. And a host may admit a turn around its start (`admit`), inside its own transaction on the
+journal's client, beside its own count.

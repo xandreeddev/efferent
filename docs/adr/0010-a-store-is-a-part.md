@@ -93,3 +93,8 @@ tries at most, then `Contended`). A turn closed or opened by then is another wri
 *Amended 26 November 2026 (ADR 0041).* A turn whose writer lives can be closed by another writer on purpose:
 `Sessions.cancel` stores its end, interrupted and marked `cancelled`, whoever holds it. The holder learns of it at
 once when it is of the same plugin, and otherwise at its next write, which is refused as a write after a recovery is.
+
+*Amended 26 November 2026 (ADR 0044).* For a session plugin built with a claim, the journal alone can say a writer is
+gone: a turn open past its start's `at` plus `holdFor`, by the store's clock (ADR 0043), is closed as `Abandoned` by
+the next turn, open or note of its session, with no word from the host. `recover` stays the host's word for a writer
+it knows is gone sooner.

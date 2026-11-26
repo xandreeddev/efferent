@@ -12,7 +12,7 @@ package's `src` (ADR 0036). Its one entry is the root, `src/index.ts`:
 
 | Entry | Holds | Semver | Who imports it (boundaries) |
 |---|---|---|---|
-| `@xandreed/core` (`src/index.ts`) | Ids, `Message` (`UserMessage`, `AssistantMessage` with its `ToolCall`s, `ToolResult`), the event envelope with its `tags` and `turn` (`Tag`, `taggedWith`), core's own events (`core.session.turn.started`, `core.session.turn.ended`, `core.listener.failed`), the conversation's records (`conversation.user.message`, `conversation.assistant.message`, `conversation.tool.result`, `userMessage`, `assistantMessage`, `toolResult`, `toolResultEvent`, `ToolResultData`, `CONVERSATION_VOCABULARY`) and the helpers a plugin defines its own with (`storedEvent`, `liveEvent`), reading a journal (`readJournal`, `vocabularyOf`, `KERNEL_VOCABULARY`), the session's phase and its fold, `inspectionOf`, the `JournalStorage` and `Sessions` contracts with their kits, `Core` (publish, on, events) with `kernel`, the layer that provides it, and the spend ledger `ModelSpend` with `modelSpendMemory` and its kit (ADR 0020) | a name removed or changed in `api/core.api.txt` comes with a CHANGELOG line saying what a plugin must change | the sdk's kernel, and the eval packages for the spend ledger (`core-kernel`) |
+| `@xandreed/core` (`src/index.ts`) | Ids, `Message` (`UserMessage`, `AssistantMessage` with its `ToolCall`s, `ToolResult`), the event envelope with its `tags` and `turn` (`Tag`, `taggedWith`), core's own events (`core.session.turn.started`, `core.session.turn.ended`, `core.listener.failed`), the conversation's records (`conversation.user.message`, `conversation.assistant.message`, `conversation.tool.result`, `userMessage`, `assistantMessage`, `toolResult`, `toolResultEvent`, `ToolResultData`, `CONVERSATION_VOCABULARY`) and the helpers a plugin defines its own with (`storedEvent`, `liveEvent`), reading a journal (`readJournal`, `vocabularyOf`, `KERNEL_VOCABULARY`), the session's phase and its fold, `inspectionOf`, the `JournalStorage` and `Sessions` contracts with their kits (`JournalStorage.now`, the store's clock; a host's `Admit` of a turn and a `SessionClaim` that expires, ADRs 0043 to 0045), `Core` (publish, on, events) with `kernel`, the layer that provides it, and the spend ledger `ModelSpend` with `modelSpendMemory` and its kit (ADR 0020) | a name removed or changed in `api/core.api.txt` comes with a CHANGELOG line saying what a plugin must change | the sdk's kernel, and the eval packages for the spend ledger (`core-kernel`) |
 
 `quality/exports-have-consumers` runs on the entry (`CURATED_ENTRIES` in
 `foundry.config.ts`): each export is imported, by one of the entry's
@@ -182,6 +182,16 @@ kernel's rules:
   after the record), `closed-pending` (a turn its own scope closed leaves
   `closed` pending, a cancel asked while its end is announced included) and
   `cancel-other-turn`, each with a careless subject in `kits.test.ts`.
+- A turn's claim may expire (ADR 0044): a plugin built with a
+  `SessionClaim` (`holdFor`) closes as `Abandoned`, at the next `open`,
+  `turn` or `note` of the session, a turn open past its start's `at` plus
+  `holdFor` by the store's `now`, as a cancel closes one; its holder's next
+  write is refused and its `closed` completes. No renewal. The sessions
+  kit hands its claim (an hour) through `SessionsSubjectOptions.claim` to a
+  subject that `claims`, and passes time through `around` (the store's
+  `now` read through it runs ahead), so its checks need no sleep and run
+  over any clock: `expiry-held`, `expiry`, `expiry-write`, with the careless
+  `unclaimed` and `aheadClock` in `kits.test.ts`.
 - A host may admit a turn (ADR 0045): `Admit`, given the append of a turn's
   start and its `Admission` (the session and the turn it would open), runs
   it or refuses with `SessionRefused` `NotAdmitted` in the host's words; a

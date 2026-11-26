@@ -108,6 +108,7 @@ interface Noted
 interface OpenSession
 interface PluginFailure
 interface PublishOptions
+interface SessionClaim
 interface SessionsSubject
 interface SessionsSubjectOptions
 interface StoredDefinition

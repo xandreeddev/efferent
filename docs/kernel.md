@@ -852,8 +852,10 @@ from)` from the cursor on, and wakes on `Core`'s announcement of a record of
 the session, which it follows before its first read, so a record stored
 while it reads is not missed. Between announcements it polls (`pollMs`,
 backing off to `maxPollMs`, which may not be more than `heartbeatMs`), so a
-record another process stored arrives too, and it wakes when a heartbeat
-comes due. It reads and never writes. `encodeSse` writes a frame as one
+record another process stored arrives too, within a poll: a host on several
+instances over one Postgres schema follows a session on any of them, whoever
+writes it (a test holds it), at the cost of that wait. It wakes when a
+heartbeat comes due. It reads and never writes. `encodeSse` writes a frame as one
 block and `serveSse(frames, peer)` serves a stream to one client and always
 ends its response: nothing is written before the first frame, so a feed
 that fails before it is answered with a status alone (`statusOf`: 403 for a
@@ -1140,10 +1142,10 @@ turn stays open, as the journal says:
 <!-- pinned: packages/sdk/src/plugins/session/sessions.adapter.ts -->
 
 ```ts
-open: (id) => Effect.flatMap(
+open: (id) => Effect.andThen(expireDue(id), Effect.flatMap(   // a turn past its claim is closed first (ADR 0044)
   Effect.acquireRelease(begin(id), (open, exit) => Effect.orDie(end(open, exit))),   // Free → TurnOpen, or refused; the end stores core.session.turn.ended with the scope's outcome
   announceStart,
-),
+)),
 ```
 
 The open turn is not the journal's only writer (ADR 0040). A host records
@@ -2194,9 +2196,20 @@ died stays open, and the session is busy, until the host closes it with
 `Sessions.recover`; which writers are gone is the host's to know (a request
 that timed out, an instance it saw stop). `recoverTurns` at a process's
 start is wrong here: it would close the turns other live processes hold
-open, whose next write is then refused (`NoOpenTurn`). Claims that expire,
-so a turn's writer can be told dead from the journal alone, are a later
-change.
+open, whose next write is then refused (`NoOpenTurn`).
+
+A host that cannot know which writers died gives its turns a claim that
+expires, `sessions({ claim: { holdFor } })`
+([ADR 0044](adr/0044-a-turn-s-claim-expires.md)): a turn holds its session
+for `holdFor`, counted from its start's `at` by the store's clock, the
+database's for Postgres. Past it, the next `open`, `turn` or `note` of the
+session, on any instance, closes the turn as `Abandoned`, announced as any
+end, and goes on. The holder learns it at its next write, which is refused
+(`NoOpenTurn`) while its `closed` completes with `Abandoned`; a body that
+returns past it is ended `Abandoned` too. A turn's writes do not renew it:
+the journal cannot tell whose write would, so `holdFor` is the run's whole
+deadline, as long as the host's longest run. With a claim, each write of a
+turn reads the store's clock first.
 
 ## Branches
 

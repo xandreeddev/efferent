@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, SqlError, Statement } from "effect/sql"
@@ -28,6 +28,11 @@ import type { JournalStorageSubject, SessionsSubject } from "@xandreed/core"
 import type { Scope } from "effect"
 import { sessions } from "../../plugins/session/sessions.adapter.js"
 import type { SessionsOptions } from "../../plugins/session/sessions.adapter.js"
+import { feed } from "../../plugins/feed/feed.adapter.js"
+import { Feed } from "../../contracts/feed/feed.port.js"
+import type { FeedProjection } from "../../contracts/feed/feed.port.js"
+import { FeedEvent } from "../../contracts/feed/feed.entity.js"
+import type { FeedPayload } from "../../contracts/feed/feed.entity.js"
 import { failedChecks } from "../testing.js"
 import { postgresJournal } from "./postgres-journal.adapter.js"
 import { PLACE_KEY, POSTGRES_LAYOUT, POSTGRES_STORE, SESSION_KEY } from "./postgres-journal.entity.js"
@@ -98,6 +103,7 @@ const storageSubject: JournalStorageSubject = {
 
 const sessionsSubject: SessionsSubject = {
   admits: true,
+  claims: true,
   open: (core, around, options) => Effect.gen(function* () {
     const storage = yield* storageIn(yield* freshSchema)
     const built = yield* Layer.build(sessions(options).pipe(Layer.provide(Layer.merge(Layer.succeed(Core, core), Layer.succeed(JournalStorage, around(storage))))))
@@ -435,6 +441,99 @@ const instance = (schema: string, options: (sql: SqlClient.SqlClient) => Session
 })
 
 describe("several instances of a host over one database", () => {
+  /**
+   * A turn of `holder` that appends, waits until it is released, then tries to append again: what came of it and, for
+   * a write that was refused, what its closed gave, which must have completed by then.
+   */
+  const holding = (holder: SessionsShape, id: SessionId) => Effect.gen(function* () {
+    const inside = yield* Deferred.make<void>()
+    const go = yield* Deferred.make<void>()
+    const fiber = yield* Effect.forkScoped(holder.turn(id, (session) => Effect.gen(function* () {
+      yield* session.append(stored(noted, { n: "before" }))
+      yield* Deferred.succeed(inside, undefined)
+      yield* Deferred.await(go)
+      const late = yield* session.append(stored(noted, { n: "after" })).pipe(Effect.as("stored"), Effect.catchTag("SessionRefused", (refused) => Effect.succeed(refused.reason)))
+      const closed = late === "stored" ? "not asked" : yield* Effect.timeoutOrElse(session.closed, { duration: "5 seconds", orElse: () => Effect.succeed("pending" as const) })
+      return { late, closed }
+    })), { startImmediately: true })
+    yield* Effect.timeout(Deferred.await(inside), "10 seconds")
+    return Effect.andThen(Deferred.succeed(go, undefined), Effect.timeout(Fiber.join(fiber), "10 seconds"))
+  })
+  const endsOf = (events: ReadonlyArray<StoredEvent>) => events.filter((event) => event.name === turnEndedEvent.name).map((event) => event.data)
+
+  test.skipIf(off)("open one turn of a session at a time, and a cancel by the one that does not hold it reaches the holder: its write is refused, its closed completes, and the other's turn opens", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const a = yield* instance(schema)
+      const b = yield* instance(schema)
+      const id = yield* a.sessions.create({ owner: "host" })
+      const release = yield* holding(a.sessions, id)
+      const busy = yield* Effect.flip(b.sessions.turn(id, () => Effect.void))
+      const cancelled = yield* b.sessions.cancel(id, turn)
+      const held = yield* release
+      const next = yield* b.sessions.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      const journal = yield* b.storage.read(id)
+      return { busy, cancelled, held, next, names: journal.events.map((event) => event.name), ends: endsOf(journal.events) }
+    }))
+    expect(result.busy).toMatchObject({ _tag: "SessionRefused", reason: "SessionBusy" })
+    expect(result.cancelled).toBe(true)
+    expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Interrupted", cancelled: true } })
+    expect(result.next).toBe(2)
+    expect(result.names).toEqual([turnStartedEvent.name, noted.name, turnEndedEvent.name, turnStartedEvent.name, turnEndedEvent.name])
+    expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Interrupted", cancelled: true } }, { turn: 2, outcome: { _tag: "Completed" } }])
+  }, 30_000)
+
+  test.skipIf(off)("take a session whose turn is past its claim by the database's clock: the other instance's turn closes it as abandoned, and the holder's write is refused, its closed completing", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const claimed = () => ({ claim: { holdFor: "400 millis" } } as const)
+      const a = yield* instance(schema, claimed)
+      const b = yield* instance(schema, claimed)
+      const id = yield* a.sessions.create({ owner: "host" })
+      const release = yield* holding(a.sessions, id)
+      // Within the claim the session is held; then wait, on the database's clock, until the claim has run out.
+      const busy = yield* Effect.flip(b.sessions.turn(id, () => Effect.void))
+      const started = (yield* b.storage.read(id)).events[0]?.at ?? 0
+      yield* b.storage.now.pipe(Effect.repeat({ until: (now) => now >= started + 400, schedule: Schedule.spaced("20 millis") }), Effect.timeout("10 seconds"))
+      const next = yield* b.sessions.turn(id, (session) => Effect.succeed(Number(session.turn)))
+      const held = yield* release
+      const journal = yield* b.storage.read(id)
+      return { busy, next, held, names: journal.events.map((event) => event.name), ends: endsOf(journal.events) }
+    }))
+    expect(result.busy).toMatchObject({ _tag: "SessionRefused", reason: "SessionBusy" })
+    expect(result.next).toBe(2)
+    expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Abandoned" } })
+    expect(result.names).toEqual([turnStartedEvent.name, noted.name, turnEndedEvent.name, turnStartedEvent.name, turnEndedEvent.name])
+    expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
+  }, 30_000)
+
+  test.skipIf(off)("follow a session on one instance's live feed while another writes it: the feed polls for records no announcement of its own brings", async () => {
+    const owner = Owner.make("host")
+    const everything: FeedProjection = (record) => Effect.succeed(Option.some<FeedPayload>({ event: FeedEvent.make(record.name), data: { seq: record.seq } }))
+    const frames = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const writer = yield* instance(schema)
+      const reader = yield* instance(schema)
+      const following = Context.get(yield* Layer.build(feed({ pollMs: 20, maxPollMs: 100 }).pipe(Layer.provide(Layer.merge(Layer.succeed(JournalStorage, reader.storage), Layer.succeed(Core, reader.core))))), Feed)
+      const id = yield* writer.sessions.create({ owner })
+      const caughtUp = yield* Deferred.make<void>()
+      const reading = yield* Effect.forkChild(following.frames(id, owner, Seq.make(0), everything).pipe(
+        Stream.tap((frame) => frame._tag === "FeedReady" ? Deferred.succeed(caughtUp, undefined) : Effect.void),
+        Stream.takeUntil((frame) => frame._tag === "FeedRecord" && frame.seq === 3),
+        Stream.runCollect,
+        Effect.timeout("10 seconds"),
+      ))
+      yield* Effect.timeout(Deferred.await(caughtUp), "10 seconds")
+      yield* writer.sessions.turn(id, (session) => session.append(stored(noted, { n: "written elsewhere" })))
+      return Array.from(yield* Fiber.join(reading))
+    }))
+    expect(frames.map((frame): ReadonlyArray<number | string> => frame._tag === "FeedRecord" ? [frame.seq, frame.event] : [frame._tag])).toEqual([
+      ["FeedReady"],
+      [1, turnStartedEvent.name],
+      [2, noted.name],
+      [3, turnEndedEvent.name],
+    ])
+  }, 30_000)
   /**
    * A host's admission (ADR 0045) that takes one of a table's allowances in its own transaction, around the start:
    * none left is `NotAdmitted`, and a start that fails rolls its allowance back.
