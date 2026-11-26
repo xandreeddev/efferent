@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
+import type { Context } from "effect"
+import type { Owner } from "@xandreed/core"
 import { Embedder, findPassages, indexPassages, inMemoryPassages, OwnerId, PassageSource, PassageStore, recordedEmbedder } from "./index.js"
 
 /*
@@ -77,5 +79,23 @@ describe("a document's passages", () => {
     }).pipe(Effect.orDie))
     expect(indexed._tag === "Failure" && indexed.failure._tag === "PassagesRefused" ? indexed.failure.reason : indexed._tag).toBe("erased")
     expect(listed).toEqual([])
+  })
+
+  test("type-level: every call that keeps or finds an owner's passages takes an OwnerId, never a session's owner", () => {
+    type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+    type Store = Context.Service.Shape<typeof PassageStore>
+    const owners: ReadonlyArray<true> = [
+      true satisfies Same<Parameters<Store["generation"]>[0], OwnerId>,
+      true satisfies Same<Parameters<Store["put"]>[0], OwnerId>,
+      true satisfies Same<Parameters<Store["nearest"]>[0], OwnerId>,
+      true satisfies Same<Parameters<Store["matching"]>[0], OwnerId>,
+      true satisfies Same<Parameters<Store["sources"]>[0], OwnerId>,
+      true satisfies Same<Parameters<Store["erase"]>[0], OwnerId>,
+      true satisfies Same<Parameters<typeof indexPassages>[0], OwnerId>,
+      true satisfies Same<Parameters<typeof findPassages>[0], OwnerId>,
+    ]
+    // A session's owner is no owner of passages: it may hold a surrogate alone, or be a plugin's.
+    const notTaken: Same<Owner extends OwnerId ? true : false, false> = true
+    expect([...owners, notTaken]).toEqual(Array.from({ length: 9 }, () => true))
   })
 })

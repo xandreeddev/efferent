@@ -402,7 +402,21 @@ describe("an erased turn stays erased (ADR 0048)", () => {
     expect(journal).not.toContain("Porto")
   })
 
-  test("a source of another person's conversation is not kept in an owner's knowledge, whoever asks, nor one that names no conversation", async () => {
+  test("a branch whose origin conversation was erased from the store still traces its copied turns to it", async () => {
+    const copied = await Effect.runPromise(Effect.gen(function* () {
+      const all = yield* Sessions
+      const as = yield* talk(ownerA, "My friend Person A lives in Porto.")
+      yield* keepTurn(as, 1)
+      const fork = yield* all.fork(as)
+      yield* eraseSources(yield* ownedKnowledgeSession(ownerA), [SourceId.make("s1")])
+      // The host erases the origin conversation; the branch stays.
+      yield* (yield* JournalErasure).erase(as)
+      return reason(yield* keepTurn(fork, 1))
+    }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(store()))), Effect.orDie))
+    expect(copied).toEqual(Option.some(NOT_CURATED.tombstoned))
+  })
+
+  test("a source of another person's conversation is not kept in an owner's knowledge, whoever asks; one that names no conversation is the host's to vouch for", async () => {
     const { other, unnamed, journal } = await Effect.runPromise(Effect.gen(function* () {
       const bs = yield* talk(ownerB, "My friend Person A lives in Porto.")
       // A trusted host's session under B's root, curated into A's knowledge by a host that passes A's id.
@@ -411,10 +425,11 @@ describe("an erased turn stays erased (ADR 0048)", () => {
       const session = yield* ownedKnowledgeSession(ownerA)
       const said = [{ by: "user" as const, text: "My friend Person A lives in Porto." }] as const
       const other = yield* curate(session, { said, at: NOON, from: { session: task, turn: TurnNumber.make(1) } })
-      const unnamed = yield* curate(session, { said, at: NOON })
-      return { other: other._tag === "Failed" ? other.reason : other._tag, unnamed: unnamed._tag === "Failed" ? unnamed.reason : unnamed._tag, journal: JSON.stringify(yield* ownedKnowledgeJournal(ownerA)) }
+      const afterOther = JSON.stringify(yield* ownedKnowledgeJournal(ownerA))
+      const unnamed = yield* curate(session, { said: [{ by: "host", text: "Person A has a parrot called Pip." }], at: NOON })
+      return { other: other._tag === "Failed" ? other.reason : other._tag, unnamed: unnamed._tag === "Failed" ? unnamed.reason : unnamed._tag, journal: afterOther }
     }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(store()))), Effect.orDie))
-    expect([other, unnamed]).toEqual([NOT_CURATED.otherOwner, NOT_CURATED.otherOwner])
+    expect([other, unnamed]).toEqual([NOT_CURATED.otherOwner, "Curated"])
     expect(journal).not.toContain("Porto")
   })
 

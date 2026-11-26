@@ -137,8 +137,9 @@ export const conversationOwner = Effect.fn("knowledge.conversation_owner")(funct
 
 /**
  * Where a session's turns were first said (`Lineage`, ADR 0048): the session, then, while it is a branch, the session
- * it was cut from up to the turn of its cut, and so on. A session the store does not hold ends the lineage there; a
- * chain that goes round, or past 64 sessions, is a defect.
+ * it was cut from up to the turn of its cut, and so on. The cut is read from the branch's own journal, which holds the
+ * copied records at their places: a session it was cut from that the store no longer holds is still named, and the
+ * lineage ends there. A chain that goes round, or past 64 sessions, is a defect.
  */
 const lineageOf = (sessions: Context.Service.Shape<typeof Sessions>, session: SessionId) => Effect.gen(function* () {
   const lineage: Array<{ readonly session: SessionId; readonly through: number }> = [...ownLineage(session)]
@@ -147,12 +148,10 @@ const lineageOf = (sessions: Context.Service.Shape<typeof Sessions>, session: Se
   while (Option.isSome(journal) && journal.value.header.branch !== undefined) {
     if (lineage.length > OWNER_CHAIN) return yield* Effect.die(new Error(`the branches of session ${session} go round, or past ${OWNER_CHAIN} sessions`))
     const branch = journal.value.header.branch
-    const parent = yield* heldJournal(sessions, branch.of)
-    if (Option.isNone(parent)) break
-    const cut = parent.value.events.find((event) => event.seq === branch.through)?.turn ?? 0
+    const cut = journal.value.events.find((event) => event.seq === branch.through)?.turn ?? 0
     through = Math.min(through, cut)
     lineage.push({ session: branch.of, through })
-    journal = parent
+    journal = yield* heldJournal(sessions, branch.of)
   }
   const done: Lineage = lineage
   return done
@@ -359,10 +358,12 @@ const curateStored = (session: SessionId, id: SourceId, attempt: number, options
  * left for `curateAgain`. A source that is a turn an erasure took out, by where it was first said (a branch's copy
  * of it too), is not stored (`NOT_CURATED.tombstoned`), and a context that may hold one is stored without it. Into
  * an owner's knowledge (`ownedKnowledgeId`), a source of a conversation whose owner (`conversationOwner`) is not that
- * owner, or cannot be told, is not stored (`NOT_CURATED.otherOwner`), whoever asks: a `plugin.` session is a trusted
- * host's, run only for the person whose root it is under. An interruption stores neither record, so the source stays
- * `Pending` and `curateAgain` can take it up; the turns that store the records are not cut short once begun, so what a
- * curation kept is never stored without its `plugin.knowledge.curated`.
+ * owner, or cannot be told (a chain of two people, a conversation the store no longer holds), is not stored
+ * (`NOT_CURATED.otherOwner`), whoever asks: a `plugin.` session is a trusted host's, run only for the person whose root
+ * it is under; a source that names no conversation (no `from`) is the host's to vouch for. A source that is not stored
+ * answers with the id it would have taken, which a later source takes. An interruption stores neither record, so the
+ * source stays `Pending` and `curateAgain` can take it up; the turns that store the records are not cut short once
+ * begun, so what a curation kept is never stored without its `plugin.knowledge.curated`.
  *
  * @public
  */
@@ -371,8 +372,9 @@ export const curate = Effect.fn("knowledge.curate")(function* (session: SessionI
   const from = source.from
   const lineage = from === undefined ? [] : yield* lineageOf(sessions, from.session)
   const owned = session.startsWith(OWNED_KNOWLEDGE_PREFIX)
-  // An owner's knowledge keeps only its owner's turns (ADR 0048): the conversation's owner is told by its root.
-  const ownersOwn = !owned || (from !== undefined && Option.exists(
+  // An owner's knowledge keeps only its owner's turns (ADR 0048): the conversation's owner is told by its root. A
+  // source of no conversation is the host's to vouch for.
+  const ownersOwn = !owned || from === undefined || (Option.exists(
     yield* conversationOwner(from.session).pipe(
       Effect.map(Option.some),
       Effect.catchTag("OwnerRefused", () => Effect.succeed(Option.none<OwnerId>())),

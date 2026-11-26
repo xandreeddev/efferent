@@ -93,10 +93,16 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
         ? sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}:${name}`}))`
         : sql`SELECT pg_advisory_xact_lock_shared(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}:${name}`}))`),
       generationOf: (name) => Effect.flatMap(sql`SELECT generation FROM ${generations} WHERE name = ${name}`, generationIn),
-      // One statement takes the row's lock whether or not the row was there: an insert, or an update that keeps it.
-      holdGeneration: (name) => sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 0)
-        ON CONFLICT (name) DO UPDATE SET generation = ${generations}.generation RETURNING generation`.pipe(
-        Effect.flatMap(generationIn),
+      // The row is locked without being written, so puts change nothing another transaction's snapshot can trip on: a
+      // `FOR UPDATE` of it, or, when there is none, an insert of it at 0 (whose conflict with a row made since a
+      // REPEATABLE READ snapshot fails as a drop since it does), then the `FOR UPDATE` again.
+      holdGeneration: (name) => Effect.gen(function* () {
+        const locked = sql`SELECT generation FROM ${generations} WHERE name = ${name} FOR UPDATE`
+        const held = yield* locked
+        if (held.length > 0) return yield* generationIn(held)
+        const made = yield* sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 0) ON CONFLICT (name) DO NOTHING RETURNING generation`
+        return yield* generationIn(made.length > 0 ? made : yield* locked)
+      }).pipe(
         Effect.map(Option.some),
         Effect.catchIf((error) => error.reason._tag === "SerializationError", () => Effect.succeed(Option.none<number>())),
       ),

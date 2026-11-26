@@ -94,6 +94,26 @@ describe("vectors in Postgres", () => {
     expect<unknown>(outcomes).toEqual([{ put: "erased", left: 0 }, { put: "erased", left: 0 }])
   }, 30_000)
 
+  test.skipIf(postgresOff)("a put in a host's REPEATABLE READ transaction after another connection's put into the space, and no drop, is kept", async () => {
+    const outcomes = await run(Effect.forEach([0, 1], (droppedBefore) => Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* spacesOn(schema, host)
+      const other = yield* spacesIn(schema)
+      const space = SpaceName.make("plugin.knowledge/owner-a")
+      for (let at = 0; at < droppedBefore; at += 1) yield* other.drop(space)
+      const before = yield* other.generation(space)
+      yield* other.space(space, before).put([{ key: VectorKey.make("first"), vector: [1, 0] }])
+      const put = yield* repeatableRead(host, Effect.gen(function* () {
+        const at = yield* mine.generation(space)
+        yield* other.space(space, at).put([{ key: VectorKey.make("another's"), vector: [0, 1] }])
+        return yield* Effect.result(mine.space(space, at).put([{ key: VectorKey.make("mine"), vector: [1, 1] }]))
+      }))
+      return put._tag === "Failure" ? (put.failure._tag === "VectorsRefused" ? put.failure.reason : put.failure.message) : "put"
+    }), { concurrency: 1 }))
+    expect<unknown>(outcomes).toEqual(["put", "put"])
+  }, 30_000)
+
   test.skipIf(postgresOff)("puts in a host's REPEATABLE READ transaction with no drop are kept, and a vector of numbers near a float's limit scores a finite cosine", async () => {
     const result = await run(Effect.gen(function* () {
       const schema = yield* freshSchema
