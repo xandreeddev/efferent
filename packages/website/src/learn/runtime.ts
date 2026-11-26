@@ -441,6 +441,7 @@ export class LessonRuntime {
       read: (id, from) => through((store) => store.read(id, from)),
       list: through((store) => store.list),
       fork: (header) => through((store) => store.fork(header)),
+      now: through((store) => store.now),
     })
     const Base = sessions().pipe(Layer.provideMerge(Layer.succeed(JournalStorage, delegating)), Layer.provideMerge(kernel()))
     const base = await Effect.runPromise(Layer.buildWithScope(Base, root))

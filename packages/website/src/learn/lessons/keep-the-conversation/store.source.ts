@@ -120,6 +120,10 @@ export const store = (storage, { prefix }) => {
           storage.setItem(headerKey(header.id), JSON.stringify(header))
           return Effect.void
         }),
+
+      // The clock an append stamps its event with. One tab writes this store, so the tab's clock
+      // is the store's: a program that compares a stored time with now asks here.
+      now: Clock.currentTimeMillis,
     }),
   )
 }`
