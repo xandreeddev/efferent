@@ -13,9 +13,10 @@ import type { FoundPassage, PassageEntry, PassageSearch, PassageSource, Passages
  * - `generation(owner)`: how many times an erasure took passages of the owner out (`Generation`, 0 before the first).
  * - `put(owner, source, model, entries, at)`: the source's passages, in order (places from 0), replacing every
  *   passage it had; whole or nothing. Each vector was made by `model`, which is kept beside it: vectors of one model
- *   are compared only with that model's, and an owner's vectors of one model are of one length. A text that is no
- *   `PassageText`, numbers that are no vector, vectors of another length than the put's first or the owner's other
- *   sources' of that model, and a model with no name are refused (`PassagesRefused`), and the source keeps what it
+ *   are compared only with that model's, and an owner's vectors of one model are of one length, the first put's, until
+ *   none of that model is left (ADR 0048: a source put again keeps it too). A text that is no
+ *   `PassageText`, numbers that are no vector, vectors of another length than the put's first or the owner's of that
+ *   model, and a model with no name are refused (`PassagesRefused`), and the source keeps what it
  *   had; so is a put when the owner's generation is no longer `at` (`erased`): a writer reads the generation before it
  *   reads the document, so nothing erased while it worked is put back.
  * - `nearest(owner, model, vector, { limit, sources? })`: the passages of that model whose vectors are most alike by

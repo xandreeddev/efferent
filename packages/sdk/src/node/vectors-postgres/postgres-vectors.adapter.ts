@@ -25,6 +25,9 @@ const unavailable = (what: string) => <A, R>(call: Effect.Effect<A, VectorsRefus
 const medium = (what: string) => <A, R>(call: Effect.Effect<A, SqlError.SqlError, R>): Effect.Effect<A, VectorsUnavailable, R> =>
   Effect.mapError(call, (error) => unavailableOf(what, error))
 
+/** The name a space's vectors' length is kept under in its generation row: a space has one model. */
+const SPACE_LENGTH = ""
+
 /** Rows decoded, or the store's defect: a row the store wrote that does not read back is no medium's failure. */
 const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Result.Result<A, unknown>, what: string) =>
   Effect.orDie(Effect.fromResult(Result.mapError(Result.all(rows.map(decode)), () => new Error(`${what} does not read back as the store wrote it`))))
@@ -41,17 +44,21 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
     (rows) => Effect.map(decoded(rows, decodeDims, "a vector's length"), (read) => Option.map(Arr.head(read), (row) => row.dims)))
   const store = VectorStore.of({
     put: (entries) => unavailable(`vectors could not be put in the space ${space}`)(own(Effect.gen(function* () {
-      // One put of a space at a time, so the first vector of a space sets its length once.
       yield* lock(space, true)
       // The space's generation row is locked until the put commits, and read as the database holds it now (ADR 0048):
       // a drop waits for the put, and a drop committed since a host's transaction began is seen, whatever its isolation.
-      if (Option.isSome(at)) {
-        const now = yield* index.holdGeneration(space)
-        if (!Option.contains(now, at.value)) {
-          return yield* Effect.fail(new VectorsRefused({ reason: "erased", message: `The space ${space} was dropped since generation ${at.value} was read: nothing of this put was kept.` }))
-        }
+      // The row holds the length of the space's vectors too, so two puts can never keep two lengths.
+      const held = yield* index.holdGeneration(space)
+      if (Option.isNone(held) || (Option.isSome(at) && held.value.generation !== at.value)) {
+        return yield* Effect.fail(new VectorsRefused({
+          reason: "erased",
+          message: `The space ${space} was dropped since ${Option.match(at, { onNone: () => "this transaction began", onSome: (one) => `generation ${one} was read` })}: nothing of this put was kept.`,
+        }))
       }
-      yield* Option.match(refusedPut(yield* dimensionOf, entries), { onNone: () => Effect.void, onSome: Effect.fail })
+      const length = Option.fromNullishOr(held.value.dims[SPACE_LENGTH])
+      yield* Option.match(refusedPut(length, entries), { onNone: () => Effect.void, onSome: Effect.fail })
+      const first = entries[0]
+      if (Option.isNone(length) && first !== undefined) yield* index.claimLength(space, SPACE_LENGTH, first.vector.length)
       // Each vector is kept at length 1 (or as the zeros it is), so pgvector's cosine never meets a square past a float.
       for (const entry of entries) {
         yield* sql`INSERT INTO ${vectors} (space, key, dims, vector) VALUES (${space}, ${entry.key}, ${entry.vector.length}, ${vectorText(unitVector(entry.vector))}::${vector})

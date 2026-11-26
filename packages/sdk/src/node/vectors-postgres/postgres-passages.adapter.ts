@@ -86,11 +86,15 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         yield* index.lock(owner, true)
         // The owner's generation row is locked until the put commits, and read as the database holds it now (ADR
         // 0048): an erasure waits for the put, and one committed since a host's transaction began is seen.
-        const now = yield* index.holdGeneration(owner)
-        if (!Option.contains(now, at)) {
+        const held = yield* index.holdGeneration(owner)
+        if (Option.isNone(held) || held.value.generation !== at) {
           return yield* Effect.fail(new PassagesRefused({ reason: "erased", message: `The owner's passages were erased since generation ${at} was read: nothing of this put was kept.` }))
         }
-        yield* Option.match(refusedPassagePut(model, yield* dimensionOf(owner, model, source), entries), { onNone: () => Effect.void, onSome: Effect.fail })
+        // The row holds the length of the owner's vectors of each model too, so two puts can never keep two lengths.
+        const length = Option.fromNullishOr(held.value.dims[model])
+        yield* Option.match(refusedPassagePut(model, length, entries), { onNone: () => Effect.void, onSome: Effect.fail })
+        const first = entries[0]
+        if (Option.isNone(length) && first !== undefined) yield* index.claimLength(owner, model, first.vector.length)
         yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
         // Each vector is kept at length 1 (or as the zeros it is), so pgvector's cosine never meets a square past a float.
         for (const [place, entry] of entries.entries()) {
@@ -140,9 +144,15 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         const owner = ownerKeyOf(named)
         yield* index.lock(owner, true)
         yield* index.countErased(owner)
-        yield* source === undefined
-          ? sql`DELETE FROM ${passages} WHERE owner = ${owner}`
-          : sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
+        if (source === undefined) {
+          yield* sql`DELETE FROM ${passages} WHERE owner = ${owner}`
+          return
+        }
+        yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source}`
+        // The lengths of the models the owner still holds vectors of stay; a model none is left of takes any again.
+        yield* sql`UPDATE ${index.table("generations")} SET dims = coalesce(
+          (SELECT jsonb_object_agg(model, dims) FROM (SELECT DISTINCT ON (model) model, dims FROM ${passages} WHERE owner = ${owner}) AS held),
+          '{}'::jsonb) WHERE name = ${owner}`
       }))),
     })
     // Each call is one span, `postgres_passages.<call>`.

@@ -48,12 +48,12 @@ export const POSTGRES_PASSAGES_STORE = "efferent.kernel.passages-postgres"
  * The layout of an index schema this release reads and writes: `store`, the marker's one row; `vectors` (a space, a
  * key, the vector's length and the vector, of length 1 or 0) or `passages` (an owner's hash, a source, a place, the
  * model, the text, the vector's length, the vector, of length 1 or 0, and the text's words); and `generations` (a
- * space's name or an owner's hash, and how many times it was erased). Layout 1, an earlier one with no `generations`
- * and owners by name, is refused, never migrated.
+ * space's name or an owner's hash, how many times it was erased, and the length of its vectors by model). An earlier
+ * layout (1, with no `generations` and owners by name; 2, with no lengths there) is refused, never migrated.
  *
  * @public
  */
-export const POSTGRES_INDEX_LAYOUT = 2
+export const POSTGRES_INDEX_LAYOUT = 3
 
 /**
  * The first key of every advisory lock an index takes (`pg_advisory_xact_lock(namespace, key)`): its own space of
@@ -75,5 +75,9 @@ export const StoreColumns = Schema.Struct({ columns: Schema.Int, ours: Schema.In
 export const ExtensionRow = Schema.Struct({ schema: Schema.String })
 /** The length of the vectors a space or an owner's model holds, when it holds one. */
 export const DimsRow = Schema.Struct({ dims: Schema.Int })
-/** How many times a space, or an owner's passages, were erased. */
-export const GenerationRow = Schema.Struct({ generation: Schema.Int })
+/**
+ * How many times a space, or an owner's passages, were erased, and the length of their vectors, by model (a space's
+ * under the empty name), each set by the first put after an erasure (ADR 0048).
+ */
+export const GenerationRow = Schema.Struct({ generation: Schema.Int, dims: Schema.Record(Schema.String, Schema.Int) })
+export type GenerationRow = typeof GenerationRow.Type

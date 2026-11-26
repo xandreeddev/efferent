@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Redacted, Schedule } from "effect"
 import { SqlClient } from "effect/sql"
 import { PgClient } from "@effect/sql-pg"
+import { INDEX_LOCK_NAMESPACE } from "./postgres-index.entity.js"
 
 /*
  * What the Postgres tests of the indexes and of erasure share: the database `EFFERENT_TEST_POSTGRES_URL` names (CI sets
@@ -22,9 +23,14 @@ export const hostClient = Effect.map(Effect.orDie(Layer.build(pgClient())), (bui
 export const repeatableRead = <A, E, R>(host: SqlClient.SqlClient, work: Effect.Effect<A, E, R>) =>
   host.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL REPEATABLE READ"))
 
-/** Wait until some statement of the database waits on a lock: what a test of a lock waits for, never a sleep. */
-export const someoneWaits = Effect.suspend(() => onDatabase((sql) => sql<{ readonly waiting: number }>`
-  SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid()`.pipe(
+/**
+ * Wait until a connection waits for the index's own lock of `name` in `schema` of `store` (its two keys, as
+ * `OpenedIndex.lock` takes it), not granted: what a test of a lock waits for, never a sleep, and never another lock.
+ */
+export const waitsOnLock = (store: string, schema: string, name: string) => Effect.suspend(() => onDatabase((sql) => sql<{ readonly waiting: number }>`
+  SELECT count(*)::int AS waiting FROM pg_locks
+  WHERE locktype = 'advisory' AND NOT granted AND objsubid = 2
+    AND classid::bigint = ${INDEX_LOCK_NAMESPACE} AND objid::bigint = (hashtext(${`${store}:${schema}:${name}`})::bigint & 4294967295)`.pipe(
   Effect.repeat({ until: (rows) => (rows[0]?.waiting ?? 0) > 0, schedule: Schedule.spaced("20 millis") }),
   Effect.timeout("10 seconds"),
 )))

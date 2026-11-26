@@ -13,10 +13,13 @@ const decodeExtension = Schema.decodeUnknownResult(ExtensionRow)
 /** The lock every index layer takes while it makes sure pgvector's extension is there: one for the whole database. */
 const EXTENSION_LOCK = "efferent.kernel:extension:vector"
 
+/** A name never erased, whose vectors have no length yet. */
+const UNTOUCHED: GenerationRow = { generation: 0, dims: {} }
+
 /** A generation's row read back, or the store's defect. */
 const generationIn = (rows: ReadonlyArray<unknown>) => Arr.match(rows, {
-  onEmpty: () => Effect.succeed(0),
-  onNonEmpty: ([row]) => Effect.orDie(Effect.map(Effect.fromResult(decodeGeneration(row)), (read) => read.generation)),
+  onEmpty: () => Effect.succeed(UNTOUCHED),
+  onNonEmpty: ([row]) => Effect.orDie(Effect.fromResult(decodeGeneration(row))),
 })
 
 /** An index schema, opened: its client, its tables, and pgvector's type, operator and norm, qualified by their schema. */
@@ -41,14 +44,16 @@ export interface OpenedIndex {
   /** How many times a name was erased (0 before the first), as a plain read: what a writer reads before it works. */
   readonly generationOf: (name: string) => Effect.Effect<number, SqlError.SqlError>
   /**
-   * The name's generation row locked in the open transaction until it ends (made at 0 when there is none) and its
-   * generation, read as the database holds it now (ADR 0048): an erasure that changed it since a host's transaction
-   * began fails the statement at REPEATABLE READ or above, which is none (`Option.none`), and is the latest at READ
-   * COMMITTED. A writer checks the generation it carries against this, in the transaction it writes in, never against
-   * a read of its snapshot.
+   * The name's generation row locked in the open transaction until it ends (made at 0, with no length, when there is
+   * none), its generation and its vectors' lengths, read as the database holds them now (ADR 0048): a change since a
+   * host's transaction began fails the statement at REPEATABLE READ or above, which is none (`Option.none`), and is the
+   * latest at READ COMMITTED. A writer checks the generation it carries and its vectors' length against this, in the
+   * transaction it writes in, never against a read of its snapshot.
    */
-  readonly holdGeneration: (name: string) => Effect.Effect<Option.Option<number>, SqlError.SqlError>
-  /** One more erasure of a name counted, its generation row locked until the open transaction ends. */
+  readonly holdGeneration: (name: string) => Effect.Effect<Option.Option<GenerationRow>, SqlError.SqlError>
+  /** The length of a name's vectors of `model` set, by the first put after an erasure, its row held. */
+  readonly claimLength: (name: string, model: string, length: number) => Effect.Effect<void, SqlError.SqlError>
+  /** One more erasure of a name counted and its lengths forgotten, its generation row locked until the open transaction ends. */
   readonly countErased: (name: string) => Effect.Effect<void, SqlError.SqlError>
 }
 
@@ -92,22 +97,24 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
       lock: (name, exclusive) => Effect.asVoid(exclusive
         ? sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}:${name}`}))`
         : sql`SELECT pg_advisory_xact_lock_shared(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}:${name}`}))`),
-      generationOf: (name) => Effect.flatMap(sql`SELECT generation FROM ${generations} WHERE name = ${name}`, generationIn),
+      generationOf: (name) => Effect.map(Effect.flatMap(sql`SELECT generation, dims FROM ${generations} WHERE name = ${name}`, generationIn), (row) => row.generation),
       // The row is locked without being written, so puts change nothing another transaction's snapshot can trip on: a
       // `FOR UPDATE` of it, or, when there is none, an insert of it at 0 (whose conflict with a row made since a
-      // REPEATABLE READ snapshot fails as a drop since it does), then the `FOR UPDATE` again.
+      // REPEATABLE READ snapshot fails as a drop since it does), then the `FOR UPDATE` again. Only the first put after
+      // an erasure writes it, to set its vectors' length (`claimLength`).
       holdGeneration: (name) => Effect.gen(function* () {
-        const locked = sql`SELECT generation FROM ${generations} WHERE name = ${name} FOR UPDATE`
+        const locked = sql`SELECT generation, dims FROM ${generations} WHERE name = ${name} FOR UPDATE`
         const held = yield* locked
         if (held.length > 0) return yield* generationIn(held)
-        const made = yield* sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 0) ON CONFLICT (name) DO NOTHING RETURNING generation`
+        const made = yield* sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 0) ON CONFLICT (name) DO NOTHING RETURNING generation, dims`
         return yield* generationIn(made.length > 0 ? made : yield* locked)
       }).pipe(
         Effect.map(Option.some),
-        Effect.catchIf((error) => error.reason._tag === "SerializationError", () => Effect.succeed(Option.none<number>())),
+        Effect.catchIf((error) => error.reason._tag === "SerializationError", () => Effect.succeed(Option.none<GenerationRow>())),
       ),
+      claimLength: (name, model, length) => Effect.asVoid(sql`UPDATE ${generations} SET dims = dims || jsonb_build_object(${model}::text, ${length}::int) WHERE name = ${name}`),
       countErased: (name) => Effect.asVoid(sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 1)
-        ON CONFLICT (name) DO UPDATE SET generation = ${generations}.generation + 1`),
+        ON CONFLICT (name) DO UPDATE SET generation = ${generations}.generation + 1, dims = '{}'::jsonb`),
     }
     yield* sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${`${store}:${schema}`}))`
     const read = yield* sql`
@@ -121,7 +128,7 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
     if (found.tables === 0) {
       if (!found.there) yield* sql`CREATE SCHEMA ${sql(schema)}`
       yield* sql`CREATE TABLE ${table("store")} (store text NOT NULL, layout integer NOT NULL)`
-      yield* sql`CREATE TABLE ${generations} (name text NOT NULL PRIMARY KEY, generation integer NOT NULL)`
+      yield* sql`CREATE TABLE ${generations} (name text NOT NULL PRIMARY KEY, generation integer NOT NULL, dims jsonb NOT NULL DEFAULT '{}'::jsonb)`
       yield* create(index)
       yield* sql`INSERT INTO ${table("store")} (store, layout) VALUES (${store}, ${POSTGRES_INDEX_LAYOUT})`
       return index

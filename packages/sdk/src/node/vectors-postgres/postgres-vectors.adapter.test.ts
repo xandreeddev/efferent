@@ -10,7 +10,7 @@ import { postgresPassages } from "./postgres-passages.adapter.js"
 import { POSTGRES_INDEX_LAYOUT, POSTGRES_VECTORS_STORE } from "./postgres-index.entity.js"
 import { indexSchemaProblem, vectorText } from "./postgres-index.entity.functions.js"
 import { postgresVectors } from "./postgres-vectors.adapter.js"
-import { freshSchema, hostClient, onDatabase, pgClient, postgresOff, repeatableRead, rowsHolding, someoneWaits } from "./postgres.testing.js"
+import { freshSchema, hostClient, onDatabase, pgClient, postgresOff, repeatableRead, rowsHolding, waitsOnLock } from "./postgres.testing.js"
 
 /*
  * Vectors in Postgres with pgvector (ADR 0047), over `@effect/sql-pg`, against the database `EFFERENT_TEST_POSTGRES_URL`
@@ -66,7 +66,7 @@ describe("vectors in Postgres", () => {
       yield* Deferred.await(put)
       // Another connection's drop waits on what the put holds.
       const dropping = yield* Effect.forkScoped(other.drop(space))
-      yield* someoneWaits
+      yield* waitsOnLock(POSTGRES_VECTORS_STORE, schema, space)
       yield* Deferred.succeed(commit, undefined)
       yield* Fiber.join(holding)
       yield* Fiber.join(dropping)
@@ -112,6 +112,27 @@ describe("vectors in Postgres", () => {
       return put._tag === "Failure" ? (put.failure._tag === "VectorsRefused" ? put.failure.reason : put.failure.message) : "put"
     }), { concurrency: 1 }))
     expect<unknown>(outcomes).toEqual(["put", "put"])
+  }, 30_000)
+
+  test.skipIf(postgresOff)("a host's REPEATABLE READ transaction never keeps a second length: another connection's first vector, put since its snapshot, refuses its own of another length", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* spacesOn(schema, host)
+      const other = yield* spacesIn(schema)
+      const space = SpaceName.make("plugin.knowledge/owner-a")
+      // A space dropped once holds no vector, and its generation row is there before the host's snapshot.
+      yield* other.drop(space)
+      const put = yield* repeatableRead(host, Effect.gen(function* () {
+        // The host's snapshot is taken before the space holds a vector; another connection then puts one of two numbers.
+        const at = yield* mine.generation(space)
+        yield* other.space(space, at).put([{ key: VectorKey.make("two numbers"), vector: [1, 0] }])
+        return yield* Effect.result(mine.space(space, at).put([{ key: VectorKey.make("three numbers"), vector: [1, 0, 0] }]))
+      }))
+      const lengths = yield* onDatabase((sql) => sql<{ readonly dims: number }>`SELECT DISTINCT dims FROM ${sql(`${schema}.vectors`)} ORDER BY dims`)
+      return { refused: put._tag === "Failure", lengths: lengths.map((row) => row.dims) }
+    }))
+    expect<unknown>(result).toEqual({ refused: true, lengths: [2] })
   }, 30_000)
 
   test.skipIf(postgresOff)("puts in a host's REPEATABLE READ transaction with no drop are kept, and a vector of numbers near a float's limit scores a finite cosine", async () => {

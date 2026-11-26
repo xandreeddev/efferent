@@ -30,9 +30,9 @@ interface Held {
 
 const FIRST = Generation.make(0)
 
-/** The length of an owner's vectors of a model, among the rows of sources other than `except`. */
-const dimensionOf = (rows: ReadonlyArray<Row>, owner: OwnerId, model: string, except?: PassageSource): Option.Option<number> =>
-  Option.map(Option.fromNullishOr(rows.find((row) => row.owner === owner && row.model === model && row.source !== except)), (row) => row.vector.length)
+/** The length of an owner's vectors of a model, while the owner holds any (ADR 0048: kept until they are erased). */
+const dimensionOf = (rows: ReadonlyArray<Row>, owner: OwnerId, model: string): Option.Option<number> =>
+  Option.map(Option.fromNullishOr(rows.find((row) => row.owner === owner && row.model === model)), (row) => row.vector.length)
 
 /**
  * Passages kept in memory (ADR 0047): `PassageStore` over rows in one `Ref`, gone when the layer's scope closes. A
@@ -48,7 +48,7 @@ export const inMemoryPassages = (): Layer.Layer<PassageStore> => Layer.effect(Pa
     if ((now.generations.get(ownerKeyOf(owner)) ?? FIRST) !== at) {
       return [Effect.fail(new PassagesRefused({ reason: "erased", message: `The owner's passages were erased since generation ${at} was read: nothing of this put was kept.` })), now]
     }
-    return Option.match(refusedPassagePut(model, dimensionOf(now.rows, owner, model, source), entries), {
+    return Option.match(refusedPassagePut(model, dimensionOf(now.rows, owner, model), entries), {
       onSome: (refused) => [Effect.fail(refused), now],
       onNone: () => [Effect.void, {
         ...now,

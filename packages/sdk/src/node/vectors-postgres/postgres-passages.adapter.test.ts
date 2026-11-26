@@ -7,7 +7,8 @@ import {
 } from "../../index.js"
 import { failedChecks } from "../testing.js"
 import { postgresPassages } from "./postgres-passages.adapter.js"
-import { freshSchema, hostClient, pgClient, postgresOff, repeatableRead, rowsHolding, someoneWaits } from "./postgres.testing.js"
+import { POSTGRES_PASSAGES_STORE } from "./postgres-index.entity.js"
+import { freshSchema, hostClient, onDatabase, pgClient, postgresOff, repeatableRead, rowsHolding, waitsOnLock } from "./postgres.testing.js"
 
 /*
  * Passages in Postgres (ADR 0047), over `@effect/sql-pg` and pgvector, against the database
@@ -82,7 +83,7 @@ describe("passages in Postgres", () => {
       yield* Deferred.await(put)
       // Another connection's erasure waits on what the put holds.
       const erasing = yield* Effect.forkScoped(other.erase(ana))
-      yield* someoneWaits
+      yield* waitsOnLock(POSTGRES_PASSAGES_STORE, schema, ownerKeyOf(ana))
       yield* Deferred.succeed(commit, undefined)
       yield* Fiber.join(holding)
       yield* Fiber.join(erasing)
@@ -107,6 +108,40 @@ describe("passages in Postgres", () => {
       return { put: put._tag === "Failure" ? (put.failure._tag === "PassagesRefused" ? put.failure.reason : put.failure.message) : "put", left: yield* rowsHolding(schema, "passages", "text", "before the erasure") }
     }), { concurrency: 1 })))
     expect<unknown>(outcomes).toEqual([{ put: "erased", left: 0 }, { put: "erased", left: 0 }])
+  }, 30_000)
+
+  test.skipIf(postgresOff)("a host's REPEATABLE READ transaction never keeps a second length of a model: another connection's first passage, put since its snapshot, refuses its own of another length", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* storeOn(schema, host)
+      const other = yield* storeIn(schema)
+      // An owner erased once holds no passage, and their generation row is there before the host's snapshot.
+      yield* other.erase(ana)
+      const put = yield* repeatableRead(host, Effect.gen(function* () {
+        // The host's snapshot is taken before the owner holds a passage; another connection then puts one of two numbers.
+        const at = yield* mine.generation(ana)
+        yield* other.put(ana, PassageSource.make("doc-1"), "passages-model", [{ text: PassageText.make("two numbers long"), vector: [1, 0] }], at)
+        return yield* Effect.result(mine.put(ana, PassageSource.make("doc-2"), "passages-model", [{ text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], at))
+      }))
+      const lengths = yield* onDatabase((sql) => sql<{ readonly dims: number }>`SELECT DISTINCT dims FROM ${sql(`${schema}.passages`)} ORDER BY dims`)
+      return { refused: put._tag === "Failure", lengths: lengths.map((row) => row.dims) }
+    })))
+    expect<unknown>(result).toEqual({ refused: true, lengths: [2] })
+  }, 30_000)
+
+  test.skipIf(postgresOff)("a model's length stays while the owner holds a passage of it, and is free again once none is left", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const store = yield* storeIn(schema)
+      const at = () => store.generation(ana)
+      yield* store.put(ana, PassageSource.make("doc-1"), "passages-model", [{ text: PassageText.make("two numbers long"), vector: [1, 0] }], yield* at())
+      const replaced = yield* Effect.result(store.put(ana, PassageSource.make("doc-1"), "passages-model", [{ text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], yield* at()))
+      yield* store.erase(ana, PassageSource.make("doc-1"))
+      const after = yield* Effect.result(store.put(ana, PassageSource.make("doc-2"), "passages-model", [{ text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], yield* at()))
+      return { replaced: replaced._tag === "Failure" ? (replaced.failure._tag === "PassagesRefused" ? replaced.failure.reason : replaced.failure.message) : "put", after: after._tag }
+    })))
+    expect<unknown>(result).toEqual({ replaced: "dimension", after: "Success" })
   }, 30_000)
 
   test.skipIf(postgresOff)("an owner is kept by their hash: no row or generation of the store holds their name, before or after an erasure", async () => {
