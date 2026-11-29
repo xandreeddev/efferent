@@ -527,8 +527,10 @@ imports `node:path` and must be caught.
   a wait, by curation and `curateAgain` alike, while a source stored before
   its own is `Pending`, stored after the last tombstone and less than
   `inFlight` ago, `CURATION_IN_FLIGHT` two minutes, by `JournalStorage.now`,
-  so a correction is curated with what the extraction before it kept, in
-  any process; a replacement holds what it ends in its own record,
+  so a correction curated soon after the turn it corrects is curated with
+  what that turn kept, in any process, an order that holds only within
+  `inFlight` of the earlier source's record, never for an old source taken
+  up again or the far end of a backlog; a replacement holds what it ends in its own record,
   `MemoryData.replaces`, `MemoryReplaces`, one append, read by the fold,
   `endedBy`, `keptFrom` and `erasureOf`, which rewrites it without an erased
   memory)
@@ -1077,7 +1079,8 @@ imports `node:path` and must be caught.
   and a review with no JSON object; a curation cut short and taken up by
   `curateAgain`; the knowledge session made once; nothing kept or named; a
   failing listener; the wrapper kit; options refused; `type-level:`
-  `withKnowledge` needs `Sessions`, `curate` `Sessions` and `Curator`),
+  `withKnowledge` needs `Sessions`, `curate` `Sessions`, `Curator` and
+  `JournalStorage`),
   `knowledge-meaning` (recall by meaning over e5-small-v2's vectors recorded
   in `fixtures/knowledge-vectors.json` by
   `scripts/record-knowledge-vectors.mjs`, through `recordedEmbedder` and

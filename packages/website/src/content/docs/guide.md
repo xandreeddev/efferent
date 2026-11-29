@@ -1648,14 +1648,16 @@ the source it gives back is the one stored and sent to the curator, and
 none stores nothing at all and answers `Failed` with
 `NOT_CURATED.screened`
 ([ADR 0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)).
-Curations of one knowledge run in the order their sources were stored:
-before its curator is asked, `curate` (and `curateAgain`) waits while a
+Before its curator is asked, `curate` (and `curateAgain`) waits while a
 source stored before its own is not curated yet and was stored less than
 `inFlight` ago (`CURATION_IN_FLIGHT`, two minutes, by the store's clock,
 so the step needs `JournalStorage`), in this process or another. So a
-correction ("she moved to Braga") is curated with what the turn before it
-kept in view, and ends it; a memory that replaces others holds them in its
-own record (`replaces`), so no crash leaves both standing.
+correction ("she moved to Braga") curated soon after the turn before it is
+curated with what that turn kept in view, and ends it. The order holds
+only within `inFlight` of an earlier source being stored: a source older
+than that (taken up again with `curateAgain`, or the far end of a backlog)
+holds nothing back. A memory that replaces others holds them in its own
+record (`replaces`), so no crash leaves both standing.
 Review is on by default: on ADR 0022's 40
 scripted turns, 39 were right with it and 36 without. The parts it is made
 of are the contract's, and a host may put them together itself:

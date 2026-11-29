@@ -96,18 +96,24 @@ had to reach past the contracts, or could not do what it needed at all:
   memory rewrites the replacement without it (`erasureOf`, read so at once by `visibleRecords`), as an end naming an
   erased memory is taken out (ADR 0048). An optional key, so no format change: a journal of today's format decodes as
   it did, and a kernel before this one reads the replacement's record and passes over the key, as it reads a
-  cancelled end as interrupted (ADR 0041).
+  cancelled end as interrupted (ADR 0041): it reads the replaced memory as standing beside its replacement, both
+  recalled, until a later curation ends it.
 - **A curation waits for the one under way before it, in this process or another.** Before its curator is asked,
   `curate` and `curateAgain` read the knowledge session, and wait while a source stored before theirs is `Pending`,
   was stored after the session's last tombstone, and less than `CurateOptions.inFlight` ago (`CURATION_IN_FLIGHT`, two
   minutes) by the store's clock (`JournalStorage.now`, ADR 0043, so the step needs `JournalStorage`): its curation is
   taken to be under way. They read again after a pause that doubles from 25 milliseconds to a second, never past the
-  moment the earliest such source stops counting. So a correction is curated with what the extraction before it kept
-  in view, and ends it: the stored source is the record of the curation under way, which every process reads
-  (above). The order is the order the host stored its sources in, which is the order it called `curate`. A curation
-  that died, or a source an erasure left waiting (a tombstone after it reset it, or made its curation store
-  nothing), holds a later one back `inFlight` at most from when it was stored; a host that knows it dead takes it up
-  with `curateAgain`, which waits for nothing before it.
+  moment the earliest such source stops counting. So a correction curated soon after the turn it corrects is curated
+  with what that turn's extraction kept in view, and ends it: the stored source is the record of the curation under
+  way, which every process reads (above). The order is the order the host stored its sources in, which is the order
+  it called `curate`, and it holds only within `inFlight` of an earlier source being stored: the lease is counted
+  from the source's record, not from when its curation began, so it cannot tell a source queued from one with its
+  curator. A source older than that holds nothing back: one taken up again with `curateAgain` long after it was
+  stored races a correction curated at the same time, as before this record, and so does the third of three sources
+  stored at once whose two curations before it take longer than `inFlight` together. A curation that died, or a
+  source an erasure left waiting (a tombstone after it reset it, or made its curation store nothing), holds a later
+  one back `inFlight` at most from when it was stored; a host that knows it dead takes it up with `curateAgain`,
+  which waits for nothing before it.
 - **A tombstone records the drop it owes, and `finishOwnedErasures` makes it.** An owned erasure
   (`eraseOwnedKnowledge`, `eraseOwnedSources`, `eraseOwnedConversation`) reads the owner's space's generation in its
   turn, just before its tombstone, and records it there (`KnowledgeTombstoneData.drop`, an optional key: a reader that
@@ -184,8 +190,10 @@ had to reach past the contracts, or could not do what it needed at all:
 - `erasableInProcessJournal` and `erasablePostgresJournal` provide `SessionIndex` beside what they did; the plain
   journals' types are unchanged. The first open of a large journal schema by this release builds the index once, under
   the journal's statement timeout.
-- An owner's curations run one after another, in the order their sources were stored: a request's curation waits for
-  the one before it, two model calls at most. A host whose program died inside a curation finds the next one waiting
+- An owner's curations of sources stored within `inFlight` of each other run in the order the sources were stored: a
+  request's curation waits for the one before it, two model calls at most. Past `inFlight` nothing is ordered (above):
+  a host that curates a backlog, or takes an old source up with `curateAgain`, does it before it curates new sources,
+  or one at a time. A host whose program died inside a curation finds the next one waiting
   up to two minutes, or takes the source up with `curateAgain` first (the learn track does, each turn). `curate` and
   `curateAgain` need `JournalStorage`, which every host that runs them provides. A host or a test that stores sources
   of its own that no curation settles passes `inFlight` (`"0 millis"` turns the wait off).
