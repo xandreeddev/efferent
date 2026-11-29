@@ -18,7 +18,8 @@
   space or owner in the index's own namespace, a search reads its length and scores under it shared, each schema
   keeps a `generations` table, with the vectors' lengths, at layout 3, passages are keyed by the owner's hash and take
   an `OwnerId`, an owner's vectors of a model keep their length until none of that model is left, and vectors are kept
-  at length 1; a number past a 32-bit float is no vector.
+  at length 1; a number past a 32-bit float is no vector; a drop or an erasure inside a host's transaction above READ
+  COMMITTED is refused (`ErasureRefused`).
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context

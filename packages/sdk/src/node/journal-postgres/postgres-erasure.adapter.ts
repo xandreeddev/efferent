@@ -85,7 +85,8 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
    */
   const refuseSnapshot = (what: string) => Effect.flatMap(sql`SELECT current_setting('transaction_isolation') AS isolation`, (rows) => Effect.flatMap(
     Effect.orDie(Effect.fromResult(decodeIsolation(rows[0]))),
-    ({ isolation }) => isolation === "read committed"
+    // Postgres runs READ UNCOMMITTED as READ COMMITTED: neither reads a snapshot.
+    ({ isolation }) => isolation === "read committed" || isolation === "read uncommitted"
       ? Effect.void
       : Effect.fail(new ErasureRefused({
         reason: "isolation",

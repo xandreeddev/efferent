@@ -108,16 +108,17 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         const first = entries[0]
         if (Option.isNone(length) && first !== undefined) yield* index.claimLength(owner, model, first.vector.length)
         const replaced = yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source} RETURNING model`
-        // A model none of whose vectors the owner holds once these are gone takes any length again, as the store in
-        // memory measures it (ADR 0048). Read at READ COMMITTED alone: a host's snapshot may not see another
-        // connection's rows of that model, so there the length is kept, which refuses more and never keeps two.
-        const gone = Arr.dedupe((yield* decoded(replaced, decodeModel, "a replaced passage's model")).map((row) => row.model)).filter((one) => one !== model)
-        if (gone.length > 0 && (yield* index.readCommitted)) yield* releaseLengths(owner)
         // Each vector is kept at length 1 (or as the zeros it is), so pgvector's cosine never meets a square past a float.
         for (const [place, entry] of entries.entries()) {
           yield* sql`INSERT INTO ${passages} (owner, source, place, model, text, dims, vector)
             VALUES (${owner}, ${source}, ${place}, ${model}, ${entry.text}, ${entry.vector.length}, ${vectorText(unitVector(entry.vector))}::${vector})`
         }
+        // A model none of whose vectors the owner holds once these are replaced takes any length again, as the store in
+        // memory measures it (ADR 0048); the put's own model is held by the rows just inserted. Read at READ COMMITTED
+        // alone: a host's snapshot may not see another connection's rows of that model, so there the length is kept,
+        // which refuses more and never keeps two.
+        const gone = Arr.dedupe((yield* decoded(replaced, decodeModel, "a replaced passage's model")).map((row) => row.model)).filter((one) => one !== model)
+        if (gone.length > 0 && (yield* index.readCommitted)) yield* releaseLengths(owner)
       }))),
       // The length is checked and the passages scored in one transaction under a shared lock of the owner: no put
       // commits between the two statements, so the length checked is the length scored.

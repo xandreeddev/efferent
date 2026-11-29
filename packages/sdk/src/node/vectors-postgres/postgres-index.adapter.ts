@@ -66,6 +66,9 @@ export interface OpenedIndex {
   readonly refuseSnapshot: (what: string) => Effect.Effect<void, ErasureRefused | SqlError.SqlError>
 }
 
+/** The isolations that read no snapshot: Postgres runs READ UNCOMMITTED as READ COMMITTED. */
+const READ_COMMITTED: ReadonlySet<string> = new Set(["read committed", "read uncommitted"])
+
 /** The isolation of the open transaction, as Postgres names it (`read committed`, `repeatable read`, `serializable`). */
 const isolationOf = (sql: SqlClient.SqlClient) =>
   Effect.flatMap(sql`SELECT current_setting('transaction_isolation') AS isolation`, (rows) => Effect.orDie(Effect.fromResult(decodeIsolation(rows[0]))))
@@ -128,8 +131,8 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
       claimLength: (name, model, length) => Effect.asVoid(sql`UPDATE ${generations} SET dims = dims || jsonb_build_object(${model}::text, ${length}::int) WHERE name = ${name}`),
       countErased: (name) => Effect.asVoid(sql`INSERT INTO ${generations} (name, generation) VALUES (${name}, 1)
         ON CONFLICT (name) DO UPDATE SET generation = ${generations}.generation + 1, dims = '{}'::jsonb`),
-      readCommitted: Effect.map(isolationOf(sql), (row) => row.isolation === "read committed"),
-      refuseSnapshot: (what) => Effect.flatMap(isolationOf(sql), ({ isolation }) => isolation === "read committed"
+      readCommitted: Effect.map(isolationOf(sql), (row) => READ_COMMITTED.has(row.isolation)),
+      refuseSnapshot: (what) => Effect.flatMap(isolationOf(sql), ({ isolation }) => READ_COMMITTED.has(isolation)
         ? Effect.void
         : Effect.fail(new ErasureRefused({
           reason: "isolation",
