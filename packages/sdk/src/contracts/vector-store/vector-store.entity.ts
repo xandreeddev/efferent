@@ -22,6 +22,15 @@ export const VectorKey = Schema.String.check(Schema.isMinLength(1), Schema.isMax
 export type VectorKey = typeof VectorKey.Type
 
 /**
+ * The name of a space of a `VectorSpaces` (ADR 0047): any text of one or more characters, the caller's own. Recall
+ * per owner names an owner's space after the owner's knowledge session (`ownedKnowledgeId`).
+ *
+ * @public
+ */
+export const SpaceName = Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand("SpaceName"))
+export type SpaceName = typeof SpaceName.Type
+
+/**
  * A vector to keep, under its key.
  *
  * @public
@@ -50,11 +59,12 @@ export interface SearchOptions {
 
 /**
  * Why a store refused a put or a search: a vector of another length than the store's (`dimension`), numbers that are
- * no vector (`vector`), a key that is no key (`key`), or a limit that is no whole number of at least 1 (`limit`).
+ * no vector (`vector`), a key that is no key (`key`), a limit that is no whole number of at least 1 (`limit`), or a
+ * put into a space of `VectorSpaces` that was dropped since the put read its generation (`erased`, ADR 0046).
  *
  * @public
  */
-export const RefusedBecause = Schema.Literals(["dimension", "vector", "key", "limit"])
+export const RefusedBecause = Schema.Literals(["dimension", "vector", "key", "limit", "erased"])
 export type RefusedBecause = typeof RefusedBecause.Type
 
 /**

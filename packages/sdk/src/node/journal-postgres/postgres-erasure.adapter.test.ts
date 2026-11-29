@@ -1,0 +1,166 @@
+import { describe, expect, test } from "bun:test"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schedule, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import { assistantMessage, JOURNAL_FORMAT, JournalStorage, kernel, Owner, Seq, SessionId, Sessions, stored, StoredEvent, TurnNumber, userMessage } from "@xandreed/core"
+import type { Scope } from "effect"
+import {
+  conversationOwner, curate, Curator, eraseKnowledgeOf, eraseSources, JournalErasure, journalErasureConformance, knowledgeErasedEvent, knowledgeOf, ownedKnowledgeId, ownedKnowledgeJournal,
+  ownedKnowledgeSession, OwnerId, sessions, SourceId, standing, turnSource, turnsOf,
+} from "../../index.js"
+import { failedChecks } from "../testing.js"
+import { freshSchema, hostClient, onDatabase, pgClient, postgresOff, repeatableRead, rowsHolding } from "../vectors-postgres/postgres.testing.js"
+import { erasablePostgresJournal, postgresJournalErasure } from "./postgres-erasure.adapter.js"
+
+/*
+ * Erasure of journals kept in Postgres (ADR 0046), over `@effect/sql-pg`, against the database
+ * `EFFERENT_TEST_POSTGRES_URL` names: the erasure kit, a fresh schema per check; a schema with no journal refused; an
+ * owner's knowledge curated, a source of it erased and then the owner, with no row left that holds their words.
+ */
+
+type StorageShape = Context.Service.Shape<typeof JournalStorage>
+type ErasureShape = Context.Service.Shape<typeof JournalErasure>
+
+/** The journal and its erasure over a schema, on one client of their own. */
+const storeIn = (schema: string) => erasablePostgresJournal({ schema }).pipe(Layer.provide(pgClient()))
+const openIn = (schema: string): Effect.Effect<{ readonly storage: StorageShape; readonly erasure: ErasureShape }, never, Scope.Scope> =>
+  Effect.map(Effect.orDie(Layer.build(storeIn(schema))), (built) => ({ storage: Context.get(built, JournalStorage), erasure: Context.get(built, JournalErasure) }))
+
+const ana = OwnerId.make("owner-a")
+const anasHeader = Owner.make("owner-a")
+const reply = (said: string) => said.includes("moved to Braga")
+  ? `{"entities":[{"key":"a","name":"Braga","kind":"place"}],"aliases":[],"memories":[{"kind":"fact","text":"Ana Silva lives in Braga.","about":["n2","a"],"quote":"she moved to Braga last month","by":"user","on":null,"ends":["m1"],"why":"changed"}],"restates":[],"forget":[]}`
+  : `{"entities":[{"key":"a","name":"Ana Silva","kind":"person"},{"key":"b","name":"Porto","kind":"place"}],"aliases":[],"memories":[{"kind":"fact","text":"Ana Silva lives in Porto.","about":["a","b"],"quote":"Ana Silva lives in Porto","by":"user","on":null,"ends":[],"why":null}],"restates":[],"forget":[]}`
+const curator = Layer.succeed(Curator, Curator.of({ curate: ({ prompt }) => Effect.succeed(reply(prompt.slice(prompt.indexOf("<this-turn>"), prompt.indexOf("</this-turn>")))) }))
+
+describe("erasure of journals in Postgres", () => {
+  test.skipIf(postgresOff)("passes the erasure kit", async () => {
+    expect(await failedChecks(journalErasureConformance({ open: Effect.flatMap(freshSchema, openIn) }))).toEqual([])
+  }, 60_000)
+
+  test.skipIf(postgresOff)("a schema that holds no journal is refused, and nothing is made in it", async () => {
+    const refusal = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      return yield* Effect.flip(Layer.build(postgresJournalErasure({ schema }).pipe(Layer.provide(pgClient()))))
+    })))
+    expect(refusal.reason).toBe("Format")
+  }, 30_000)
+
+  test.skipIf(postgresOff)("an owner's source erased, then the owner: no row holds what they said, and the session is left with no word of it", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      return yield* Effect.gen(function* () {
+        const all = yield* Sessions
+        const conversation = yield* all.create({ owner: ana })
+        for (const message of ["My friend Ana Silva lives in Porto.", "And she moved to Braga last month."]) {
+          yield* all.turn(conversation, (open) => Effect.andThen(open.append(userMessage(message)), open.append(assistantMessage("Noted."))))
+        }
+        const session = yield* ownedKnowledgeSession(yield* conversationOwner(conversation))
+        for (const turn of [1, 2]) {
+          const said = Option.getOrThrow(turnSource(turnsOf((yield* all.read(conversation)).events), TurnNumber.make(turn)))
+          yield* curate(session, { said: said.said, ...(said.context === undefined ? {} : { context: said.context }), at: Date.parse("2026-11-20T12:00:00Z"), from: { session: conversation, turn: TurnNumber.make(turn) } })
+        }
+        /** The rows of the owner's knowledge session that hold a text, as the database counts them. */
+        const held = (text: string) => onDatabase((sql) => Effect.map(
+          sql<{ readonly n: number }>`SELECT count(*)::int AS n FROM ${sql(`${schema}.events`)} WHERE session = ${session} AND position(${text} in event) > 0`,
+          (rows) => rows[0]?.n ?? -1,
+        ))
+        // The first source: its turn is also the second source's context.
+        const porto = yield* held("Porto")
+        const first = knowledgeOf(yield* ownedKnowledgeJournal(ana)).sources.map((one) => one.source.id).slice(0, 1)
+        yield* eraseSources(session, first)
+        const left = standing(knowledgeOf(yield* ownedKnowledgeJournal(ana))).map((one) => one.text)
+        const portoAfter = yield* held("Porto")
+        const braga = yield* held("Braga")
+        yield* eraseKnowledgeOf(ana)
+        // The conversation is the host's to erase too (`JournalErasure.erase` of it); it is left here.
+        const bragaAfter = yield* held("Braga")
+        const namesLeft = yield* held("Ana Silva")
+        // The session stays, its records stubs that name sources and turns: no word of what they held.
+        const sessionsLeft = yield* rowsHolding(schema, "sessions", "id", ownedKnowledgeId(ana))
+        const knowledge = knowledgeOf(yield* ownedKnowledgeJournal(ana))
+        return { porto: porto > 1, left, portoAfter, braga: braga > 0, bragaAfter, sessionsLeft, namesLeft, knowledge: knowledge.memories.length + knowledge.sources.length }
+      }).pipe(Effect.provide(Layer.mergeAll(curator).pipe(Layer.provideMerge(sessions()), Layer.provideMerge(storeIn(schema)), Layer.provideMerge(kernel()))))
+    })))
+    // The second turn's curation, made with the first in view, was reset with it: nothing stands until it is curated again.
+    expect(result).toEqual({ porto: true, left: [], portoAfter: 0, braga: true, bragaAfter: 0, sessionsLeft: 1, namesLeft: 0, knowledge: 0 })
+  }, 30_000)
+
+  test.skipIf(postgresOff)("an erase while another connection's append to the session is not yet committed waits for it, and erases it too", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const { storage, erasure } = yield* openIn(schema)
+      const header = { id: SessionId.make("s-erased"), owner: anasHeader, createdAt: 1, format: JOURNAL_FORMAT }
+      yield* storage.create(header)
+      yield* storage.append(header.id, Seq.make(0), TurnNumber.make(1), userMessage("first"))
+      const theirs = yield* Schema.encodeUnknownEffect(Schema.fromJsonString(StoredEvent))({ seq: Seq.make(2), at: 1, turn: TurnNumber.make(1), ...userMessage("theirs") })
+      const inserted = yield* Deferred.make<void>()
+      const commit = yield* Deferred.make<void>()
+      // Another writer's transaction holds an insert at place 2, not yet committed: its key holds the session's row.
+      const other = yield* Effect.forkScoped(onDatabase((sql) => sql.withTransaction(Effect.gen(function* () {
+        yield* sql`INSERT INTO ${sql(`${schema}.events`)} (session, seq, event) VALUES (${header.id}, 2, ${theirs})`
+        yield* Deferred.succeed(inserted, undefined)
+        yield* Deferred.await(commit)
+      }))))
+      yield* Deferred.await(inserted)
+      const erasing = yield* Effect.forkScoped(erasure.erase(header.id))
+      // The erase waits on the session's row, which the other insert's key holds.
+      yield* onDatabase((sql) => sql<{ readonly waiting: number }>`
+        SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock' AND position(${schema} in query) > 0 AND query LIKE 'SELECT id FROM%'`.pipe(
+        Effect.repeat({ until: (rows) => (rows[0]?.waiting ?? 0) > 0, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("10 seconds"),
+      ))
+      yield* Deferred.succeed(commit, undefined)
+      yield* Fiber.join(other)
+      const erased = yield* Fiber.join(erasing)
+      return { erased, events: yield* rowsHolding(schema, "events", "session", "s-erased"), sessions: yield* rowsHolding(schema, "sessions", "id", "s-erased") }
+    })))
+    expect(result).toEqual({ erased: true, events: 0, sessions: 0 })
+  }, 30_000)
+
+  test.skipIf(postgresOff)("an erase or a redaction inside a host's REPEATABLE READ transaction is refused, with nothing changed: its snapshot could not see an event appended since", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const { storage } = yield* openIn(schema)
+      const host = yield* hostClient
+      const mine = Context.get(yield* Effect.orDie(Layer.build(postgresJournalErasure({ schema }).pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, host))))), JournalErasure)
+      const header = { id: SessionId.make("s-snapshot"), owner: anasHeader, createdAt: 1, format: JOURNAL_FORMAT }
+      yield* storage.create(header)
+      const first = yield* storage.append(header.id, Seq.make(0), TurnNumber.make(1), userMessage("first"))
+      const reasonOf = <A, E extends { readonly _tag: string }>(exit: Exit.Exit<A, E>) =>
+        Exit.match(exit, { onSuccess: () => "done", onFailure: (cause) => Option.match(Cause.findErrorOption(cause), { onNone: () => "defect", onSome: (error) => error._tag === "ErasureRefused" && Predicate.hasProperty(error, "reason") ? String(error.reason) : error._tag }) })
+      const refused = yield* repeatableRead(host, Effect.gen(function* () {
+        // The host's snapshot is taken; another connection then appends.
+        yield* host`SELECT 1`
+        yield* storage.append(header.id, Seq.make(1), TurnNumber.make(1), userMessage("appended since the snapshot"))
+        const erase = reasonOf(yield* Effect.exit(mine.erase(header.id)))
+        const redact = reasonOf(yield* Effect.exit(mine.redact(header.id, [{ place: first.seq, was: first, draft: userMessage("redacted") }])))
+        return { erase, redact }
+      }))
+      // At READ COMMITTED, the host's own transaction erases, what was appended since included.
+      const erased = yield* host.withTransaction(mine.erase(header.id))
+      return { refused, erased, events: yield* rowsHolding(schema, "events", "session", "s-snapshot") }
+    })))
+    expect(result).toEqual({ refused: { erase: "isolation", redact: "isolation" }, erased: true, events: 0 })
+  }, 30_000)
+
+  test.skipIf(postgresOff)("a redaction of more places than one statement takes parameters for is carried out whole, in one transaction", async () => {
+    const PLACES = 65_600
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const { storage, erasure } = yield* openIn(schema)
+      const header = { id: SessionId.make("s-many"), owner: anasHeader, createdAt: 1, format: JOURNAL_FORMAT }
+      yield* storage.create(header)
+      const record = stored(knowledgeErasedEvent, { sources: [] })
+      const eventAt = (seq: number): StoredEvent => ({ ...record, seq: Seq.make(seq), at: 1, turn: TurnNumber.make(1) })
+      const text = yield* Schema.encodeUnknownEffect(Schema.fromJsonString(StoredEvent))(eventAt(1))
+      // One event stored as the journal stores it, then its copies at every later place, made by the database.
+      yield* onDatabase((sql) => sql`INSERT INTO ${sql(`${schema}.events`)} (session, seq, event)
+        SELECT ${header.id}, g, jsonb_set(${text}::jsonb, '{seq}', to_jsonb(g))::text FROM generate_series(1, ${PLACES}) AS g`)
+      const draft = stored(knowledgeErasedEvent, { sources: [SourceId.make("s1")] })
+      yield* erasure.redact(header.id, Array.from({ length: PLACES }, (_, at) => ({ place: Seq.make(at + 1), was: eventAt(at + 1), draft })))
+      return yield* rowsHolding(schema, "events", "event", `"s1"`)
+    })))
+    expect(result).toBe(PLACES)
+  }, 180_000)
+})

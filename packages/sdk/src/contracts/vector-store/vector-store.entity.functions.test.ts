@@ -16,6 +16,10 @@ describe("what a store refuses", () => {
       .toEqual(Option.some(["dimension", "The vector of \"b\" is 3 numbers long, and this store's are 2. Nothing of this put was kept."]))
     expect(reasonAndWords(refusedPut(Option.none(), [{ key: key("a"), vector: [1, Number.NaN] }])))
       .toEqual(Option.some(["vector", "The vector of \"a\" is no vector: its number at 1 is NaN, not a finite number. Nothing of this put was kept."]))
+    // A number no 32-bit float holds: no store of vectors could keep it, so none is given it.
+    expect(reasonAndWords(refusedPut(Option.none(), [{ key: key("a"), vector: [1, -1e100] }])))
+      .toEqual(Option.some(["vector", "The vector of \"a\" is no vector: its number at 1 is -1e+100, more than a 32-bit float holds. Nothing of this put was kept."]))
+    expect(refusedPut(Option.none(), [{ key: key("a"), vector: [3.4e38, -3.4e38] }])).toEqual(Option.none())
     const long = Brand.nominal<VectorKey>()("k".repeat(401))
     expect(reasonAndWords(refusedPut(Option.none(), [{ key: long, vector: [1] }])))
       .toEqual(Option.some(["key", `${JSON.stringify("k".repeat(80))} [… 321 characters clipped] is no key: a key is 1 to 400 characters. Nothing of this put was kept.`]))

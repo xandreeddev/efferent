@@ -10,8 +10,8 @@ import { Option } from "effect"
 import { dataOf } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
 import {
-  aliasedEvent, curatedEvent, curationFailedEvent, entityEvent, estimateTokens, keptFrom, knowledgeNote, knowledgeOf, knowledgeRecalledEvent, memoryEndedEvent, memoryEvent,
-  memoryRestatedEvent, sourceEvent, standing, USER_ENTITY,
+  aliasedEvent, curatedEvent, curationFailedEvent, entityEvent, estimateTokens, keptFrom, knowledgeErasedEvent, knowledgeNote, knowledgeOf, knowledgeRecalledEvent, knowledgeTombstoneEvent,
+  memoryEndedEvent, memoryEvent, memoryRestatedEvent, sourceEvent, standing, USER_ENTITY, visibleRecords,
 } from "@xandreed/sdk"
 import type { Knowledge, KnowledgeRecalledData, KnownMemory } from "@xandreed/sdk"
 import type { Trace } from "./runtime.ts"
@@ -35,8 +35,13 @@ export interface RecallBoard {
 
 export const emptyRecalls = (chat: string): RecallBoard => ({ chat, recalls: [], records: [] })
 
-/** The knowledge session's records, by their names: what `knowledgeOf` reads. */
-const KEPT = [sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent, curationFailedEvent].map((event) => event.name)
+/**
+ * The knowledge session's records, by their names: what `knowledgeOf` reads, an erasure's tombstone and stubs
+ * included, so what an erasure decided is left out of every picture (`visibleRecords`).
+ */
+const KEPT = [
+  sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent, curationFailedEvent, knowledgeErasedEvent, knowledgeTombstoneEvent,
+].map((event) => event.name)
 
 /**
  * The board after one more trace: a recall said in the conversation shown is the next model call of its turn (memory
@@ -325,10 +330,11 @@ export const memoryViewOf = (records: ReadonlyArray<StoredEvent>, showing: Showi
 /**
  * What the latest curation of a turn did, read from the knowledge session's records: the last source whose curation
  * a curator answered (Load the world's, which no model curated, are passed over), what it kept, ended and said again,
- * and what the checks dropped, each with why; or that its last try failed, and why.
+ * and what the checks dropped, each with why; or that its last try failed, and why. Read from the records a reader may
+ * show (`visibleRecords`): a curation an erasure took out, or reset, is none.
  */
 export const latestCuration = (records: ReadonlyArray<StoredEvent>): Option.Option<CurationView> => {
-  const outcome = records.findLast((record) =>
+  const outcome = visibleRecords(records).findLast((record) =>
     Option.exists(dataOf(curatedEvent, record), (curated) => curated.calls > 0) || Option.isSome(dataOf(curationFailedEvent, record)))
   if (outcome === undefined) return Option.none()
   const knowledge = knowledgeOf(records)

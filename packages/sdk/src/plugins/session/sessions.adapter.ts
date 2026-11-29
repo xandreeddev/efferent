@@ -4,6 +4,7 @@ import {
   announced,
   beginTurn,
   Core,
+  branchable,
   branchHeaderOf,
   currentFormat,
   cutOf,
@@ -1253,6 +1254,8 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       yield* ending
       const journal = yield* storage.read(id)
       yield* Effect.fromResult(currentFormat(journal.header))
+      // A session a plugin keeps (its owner reserved, `plugin.`) is not copied: an erasure of it would miss the copy.
+      yield* Effect.fromResult(branchable(journal.header))
       const through = yield* Effect.fromResult(cutOf(id, journal.events, forkOptions?.through))
       const branch = yield* options.mintId ?? mintUuid
       yield* admitted(storage.fork(branchHeaderOf(branch, journal.header, through, yield* Clock.currentTimeMillis)), true)

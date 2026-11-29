@@ -28,6 +28,7 @@ const Message
 const NewSession
 const Owner
 const PluginName
+const RESERVED_OWNER_PREFIX
 const Seq
 const SessionHeader
 const SessionId
@@ -61,6 +62,7 @@ const assistantMessage
 const assistantMessageEvent
 const beginTurn
 const branchHeaderOf
+const branchable
 const byCreation
 const currentFormat
 const cutOf
@@ -68,6 +70,7 @@ const dataOf
 const endTurn
 const headerOf
 const inspectionOf
+const isReservedOwner
 const isStoredDraft
 const journalStorageConformance
 const kernel

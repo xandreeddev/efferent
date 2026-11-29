@@ -14,7 +14,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { Context, Deferred, Effect, Layer, Option, Result, Stream } from "effect"
 import { AiError, LanguageModel, Prompt } from "effect/ai"
-import { dataOf, kernel, SessionId, Sessions, stored } from "@xandreed/core"
+import { dataOf, JournalStorage, kernel, SessionId, Sessions, stored } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
 import {
   curatedEvent, curationFailedEvent, EntityId, entityEvent, estimateTokens, inProcessJournal, KNOWLEDGE_OWNER, knowledgeJournal, knowledgeOf, knowledgeSession, memoryEvent, MemoryId, sessions, SourceId,
@@ -415,11 +415,12 @@ describe("lesson 18 on the page", () => {
 })
 
 /** The knowledge session's journal as Load the world writes it, on a store of its own, after `before` was kept there. */
-const loaded = (before: (store: Context.Service.Shape<typeof Sessions>) => Effect.Effect<unknown, unknown> = () => Effect.void) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+const loaded = (before: (store: Context.Service.Shape<typeof Sessions>) => Effect.Effect<unknown, unknown, JournalStorage> = () => Effect.void) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
   const built = yield* Layer.build(sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel())))
   const store = Context.get(built, Sessions)
-  yield* before(store)
-  const words = yield* connectedMemory.graph!.load.pipe(Effect.provideService(Sessions, store))
+  const journals = Context.get(built, JournalStorage)
+  yield* before(store).pipe(Effect.provideService(JournalStorage, journals))
+  const words = yield* connectedMemory.graph!.load.pipe(Effect.provideService(Sessions, store), Effect.provideService(JournalStorage, journals))
   return { words, journal: yield* knowledgeJournal.pipe(Effect.provideService(Sessions, store)) }
 })))
 

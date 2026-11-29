@@ -89,6 +89,7 @@ const SDK_KERNEL_TESTS = [
   "sdk-kernel-plugin-facts",
   "sdk-kernel-plugin-embedder-recorded",
   "sdk-kernel-plugin-vectors-in-memory",
+  "sdk-kernel-plugin-passages-in-memory",
   "sdk-kernel-plugin-media-in-memory",
   "sdk-kernel-plugin-knowledge",
   "sdk-kernel-plugin-shell-scripted",
@@ -101,6 +102,7 @@ const SDK_KERNEL_TESTS = [
   "sdk-kernel-node-journal-directory",
   "sdk-kernel-node-journal-sqlite",
   "sdk-kernel-node-journal-postgres",
+  "sdk-kernel-node-vectors-postgres",
   "sdk-kernel-node-model-spend",
   "sdk-kernel-node-model-openai-compatible",
   "sdk-kernel-node-model-anthropic",
@@ -365,7 +367,10 @@ const config: typeof GateSuiteConfig.Encoded = {
       // A journal in a Postgres schema (ADR 0038), over the `SqlClient` the host provides (`effect/sql`): it names no
       // driver, and takes no writer lock, since a Postgres store has many writers; it imports the lock's folder for
       // `JournalOpenFailed` alone. The tests run it over `@effect/sql-pg`.
-      { name: "sdk-kernel-node-journal-postgres", path: "packages/sdk/src/node/journal-postgres/**", canImport: ["sdk-kernel-node-writer", "core-kernel"], externals: ["effect", "effect/sql"] },
+      { name: "sdk-kernel-node-journal-postgres", path: "packages/sdk/src/node/journal-postgres/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/sql"] },
+      // Vectors and passages in Postgres schemas of their own (ADR 0047), over the host's `SqlClient` and pgvector:
+      // the `VectorSpaces`, `VectorStore` and `PassageStore` contracts. The tests run them over `@effect/sql-pg`.
+      { name: "sdk-kernel-node-vectors-postgres", path: "packages/sdk/src/node/vectors-postgres/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/sql"] },
       // The model providers (ADR 0026): the spend charge both share (`model-spend/`, as the stores share the lock), and
       // a folder per provider. The Anthropic one is the only layer that names a provider
       // package (`@effect/ai-anthropic`); the OpenAI-compatible one speaks its wire itself.
@@ -390,7 +395,7 @@ const config: typeof GateSuiteConfig.Encoded = {
       // A feed's SSE peer over a `node:http` response (ADR 0039): the contract's peer it implements, and `node:zlib` to
       // compress what it writes.
       { name: "sdk-kernel-node-feed-sse", path: "packages/sdk/src/node/feed-sse/**", canImport: ["sdk-kernel-contracts"], externals: ["effect", "node:"] },
-      { name: "sdk-kernel-node", path: "packages/sdk/src/node/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-node-journal-directory", "sdk-kernel-node-journal-sqlite", "sdk-kernel-node-journal-postgres", "sdk-kernel-node-model-spend", "sdk-kernel-node-model-openai-compatible", "sdk-kernel-node-model-anthropic", "sdk-kernel-node-embedder-openai-compatible", "sdk-kernel-node-media-directory", "sdk-kernel-node-shell-process", "sdk-kernel-node-files-disk", "sdk-kernel-node-telemetry-otlp", "sdk-kernel-node-feed-sse"], externals: [] },
+      { name: "sdk-kernel-node", path: "packages/sdk/src/node/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-node-journal-directory", "sdk-kernel-node-journal-sqlite", "sdk-kernel-node-journal-postgres", "sdk-kernel-node-vectors-postgres", "sdk-kernel-node-model-spend", "sdk-kernel-node-model-openai-compatible", "sdk-kernel-node-model-anthropic", "sdk-kernel-node-embedder-openai-compatible", "sdk-kernel-node-media-directory", "sdk-kernel-node-shell-process", "sdk-kernel-node-files-disk", "sdk-kernel-node-telemetry-otlp", "sdk-kernel-node-feed-sse"], externals: [] },
       { name: "sdk-kernel-contracts", path: "packages/sdk/src/contracts/**", canImport: ["core-kernel"], externals: ["effect", "effect/ai"] },
       { name: "sdk-kernel-plugin-inbox", path: "packages/sdk/src/plugins/inbox/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-journal-in-process", path: "packages/sdk/src/plugins/journal-in-process/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
@@ -408,6 +413,7 @@ const config: typeof GateSuiteConfig.Encoded = {
       { name: "sdk-kernel-plugin-tasks", path: "packages/sdk/src/plugins/tasks/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
       { name: "sdk-kernel-plugin-embedder-recorded", path: "packages/sdk/src/plugins/embedder-recorded/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-vectors-in-memory", path: "packages/sdk/src/plugins/vectors-in-memory/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
+      { name: "sdk-kernel-plugin-passages-in-memory", path: "packages/sdk/src/plugins/passages-in-memory/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-media-in-memory", path: "packages/sdk/src/plugins/media-in-memory/**", canImport: ["sdk-kernel-contracts"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-knowledge", path: "packages/sdk/src/plugins/knowledge/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-shell-scripted", path: "packages/sdk/src/plugins/shell-scripted/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
@@ -415,7 +421,7 @@ const config: typeof GateSuiteConfig.Encoded = {
       { name: "sdk-kernel-plugin-search-files", path: "packages/sdk/src/plugins/search-files/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
       { name: "sdk-kernel-plugin-tool-search", path: "packages/sdk/src/plugins/tool-search/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
       { name: "sdk-kernel-plugin-feed", path: "packages/sdk/src/plugins/feed/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel", path: "packages/sdk/src/**", canImport: ["sdk-kernel-contracts", "sdk-kernel-plugin-inbox", "sdk-kernel-plugin-journal-in-process", "sdk-kernel-plugin-journal-web-storage", "sdk-kernel-plugin-memory-flat", "sdk-kernel-plugin-memory-summary", "sdk-kernel-plugin-model-scripted", "sdk-kernel-plugin-session", "sdk-kernel-plugin-tool-read-result", "sdk-kernel-plugin-approval-auto", "sdk-kernel-plugin-skills", "sdk-kernel-plugin-facts", "sdk-kernel-plugin-files-in-memory", "sdk-kernel-plugin-tool-files", "sdk-kernel-plugin-tasks", "sdk-kernel-plugin-embedder-recorded", "sdk-kernel-plugin-vectors-in-memory", "sdk-kernel-plugin-media-in-memory", "sdk-kernel-plugin-knowledge", "sdk-kernel-plugin-shell-scripted", "sdk-kernel-plugin-tool-shell", "sdk-kernel-plugin-search-files", "sdk-kernel-plugin-tool-search", "sdk-kernel-plugin-feed"], externals: [], restricted: ["node"] },
+      { name: "sdk-kernel", path: "packages/sdk/src/**", canImport: ["sdk-kernel-contracts", "sdk-kernel-plugin-inbox", "sdk-kernel-plugin-journal-in-process", "sdk-kernel-plugin-journal-web-storage", "sdk-kernel-plugin-memory-flat", "sdk-kernel-plugin-memory-summary", "sdk-kernel-plugin-model-scripted", "sdk-kernel-plugin-session", "sdk-kernel-plugin-tool-read-result", "sdk-kernel-plugin-approval-auto", "sdk-kernel-plugin-skills", "sdk-kernel-plugin-facts", "sdk-kernel-plugin-files-in-memory", "sdk-kernel-plugin-tool-files", "sdk-kernel-plugin-tasks", "sdk-kernel-plugin-embedder-recorded", "sdk-kernel-plugin-vectors-in-memory", "sdk-kernel-plugin-passages-in-memory", "sdk-kernel-plugin-media-in-memory", "sdk-kernel-plugin-knowledge", "sdk-kernel-plugin-shell-scripted", "sdk-kernel-plugin-tool-shell", "sdk-kernel-plugin-search-files", "sdk-kernel-plugin-tool-search", "sdk-kernel-plugin-feed"], externals: [], restricted: ["node"] },
     ],
   },
 }

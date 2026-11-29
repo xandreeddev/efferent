@@ -153,6 +153,7 @@ describe("docs/kernel.md", () => {
       "packages/sdk/src/knowledge.test.ts#recalled",
       "packages/sdk/src/knowledge-meaning.test.ts#meaning-memory",
       "packages/sdk/src/knowledge-meaning.test.ts#bird",
+      "packages/sdk/src/knowledge-owners.test.ts#owned-curate",
       "packages/sdk/src/contracts/inbox/inbox.port.ts#",
       "packages/sdk/src/durable.test.ts#resume",
       "packages/sdk/src/node/durable.test.ts#durable",

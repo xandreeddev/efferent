@@ -3,7 +3,10 @@ import { Array as Arr, Option, Result, Schema } from "effect"
 import { stored, storedEvent } from "./event.entity.functions.js"
 import type { StoredDraft, StoredEvent } from "./event.entity.js"
 import { EventName, Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
-import { abandonedTurn, beginTurn, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, newSession, noteTurn, sessionStateOf, stopOf, stopOfOutcome } from "./session.entity.functions.js"
+import {
+  abandonedTurn, beginTurn, branchable, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, isReservedOwner, newSession, noteTurn, sessionStateOf,
+  stopOf, stopOfOutcome,
+} from "./session.entity.functions.js"
 import { JOURNAL_FORMAT, SessionHeader as SessionHeaderSchema, SessionRefused } from "./session.entity.js"
 import type { SessionHeader, SessionState } from "./session.entity.js"
 import { turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
@@ -57,6 +60,16 @@ const journal = (...drafts: ReadonlyArray<StoredDraft>): ReadonlyArray<StoredEve
 /** A plugin's record bearing a message: whatever a workflow appends inside a turn, as far as core knows. */
 const noted = storedEvent("notes", "noted", { tags: ["trace"], data: Schema.Struct({ text: Schema.String }), skippable: false })
 const note = (text: string) => stored(noted, { text }, { message: { _tag: "User", text } })
+
+describe("a session a plugin keeps", () => {
+  test("an owner under plugin. is a plugin's, and its sessions are not branched; a person's are", () => {
+    const header = (owner: string): SessionHeader => ({ id: SessionId.make("s"), owner: Owner.make(owner), createdAt: 1, format: JOURNAL_FORMAT })
+    expect([isReservedOwner("plugin.knowledge"), isReservedOwner("plugin.tasks"), isReservedOwner("plugins"), isReservedOwner("owner-a")]).toEqual([true, true, false, false])
+    const refused = branchable(header("plugin.knowledge"))
+    expect(Result.isFailure(refused) ? refused.failure.reason : "branched").toBe("Unbranchable")
+    expect(Result.isSuccess(branchable(header("owner-a")))).toBe(true)
+  })
+})
 
 describe("a session's state", () => {
   const table: ReadonlyArray<readonly [string, SessionState, SessionState | string, SessionState | string]> = [

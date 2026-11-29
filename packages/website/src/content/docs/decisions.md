@@ -52,3 +52,6 @@ record it amends or supersedes. The guide,
 | [0043](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0043-a-store-tells-the-time-it-stamps-with.md) | A store tells the time it stamps a record with | accepted |
 | [0044](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0044-a-turn-s-claim-expires.md) | A turn's claim expires, by the store's clock | accepted |
 | [0045](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0045-a-host-admits-a-turn-around-its-start.md) | A host admits a turn around its start | accepted |
+| [0046](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0046-what-an-agent-knows-is-kept-per-owner-and-can-be-erased.md) | What an agent knows is kept per owner, and can be erased | accepted |
+| [0047](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0047-vectors-and-passages-can-be-kept-in-postgres-per-owner.md) | Vectors and passages can be kept in Postgres, per owner | accepted |
+| [0048](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0048-an-erasure-holds-by-identity-generation-and-lock.md) | An erasure holds by identity, generation and lock | accepted |

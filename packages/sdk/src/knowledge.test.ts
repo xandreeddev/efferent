@@ -177,12 +177,12 @@ describe("knowledge kept by a curator", () => {
     expect<unknown>(outcome._tag === "Curated" ? [outcome.kept.curated, outcome.kept.memories.length] : outcome).toEqual([Option.some({ source: "s1", calls: 1, kept: 4, dropped: [] }), 2])
   })
 
-  test.each<[string, (job: CurationJob) => Effect.Effect<string, CurationFailed>, string, number]>([
-    ["a call that fails", () => Effect.fail(new CurationFailed({ message: "The model's budget is spent." })), "The model's budget is spent.", 1],
-    ["a reply with no JSON object", () => Effect.succeed("I could not decide."), NOT_CURATED.reply, 1],
-    ["a review with no JSON object", (job) => Effect.succeed(job.purpose === "review" ? "Looks fine to me." : REPLIES.s1 ?? ""), NOT_CURATED.review, 2],
-    ["a review that fails", (job) => (job.purpose === "review" ? Effect.fail(new CurationFailed({ message: "The model is down." })) : Effect.succeed(REPLIES.s1 ?? "")), "The model is down.", 2],
-  ])("%s fails the try: its reason is stored, and nothing else", async (_, answer, reason, calls) => {
+  test.each<[string, (job: CurationJob) => Effect.Effect<string, CurationFailed>, string, string, number]>([
+    ["a call that fails", () => Effect.fail(new CurationFailed({ message: "The model's budget is spent." })), "The model's budget is spent.", NOT_CURATED.call, 1],
+    ["a reply with no JSON object", () => Effect.succeed("I could not decide."), NOT_CURATED.reply, NOT_CURATED.reply, 1],
+    ["a review with no JSON object", (job) => Effect.succeed(job.purpose === "review" ? "Looks fine to me." : REPLIES.s1 ?? ""), NOT_CURATED.review, NOT_CURATED.review, 2],
+    ["a review that fails", (job) => (job.purpose === "review" ? Effect.fail(new CurationFailed({ message: "The model is down." })) : Effect.succeed(REPLIES.s1 ?? "")), "The model is down.", NOT_CURATED.call, 2],
+  ])("%s fails the try: its reason is answered, the kernel's fixed words stored, and nothing else", async (_, answer, reason, stored, calls) => {
     const curator = scripted(answer)
     const { outcome, journal } = await Effect.runPromise(Effect.gen(function* () {
       const session = yield* knowledgeSession
@@ -191,7 +191,7 @@ describe("knowledge kept by a curator", () => {
     }).pipe(Effect.provide(Layer.provideMerge(curator.layer, store())), Effect.orDie))
     expect(outcome._tag === "Failed" ? [outcome.attempt, outcome.reason, outcome.calls.prompts.length] : outcome).toEqual([1, reason, calls])
     expect(journal.map((event) => String(event.name)).filter((name) => name.startsWith("plugin."))).toEqual(["plugin.knowledge.source", "plugin.knowledge.failed"])
-    expect<unknown>(knowledgeOf(journal).sources.map((one) => one.state)).toEqual([{ _tag: "Failed", attempts: 1, reason }])
+    expect<unknown>(knowledgeOf(journal).sources.map((one) => one.state)).toEqual([{ _tag: "Failed", attempts: 1, reason: stored }])
   })
 
   test("knowledge another writer stores between the step's read and its write takes its ids: the source and the records are made again after it", async () => {

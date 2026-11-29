@@ -206,6 +206,14 @@ export const SourcePart = Schema.Union([
 export type SourcePart = typeof SourcePart.Type
 
 /**
+ * Where a source came from, when it is a turn: the conversation and the turn's number.
+ *
+ * @public
+ */
+export const SourceFrom = Schema.Struct({ session: SessionId, turn: TurnNumber })
+export type SourceFrom = typeof SourceFrom.Type
+
+/**
  * The data of `plugin.knowledge.source`: what was said, in parts (one or more); `context`, what came before it;
  * `at`, when what it holds happened, in milliseconds (the record's own `at` is when it was stored); `from`, the
  * conversation and turn it is, when it is a turn; and `meta`, a host's own words about it. The text a curator
@@ -218,7 +226,7 @@ export const SourceData = Schema.Struct({
   said: Schema.NonEmptyArray(SourcePart),
   context: Schema.optionalKey(SourceContext),
   at: Schema.Finite,
-  from: Schema.optionalKey(Schema.Struct({ session: SessionId, turn: TurnNumber })),
+  from: Schema.optionalKey(SourceFrom),
   meta: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 })
 export type SourceData = typeof SourceData.Type
@@ -373,7 +381,8 @@ export const curatedEvent = storedEvent("knowledge", "curated", { data: CuratedD
 
 /**
  * The data of `plugin.knowledge.failed`: the source a curation failed for, which try it was (from 1), and why, in
- * words.
+ * the kernel's fixed words (`NOT_CURATED`: `call`, `reply` or `review`), never a curator's or a model's (ADR 0048):
+ * what a model wrote may quote what an erasure takes out of another record.
  *
  * @public
  */
@@ -389,20 +398,116 @@ export type CurationFailedData = typeof CurationFailedData.Type
 export const curationFailedEvent = storedEvent("knowledge", "failed", { data: CurationFailedData, skippable: false, tags: ["memory"] })
 
 /**
- * The owner of the knowledge session: the journal that holds what a curator keeps.
+ * The data of `plugin.knowledge.erased`: at an erased source's own record, that source (`sources`); at every other
+ * record an erasure took out, none. No words of what was erased.
+ *
+ * @public
+ */
+export const KnowledgeErasedData = Schema.Struct({ sources: Schema.Array(SourceId) })
+export type KnowledgeErasedData = typeof KnowledgeErasedData.Type
+
+/**
+ * A conversation as a knowledge session keeps it in a tombstone (ADR 0048): the SHA-256, in hexadecimal, of the
+ * knowledge session's id and the conversation's (`conversationKeyOf`), so no conversation's id is kept, whatever it
+ * holds, and two knowledge sessions key one conversation apart.
+ *
+ * @public
+ */
+export const ConversationKey = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)).pipe(Schema.brand("ConversationKey"))
+export type ConversationKey = typeof ConversationKey.Type
+
+/**
+ * A turn an erasure took out: its conversation, by its key, and its number.
+ *
+ * @public
+ */
+export const TombstonedTurn = Schema.Struct({ conversation: ConversationKey, turn: TurnNumber })
+export type TombstonedTurn = typeof TombstonedTurn.Type
+
+/**
+ * The data of `plugin.knowledge.tombstone` (ADR 0048), what one erasure decided, before any record is redacted: the
+ * turns it took out (`turns`) and the whole conversations (`conversations`), each conversation by its key; the sources
+ * it erases (`sources`); the later sources of the same conversations whose curations it takes back (`reset`: their
+ * context and everything their curations made go, and they wait to be curated again); and whether it erases the whole
+ * knowledge (`whole`). No words of what was erased. Read at once by every reader, whatever the redaction has done yet.
+ *
+ * @public
+ */
+export const KnowledgeTombstoneData = Schema.Struct({
+  turns: Schema.Array(TombstonedTurn),
+  conversations: Schema.Array(ConversationKey),
+  sources: Schema.Array(SourceId),
+  reset: Schema.Array(SourceId),
+  whole: Schema.Boolean,
+})
+export type KnowledgeTombstoneData = typeof KnowledgeTombstoneData.Type
+
+/**
+ * `plugin.knowledge.tombstone` (ADR 0048): one for each erasure, appended before it redacts. It is what decides: every
+ * reader (`visibleRecords`, `knowledgeOf`, `keptFrom`) leaves out what its sources said and what was made of it, and
+ * what the curations of the sources it resets made, whether the redaction has run yet or not, and the next erasure,
+ * or `finishErasures`, redacts what one left. Their count is the knowledge's generation, which a curation reads as it
+ * begins and finds moved if an erasure came after (it then stores nothing); its turns and conversations are never
+ * curated again, whatever source id they come under. Tagged `memory`, skippable.
+ *
+ * @public
+ */
+export const knowledgeTombstoneEvent = storedEvent("knowledge", "tombstone", { data: KnowledgeTombstoneData, skippable: true, tags: ["memory"] })
+
+/**
+ * `plugin.knowledge.erased` (ADR 0046): what stands at the place of a record an erasure took out, the record's own
+ * words gone. It names the sources erased, so the fold keeps an entity one of them named while a memory of a kept
+ * source is about it, and no source's id is given again. Tagged `memory`, skippable: a reader that does not know it
+ * reads what the erasure left.
+ *
+ * @public
+ */
+export const knowledgeErasedEvent = storedEvent("knowledge", "erased", { data: KnowledgeErasedData, skippable: true, tags: ["memory"] })
+
+/**
+ * The owner of the knowledge sessions, the shared one and each owner's: the journals that hold what a curator keeps.
+ * A reserved owner (`plugin.`): no host's owner is it, and no feed serves its sessions.
  *
  * @public
  */
 export const KNOWLEDGE_OWNER = "plugin.knowledge"
 
 /**
- * The vocabulary of the knowledge session: core's own records and the eight of this contract. A journal read with
+ * The id of the shared knowledge session (ADR 0046): read and created under this id alone, never looked for in a
+ * list, so no other session (a branch, another owner's) is ever taken for it.
+ *
+ * @public
+ */
+export const KNOWLEDGE_SESSION = SessionId.make("plugin.knowledge")
+
+/**
+ * What the id of an owner's knowledge session starts with (ADR 0046): `ownedKnowledgeId(owner)` is this, then the
+ * SHA-256 of the owner's UTF-8 bytes in hexadecimal. The shared knowledge session is never one of these.
+ *
+ * @public
+ */
+export const OWNED_KNOWLEDGE_PREFIX = "plugin.knowledge/"
+
+/**
+ * Why an owner's knowledge is not read: the owner is no `OwnerId`, or a conversation's chain of parents holds a
+ * session of another person than its root (`Mixed`), whose knowledge would be read for the wrong person.
+ *
+ * @public
+ */
+export class OwnerRefused extends Schema.TaggedError<OwnerRefused>()("OwnerRefused", {
+  reason: Schema.Literals(["NotAnOwner", "Mixed"]),
+  message: Schema.String,
+}) {}
+
+/**
+ * The vocabulary of the knowledge session: core's own records and the ten of this contract. A journal read with
  * it (`readJournal`) passes over a skippable record it does not know and refuses any other.
  *
  * @public
  */
 export const KNOWLEDGE_VOCABULARY: Vocabulary = vocabularyOf("knowledge", [
-  sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent, curationFailedEvent,
+  sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent, curationFailedEvent, knowledgeErasedEvent,
+  knowledgeTombstoneEvent,
 ])
 
 /**
@@ -496,6 +601,19 @@ export interface KnownSource {
 }
 
 /**
+ * What the erasures of a knowledge session left (ADR 0048): how many there were (`generation`, the count of
+ * `plugin.knowledge.tombstone`), the turns they took out (`turns`) and the conversations they took out whole
+ * (`conversations`), each conversation by its key.
+ *
+ * @public
+ */
+export interface Erasures {
+  readonly generation: number
+  readonly turns: ReadonlyArray<TombstonedTurn>
+  readonly conversations: ReadonlyArray<ConversationKey>
+}
+
+/**
  * What a knowledge session's journal holds, as `knowledgeOf` folds it: the entities (the user's first), every
  * memory in the order written, and every source with its state.
  *
@@ -505,6 +623,15 @@ export interface Knowledge {
   readonly entities: ReadonlyArray<KnownEntity>
   readonly memories: ReadonlyArray<KnownMemory>
   readonly sources: ReadonlyArray<KnownSource>
+  /** The ids of the sources an erasure took out (`plugin.knowledge.erased`, ADR 0046), each once. */
+  readonly erased: ReadonlyArray<SourceId>
+  /** What the erasures left: their count and the turns they took out (ADR 0048). */
+  readonly erasures: Erasures
+  /**
+   * The ids of the entities and memories a tombstone leaves out that the journal still stores, its redaction not yet
+   * done (ADR 0048): no new record takes one.
+   */
+  readonly withheld: { readonly entities: ReadonlyArray<EntityId>; readonly memories: ReadonlyArray<MemoryId> }
 }
 
 /**
@@ -725,7 +852,8 @@ export interface CurationCalls {
  * What the curation step came to for one source (`curate`): `Curated`, with what the curator was shown, how many
  * items of the reply it read had the wrong shape, what the checks dropped (all of it; the stored record keeps the
  * first `DROPPED_SHOWN`) and what was stored; or `Failed`, a `plugin.knowledge.failed` stored with the try and the
- * reason. Either way the source, the try and the calls made. A source whose curation was interrupted gets neither,
+ * reason, but for a source erased while the curator was asked (ADR 0046), which stores nothing and answers the
+ * reason `NOT_CURATED.erased`. Either way the source, the try and the calls made. A source whose curation was interrupted gets neither,
  * and stays `Pending`.
  *
  * @public
@@ -750,12 +878,35 @@ export type CurationOutcome =
   }
 
 /**
- * Why a curation's try failed when the curator answered: its reply, or the review's, held no JSON object. A failed
- * call's own reason is the curator's (`CurationFailed`'s message).
+ * What `eraseSources` or `eraseConversation` did: the sources it erased (those the session held), the later sources of
+ * the same conversations whose curations it took back (`reset`: each waits for `curateAgain`), and how many records
+ * the redaction changed.
+ *
+ * @public
+ */
+export interface ErasedSources {
+  readonly sources: ReadonlyArray<SourceId>
+  readonly reset: ReadonlyArray<SourceId>
+  readonly records: number
+}
+
+/**
+ * Why a curation's try failed: the curator's call failed (`call`), or its reply, or the review's, held no JSON object;
+ * these are what `plugin.knowledge.failed` stores. And why a curation stored nothing, not even its failure (ADRs 0046
+ * and 0048): its source was erased while the curator was asked (`erased`); something else of the knowledge was erased
+ * meanwhile (`stale`: the source stays, and a later `curateAgain` takes it up); the source is a turn an erasure took
+ * out, or a turn of a conversation one took out (`tombstoned`: it was not stored); the source's conversation is not the owned knowledge's owner's, or cannot be
+ * told (`otherOwner`: it was not stored). A failed call's own words, the curator's, are in the outcome it answers
+ * (`CurationOutcome`), never stored.
  *
  * @public
  */
 export const NOT_CURATED = {
+  call: "The curator's call failed.",
   reply: "The curator's reply holds no JSON object.",
   review: "The review's reply holds no JSON object.",
+  erased: "The source was erased while the curator was asked, so nothing was stored.",
+  stale: "Something of this knowledge was erased while the curator was asked, so nothing was stored: the source waits to be curated again.",
+  tombstoned: "The source is a turn that was erased, or a turn of a conversation that was, so it is not kept again.",
+  otherOwner: "The source is a turn of a conversation that is not this knowledge's owner's, so it is not kept here.",
 } as const

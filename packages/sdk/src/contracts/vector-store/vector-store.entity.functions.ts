@@ -6,8 +6,8 @@ import type { Scored, SearchOptions, VectorEntry } from "./vector-store.entity.j
 
 const isKey = Schema.is(VectorKey)
 
-/** Best first: the higher score, then the key, by code unit. */
-const bestFirst: Order.Order<Scored> = Order.combine(
+/** Best first: the higher score, then the key, by code unit. A store that ranks elsewhere sorts its rows with it. */
+export const bestFirst: Order.Order<Scored> = Order.combine(
   Order.mapInput(Order.flip(Order.Number), (scored: Scored) => scored.score),
   Order.mapInput(Order.String, (scored: Scored) => scored.key),
 )

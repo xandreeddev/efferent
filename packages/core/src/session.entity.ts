@@ -112,7 +112,7 @@ export type TurnStop = typeof TurnStop.Type
  * caller, whether its body began (`began`): read them with `stopOf`, never by matching the message.
  */
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()("SessionRefused", {
-  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn", "NotAdmitted"]),
+  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn", "NotAdmitted", "Unbranchable"]),
   message: Schema.String,
   stop: Schema.optionalKey(TurnStop),
   began: Schema.optionalKey(Schema.Boolean),

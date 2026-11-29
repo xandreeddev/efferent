@@ -109,6 +109,33 @@ export const cutOf = (id: SessionId, events: ReadonlyArray<StoredEvent>, through
     : Result.succeed(end.seq)
 }
 
+/**
+ * The owners a plugin keeps its own sessions under: every owner that starts with `plugin.` (`plugin.knowledge`,
+ * `plugin.facts`, `plugin.tasks`). A host's own owners never take one: a person's name could be read as a plugin's.
+ *
+ * @public
+ */
+export const RESERVED_OWNER_PREFIX = "plugin."
+
+/**
+ * Whether an owner is one a plugin keeps its own sessions under (`RESERVED_OWNER_PREFIX`).
+ *
+ * @public
+ */
+export const isReservedOwner = (owner: string): boolean => owner.startsWith(RESERVED_OWNER_PREFIX)
+
+/**
+ * Whether a session may be branched: a session a plugin owns (`isReservedOwner`) is that plugin's, and a copy of it
+ * would outlive what the plugin does to the session (an erasure of what an owner's knowledge holds, ADR 0046), so it
+ * is refused (`Unbranchable`).
+ *
+ * @public
+ */
+export const branchable = (header: SessionHeader): Result.Result<SessionHeader, SessionRefused> =>
+  isReservedOwner(header.owner)
+    ? Result.fail(new SessionRefused({ reason: "Unbranchable", message: `session ${header.id} is kept by a plugin (${header.owner}), and is not branched` }))
+    : Result.succeed(header)
+
 /** The header of a branch of `from`, cut at `through`: its owner and parent, and where it was cut. */
 export const branchHeaderOf = (id: SessionId, from: SessionHeader, through: Seq, createdAt: number): SessionHeader & { readonly branch: Branch } => ({
   id,

@@ -8,9 +8,12 @@ import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
 import { SessionId, stored, TurnNumber } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
-import { curatedEvent, curationFailedEvent, EntityId, entityEvent, knowledgeOf, memoryEndedEvent, memoryEvent, MemoryId, memoryRestatedEvent, SourceId, sourceEvent } from "@xandreed/sdk"
+import {
+  curatedEvent, curationFailedEvent, EntityId, entityEvent, KNOWLEDGE_SESSION, knowledgeOf, knowledgeTombstoneEvent, memoryEndedEvent, memoryEvent, MemoryId, memoryRestatedEvent, SourceId,
+  sourceEvent, tombstoneOf,
+} from "@xandreed/sdk"
 import type { StoredDraft } from "@xandreed/core"
-import { COLUMN_ROWS, curationCutLine, latestCuration, memoryViewOf, MOST_SAID, namedBy, NEIGHBOURS, ordinal } from "./graph-model.ts"
+import { COLUMN_ROWS, curationCutLine, emptyRecalls, heardRecall, latestCuration, memoryViewOf, MOST_SAID, namedBy, NEIGHBOURS, ordinal } from "./graph-model.ts"
 import { worldDrafts } from "./lessons/connected-memory/load-world.ts"
 
 /** Drafts as the journal stores them, each at its own time and place. */
@@ -100,6 +103,16 @@ describe("the Graph tab's latest curation", () => {
     }))
     const failed = [...TURNS, ...journalOf([{ draft: stored(curationFailedEvent, { source: s2, attempt: 2, reason: "the model gave no reply" }), at: DAY }], TURNS.length)]
     expect(latestCuration(failed)).toEqual(Option.some({ heading: "Source s2: try 2 failed.", lines: ["the model gave no reply", "The program's next turn takes it up again."], memories: [] }))
+  })
+
+  test("a curation an erasure decided to take out is drawn nowhere, though its records are not redacted yet", () => {
+    // Turn 1 erased: s1 goes, and turn 2's curation, made with turn 1 in view, is reset; the redaction has not run.
+    const decided = [...TURNS, ...journalOf([{ draft: stored(knowledgeTombstoneEvent, tombstoneOf(KNOWLEDGE_SESSION, TURNS, [s1])), at: DAY }], TURNS.length)]
+    const heard = decided.reduce((board, event) => heardRecall(board, { _tag: "Event", event: { _tag: "Stored", session: KNOWLEDGE_SESSION, ...event } }), emptyRecalls(CHAT))
+    expect(latestCuration(heard.records)).toEqual(Option.none())
+    const view = memoryViewOf(heard.records, "everything", [], Option.none(), Option.none())
+    expect(view.counts).toBe("The knowledge session holds 1 entity and 0 memories, 0 of them ended.")
+    expect(JSON.stringify(view)).not.toContain("Acme")
   })
 
   test("the status line's words when a curation is cut short", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { cosine, notAVector, quoted } from "./embedder.entity.functions.js"
+import { cosine, notAVector, quoted, unitVector } from "./embedder.entity.functions.js"
 
 describe("how alike two vectors are", () => {
   test("cosine is 1 for one direction whatever the lengths, 0 across, -1 opposite, and its value between", () => {
@@ -9,6 +9,13 @@ describe("how alike two vectors are", () => {
     expect(cosine([1, 1], [-3, -3])).toBe(-1)
     expect(cosine([1, 0], [1, 1])).toBeCloseTo(Math.SQRT1_2, 12)
     expect(cosine([3, 4], [4, 3])).toBeCloseTo(24 / 25, 12)
+  })
+
+  test("numbers at a float's limits, large or small, give a finite cosine, and a unit vector of length 1", () => {
+    expect(cosine([3e38, 3e38], [3e38, -3e38])).toBeCloseTo(0, 12)
+    expect(cosine([1e-200, 1e-200], [1e-200, 0])).toBeCloseTo(Math.SQRT1_2, 12)
+    expect(unitVector([3e38, 0, 3e38]).map((number) => Number(number.toFixed(12)))).toEqual([Number(Math.SQRT1_2.toFixed(12)), 0, Number(Math.SQRT1_2.toFixed(12))])
+    expect(unitVector([0, 0])).toEqual([0, 0])
   })
 
   test("a vector of zeros is alike to nothing, itself included: 0", () => {
