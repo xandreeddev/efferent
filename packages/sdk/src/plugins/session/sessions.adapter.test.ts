@@ -1536,20 +1536,22 @@ describe("a session plugin's bounds on its listeners and its store", () => {
     expect(result).toBe("ran")
   })
 
-  test("a write a waiting listener makes on a fiber of its own (inside a timeout) is no write of the listener's: it is announced once the listener is abandoned at listenWait", async () => {
+  test("a write a waiting listener makes on a fiber of its own (inside a timeout) is no write of the listener's: it is stored in line behind the event, and announced once the listener is cut at listenWait", async () => {
     const result = await run(Effect.gen(function* () {
       const { turns, core } = yield* closable({ listenWait: "150 millis" })
       const id = yield* turns.create({ owner })
       const heard = yield* everythingOf(core, id)
       const held = yield* Deferred.make<OpenSession>()
-      const wrote = yield* Deferred.make<string>()
-      yield* core.on(marked, () => Effect.flatMap(Deferred.await(held), (session) =>
-        Effect.flatMap(Effect.exit(Effect.timeout(session.append(stored(noted, {})), "2 seconds")), (exit) => Deferred.succeed(wrote, exit._tag))), { name: "times-its-write", wait: true })
+      const ended = yield* Deferred.make<void>()
+      yield* core.on(turnEndedEvent, () => Deferred.succeed(ended, undefined), { name: "end" })
+      yield* core.on(marked, () => Effect.flatMap(Deferred.await(held), (session) => Effect.timeout(session.append(stored(noted, {})), "2 seconds")), { name: "times-its-write", wait: true })
       yield* turns.turn(id, (session) => Effect.andThen(Deferred.succeed(held, session), session.append(stored(marked, {}))))
-      return { wrote: yield* Deferred.await(wrote), stream: yield* heard }
-    }))
-    expect(result.wrote).toBe("Success")
-    expect(result.stream.filter((name) => name !== listenerFailedEvent.name)).toEqual([STARTED, marked.name, noted.name, ENDED])
+      yield* Deferred.await(ended)
+      return yield* heard
+    }).pipe(Effect.timeout("3 seconds")))
+    // The listener waited for its own write's announcement, behind the one it was part of: cut at listenWait, reported,
+    // and the line went on.
+    expect(result).toEqual([STARTED, marked.name, listenerFailedEvent.name, noted.name, ENDED])
   })
 
   /**
@@ -1618,6 +1620,28 @@ describe("a session plugin's bounds on its listeners and its store", () => {
     expect(result).toEqual({ cancelled: true, ended: true, failure: Option.some("NoOpenTurn"), ranOn: false, outcome: "cancelled" })
   })
 
+  test("a body interrupted by its caller reports the interruption, never NoOpenTurn, though a cancel of the turn comes as it ends", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns } = yield* closable()
+      const id = yield* turns.create({ owner })
+      const inside = yield* Deferred.make<void>()
+      const cut = yield* Deferred.make<void>()
+      // The caller's interrupt reaches the body first; the body, as it is cut, has a cancel of its turn asked. Its
+      // signals are inside the region its handler guards, so an interrupt that lands as it signals still runs it.
+      const turning = yield* Effect.forkScoped(turns.turn(id, () => Effect.onInterrupt(Effect.andThen(Deferred.succeed(inside, undefined), Effect.never), () => Deferred.succeed(cut, undefined))), { startImmediately: true })
+      yield* Deferred.await(inside)
+      const cancelling = yield* Effect.forkScoped(Effect.andThen(Deferred.await(cut), turns.cancel(id, TurnNumber.make(1))), { startImmediately: true })
+      yield* Fiber.interrupt(turning)
+      const ended = yield* Fiber.await(turning)
+      yield* Fiber.await(cancelling)
+      return {
+        interruptedOnly: Exit.isFailure(ended) && Cause.hasInterruptsOnly(ended.cause),
+        noOpenTurn: Exit.isFailure(ended) && Option.exists(Cause.findErrorOption(ended.cause), (error) => typeof error === "object" && error !== null && "reason" in error && error.reason === "NoOpenTurn"),
+      }
+    }).pipe(Effect.timeout("3 seconds")))
+    expect(result).toEqual({ interruptedOnly: true, noOpenTurn: false })
+  })
+
   test("a body that never returns is interrupted by a cancel: the turn ends", async () => {
     const result = await run(Effect.gen(function* () {
       const { turns } = yield* closable()
@@ -1632,6 +1656,7 @@ describe("a session plugin's bounds on its listeners and its store", () => {
   })
 
   test("a cancel racing a body that returns as the cancel's end is stored either stops the body before it returned (NoOpenTurn) or leaves what the body started running, whatever the cancel's budget", async () => {
+    // Budgets start at 3: under 2 or fewer, Effect's scheduler spends each budget on its own yield, and no fiber moves.
     const results = await Effect.runPromise(Effect.forEach(Array.from({ length: 298 }, (_, index) => index + 3), (budget) => Effect.scoped(Effect.gen(function* () {
       const { turns, after } = yield* closable()
       const id = yield* turns.create({ owner })

@@ -212,8 +212,13 @@ the build, the link check) and `bun test packages/website/src/learn`.
     program's own ("Session N"). The
     runtime tells the page a session's header in a `Session` trace, for
     every session but the chat's, from its waited listener of a turn's
-    start: so before the first record of that session's first turn here,
-    and it cannot fail the turn. A header never heard makes a session
+    start (`sessionNames`): so before the first record of that session's
+    first turn here, and it cannot fail the turn. The store's read runs on a
+    fiber of the page's scope that the listener only waits for, so a read
+    slower than the publisher's wait cuts the listener and not the read,
+    which says the header when it ends: the name comes late, never lost
+    (`runtime.sessions.test.ts`), and the boards take a late header
+    (`heardBy`). A header never heard makes a session
     "another", not a helper. A new conversation (`startedOver`: Clear
     context, or a durable lesson's program naming another one) retires
     every other session with the old chat's, but the memory session's
