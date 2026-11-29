@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Result } from "effect"
 import type { Prompt } from "effect/ai"
-import { assistantMessage, Core, JournalStorage, JournalStorageError, kernel, Owner, SessionId, SessionRefused, Sessions, stopOf, TurnNumber, userMessage } from "@xandreed/core"
+import { assistantMessage, Core, dataOf, JournalStorage, JournalStorageError, kernel, Owner, SessionId, SessionRefused, Sessions, stopOf, TurnNumber, userMessage } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
 import {
-  conversationOwner, curate, curateAgain, CurationFailed, Curator, Embedder, erasableInProcessJournal, eraseConversation, eraseKnowledgeOf, finishErasures, eraseOwnedConversation, eraseOwnedKnowledge,
+  conversationOwner, curate, curateAgain, CurationFailed, Curator, Embedder, erasableInProcessJournal, eraseConversation, eraseKnowledgeOf, finishErasures, finishOwnedErasures, owedDrop, VectorsUnavailable, eraseOwnedConversation, eraseOwnedKnowledge,
   eraseOwnedSources, eraseSources, flatMemory, inMemoryVectorSpaces,
   JournalErasure, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeJournal, knowledgeOf, knowledgeTombstoneEvent, knowledgeSession, meaningKey, Memory, NOT_CURATED, ownedJournal, ownedKnowledgeId,
   ownedKnowledgeJournal, ownedKnowledgeSession, OwnerId, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorSpaces, visibleRecords, withOwnedKnowledge,
@@ -974,5 +974,65 @@ describe("knowledge kept per owner, found by meaning", () => {
     const wrapped = withOwnedKnowledgeByMeaning()(Layer.succeed(Memory, Memory.of({ context: () => Effect.succeed([]) })))
     const needs: Same<Needs<typeof wrapped>, Sessions | Embedder | VectorSpaces> = true
     expect(needs).toBe(true)
+  })
+})
+
+describe("a drop an erasure owes the owner's space (ADR 0049)", () => {
+  type SpacesShape = Context.Service.Shape<typeof VectorSpaces>
+  const space = SpaceName.make(ownedKnowledgeId(ownerA))
+  /** The spaces in memory, whose drops fail while `failing` holds, as a database out of reach would. */
+  const flaky = (failing: Ref.Ref<boolean>) => Layer.effect(VectorSpaces, Effect.map(VectorSpaces, (inner): SpacesShape => ({
+    ...inner,
+    drop: (name) => Effect.flatMap(Ref.get(failing), (fails) => fails ? Effect.fail(new VectorsUnavailable({ message: "the database is out of reach" })) : inner.drop(name)),
+  }))).pipe(Layer.provide(inMemoryVectorSpaces()))
+  /** The tombstones' recorded generations of the owner's journal. */
+  const recorded = Effect.map(ownedKnowledgeJournal(ownerA), (journal) => journal.flatMap((event) => Option.toArray(Option.flatMap(dataOf(knowledgeTombstoneEvent, event), (data) => Option.fromNullishOr(data.drop)))))
+  const generation = Effect.flatMap(VectorSpaces, (spaces) => spaces.generation(space))
+  const run = <A, E>(body: (failing: Ref.Ref<boolean>) => Effect.Effect<A, E, Sessions | JournalStorage | JournalErasure | Curator | VectorSpaces>) => Effect.runPromise(Effect.gen(function* () {
+    const failing = yield* Ref.make(false)
+    return yield* body(failing).pipe(Effect.provide(Layer.mergeAll(scripted(), flaky(failing)).pipe(Layer.provideMerge(store()))))
+  }).pipe(Effect.orDie))
+
+  test("an owned erasure records the space's generation in its tombstone; one whose drop failed leaves it owed, and finishOwnedErasures drops it once", async () => {
+    const result = await run((failing) => Effect.gen(function* () {
+      const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
+      yield* keepTurn(as, 1)
+      yield* keepTurn(as, 2)
+      yield* Ref.set(failing, true)
+      const failed = yield* Effect.flip(eraseOwnedSources(ownerA, [SourceId.make("s2")]))
+      const owedBefore = owedDrop(yield* ownedKnowledgeJournal(ownerA), yield* generation)
+      yield* Ref.set(failing, false)
+      const first = yield* finishOwnedErasures(ownerA)
+      const second = yield* finishOwnedErasures(ownerA)
+      return { failed: failed._tag, recorded: yield* recorded, owedBefore, first, second, generation: yield* generation }
+    }))
+    expect<unknown>(result).toEqual({ failed: "VectorsUnavailable", recorded: [0], owedBefore: true, first: { records: 0, dropped: true }, second: { records: 0, dropped: false }, generation: 1 })
+  })
+
+  test("a drop before the erasure pays nothing it owes, and an erasure that drops nothing owes none", async () => {
+    const result = await run((failing) => Effect.gen(function* () {
+      const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
+      yield* keepTurn(as, 1)
+      yield* keepTurn(as, 2)
+      // An erasure without the vectors: its tombstone records no generation, and owes no drop.
+      yield* eraseSources(ownedKnowledgeId(ownerA), [SourceId.make("s1")])
+      const plain = yield* finishOwnedErasures(ownerA)
+      // A drop of the space before the next erasure, which then fails to drop.
+      yield* Effect.flatMap(VectorSpaces, (spaces) => spaces.drop(space))
+      yield* Ref.set(failing, true)
+      yield* Effect.flip(eraseOwnedKnowledge(ownerA))
+      const owed = owedDrop(yield* ownedKnowledgeJournal(ownerA), yield* generation)
+      yield* Ref.set(failing, false)
+      const finished = yield* finishOwnedErasures(ownerA)
+      return { plain, recorded: yield* recorded, owed, finished, generation: yield* generation }
+    }))
+    expect<unknown>(result).toEqual({ plain: { records: 0, dropped: false }, recorded: [1], owed: true, finished: { records: 0, dropped: true }, generation: 2 })
+  })
+
+  test("type-level: finishOwnedErasures needs Sessions, JournalErasure and VectorSpaces; finishErasures no VectorSpaces", () => {
+    type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+    const owned: Same<Effect.Services<ReturnType<typeof finishOwnedErasures>>, Sessions | JournalErasure | VectorSpaces> = true
+    const plain: Same<Effect.Services<ReturnType<typeof finishErasures>>, Sessions | JournalErasure> = true
+    expect([owned, plain]).toEqual([true, true])
   })
 })

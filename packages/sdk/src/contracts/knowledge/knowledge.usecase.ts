@@ -2,19 +2,20 @@ import { Clock, Effect, Exit, Option, Predicate, Result, Schedule } from "effect
 import type { Context } from "effect"
 import { isReservedOwner, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
 import type { Journal, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
-import type { OwnerId, Redaction } from "../erasure/erasure.entity.js"
+import type { Generation, OwnerId, Redaction } from "../erasure/erasure.entity.js"
 import { ownerIdOf } from "../erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../erasure/erasure.port.js"
 import { SpaceName } from "../vector-store/vector-store.entity.js"
+import type { VectorsUnavailable } from "../vector-store/vector-store.entity.js"
 import { VectorSpaces } from "../vector-store/vector-spaces.port.js"
 import { Curator } from "./curator.port.js"
 import {
   curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeTombstoneEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, sourceEvent,
   SourceState,
 } from "./knowledge.entity.js"
-import type { CurateOptions, CurationOutcome, ErasedSources, Knowledge, KnowledgeTombstoneData, NewSource, SourceData, SourceFrom, SourceId } from "./knowledge.entity.js"
+import type { CurateOptions, CurationOutcome, ErasedSources, FinishedErasures, Knowledge, KnowledgeTombstoneData, NewSource, SourceData, SourceFrom, SourceId } from "./knowledge.entity.js"
 import {
-  contextHeld, conversationKeyOf, conversationTombstoneOf, erasureOf, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, tombstoned, tombstoneOf, wholeTombstoneOf,
+  contextHeld, conversationKeyOf, conversationTombstoneOf, erasureOf, keptFrom, knowledgeOf, nextIds, owedDrop, ownedKnowledgeId, tombstoned, tombstoneOf, wholeTombstoneOf,
 } from "./knowledge.entity.functions.js"
 import { curationOf, draftsOf, staged } from "./knowledge-curation.entity.functions.js"
 import { curationPrompt, reviewPrompt } from "./knowledge-prompt.entity.functions.js"
@@ -225,11 +226,32 @@ const heldJournal = (sessions: Context.Service.Shape<typeof Sessions>, session: 
  * @public
  */
 export const eraseKnowledgeOf = Effect.fn("knowledge.erase_owner")(function* (owner: OwnerId) {
+  return yield* ownerErasure(owner, NO_DROP)
+})
+
+/**
+ * What an erasure's tombstone records of the owner's space (ADR 0049): its generation, read in the erasure's turn just
+ * before the tombstone, for an erasure that drops the space after; none for one that drops nothing.
+ */
+type DropAt<R> = Effect.Effect<Option.Option<Generation>, VectorsUnavailable, R>
+const NO_DROP: DropAt<never> = Effect.succeed(Option.none())
+
+/** The owner's space's generation, as an owned erasure's tombstone records it. */
+const spaceAt = (owner: OwnerId): DropAt<VectorSpaces> =>
+  Effect.flatMap(VectorSpaces, (spaces) => Effect.map(spaces.generation(SpaceName.make(ownedKnowledgeId(owner))), Option.some))
+
+/** A tombstone with the generation of the space whose drop it owes, when it owes one. */
+const owing = (tombstone: KnowledgeTombstoneData, at: Option.Option<Generation>): KnowledgeTombstoneData =>
+  Option.match(at, { onNone: () => tombstone, onSome: (drop) => ({ ...tombstone, drop }) })
+
+/** `eraseKnowledgeOf`, its tombstone recording the space's generation `dropAt` reads. */
+const ownerErasure = <R>(owner: OwnerId, dropAt: DropAt<R>) => Effect.gen(function* () {
   const sessions = yield* Sessions
   const session = ownedKnowledgeId(owner)
   if (Option.isNone(yield* heldJournal(sessions, session))) return false
   yield* erasureTurn(sessions, session, (open) => Effect.gen(function* () {
-    yield* open.append(stored(knowledgeTombstoneEvent, wholeTombstoneOf(session, yield* open.journal)))
+    const journal = yield* open.journal
+    yield* open.append(stored(knowledgeTombstoneEvent, owing(wholeTombstoneOf(session, journal), yield* dropAt)))
     yield* redactFresh(open)
   }))
   return true
@@ -503,7 +525,7 @@ export const curateAgain = Effect.fn("knowledge.curate_again")(function* (sessio
  * Append a tombstone, when it decides anything, and carry out what every tombstone decided, in a turn of the session
  * (ADR 0048): `decide` reads the journal as a reader sees it and gives the tombstone, or none.
  */
-const eraseWith = (session: SessionId, decide: (events: ReadonlyArray<StoredEvent>) => Option.Option<KnowledgeTombstoneData>) => Effect.gen(function* () {
+const eraseWith = <R>(session: SessionId, decide: (events: ReadonlyArray<StoredEvent>) => Option.Option<KnowledgeTombstoneData>, dropAt: DropAt<R>) => Effect.gen(function* () {
   const sessions = yield* Sessions
   const none: ErasedSources = { sources: [], reset: [], records: 0 }
   // A session the store does not hold holds none of the sources: there is nothing to erase.
@@ -511,8 +533,9 @@ const eraseWith = (session: SessionId, decide: (events: ReadonlyArray<StoredEven
   return yield* erasureTurn(sessions, session, (open) => Effect.gen(function* () {
     const tombstone = decide(yield* open.journal)
     // The tombstone comes first, and decides: every reader leaves out what it erases from then on, and a redaction that
-    // fails after it exposes nothing; the next erasure, or `finishErasures`, carries it out.
-    if (Option.isSome(tombstone)) yield* open.append(stored(knowledgeTombstoneEvent, tombstone.value))
+    // fails after it exposes nothing; the next erasure, or `finishErasures`, carries it out. One that owes the space a
+    // drop records the generation it read just before (ADR 0049).
+    if (Option.isSome(tombstone)) yield* open.append(stored(knowledgeTombstoneEvent, owing(tombstone.value, yield* dropAt)))
     const records = yield* redactFresh(open)
     const done: ErasedSources = Option.match(tombstone, {
       onNone: () => ({ ...none, records }),
@@ -540,8 +563,20 @@ const eraseWith = (session: SessionId, decide: (events: ReadonlyArray<StoredEven
  * @public
  */
 export const eraseSources = Effect.fn("knowledge.erase_sources")(function* (session: SessionId, sources: ReadonlyArray<SourceId>) {
-  return yield* eraseWith(session, (events) => Option.filter(Option.some(tombstoneOf(session, events, sources)), (data) => data.sources.length > 0))
+  return yield* sourcesErasure(session, sources, NO_DROP)
 })
+
+/** `eraseSources`, its tombstone recording the space's generation `dropAt` reads. */
+const sourcesErasure = <R>(session: SessionId, sources: ReadonlyArray<SourceId>, dropAt: DropAt<R>) =>
+  eraseWith(session, (events) => Option.filter(Option.some(tombstoneOf(session, events, sources)), (data) => data.sources.length > 0), dropAt)
+
+/** `eraseConversation`, its tombstone recording the space's generation `dropAt` reads. */
+const conversationErasure = <R>(session: SessionId, conversation: SessionId, dropAt: DropAt<R>) =>
+  eraseWith(session, (events) => {
+    const tombstone = conversationTombstoneOf(session, events, conversation)
+    const done = knowledgeOf(events).erasures.conversations.includes(conversationKeyOf(session, conversation))
+    return done && tombstone.sources.length === 0 ? Option.none() : Option.some(tombstone)
+  }, dropAt)
 
 /**
  * Erase a conversation from a knowledge session (ADR 0048): in a turn of the session, a `plugin.knowledge.tombstone`
@@ -554,11 +589,7 @@ export const eraseSources = Effect.fn("knowledge.erase_sources")(function* (sess
  * @public
  */
 export const eraseConversation = Effect.fn("knowledge.erase_conversation")(function* (session: SessionId, conversation: SessionId) {
-  return yield* eraseWith(session, (events) => {
-    const tombstone = conversationTombstoneOf(session, events, conversation)
-    const done = knowledgeOf(events).erasures.conversations.includes(conversationKeyOf(session, conversation))
-    return done && tombstone.sources.length === 0 ? Option.none() : Option.some(tombstone)
-  })
+  return yield* conversationErasure(session, conversation, NO_DROP)
 })
 
 /**
@@ -572,7 +603,7 @@ export const eraseConversation = Effect.fn("knowledge.erase_conversation")(funct
  * @public
  */
 export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* (owner: OwnerId) {
-  return yield* droppingSpace(owner, eraseKnowledgeOf(owner))
+  return yield* droppingSpace(owner, ownerErasure(owner, spaceAt(owner)))
 })
 
 /**
@@ -597,7 +628,7 @@ const droppingSpace = <A, E, R>(owner: OwnerId, erase: Effect.Effect<A, E, R>) =
  * @public
  */
 export const eraseOwnedSources = Effect.fn("knowledge.erase_owned_sources")(function* (owner: OwnerId, sources: ReadonlyArray<SourceId>) {
-  return yield* droppingSpace(owner, eraseSources(ownedKnowledgeId(owner), sources))
+  return yield* droppingSpace(owner, sourcesErasure(ownedKnowledgeId(owner), sources, spaceAt(owner)))
 })
 
 /**
@@ -608,5 +639,31 @@ export const eraseOwnedSources = Effect.fn("knowledge.erase_owned_sources")(func
  * @public
  */
 export const eraseOwnedConversation = Effect.fn("knowledge.erase_owned_conversation")(function* (owner: OwnerId, conversation: SessionId) {
-  return yield* droppingSpace(owner, Effect.flatMap(ownedKnowledgeSession(owner), (session) => eraseConversation(session, conversation)))
+  return yield* droppingSpace(owner, Effect.flatMap(ownedKnowledgeSession(owner), (session) => conversationErasure(session, conversation, spaceAt(owner))))
+})
+
+/**
+ * Carry out what the erasures of an owner's knowledge decided and did not finish, with their vectors (ADR 0049): what
+ * a redaction left (`finishErasures` of the owner's session), then the drop of the owner's space a tombstone still
+ * owes. An owned erasure records in its tombstone the space's generation it read in its turn (`drop`), and drops the
+ * space after its turn; one that failed or died between the two leaves the space at that generation, which
+ * `owedDrop` reads from the journal and the space alone. The space is dropped whatever came of the redaction, and the
+ * redaction's failure given after the drop, as an owned erasure gives it. With nothing owed it drops nothing: a second
+ * call finds the space moved. A drop of the space that came between an erasure's read of the generation and its
+ * tombstone (another erasure's, which drops after its own turn) counts as the one owed. No session: nothing to do.
+ *
+ * @public
+ */
+export const finishOwnedErasures = Effect.fn("knowledge.finish_owned_erasures")(function* (owner: OwnerId) {
+  const sessions = yield* Sessions
+  const spaces = yield* VectorSpaces
+  const session = ownedKnowledgeId(owner)
+  const redacted = yield* Effect.exit(finishErasures(session))
+  const journal = yield* heldJournal(sessions, session)
+  const name = SpaceName.make(session)
+  const owed = Option.isSome(journal) && owedDrop(journal.value.events, yield* spaces.generation(name))
+  if (owed) yield* spaces.drop(name)
+  const records = yield* Exit.match(redacted, { onSuccess: (done) => Effect.succeed(done), onFailure: (cause) => Effect.failCause(cause) })
+  const finished: FinishedErasures = { records, dropped: owed }
+  return finished
 })

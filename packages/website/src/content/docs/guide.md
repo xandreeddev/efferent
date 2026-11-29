@@ -1940,7 +1940,10 @@ with `eraseOwnedKnowledge`, `eraseOwnedConversation` and
 more generation of the space, and a request that read the knowledge before
 it has its put refused, so nothing erased is put back; a request reads the
 generations again after it embeds, and reads the knowledge again when one
-moved; the next request embeds what stands again. Documents a person
+moved; the next request embeds what stands again. Such an erasure's
+tombstone records the space's generation it read, so a drop that failed
+after it is owed until the space moves: `finishOwnedErasures(owner)`
+finishes the redaction and makes that drop (ADR 0049). Documents a person
 brought are a `PassageStore`'s, by an `OwnerId` and a source
 (`indexPassages`, `findPassages`), erased by source or by owner with a
 generation of their own (ADR 0047); a found passage says where it sits in

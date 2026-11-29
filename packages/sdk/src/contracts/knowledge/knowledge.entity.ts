@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import type { Option } from "effect"
 import { SessionId, storedEvent, TurnNumber, vocabularyOf } from "@xandreed/core"
 import type { Vocabulary } from "@xandreed/core"
+import { Generation } from "../erasure/erasure.entity.js"
 
 /**
  * A source's name: `s` and a number (`s3`). A source is what a memory rests on: one turn of a conversation, or a
@@ -439,6 +440,12 @@ export const KnowledgeTombstoneData = Schema.Struct({
   sources: Schema.Array(SourceId),
   reset: Schema.Array(SourceId),
   whole: Schema.Boolean,
+  /**
+   * For an erasure of an owner's knowledge with their vectors (ADR 0049): the generation of the owner's space of
+   * `VectorSpaces`, read in the erasure's turn just before this tombstone. A drop of the space is owed while the
+   * space is still at it (`owedDrop`); `finishOwnedErasures` makes it. Left out by an erasure that drops nothing.
+   */
+  drop: Schema.optionalKey(Generation),
 })
 export type KnowledgeTombstoneData = typeof KnowledgeTombstoneData.Type
 
@@ -888,6 +895,17 @@ export interface ErasedSources {
   readonly sources: ReadonlyArray<SourceId>
   readonly reset: ReadonlyArray<SourceId>
   readonly records: number
+}
+
+/**
+ * What `finishOwnedErasures` carried out (ADR 0049): how many records the redaction changed, and whether the owner's
+ * space was dropped because a tombstone still owed its drop.
+ *
+ * @public
+ */
+export interface FinishedErasures {
+  readonly records: number
+  readonly dropped: boolean
 }
 
 /**

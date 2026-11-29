@@ -5,11 +5,14 @@
   `contracts/session-index`: `SessionIndex`, `SessionCursor`, `SessionPage`, `SessionPageRequest`, `SESSION_PAGE`,
   `SESSION_PAGE_LIMIT`, `ownedPageOf`, `codePointOrder`, `sessionIndexConformance`, `SessionIndexSubject`; changed:
   `erasableInProcessJournal`; `VectorSpaces.keys`, `KeysRequest`, `KeyPage`, `KEYS_PAGE_LIMIT`, the spaces kit's
-  `keys`; `PassagePiece`, `PassageOffset`, `PassageLength`, the passages kit's `places`; changed:
+  `keys`; `KnowledgeTombstoneData.drop`, `owedDrop`, `finishOwnedErasures`, `FinishedErasures`; changed: the owned
+  erasures; `PassagePiece`, `PassageOffset`, `PassageLength`, the passages kit's `places`; changed:
   `inMemoryVectorSpaces`, `passagesOf`, `PassageEntry`, `FoundPassage`, `FusedPassage`, `inMemoryPassages`),
   `@xandreed/sdk/node` (new: `POSTGRES_PASSAGES_LAYOUT`; changed: `erasablePostgresJournal`, `postgresVectors`,
   `postgresPassages`)
-- **Amends:** ADR 0045 (an admission is told the owner, and refuses with `NotAdmitted`)
+- **Amends:** ADR 0045 (an admission is told the owner, and refuses with `NotAdmitted`), ADR 0046 (a store of many
+  owners lists one owner's sessions), ADR 0047 (a space lists its keys; a passage keeps its place in its text, at a
+  layout of the passages' own), ADR 0048 (an owned erasure's tombstone records the drop it owes)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context
@@ -24,6 +27,10 @@ had to reach past the contracts, or could not do what it needed at all:
   kernel's.
 - **Sessions could not be listed by owner.** `Sessions.list` gives every header of the store; a host read them all to
   find one person's conversations, which over Postgres is every conversation of every person, for each request.
+- **An owed drop was recorded nowhere.** `eraseOwnedSources` and its siblings drop the owner's space after the
+  erasure's turn (ADR 0048); one that failed or died between the two left vectors of erased sentences, and nothing in
+  the journal said so. `finishErasures` finished the redaction alone, and a host had to infer the drop from
+  `Knowledge.erased`.
 - **A found passage did not say where it was.** A host that shows a passage in its document (a highlight in an
   attachment) searched the document's text for it again, and a passage that occurs twice was found at the wrong one.
 - **A space's keys could not be listed.** A host or an eval that wanted to know what an owner's space holds (how many
@@ -52,6 +59,17 @@ had to reach past the contracts, or could not do what it needed at all:
   made when the schema has none as the layer is built, under the journal's advisory lock: an index changes no row
   and no answer, so the journal's layout is the same, and a schema an earlier release made gets it as it opens. Its
   kit, `sessionIndexConformance` (`owned`, `paged`, `limit`).
+- **A tombstone records the drop it owes, and `finishOwnedErasures` makes it.** An owned erasure
+  (`eraseOwnedKnowledge`, `eraseOwnedSources`, `eraseOwnedConversation`) reads the owner's space's generation in its
+  turn, just before its tombstone, and records it there (`KnowledgeTombstoneData.drop`, an optional key: a reader that
+  does not know it reads the same knowledge). A drop counts one generation, so the drop is owed while the space is
+  still at that generation (`owedDrop(journal, generation)`, pure): decided from the journal and the space alone, never
+  from `Knowledge.erased`. `finishOwnedErasures(owner)` carries out what a redaction left (`finishErasures`), then
+  drops the space when a tombstone owes it, whatever came of the redaction, and answers what it did
+  (`FinishedErasures`: `records`, `dropped`); a second call finds the space moved and drops nothing. It needs
+  `VectorSpaces`, as the owned erasures do; `finishErasures` stays without it (ADR 0046: a host without vectors is not
+  made to provide them). The owned erasures still drop after their turn whatever came of it (ADR 0048).
+
 - **A space's keys are listed a page at a time: `VectorSpaces.keys(name, { after?, limit })`**, the keys the space
   holds, in code points (as the sessions are), those after `after`, at most `limit` (1 to `KEYS_PAGE_LIMIT`, 1,000,
   any other refused, `VectorsRefused` `limit`, as a search's limit is), and the key the next page starts after
@@ -80,6 +98,13 @@ had to reach past the contracts, or could not do what it needed at all:
 - **An `owner` column in the `sessions` table.** A new layout, which would refuse every journal an earlier release
   made; the expression index reads the same header and changes none.
 - **Pages by offset.** A session made between two pages would move every later one by a place.
+- **A `VectorSpaces` in `finishErasures`' requirements.** Every host that erases would provide vectors (ADR 0046).
+- **A record of the drop made, written after it** (`plugin.knowledge.dropped`). Exact where the generation can be
+  paid by another erasure's drop that came between the read and the tombstone, but a record a fold, an erasure and
+  every reader would learn, and a write outside a turn after every owned erasure, for a window the width of two steps
+  of one turn and a death inside it.
+- **Dropping inside the erasure's turn alone.** A turn stopped before its body ran would drop nothing, where ADR 0048
+  drops whatever came of the erasure.
 - **A passage's place in its text worked out when it is found** (the source's text searched for the passage's). The
   store does not keep the text, and a passage that occurs twice has two places.
 - **One layout for both index schemas, moved to 4.** A host's vectors' schema would be refused for a change of the
@@ -93,6 +118,10 @@ had to reach past the contracts, or could not do what it needed at all:
 - `erasableInProcessJournal` and `erasablePostgresJournal` provide `SessionIndex` beside what they did; the plain
   journals' types are unchanged. The first open of a large journal schema by this release builds the index once, under
   the journal's statement timeout.
+- A host whose owned erasure failed calls `finishOwnedErasures(owner)` (where it called `finishErasures`), and need not
+  ask the erasure again. Another erasure's drop that lands between an owned erasure's read of the generation and its
+  tombstone counts as the drop owed; the vectors a request put between that drop and the tombstone stay only when
+  the erasure then dies before its own drop, until the space's next drop.
 - A passages' schema an earlier release made (layout 3) is refused: the host drops it and indexes its documents
   again. A `PassageStore` of a host's own keeps and gives back `offset` and `length`; a host that puts passages by
   hand gives them, and reads `passagesOf`'s pieces where it read texts.

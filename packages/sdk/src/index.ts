@@ -110,7 +110,7 @@ export type { FeedSubject } from "./contracts/feed/feed.conformance.js"
 export { FEED_TIMING, feed } from "./plugins/feed/feed.adapter.js"
 export type { FeedOptions } from "./plugins/feed/feed.adapter.js"
 export type {
-  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSources, Erasures, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds,
+  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSources, Erasures, FinishedErasures, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds,
   ReadCuration, ShownKnowledge, ShownLimits, Staged, TurnSource, TurnSourceOptions,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
@@ -122,12 +122,12 @@ export {
   USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
-  conversationKeyOf, conversationTombstoneOf, endedBy, erasureOf, folded, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, sourceText, standing, tombstoneOf, visibleRecords,
+  conversationKeyOf, conversationTombstoneOf, endedBy, erasureOf, folded, keptFrom, knowledgeOf, nextIds, owedDrop, ownedKnowledgeId, sourceText, standing, tombstoneOf, visibleRecords,
   wholeTombstoneOf,
 } from "./contracts/knowledge/knowledge.entity.functions.js"
 export {
-  conversationOwner, curate, curateAgain, eraseConversation, eraseKnowledgeOf, finishErasures, eraseOwnedConversation, eraseOwnedKnowledge, eraseOwnedSources, eraseSources, knowledgeJournal,
-  knowledgeSession, ownedKnowledgeJournal, ownedKnowledgeSession,
+  conversationOwner, curate, curateAgain, eraseConversation, eraseKnowledgeOf, finishErasures, finishOwnedErasures, eraseOwnedConversation, eraseOwnedKnowledge, eraseOwnedSources, eraseSources,
+  knowledgeJournal, knowledgeSession, ownedKnowledgeJournal, ownedKnowledgeSession,
 } from "./contracts/knowledge/knowledge.usecase.js"
 export type {
   Asked, Bridge, ByMeaning, FoundText, FusedMemory, KnowledgeOptions, KnowledgeRecall, KnowledgeRecallOptions, ListPlace, MeaningOptions, MeaningPlace, MeaningRecallOptions, RecallWeights, ScoredMemory, Seed,

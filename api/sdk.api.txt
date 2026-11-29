@@ -305,6 +305,7 @@ const filesConformance
 const filesSearch
 const findPassages
 const finishErasures
+const finishOwnedErasures
 const flatMemory
 const flatMemoryWith
 const folded
@@ -349,6 +350,7 @@ const memoryWrapperConformance
 const messageText
 const modelAnswer
 const nextIds
+const owedDrop
 const ownedJournal
 const ownedKnowledgeId
 const ownedKnowledgeJournal
@@ -450,6 +452,7 @@ interface FeedSubject
 interface FilesSearchOptions
 interface FilesSubject
 interface FindPassagesOptions
+interface FinishedErasures
 interface FlatOptions
 interface FoundPassages
 interface FoundText

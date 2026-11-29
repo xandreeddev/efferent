@@ -1,7 +1,7 @@
 import { Option } from "effect"
 import { dataOf, SessionId, stored, turnEnded, turnEndedEvent } from "@xandreed/core"
 import type { StoredDraft, StoredEvent, TurnNumber } from "@xandreed/core"
-import type { OwnerId, Redaction } from "../erasure/erasure.entity.js"
+import type { Generation, OwnerId, Redaction } from "../erasure/erasure.entity.js"
 import { ownerKeyOf, redactedEvent } from "../erasure/erasure.entity.functions.js"
 import { mediaHashOf } from "../media/media.entity.functions.js"
 import {
@@ -348,6 +348,16 @@ export const wholeTombstoneOf = (knowledge: SessionId, journal: ReadonlyArray<St
     whole: true,
   }
 }
+
+/**
+ * Whether an owner's space of `VectorSpaces` still owes a drop to an erasure of their knowledge (ADR 0049): a tombstone
+ * of the journal names the space's generation it was decided at (`drop`), and the space, now at `generation`, has not
+ * been dropped since. A drop counts one more generation, so any drop after the tombstone's read pays it. Pure.
+ *
+ * @public
+ */
+export const owedDrop = (journal: ReadonlyArray<StoredEvent>, generation: Generation): boolean =>
+  journal.some((event) => Option.exists(dataOf(knowledgeTombstoneEvent, event), (data) => data.drop !== undefined && generation <= data.drop))
 
 /** What the tombstones of a journal decided (ADR 0048), read once for every reader and every redaction. */
 interface Decided {
