@@ -352,9 +352,10 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    */
   yield* Effect.addFinalizer(() => Effect.gen(function* () {
     const holds = yield* Ref.modify(life, (now): readonly [ReadonlyArray<Hold>, Life] => [Array.from(now.held.values()), { ...now, phase: "Draining" }])
-    // Each turn it holds is told the plugin is closing (its `closed` completes, `closing`), so a holder that waits on it
-    // can end its turn within `closeWait`: its writes are let in until the plugin is gone.
-    yield* Effect.forEach(holds, (hold) => Option.match(hold.opened, { onNone: () => Effect.void, onSome: (opened) => Effect.asVoid(Deferred.succeed(opened.turn.closedBy, "closing")) }), { concurrency: 1, discard: true })
+    // Each turn it holds is told the plugin is closing (its `closed` completes, `closing`, its one stop: a cancel or an
+    // expiry after it says the same), so a holder that waits on it can end its turn within `closeWait`: its writes are
+    // let in until the plugin is gone.
+    yield* Effect.forEach(holds, (hold) => Option.match(hold.opened, { onNone: () => Effect.void, onSome: (opened) => stopped(opened.turn, "closing") }), { concurrency: 1, discard: true })
     yield* Effect.timeoutOption(Effect.forEach(holds, (hold) => Deferred.await(hold.released), { concurrency: "unbounded", discard: true }), options.closeWait ?? "5 seconds")
     const quiet = yield* Ref.modify(life, (now): readonly [boolean, Life] => [now.work === 0, { ...now, phase: "Gone" }])
     yield* Deferred.succeed(goneNow, undefined)
@@ -422,8 +423,8 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     Effect.asVoid(Deferred.succeed(open.closedBy, cause)),
   )
   /** A write of a turn once the plugin is gone: refused before the store is asked, the turn stopped as `closing`. */
-  const goneFor = (open: Turn): Effect.Effect<void, SessionRefused> =>
-    Effect.flatMap(Ref.get(life), (now) => now.phase === "Gone" ? Effect.andThen(stopped(open, "closing"), closedHere(open)) : Effect.void)
+  const goneFor = (open: Turn, began?: boolean): Effect.Effect<void, SessionRefused> =>
+    Effect.flatMap(Ref.get(life), (now) => now.phase === "Gone" ? Effect.andThen(stopped(open, "closing"), closedHere(open, began)) : Effect.void)
 
   /** How long a turn's claim holds, in milliseconds (ADR 0044); none without a claim. */
   const holdFor = Option.map(Option.fromNullishOr(options.claim), (claim) => Duration.toMillis(claim.holdFor))
@@ -871,6 +872,9 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     // each of whose listeners it gives `closeWait` at most; the claim given back just before it is handed over.
     const ended = yield* open.turn.writes.withPermits(1)(Effect.gen(function* () {
       if (yield* Ref.get(open.turn.cancelledHere)) return Option.none<Announcement>()
+      // Once the plugin is gone the end is not stored: the turn stays open in the journal, and its caller is told it
+      // was stopped, `closing`, its body having run.
+      yield* goneFor(open.turn, true)
       // Past its claim, the turn ends as abandoned, whatever its body did: the end anyone else would store, and the
       // store says which, in the step that stores it (ADR 0044).
       const own = store(open.turn, turnEnded(turn, outcomeOf(exit)), true, closing(open.turn.claim), open.turn.deadline)

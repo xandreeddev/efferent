@@ -739,8 +739,9 @@ imports `node:path` and must be caught.
   waits for `work` to come to none (`idle`), so every event in line is
   announced before the line's scope closes. Every step that stores and
   puts in line runs through `admitted` (let in and counted in one
-  `Ref.modify`, refused before the store once `Gone`; a publish
-  `NoOpenTurn`). `create`, `fork`, `note` and `recover` are refused once
+  `Ref.modify`, refused before the store once `Gone`; a turn's write, end
+  and publish first as stopped, `NoOpenTurn` with `stop: closing`,
+  `goneFor`). `create`, `fork`, `note` and `recover` are refused once
   not `Open` (`ending`). A waiter is told an event was heard only when its
   publish handed it over (`notAnnounced`, a defect, otherwise). A
   cancel marks the turn closed between its store and its place in line

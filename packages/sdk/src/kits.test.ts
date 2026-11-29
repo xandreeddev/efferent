@@ -635,10 +635,6 @@ describe("the sessions kit", () => {
       unclaimed: await failedChecks(sessionsConformance(careless.unclaimed())),
       aheadClock: await failedChecks(sessionsConformance(careless.aheadClock())),
       halfClaim: await failedChecks(sessionsConformance(careless.halfClaim())),
-      losesCancelled: await failedChecks(sessionsConformance(losingStop("cancelled"))),
-      losesRecovered: await failedChecks(sessionsConformance(losingStop("recovered"))),
-      losesExpired: await failedChecks(sessionsConformance(losingStop("expired"))),
-      losesClosing: await failedChecks(sessionsConformance(losingStop("closing"))),
       deaf: await failedChecks(sessionsConformance(careless.deaf())),
     }
     // Its events, a published live one included, go to a Core of its own.
@@ -676,11 +672,6 @@ describe("the sessions kit", () => {
     // step that stores them, by the clock it stamps with, so they hold to the claim.
     expect(failed.aheadClock).toEqual(["expiry", "expiry-held"])
     expect(failed.halfClaim).toEqual(["expiry-held"])
-    // Each loses one cause of a stop, and fails the check of that cause alone.
-    expect(failed.losesCancelled).toEqual(["stop-cancelled"])
-    expect(failed.losesRecovered).toEqual(["stop-recovered"])
-    expect(failed.losesExpired).toEqual(["stop-expired"])
-    expect(failed.losesClosing).toEqual(["stop-closing"])
     expect(failed.deaf).toEqual(["cancel-ordered"])
     // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too, and a cancel
     // of a turn held under `open` finds it closed, as does the write of a holder whose turn another writer stopped.
@@ -707,6 +698,16 @@ describe("the sessions kit", () => {
     expect(failed.wholeBranch).toEqual(["fork", "format"])
     expect(failed.loudBranch).toEqual(["fork"])
     expect(failed.turnless).toEqual(sorted(every))
+  }, 120_000)
+
+  test("a session plugin that loses one cause of a stop fails the check of that cause alone", async () => {
+    const lost = {
+      cancelled: await failedChecks(sessionsConformance(losingStop("cancelled"))),
+      recovered: await failedChecks(sessionsConformance(losingStop("recovered"))),
+      expired: await failedChecks(sessionsConformance(losingStop("expired"))),
+      closing: await failedChecks(sessionsConformance(losingStop("closing"))),
+    }
+    expect(lost).toEqual({ cancelled: ["stop-cancelled"], recovered: ["stop-recovered"], expired: ["stop-expired"], closing: ["stop-closing"] })
   }, 120_000)
 })
 

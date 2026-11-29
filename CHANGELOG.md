@@ -298,6 +298,11 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `TurnOutcome`. **Migration**: read the cause (`"cancelled"`, `"expired"`,
   `"recovered"`, `"closing"`) instead of the outcome's tag; a host that
   matched `NoOpenTurn` by its message reads `stopOf(error)` instead.
+- `@xandreed/sdk`: once a session plugin is gone, a turn's append,
+  `transact` and end are refused as `NoOpenTurn` with `stop: closing`
+  (before: `JournalStorageError` `Unavailable`); a publish was and stays
+  `NoOpenTurn`. A cancel, a note, a recovery, a create and a fork stay
+  `Unavailable`.
 - `@xandreed/sdk`: an expiry of a turn of this plugin stops a body `turn`
   runs, as a cancel does, through the cancel's one step; a note asked from
   outside the session that expires a turn returns once its end was heard.

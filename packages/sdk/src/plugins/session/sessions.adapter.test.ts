@@ -1492,6 +1492,34 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
     expect(result.names).toEqual([STARTED, ENDED, noted.name])
   })
 
+  test("run out under a body of the plugin, closed by a note cut short at any point, is closed once, in the cancel's one step: its end handed over once, its body stopped as expired, and the next turn opens, wherever the plugin is preempted", async () => {
+    const budgets = [3, 5, 8, 13, 21, 34]
+    const points = Array.from({ length: 12 }, (_, index) => index)
+    const results = await run(Effect.forEach(budgets.flatMap((budget) => points.map((point) => [budget, point] as const)), ([budget, point]) => Effect.scoped(Effect.gen(function* () {
+      const { plugins: [turns], core } = yield* over(1, { claim })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const id = yield* turns.create({ owner })
+      const settled = yield* streamOf(core, turns, id)
+      const inside = yield* Deferred.make<void>()
+      const never = yield* Deferred.make<void>()
+      const body = yield* Effect.forkScoped(Effect.exit(turns.turn(id, () => Effect.andThen(Deferred.succeed(inside, undefined), Deferred.await(never)))), { startImmediately: true })
+      yield* Deferred.await(inside)
+      yield* TestClock.adjust("1 minute")
+      const noting = yield* Effect.forkScoped(turns.note(id, () => Effect.succeed({ draft: Option.none(), result: "looked" })))
+      for (let step = 0; step < point; step++) yield* Effect.yieldNow
+      yield* Fiber.interrupt(noting)
+      // The probe turn closes the turn past its claim when the note was cut before it did, then runs.
+      const { heard, journal, probe } = yield* settled
+      const ended = yield* Fiber.join(body)
+      const stop = Exit.match(ended, { onSuccess: () => "returned", onFailure: (cause) => Option.match(Option.flatMap(Cause.findErrorOption(cause), stopOf), { onNone: () => "no stop", onSome: (stopped) => `${stopped.stop}${Option.contains(stopped.began, true) ? ", began" : ""}` }) })
+      const ends = (yield* turns.read(id)).events.flatMap((event) => event.name === ENDED ? [event.data] : [])
+      const whole = probe === "Success" && heard.join(", ") === journal.join(", ") && stop === "expired, began"
+        && JSON.stringify(ends) === JSON.stringify([{ turn: 1, outcome: { _tag: "Abandoned", expired: true } }, { turn: 2, outcome: { _tag: "Completed" } }])
+      return whole ? "whole" : `probe ${probe}, body ${stop}, heard ${heard.join(", ")} of ${journal.join(", ")}, ends ${JSON.stringify(ends)} after point ${point} under budget ${budget}`
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }).pipe(Effect.provide(TestClock.layer())))
+    expect(results.filter((one) => one !== "whole")).toEqual([])
+  }, 60_000)
+
   test("of another writer's turn, closed by a note from outside the session, is closed once its end was heard: the same plugin's next turn opens at once", async () => {
     const result = await run(Effect.gen(function* () {
       const { plugins: [turns], core, storage, names } = yield* over(1, { claim })
@@ -1887,6 +1915,40 @@ describe("a session plugin whose scope closed (the plugin is gone)", () => {
       journal: [STARTED],
       stream: [STARTED],
     })
+  })
+
+  test("stops a body under turn that returns once it is gone as closing, its body having begun, its end not stored", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { turns, storage, close } = yield* closable({ closeWait: "20 millis" })
+      const id = yield* turns.create({ owner })
+      const inside = yield* Deferred.make<void>()
+      const latch = yield* Deferred.make<void>()
+      const body = yield* Effect.forkScoped(Effect.exit(turns.turn(id, () => Effect.andThen(Deferred.succeed(inside, undefined), Deferred.await(latch)))), { startImmediately: true })
+      yield* Deferred.await(inside)
+      yield* close
+      yield* Deferred.succeed(latch, undefined)
+      const ended = yield* Fiber.join(body)
+      const stop = Exit.match(ended, { onSuccess: () => Option.none(), onFailure: (cause) => Option.flatMap(Cause.findErrorOption(cause), stopOf) })
+      return { stop, journal: (yield* storage.read(id)).events.map((event): string => event.name) }
+    })).pipe(Effect.timeout("2 seconds")))
+    expect(result).toEqual({ stop: Option.some({ stop: "closing", began: Option.some(true) }), journal: [STARTED] })
+  })
+
+  test("has one stop per turn: a cancel of a turn told it is closing is refused as closing, which its closed gave", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { turns, close } = yield* closable({ closeWait: "1 second" })
+      const id = yield* turns.create({ owner })
+      const turnScope = yield* Scope.make()
+      const session = yield* Effect.provideService(turns.open(id), Scope.Scope, turnScope)
+      const closing = yield* Effect.forkScoped(close, { startImmediately: true })
+      const told = yield* session.closed
+      const cancelled = yield* turns.cancel(id, session.turn)
+      const late = yield* Effect.flip(session.append(stored(noted, {})))
+      yield* Scope.close(turnScope, Exit.void)
+      yield* Fiber.join(closing)
+      return { told, cancelled, late: Option.map(stopOf(late), (stopped) => stopped.stop), closedAgain: yield* session.closed }
+    })).pipe(Effect.timeout("3 seconds")))
+    expect(result).toEqual({ told: "closing", cancelled: true, late: Option.some("closing"), closedAgain: "closing" })
   })
 
   test("refuses a note, a turn, a recovery and a cancel once it is gone, typed, storing nothing", async () => {

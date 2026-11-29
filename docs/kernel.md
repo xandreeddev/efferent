@@ -1043,9 +1043,11 @@ cancel never cuts the fibers of a body that returned; a holder under `open`
 learns of it from `closed` or its next write. As the plugin's own scope closes it begins nothing more (a
 turn, a note, a recovery, a create, a fork) and gives the turns it holds
 `closeWait` to close (a plugin over it, closing at the same time, may be
-closing them); then it lets no write in: a write, a turn's end and a
-cancel are refused before the store is asked (`JournalStorageError`,
-`Unavailable`; a publish, `NoOpenTurn`), so a turn whose scope outlives
+closing them), telling each it is closing (`closed` gives `closing`); then
+it lets no write in: a turn's write, its end and its publish are refused
+before the store is asked as stopped (`NoOpenTurn`, `stop: closing`), and
+a cancel, a note, a recovery, a create and a fork as `JournalStorageError`
+`Unavailable`, so a turn whose scope outlives
 the plugin stays open in the journal until a recovery. Before it is
 gone it announces every event already in line, in order, each under its
 own bound, so a close can take one `listenWait` for each. It closes before

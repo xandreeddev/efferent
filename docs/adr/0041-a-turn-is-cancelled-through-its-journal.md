@@ -254,11 +254,13 @@ with optional fields: most hosts compared the reason, and a new one would have s
 | an expiry here (the holder's own write past the claim, or the next `open`, `turn` or `note`) | `expired`, at once | `NoOpenTurn`, `stop: expired` | `NoOpenTurn`, `stop: expired` | as for a cancel here |
 | an expiry by another writer | `expired`, at the holder's next write | the body runs on; its next write is refused | `NoOpenTurn`, `stop: expired` | not said |
 | a recovery (another writer's, while the holder lives) | `recovered`, at the holder's next write | the body runs on; its next write is refused | `NoOpenTurn`, `stop: recovered` | not said |
-| the plugin closing | `closing`, as the close begins | the body runs on within `closeWait` | let in until the plugin is gone, then `NoOpenTurn`, `stop: closing` | not said |
+| the plugin closing | `closing`, as the close begins | the body runs on within `closeWait`; once the plugin is gone its end is refused, `NoOpenTurn`, `stop: closing` | let in until the plugin is gone, then `NoOpenTurn`, `stop: closing` | true on `turn`'s end; not said on a write |
 | its own scope | never | the body's own exit | `NoOpenTurn`, no `stop` | none |
 | its body returning past its claim | never | the body's own exit; the end is stored `Abandoned`, `expired` | none: the turn is closed | none |
 
-The last two are no stop: nobody but the turn's scope closed it. A cancel of another writer, an expiry by another
+A turn has one stop: the first cause it is given is the one `closed` gives and every refusal says, so a cancel or an
+expiry of a turn already told `closing` is refused as `closing`. The last two rows are no stop: nobody but the turn's
+scope closed it. A cancel of another writer, an expiry by another
 writer and a recovery reach a body under `turn` only at its next write, which is refused: the journal is the only
 channel between processes, and the holder's plugin interrupts only a body it stopped itself. The sessions kit checks
 each cause (`stop-cancelled`, its body stopped running and before it ran, and another writer's cancel under a holder;

@@ -85,6 +85,17 @@ export const SessionState = Schema.Union([Free, TurnOpen])
 export type SessionState = typeof SessionState.Type
 
 /**
+ * Why a turn was stopped by someone other than its own scope (ADR 0041, ADR 0044): a cancel, of its own plugin or of
+ * another writer (`cancelled`); its claim ran out (`expired`); a recovery closed it under its writer (`recovered`); or
+ * the session plugin holding it is closing (`closing`). What `OpenSession.closed` completes with, and what a refusal
+ * of the turn says (`SessionRefused.stop`).
+ *
+ * @public
+ */
+export const TurnStop = Schema.Literals(["cancelled", "expired", "recovered", "closing"])
+export type TurnStop = typeof TurnStop.Type
+
+/**
  * What a session refuses: a turn begun while one is open (`SessionBusy`), a
  * write to a turn that is not open, or that another writer closed
  * (`NoOpenTurn`), a record a body
@@ -103,20 +114,9 @@ export type SessionState = typeof SessionState.Type
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()("SessionRefused", {
   reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn", "NotAdmitted"]),
   message: Schema.String,
-  stop: Schema.optionalKey(Schema.Literals(["cancelled", "expired", "recovered", "closing"])),
+  stop: Schema.optionalKey(TurnStop),
   began: Schema.optionalKey(Schema.Boolean),
 }) {}
-
-/**
- * Why a turn was stopped by someone other than its own scope (ADR 0041, ADR 0044): a cancel, of its own plugin or of
- * another writer (`cancelled`); its claim ran out (`expired`); a recovery closed it under its writer (`recovered`); or
- * the session plugin holding it is closing (`closing`). What `OpenSession.closed` completes with, and what a refusal
- * of the turn says (`SessionRefused.stop`).
- *
- * @public
- */
-export const TurnStop = Schema.Literals(["cancelled", "expired", "recovered", "closing"])
-export type TurnStop = typeof TurnStop.Type
 
 /**
  * How a host reads a stop off a refusal (`stopOf`): why the turn was stopped and, for a turn's caller, whether its
