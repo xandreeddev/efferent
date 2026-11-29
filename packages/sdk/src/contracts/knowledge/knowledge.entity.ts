@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import type { Option } from "effect"
+import type { Effect, Option } from "effect"
 import { SessionId, storedEvent, TurnNumber, vocabularyOf } from "@xandreed/core"
 import type { Vocabulary } from "@xandreed/core"
 import { Generation } from "../erasure/erasure.entity.js"
@@ -815,13 +815,27 @@ export interface Staged {
 export type NewSource = Omit<SourceData, "id">
 
 /**
+ * A host's screen of a source (ADR 0049), which `curate` runs before anything is journaled, not even a turn of the
+ * knowledge session: given the source as the host handed it, it gives the source to keep, the same or with what it
+ * must not keep taken out (a secret, a card's number, words of a person who asked not to be remembered), or none to
+ * keep nothing, and the step then answers `Failed` with `NOT_CURATED.screened`, storing nothing and asking no curator.
+ * It needs nothing and fails with nothing: a host whose own check fails keeps nothing (none). A value a host passes to
+ * one call, as an `Admit` is, never a hook registered anywhere.
+ *
+ * @public
+ */
+export type SourceScreen = (source: NewSource) => Effect.Effect<Option.Option<NewSource>>
+
+/**
  * The options of the curation step (`curate`, `curateAgain`): whether a second call reviews the first one's reply
  * (`review`, on unless `false`: measured on 40 scripted turns, 39 of 40 right with it against 36 without, ADR 0022),
- * and the prompt's own options (`prompt`: the kinds of entity it offers, a line of the host's own).
+ * and the prompt's own options (`prompt`: the kinds of entity it offers, a line of the host's own); and, for `curate`,
+ * the host's `screen` of the source (ADR 0049), run before anything is journaled.
  *
  * @public
  */
 export interface CurateOptions {
+  readonly screen?: SourceScreen
   readonly review?: boolean
   readonly prompt?: CurationOptions
 }
@@ -914,7 +928,8 @@ export interface FinishedErasures {
  * and 0048): its source was erased while the curator was asked (`erased`); something else of the knowledge was erased
  * meanwhile (`stale`: the source stays, and a later `curateAgain` takes it up); the source is a turn an erasure took
  * out, or a turn of a conversation one took out (`tombstoned`: it was not stored); the source's conversation is not the owned knowledge's owner's, or cannot be
- * told (`otherOwner`: it was not stored). A failed call's own words, the curator's, are in the outcome it answers
+ * told (`otherOwner`: it was not stored); the host's screen kept nothing of it (`screened`, ADR 0049: nothing was
+ * journaled). A failed call's own words, the curator's, are in the outcome it answers
  * (`CurationOutcome`), never stored.
  *
  * @public
@@ -927,4 +942,5 @@ export const NOT_CURATED = {
   stale: "Something of this knowledge was erased while the curator was asked, so nothing was stored: the source waits to be curated again.",
   tombstoned: "The source is a turn that was erased, or a turn of a conversation that was, so it is not kept again.",
   otherOwner: "The source is a turn of a conversation that is not this knowledge's owner's, so it is not kept here.",
+  screened: "The host's screen kept nothing of the source, so nothing was stored.",
 } as const

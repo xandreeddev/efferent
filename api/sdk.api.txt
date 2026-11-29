@@ -633,6 +633,7 @@ type SourceData
 type SourceFrom
 type SourceId
 type SourcePart
+type SourceScreen
 type SourceState
 type SourceText
 type SpaceName

@@ -434,6 +434,15 @@ const curateStored = (session: SessionId, id: SourceId, attempt: number, options
   return Option.some(outcome)
 })
 
+/** A source's own fields, by name, with `context`: a host's value may hold more (a `TurnSource`'s text), never stored. */
+const sourceFieldsOf = (source: NewSource, context: NewSource["context"]): NewSource => ({
+  said: source.said,
+  at: source.at,
+  ...(context === undefined ? {} : { context }),
+  ...(source.from === undefined ? {} : { from: source.from }),
+  ...(source.meta === undefined ? {} : { meta: source.meta }),
+})
+
 /**
  * The curation step a host's program calls after a turn (ADR 0022, ADR 0023): `source` is stored first, in a turn of
  * `session` (the knowledge session, `knowledgeSession`), where it takes its id; the host's `Curator` is asked with the
@@ -463,10 +472,26 @@ const curateStored = (session: SessionId, id: SourceId, attempt: number, options
  * `stop`, which `stopOf` reads), never a defect: a stop between two of the records refuses the rest, and the source
  * stays without `plugin.knowledge.curated`, for `curateAgain`.
  *
+ * A host's screen (`options.screen`, ADR 0049) runs first, before anything is journaled: the source it gives is the one
+ * curated and stored, and a source it keeps nothing of answers `Failed` with `NOT_CURATED.screened`, no turn opened and
+ * no curator asked. A source the screen let through is stored before its curator is asked, whatever the curator keeps
+ * of it: it is what `curateAgain` takes up after a crash or a failed call; a host that wants nothing kept of a source
+ * the curator kept nothing of erases it (`eraseSources`).
+ *
  * @public
  */
-export const curate = Effect.fn("knowledge.curate")(function* (session: SessionId, source: NewSource, options: CurateOptions = {}) {
+export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId, given: NewSource, options: CurateOptions = {}) {
   const sessions = yield* Sessions
+  // The host's screen, before anything is journaled, not even a turn (ADR 0049): a source it keeps nothing of is
+  // answered with the id it would have taken, read and not stored.
+  const screened = options.screen === undefined ? Option.some(given) : yield* options.screen(given)
+  if (Option.isNone(screened)) {
+    const held = yield* heldJournal(sessions, session)
+    const id = nextIds(knowledgeOf(Option.match(held, { onNone: () => [], onSome: (journal) => journal.events }))).source
+    const refused: CurationOutcome = { _tag: "Failed", source: { ...sourceFieldsOf(given, given.context), id }, attempt: 1, calls: { prompts: [], replies: [] }, reason: NOT_CURATED.screened }
+    return refused
+  }
+  const source = screened.value
   const from = source.from
   // The source's id is decided on the journal at the place it is stored (ADR 0040): another writer's source between
   // the read and the write has it decided again. An owner's knowledge keeps only its owner's turns (ADR 0048), told
@@ -481,15 +506,7 @@ export const curate = Effect.fn("knowledge.curate")(function* (session: SessionI
     // A context a host read again from a conversation an earlier turn of which was erased may hold that turn (ADR 0048).
     const held = from !== undefined && contextHeld(knowledge.erasures, conversationKeyOf(session, from.session), from.turn)
     const context = held ? undefined : source.context
-    // The source's own fields, by name: a host's value may hold more (a `TurnSource`'s text), which is never stored.
-    const data: SourceData = {
-      id: nextIds(knowledge).source,
-      said: source.said,
-      at: source.at,
-      ...(context === undefined ? {} : { context }),
-      ...(from === undefined ? {} : { from }),
-      ...(source.meta === undefined ? {} : { meta: source.meta }),
-    }
+    const data: SourceData = { ...sourceFieldsOf(source, context), id: nextIds(knowledge).source }
     return Effect.succeed({ draft: Option.isNone(refusal) ? Option.some(stored(sourceEvent, data)) : Option.none(), result: { data, refusal } })
   }), (done) => done.result))))
   if (Option.isSome(made.refusal)) {

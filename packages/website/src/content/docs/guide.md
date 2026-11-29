@@ -1641,7 +1641,14 @@ curator was shown, the prompts and replies, what the checks dropped and
 what was stored (`KeptRecords`, which `keptFrom(journal, source)` also reads
 back from the journal), or `Failed`, with the reason. An interruption stores
 nothing after the source, which stays `Pending`; `curateAgain(session, id)`
-takes up a source no curation kept. Review is on by default: on ADR 0022's 40
+takes up a source no curation kept. A host that must keep something out
+of its knowledge (a card's number, a password) passes a screen,
+`curate(session, source, { screen })`, run before anything is journaled:
+the source it gives back is the one stored and sent to the curator, and
+none stores nothing at all and answers `Failed` with
+`NOT_CURATED.screened`
+([ADR 0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)).
+Review is on by default: on ADR 0022's 40
 scripted turns, 39 were right with it and 36 without. The parts it is made
 of are the contract's, and a host may put them together itself:
 

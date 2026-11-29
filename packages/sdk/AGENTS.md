@@ -520,7 +520,10 @@ imports `node:path` and must be caught.
   source, the try and the purpose, `extract` or `review`; `CurationFailed`)
   is the host's, with its kit (`curatorConformance`, `CuratorSubject`:
   `answers`); `knowledge.usecase.ts` holds the curation step a host's
-  program calls after a turn, `curate(session, source, { review?, prompt? })`
+  program calls after a turn, `curate(session, source, { screen?, review?, prompt? })`
+  (a host's `SourceScreen` run before anything is journaled, ADR 0049: the
+  source it gives stored and curated, none storing nothing, no turn opened
+  and `NOT_CURATED.screened` answered)
   (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`): the
   source stored in a turn of its own, the curator asked (`extract`, then
   `review` unless `review: false`) outside any turn, the reply read and

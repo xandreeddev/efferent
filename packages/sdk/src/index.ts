@@ -110,7 +110,7 @@ export type { FeedSubject } from "./contracts/feed/feed.conformance.js"
 export { FEED_TIMING, feed } from "./plugins/feed/feed.adapter.js"
 export type { FeedOptions } from "./plugins/feed/feed.adapter.js"
 export type {
-  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSources, Erasures, FinishedErasures, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds,
+  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSources, Erasures, FinishedErasures, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds, SourceScreen,
   ReadCuration, ShownKnowledge, ShownLimits, Staged, TurnSource, TurnSourceOptions,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {

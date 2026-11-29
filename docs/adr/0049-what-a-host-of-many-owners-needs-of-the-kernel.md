@@ -5,14 +5,15 @@
   `contracts/session-index`: `SessionIndex`, `SessionCursor`, `SessionPage`, `SessionPageRequest`, `SESSION_PAGE`,
   `SESSION_PAGE_LIMIT`, `ownedPageOf`, `codePointOrder`, `sessionIndexConformance`, `SessionIndexSubject`; changed:
   `erasableInProcessJournal`; `VectorSpaces.keys`, `KeysRequest`, `KeyPage`, `KEYS_PAGE_LIMIT`, the spaces kit's
-  `keys`; `KnowledgeTombstoneData.drop`, `owedDrop`, `finishOwnedErasures`, `FinishedErasures`; changed: the owned
+  `keys`; `CurateOptions.screen`, `SourceScreen`, `NOT_CURATED.screened`; `KnowledgeTombstoneData.drop`, `owedDrop`, `finishOwnedErasures`, `FinishedErasures`; changed: the owned
   erasures; `PassagePiece`, `PassageOffset`, `PassageLength`, the passages kit's `places`; changed:
   `inMemoryVectorSpaces`, `passagesOf`, `PassageEntry`, `FoundPassage`, `FusedPassage`, `inMemoryPassages`),
   `@xandreed/sdk/node` (new: `POSTGRES_PASSAGES_LAYOUT`; changed: `erasablePostgresJournal`, `postgresVectors`,
   `postgresPassages`)
 - **Amends:** ADR 0045 (an admission is told the owner, and refuses with `NotAdmitted`), ADR 0046 (a store of many
   owners lists one owner's sessions), ADR 0047 (a space lists its keys; a passage keeps its place in its text, at a
-  layout of the passages' own), ADR 0048 (an owned erasure's tombstone records the drop it owes)
+  layout of the passages' own), ADR 0048 (an owned erasure's tombstone records the drop it owes), ADR 0023 (`curate`
+  runs a host's screen first)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context
@@ -27,6 +28,10 @@ had to reach past the contracts, or could not do what it needed at all:
   kernel's.
 - **Sessions could not be listed by owner.** `Sessions.list` gives every header of the store; a host read them all to
   find one person's conversations, which over Postgres is every conversation of every person, for each request.
+- **`curate` journaled a source before anything screened it.** The source is stored first, in a turn of its own
+  (ADR 0023), then the curator is asked; a source the curator kept nothing of, or one holding what a host must never
+  keep (a card's number, a password typed into a chat), stayed in the knowledge session. A host screened by hand
+  before it called the step, and nothing tied the screen to the step.
 - **An owed drop was recorded nowhere.** `eraseOwnedSources` and its siblings drop the owner's space after the
   erasure's turn (ADR 0048); one that failed or died between the two left vectors of erased sentences, and nothing in
   the journal said so. `finishErasures` finished the redaction alone, and a host had to infer the drop from
@@ -59,6 +64,22 @@ had to reach past the contracts, or could not do what it needed at all:
   made when the schema has none as the layer is built, under the journal's advisory lock: an index changes no row
   and no answer, so the journal's layout is the same, and a schema an earlier release made gets it as it opens. Its
   kit, `sessionIndexConformance` (`owned`, `paged`, `limit`).
+- **`curate` takes a host's screen, run before anything is journaled** (`CurateOptions.screen`, a `SourceScreen`):
+  given the source as the host handed it, it gives the source to keep, the same or with what must not be kept taken
+  out, or none. With none, nothing is journaled, not even a turn of the knowledge session, no curator is asked, and
+  the step answers `Failed` with `NOT_CURATED.screened` and the id the source would have taken (read, as an erasure's
+  refusal answers it, ADR 0046). Otherwise the screened source is the one stored and curated: the curator never sees
+  what the screen took out. A screen needs nothing and fails with nothing, as an `Admit` needs nothing (ADR 0045): a
+  host whose own check fails keeps nothing. It is a value the host passes to one call, as `Admit` is to `sessions`,
+  never a hook registered anywhere or run for a step the host did not call: the list of what not to add (no hooks, no
+  registries) is about a mechanism that runs code the caller cannot see, which this is not. `curateAgain` takes no
+  screen: its source was screened when it was stored.
+- **A source the screen let through is still stored before its curator is asked, whatever the curator keeps of it.**
+  Storing it only with what was kept (one turn after the curator answered) was weighed and not taken: the stored
+  source is what `curateAgain` takes up after a crash, an interruption or a failed call (a source held only in the
+  process would be lost with it, and the turn never curated); its id is what the curation's records name; and it is
+  the one record in the store that a curation of it is under way, which another process can read. A source the curator kept nothing of costs the store its words, which the screen is for
+  keeping out and an erasure (`eraseSources`) takes out after.
 - **A tombstone records the drop it owes, and `finishOwnedErasures` makes it.** An owned erasure
   (`eraseOwnedKnowledge`, `eraseOwnedSources`, `eraseOwnedConversation`) reads the owner's space's generation in its
   turn, just before its tombstone, and records it there (`KnowledgeTombstoneData.drop`, an optional key: a reader that
@@ -98,6 +119,11 @@ had to reach past the contracts, or could not do what it needed at all:
 - **An `owner` column in the `sessions` table.** A new layout, which would refuse every journal an earlier release
   made; the expression index reads the same header and changes none.
 - **Pages by offset.** A session made between two pages would move every later one by a place.
+- **A source stored only once something was kept from it**, with the curation's records in one turn after the
+  curator answered. Above: a crash or a failed call would lose the turn, and a curation under way would be seen by no
+  other process.
+- **A screen with requirements or a typed failure.** Every curation's type would carry them; a host builds its screen
+  where it has what it needs, as it builds its `Admit`.
 - **A `VectorSpaces` in `finishErasures`' requirements.** Every host that erases would provide vectors (ADR 0046).
 - **A record of the drop made, written after it** (`plugin.knowledge.dropped`). Exact where the generation can be
   paid by another erasure's drop that came between the read and the tombstone, but a record a fold, an erasure and
@@ -118,6 +144,8 @@ had to reach past the contracts, or could not do what it needed at all:
 - `erasableInProcessJournal` and `erasablePostgresJournal` provide `SessionIndex` beside what they did; the plain
   journals' types are unchanged. The first open of a large journal schema by this release builds the index once, under
   the journal's statement timeout.
+- A host that keeps a secret out of its knowledge passes a screen to `curate`; one that wants no source the curator
+  kept nothing of erases it after (`eraseSources` of the outcome's source when `kept` is empty).
 - A host whose owned erasure failed calls `finishOwnedErasures(owner)` (where it called `finishErasures`), and need not
   ask the erasure again. Another erasure's drop that lands between an owned erasure's read of the generation and its
   tombstone counts as the drop owed; the vectors a request put between that drop and the tombstone stay only when

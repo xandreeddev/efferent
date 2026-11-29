@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } from "effect"
+import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } from "effect"
 import type { Prompt } from "effect/ai"
 import { assistantMessage, Core, JournalStorage, kernel, readJournal, Sessions, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
 import type { SessionId, StoredDraft } from "@xandreed/core"
 import {
   aliasedEvent, curate, curateAgain, curatedEvent, CurationFailed, Curator, endedBy, memoryEvent, USER_ENTITY, EntityId, EntityKind, EntityName, entityEvent, flatMemory, inProcessJournal, KNOWLEDGE_OWNER, sourceEvent, KNOWLEDGE_VOCABULARY, knowledgeJournal, knowledgeOf, knowledgeRecalledEvent,
-  knowledgeSession, Memory, MemoryId, memoryWrapperConformance, NOT_CURATED, sessions, SourceId, standing, turnSource, turnsOf, withKnowledge,
+  knowledgeSession, Memory, MemoryId, memoryWrapperConformance, NOT_CURATED, sessions, SourceId, SourceText, standing, turnSource, turnsOf, withKnowledge,
 } from "./index.js"
-import type { CurationJob, CurationOutcome, KnowledgeRecalledData } from "./index.js"
+import type { CurateOptions, CurationJob, CurationOutcome, KnowledgeRecalledData, NewSource } from "./index.js"
 
 /*
  * Knowledge kept by a curator (ADR 0022) and recalled from what the conversation names (ADR 0023), as a test: after
@@ -367,6 +367,47 @@ describe("knowledge kept by a curator", () => {
     expect(found.before).toBe(0)
     expect(found.second).toBe(found.first)
     expect<unknown>(found.owners).toEqual([KNOWLEDGE_OWNER])
+  })
+})
+
+describe("a host's screen of what it curates (ADR 0049)", () => {
+  const SECRET = "my card number is 4111 1111 1111 1111"
+  const said = (text: string) => ({ said: [{ by: "user" as const, text: SourceText.make(text) }] as const, at: MONDAY })
+  /** The knowledge session's records and the prompts the curator was sent. */
+  const curating = (screen: CurateOptions["screen"], text: string) => {
+    const curator = scripted()
+    return Effect.runPromise(Effect.gen(function* () {
+      const session = yield* knowledgeSession
+      const outcome = yield* curate(session, said(text), screen === undefined ? {} : { screen })
+      const journal = yield* Effect.flatMap(Sessions, (all) => all.read(session))
+      return { outcome, names: journal.events.map((event) => event.name), stored: JSON.stringify(journal.events), prompts: curator.calls.map((call) => call.prompt) }
+    }).pipe(Effect.provide(Layer.merge(store(), curator.layer)), Effect.orDie))
+  }
+
+  test("a source the screen keeps nothing of is not journaled, not even a turn, and the curator is never asked", async () => {
+    const result = await curating(() => Effect.succeed(Option.none()), SECRET)
+    expect(result.outcome).toMatchObject({ _tag: "Failed", attempt: 1, reason: NOT_CURATED.screened, calls: { prompts: [], replies: [] } })
+    expect(result.outcome.source.id).toBe(SourceId.make("s1"))
+    expect(result.names).toEqual([])
+    expect(result.prompts).toEqual([])
+  })
+
+  test("a source the screen rewrites is curated and stored as the screen gave it, and nothing of what it took out is journaled or sent", async () => {
+    const masked = (source: NewSource) => Effect.succeed(Option.some<NewSource>({ ...source, said: Arr.map(source.said, (part) => ({ ...part, text: part.text.replace(/\d{4}( \d{4}){3}/, "[a card]") })) }))
+    const result = await curating(masked, SECRET)
+    expect(result.outcome._tag).toBe("Curated")
+    expect(result.names).toContain(sourceEvent.name)
+    expect(result.stored).toContain("[a card]")
+    expect(result.stored).not.toContain("4111")
+    expect(result.prompts.some((prompt) => prompt.includes("4111"))).toBe(false)
+  })
+
+  test("type-level: a screen needs nothing and fails with nothing", () => {
+    type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+    type Screen = NonNullable<CurateOptions["screen"]>
+    const needs: Same<Effect.Services<ReturnType<Screen>>, never> = true
+    const fails: Same<Effect.Error<ReturnType<Screen>>, never> = true
+    expect([needs, fails]).toEqual([true, true])
   })
 })
 

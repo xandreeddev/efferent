@@ -22,6 +22,12 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   host's own store, `codePointOrder` is the order of ids, and
   `sessionIndexConformance` (`owned`, `paged`, `limit`) is the kit, run in
   the packed consumer over both stores.
+- `@xandreed/sdk`: `curate` takes a host's screen (ADR 0049):
+  `CurateOptions.screen`, a `SourceScreen` (`(source) =>
+  Effect<Option<NewSource>>`, no requirements, no failure), run before
+  anything is journaled. The source it gives is the one stored and sent to
+  the curator; none stores nothing, opens no turn, asks no curator, and
+  answers `Failed` with the new `NOT_CURATED.screened`.
 - `@xandreed/sdk`: an owned erasure's tombstone records the drop it owes
   (ADR 0049): `eraseOwnedKnowledge`, `eraseOwnedSources` and
   `eraseOwnedConversation` read the owner's space's generation in their
