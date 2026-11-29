@@ -18,7 +18,7 @@ import {
   SessionRow,
   StoreColumns,
 } from "./postgres-journal.entity.js"
-import type { PostgresJournalOptions } from "./postgres-journal.entity.js"
+import type { PostgresJournalOptions, PostgresTimeouts } from "./postgres-journal.entity.js"
 import { schemaProblem, sqlMessageOf, storageErrorOf } from "./postgres-journal.entity.functions.js"
 
 const headerJson = Schema.fromJsonString(SessionHeader)
@@ -28,6 +28,29 @@ const decodeEvent = Schema.decodeUnknownResult(eventJson)
 const encodeHeader = Schema.encodeUnknownEffect(headerJson)
 const encodeEvent = Schema.encodeUnknownEffect(eventJson)
 const decodeFound = Schema.decodeUnknownResult(FoundSchema)
+
+/**
+ * The journal's own transactions on `sql`, its erasure's too (ADR 0038, amended), each at READ COMMITTED whatever the
+ * host's client or the database sets as the default: each statement sees what other writers committed before it, so
+ * the second of two appends at one place meets the first's key (a unique violation, `SeqConflict`) rather than a
+ * serialization failure, and a layer that waited on the advisory lock sees the tables the first made. Each sets its own
+ * bounds as it begins (`SET LOCAL statement_timeout` and `lock_timeout`, `PostgresTimeouts`, 30 and 10 seconds), so a
+ * statement past them is cancelled, the transaction rolled back, and nothing it did committed. Inside a transaction the
+ * host opened on the same client, it is a savepoint of that transaction, at its isolation and under the host's bounds,
+ * committed or rolled back with it. A bound that is no finite time above zero dies here, where the layer is built.
+ */
+export const ownTransaction = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, timeouts: PostgresTimeouts | undefined) {
+  /** The database's bounds on each own transaction, in whole milliseconds. */
+  const statementMs = Math.ceil(Duration.toMillis(timeouts?.statement ?? "30 seconds"))
+  const lockMs = Math.ceil(Duration.toMillis(timeouts?.lock ?? "10 seconds"))
+  if (![statementMs, lockMs].every((millis) => Number.isFinite(millis) && millis > 0)) {
+    return yield* Effect.die(new Error(`a Postgres journal's timeouts are finite times above zero, not ${statementMs} and ${lockMs} milliseconds`))
+  }
+  /** The bounds, set for the transaction that runs this alone. Whole milliseconds, checked above: no text of the host's. */
+  const bounds = Effect.andThen(sql.unsafe(`SET LOCAL statement_timeout = ${statementMs}`), sql.unsafe(`SET LOCAL lock_timeout = ${lockMs}`))
+  return <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.flatMap(Effect.serviceOption(sql.transactionService), (outer) =>
+    sql.withTransaction(Option.isSome(outer) ? work : Effect.andThen(bounds, work)).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED")))
+})
 const decodeColumns = Schema.decodeUnknownResult(StoreColumns)
 const decodeMarker = Schema.decodeUnknownResult(PostgresMarker)
 const decodeSessionRow = Schema.decodeUnknownResult(SessionRow)
@@ -85,17 +108,10 @@ const decodedRows = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => 
 export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Layer<JournalStorage, JournalOpenFailed, SqlClient.SqlClient> => Layer.effect(JournalStorage, Effect.gen(function* () {
   const schema = options.schema ?? DEFAULT_POSTGRES_SCHEMA
   yield* Option.match(schemaProblem(schema), { onNone: () => Effect.void, onSome: (problem) => Effect.die(new Error(problem)) })
-  /** The database's bounds on each of the journal's own transactions, in whole milliseconds (`PostgresTimeouts`). */
-  const statementMs = Math.ceil(Duration.toMillis(options.timeouts?.statement ?? "30 seconds"))
-  const lockMs = Math.ceil(Duration.toMillis(options.timeouts?.lock ?? "10 seconds"))
-  if (![statementMs, lockMs].every((millis) => Number.isFinite(millis) && millis > 0)) {
-    return yield* Effect.die(new Error(`a Postgres journal's timeouts are finite times above zero, not ${statementMs} and ${lockMs} milliseconds`))
-  }
   // The host's client may rename columns as it reads them; the journal's names are its own.
   const sql = (yield* SqlClient.SqlClient).withoutTransforms()
+  const own = yield* ownTransaction(sql, options.timeouts)
   const table = (name: string) => sql(`${schema}.${name}`)
-  /** The bounds, set for the transaction that runs this alone. Whole milliseconds, checked above: no text of the host's. */
-  const bounds = Effect.andThen(sql.unsafe(`SET LOCAL statement_timeout = ${statementMs}`), sql.unsafe(`SET LOCAL lock_timeout = ${lockMs}`))
   const store = table("store")
   const sessions = table("sessions")
   const events = table("events")
@@ -104,19 +120,6 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
   if (!sql.onDialectOrElse({ pg: () => true, orElse: () => false })) {
     return yield* Effect.fail(format(`the client of the journal's schema ${schema} is not a Postgres client`))
   }
-
-  /**
-   * One of the journal's own transactions, at READ COMMITTED whatever the host's client or the database sets as the
-   * default: each statement sees what other writers committed before it, so the second of two appends at one place
-   * meets the first's key (a unique violation, `SeqConflict`) rather than a serialization failure, and a layer that
-   * waited on the advisory lock sees the tables the first made. Inside a transaction the host opened on the same
-   * client, it is a savepoint of that transaction, at its isolation, committed or rolled back with it.
-   */
-  const own = <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.flatMap(Effect.serviceOption(sql.transactionService), (outer) =>
-    // Its own bounds, set by the database for this transaction alone (`SET LOCAL`), as it begins: a statement past
-    // them is cancelled, the transaction rolled back, and nothing it did committed. Inside the host's transaction, the
-    // host's bounds hold.
-    sql.withTransaction(Option.isSome(outer) ? work : Effect.andThen(bounds, work)).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED")))
 
   /**
    * Make the schema and its tables when they are not there, or check that what is there is a journal of this

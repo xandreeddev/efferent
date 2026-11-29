@@ -201,7 +201,18 @@ conversation, a deleted branch losing where a source was first said), and that w
   `erase` and `redact` read `transaction_isolation` first: inside a host's transaction above READ COMMITTED each is
   refused, with nothing changed (`ErasureRefused`, `isolation`, in words), since its delete could not see a row another
   connection put since the snapshot. A redaction reads its places 10,000 at a time, under the limit of parameters one
-  statement takes, in its one transaction.
+  statement takes, in its one transaction. `JournalErasure`'s transactions are the journal's own (`ownTransaction`),
+  under its `timeouts` (`SET LOCAL statement_timeout` and `lock_timeout`, ADR 0038): a session's row held past them
+  fails the call as `Unavailable`, with nothing changed.
+- **A stopped erasure fails with the stop.** An erasure's turn can be stopped (ADR 0041: a cancel, an expiry, the
+  plugin closing) at any point of its body. Its caller's interruption cannot cut it short once begun, but a stop
+  does: its own plugin interrupts the body, and another writer's stop is told at the body's next read of the turn
+  (`openJournal`, a check-then-append that stores nothing, before each redaction and once after the body). The
+  erasure then fails with the stop (`NoOpenTurn` with its `stop`, `stopOf`), never a defect, and never a success: the
+  tombstone, stored first, already decides for every reader, each redaction is whole or nothing, and the next
+  erasure or `finishErasures` carries out what the stopped one did not. A curation's turns fail the same way. The
+  owned erasures drop the owner's space whatever came of the erasure, since a vector is kept under its sentence's
+  text, and give the erasure's failure after the drop.
 - **An index schema is at layout 3** (`POSTGRES_INDEX_LAYOUT`): `generations` with the lengths, owners keyed by
   their hash. A schema of layout 1 or 2 is refused (`IndexOpenFailed`, `Format`), never migrated.
 - **An entity goes with the last memory about it**, whichever erasure took that memory: an erasure counts the
@@ -252,8 +263,10 @@ conversation, a deleted branch losing where a source was first said), and that w
   numbers. That is the cost of never curating an erased turn again.
 - An erasure whose redaction failed is finished by the next erasure or `finishErasures`; until then the store holds
   the words, which no reader shows. An erasure asked again of sources its tombstone already names finishes it, and
-  answers none among `sources`; `eraseOwnedKnowledge`, `eraseOwnedSources` and `eraseOwnedConversation` that failed
-  before they dropped the space are asked again.
+  answers none among `sources`; `eraseOwnedKnowledge`, `eraseOwnedSources` and `eraseOwnedConversation` drop the
+  space whatever came of the erasure, so a host asks one again only when the drop itself failed.
+- A stop of a curation's turn between two of its records leaves the records stored before it, without
+  `plugin.knowledge.curated`: the source is not curated, and `curateAgain` keeps it over them.
 - Erasing a turn costs a model call for each later turn of its conversation that was curated: they are curated again
   (`curateAgain` of each of `ErasedSources.reset`), and recall leaves them out until then.
 - A host that branches a conversation and wants a turn gone from both erases it in both, or erases the branch

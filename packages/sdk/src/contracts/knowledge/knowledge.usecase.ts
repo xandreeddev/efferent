@@ -145,29 +145,45 @@ const isConflict = (error: unknown): boolean => Predicate.isTagged(error, "Journ
  * Redact what the tombstones of the session's journal decided and its records do not show yet (`erasureOf`), over the
  * journal as it stands, as a compare and set (ADR 0048): each change is made from the record it reads, and a store
  * refuses the whole once one changed; the journal is then read again and the changes made anew, `REDACT_TRIES` times
- * at most. A redaction made from a journal an erasure has finished since finds nothing left to change. The number of
- * records changed.
+ * at most. A redaction made from a journal an erasure has finished since finds nothing left to change. Each read is
+ * the turn's (`openJournal`), so a turn stopped meanwhile redacts nothing more. The number of records changed.
  */
-const redactFresh = (session: SessionId, read: Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError>) =>
+const redactFresh = (open: OpenSession) =>
   Effect.gen(function* () {
     const erasure = yield* JournalErasure
     const once = Effect.gen(function* () {
-      const changes: ReadonlyArray<Redaction> = erasureOf(yield* read)
-      if (changes.length > 0) yield* erasure.redact(session, changes)
+      const changes: ReadonlyArray<Redaction> = erasureOf(yield* openJournal(open))
+      if (changes.length > 0) yield* erasure.redact(open.id, changes)
       return changes.length
     })
     return yield* Effect.retry(once, { while: isConflict, times: REDACT_TRIES })
   })
 
 /**
- * A turn of a knowledge session that erases, waited for as the curation step's are, its body never cut short. Its end
- * stores no words of how its body failed (ADR 0048): a waiting listener of its tombstone that fails, or a store that
- * fails, may say what was erased, so the body's exit is taken inside the turn, which ends as it would on success, and
- * given to the caller after it.
+ * The journal, read while the turn holds it (ADR 0041): a turn another writer stopped (a cancel, an expiry, a
+ * recovery) is refused here with its stop, as its next write would be, though a body that only reads and redacts writes
+ * nothing to the turn.
+ */
+const openJournal = (open: OpenSession) =>
+  Effect.map(open.transact((events) => Effect.succeed({ draft: Option.none<StoredDraft>(), result: events })), (noted) => noted.result)
+
+/**
+ * A turn of a knowledge session that erases, waited for as the curation step's are. Its end stores no words of how its
+ * body failed (ADR 0048): a waiting listener of its tombstone that fails, or a store that fails, may say what was
+ * erased, so the body's exit is taken inside the turn, which ends as it would on success, and given to the caller
+ * after it.
+ *
+ * Its caller's interruption never cuts it short once begun; a stop of the turn does (ADR 0041: a cancel, an expiry,
+ * the plugin closing), and the erasure then fails with the stop (`NoOpenTurn` with its `stop`, which `stopOf` reads),
+ * never a defect or a success. A body stopped there leaves nothing erased readable: its tombstone, once stored,
+ * decides for every reader, and each redaction is whole or nothing, so the next erasure, or `finishErasures`, carries
+ * out what it did not. Another writer's stop reaches a body only at a write or a read of the turn (`openJournal`): its
+ * redaction is a compare and set, made again over the journal as it stands (`redactFresh`), and the turn is read once
+ * more after the body, so the erasure fails with that stop too.
  */
 const erasureTurn = <A, E, R>(sessions: Context.Service.Shape<typeof Sessions>, session: SessionId, body: (open: OpenSession) => Effect.Effect<A, E, R>) =>
   whenFree(Effect.flatMap(
-    Effect.uninterruptible(sessions.turn(session, (open) => Effect.exit(body(open)))),
+    Effect.uninterruptible(sessions.turn(session, (open) => Effect.interruptible(Effect.exit(Effect.tap(body(open), () => openJournal(open)))))),
     (exit) => Exit.match(exit, { onSuccess: (done) => Effect.succeed(done), onFailure: (cause) => Effect.failCause(cause) }),
   ))
 
@@ -186,7 +202,7 @@ export const finishErasures = Effect.fn("knowledge.finish_erasures")(function* (
   // Read first: with nothing left to redact, no turn is opened, and nothing is stored.
   const journal = yield* heldJournal(sessions, session)
   if (Option.isNone(journal) || erasureOf(journal.value.events).length === 0) return 0
-  return yield* erasureTurn(sessions, session, (open) => redactFresh(session, open.journal))
+  return yield* erasureTurn(sessions, session, redactFresh)
 })
 
 /** A session's journal, or none when the store does not hold it. */
@@ -214,7 +230,7 @@ export const eraseKnowledgeOf = Effect.fn("knowledge.erase_owner")(function* (ow
   if (Option.isNone(yield* heldJournal(sessions, session))) return false
   yield* erasureTurn(sessions, session, (open) => Effect.gen(function* () {
     yield* open.append(stored(knowledgeTombstoneEvent, wholeTombstoneOf(session, yield* open.journal)))
-    yield* redactFresh(session, open.journal)
+    yield* redactFresh(open)
   }))
   return true
 })
@@ -420,7 +436,10 @@ const curateStored = (session: SessionId, id: SourceId, attempt: number, options
  * it is under; a source that names no conversation (no `from`) is the host's to vouch for. A source that is not stored
  * answers with the id it would have taken, which a later source takes. An interruption stores neither record, so the
  * source stays `Pending` and `curateAgain` can take it up; the turns that store the records are not cut short once
- * begun, so what a curation kept is never stored without its `plugin.knowledge.curated`.
+ * begun, so what a curation kept is never stored without its `plugin.knowledge.curated` by its caller. A stop of one
+ * of its turns (ADR 0041: a cancel, an expiry, the plugin closing) fails it with the stop (`NoOpenTurn` with its
+ * `stop`, which `stopOf` reads), never a defect: a stop between two of the records refuses the rest, and the source
+ * stays without `plugin.knowledge.curated`, for `curateAgain`.
  *
  * @public
  */
@@ -494,7 +513,7 @@ const eraseWith = (session: SessionId, decide: (events: ReadonlyArray<StoredEven
     // The tombstone comes first, and decides: every reader leaves out what it erases from then on, and a redaction that
     // fails after it exposes nothing; the next erasure, or `finishErasures`, carries it out.
     if (Option.isSome(tombstone)) yield* open.append(stored(knowledgeTombstoneEvent, tombstone.value))
-    const records = yield* redactFresh(session, open.journal)
+    const records = yield* redactFresh(open)
     const done: ErasedSources = Option.match(tombstone, {
       onNone: () => ({ ...none, records }),
       onSome: (data) => ({ sources: data.sources, reset: data.reset, records }),
@@ -547,15 +566,26 @@ export const eraseConversation = Effect.fn("knowledge.erase_conversation")(funct
  * (`withOwnedKnowledgeByMeaning`): `eraseKnowledgeOf(owner)`, then the owner's space of `VectorSpaces` dropped, its
  * generation one more, so no vector of its sentences is kept, and a request that read the knowledge before the
  * erasure puts none back. The journal is redacted before the space is dropped: a request reads the generation before
- * the journal. True when there was a session.
+ * the journal. The space is dropped whatever came of the erasure (a stop of its turn, a redaction the store refused),
+ * and the erasure's failure given after. True when there was a session.
  *
  * @public
  */
 export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* (owner: OwnerId) {
+  return yield* droppingSpace(owner, eraseKnowledgeOf(owner))
+})
+
+/**
+ * An erasure of an owner's knowledge, then the owner's space of `VectorSpaces` dropped whatever came of it (ADR 0048):
+ * an erasure stopped or failed after its tombstone (a cancel of its turn, a redaction the store refused) still decides
+ * for every reader, while a vector is kept under its sentence's text (`meaningKey`), which only the drop takes out. The
+ * erasure's own failure is given after the drop; a drop that fails is the failure.
+ */
+const droppingSpace = <A, E, R>(owner: OwnerId, erase: Effect.Effect<A, E, R>) => Effect.gen(function* () {
   const spaces = yield* VectorSpaces
-  const erased = yield* eraseKnowledgeOf(owner)
+  const exit = yield* Effect.exit(erase)
   yield* spaces.drop(SpaceName.make(ownedKnowledgeId(owner)))
-  return erased
+  return yield* Exit.match(exit, { onSuccess: (done) => Effect.succeed(done), onFailure: (cause) => Effect.failCause(cause) })
 })
 
 /**
@@ -567,10 +597,7 @@ export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* 
  * @public
  */
 export const eraseOwnedSources = Effect.fn("knowledge.erase_owned_sources")(function* (owner: OwnerId, sources: ReadonlyArray<SourceId>) {
-  const spaces = yield* VectorSpaces
-  const erased = yield* eraseSources(ownedKnowledgeId(owner), sources)
-  yield* spaces.drop(SpaceName.make(ownedKnowledgeId(owner)))
-  return erased
+  return yield* droppingSpace(owner, eraseSources(ownedKnowledgeId(owner), sources))
 })
 
 /**
@@ -581,8 +608,5 @@ export const eraseOwnedSources = Effect.fn("knowledge.erase_owned_sources")(func
  * @public
  */
 export const eraseOwnedConversation = Effect.fn("knowledge.erase_owned_conversation")(function* (owner: OwnerId, conversation: SessionId) {
-  const spaces = yield* VectorSpaces
-  const erased = yield* eraseConversation(yield* ownedKnowledgeSession(owner), conversation)
-  yield* spaces.drop(SpaceName.make(ownedKnowledgeId(owner)))
-  return erased
+  return yield* droppingSpace(owner, Effect.flatMap(ownedKnowledgeSession(owner), (session) => eraseConversation(session, conversation)))
 })

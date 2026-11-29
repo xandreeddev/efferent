@@ -1924,7 +1924,9 @@ every reader goes through it (`visibleRecords`, which `knowledgeOf` and
 the next erasure, or `finishErasures(session)`, carries it out. A
 redaction is a compare and set: it changes a record only while it is the
 one it was made from, so an erasure cut short never writes back what a
-later one took out. A failure is stored in the kernel's words, never the
+later one took out. An erasure whose turn is stopped (a cancel, an expiry,
+the plugin closing) fails with the stop, which `stopOf` reads, and so does a
+curation: never a defect, never a success. A failure is stored in the kernel's words, never the
 curator's, and every erasure leaves each failed turn's reason as `erased`.
 The tombstones count the knowledge's generation: a curation that overlaps
 any erasure stores nothing and waits for `curateAgain`

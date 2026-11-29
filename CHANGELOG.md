@@ -365,7 +365,12 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   once an erasure moved it. `unitVector`. A feed never serves a plugin's
   session. `ErasureRefused`: a store that cannot erase where it is asked
   refuses with nothing changed; `JournalErasure`'s `erase` and `redact`,
-  `VectorSpaces.drop` and `PassageStore.erase` may fail with it.
+  `VectorSpaces.drop` and `PassageStore.erase` may fail with it. An erasure
+  or a curation whose turn is stopped (a cancel, an expiry, the plugin
+  closing) fails with the stop, which `stopOf` reads, never a defect or a
+  success; a stopped erasure's tombstone still decides, and
+  `finishErasures` carries it out. The owned erasures drop the owner's
+  space whatever came of the erasure.
 - `@xandreed/sdk/node`: `postgresVectors` and `postgresPassages` keep a
   `generations` table, with the vectors' lengths, at index layout 3; a put
   locks its name's generation row and checks the generation and the length
@@ -374,7 +379,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   namespace; passages are keyed by the owner's hash, and vectors kept at
   length 1. A drop, an erasure of passages and `erasablePostgresJournal`'s
   erase and redaction inside a host's transaction above READ COMMITTED are
-  refused (`ErasureRefused`, `isolation`); a redaction reads its places
+  refused (`ErasureRefused`, `isolation`); the erase and redaction run under
+  the journal's `timeouts`, as its own calls do; a redaction reads its places
   10,000 at a time, so one of any size runs in one transaction; a model's
   length is released once its last passage goes, by a put that replaced it
   too.

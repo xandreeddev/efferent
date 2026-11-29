@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Result } from "effect"
 import type { Prompt } from "effect/ai"
-import { assistantMessage, Core, JournalStorage, JournalStorageError, kernel, Owner, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
+import { assistantMessage, Core, JournalStorage, JournalStorageError, kernel, Owner, SessionId, SessionRefused, Sessions, stopOf, TurnNumber, userMessage } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
 import {
   conversationOwner, curate, curateAgain, CurationFailed, Curator, Embedder, erasableInProcessJournal, eraseConversation, eraseKnowledgeOf, finishErasures, eraseOwnedConversation, eraseOwnedKnowledge,
   eraseOwnedSources, eraseSources, flatMemory, inMemoryVectorSpaces,
   JournalErasure, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeJournal, knowledgeOf, knowledgeTombstoneEvent, knowledgeSession, meaningKey, Memory, NOT_CURATED, ownedJournal, ownedKnowledgeId,
-  ownedKnowledgeJournal, ownedKnowledgeSession, OwnerId, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorSpaces, withOwnedKnowledge,
+  ownedKnowledgeJournal, ownedKnowledgeSession, OwnerId, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorSpaces, visibleRecords, withOwnedKnowledge,
   withOwnedKnowledgeByMeaning,
 } from "./index.js"
 import type { CurationJob, CurationOutcome } from "./index.js"
@@ -366,8 +366,62 @@ describe("knowledge kept per owner", () => {
   })
 })
 
+/** An erasure whose first redaction says it is `paused`, then waits for `release` before the store is asked. */
+const pausesOnce = Effect.gen(function* () {
+  const paused = yield* Deferred.make<void>()
+  const release = yield* Deferred.make<void>()
+  const wrap = (inner: ErasureShape) => Effect.map(Ref.make(true), (first) => JournalErasure.of({
+    ...inner,
+    redact: (id, changes) => Effect.flatMap(Ref.getAndSet(first, false), (pause) => (pause
+      ? Effect.andThen(Effect.andThen(Deferred.succeed(paused, undefined), Deferred.await(release)), inner.redact(id, changes))
+      : inner.redact(id, changes))),
+  }))
+  return { paused, release, wrap }
+})
+
+/**
+ * How a step whose failure was flipped to its value ended: the stop its refusal says (ADR 0041, `stopOf`), another
+ * failure, or a step that did not fail (it succeeded, died or was interrupted).
+ */
+const stoppedOf = (exit: Exit.Exit<unknown, unknown>): string => Exit.match(exit, {
+  onFailure: (cause) => `not failed: ${String(cause)}`,
+  onSuccess: (error) => Option.match(stopOf(error), {
+    onNone: () => `failed: ${String(error)}`,
+    onSome: ({ stop, began }) => `stopped: ${stop}, began ${Option.match(began, { onNone: () => "unsaid", onSome: String })}`,
+  }),
+})
+
+/**
+ * `base`'s session plugin with the knowledge sessions' turns numbered in `at.turns` (counted from 1 across every
+ * knowledge session) stopped as `expired` (ADR 0041): refused as it opens, its body never run, or, given
+ * `at.transact`, at that check-then-append of its body. `turns` counts the knowledge turns asked for, so a stopped turn
+ * asked for again shows.
+ */
+const stopping = (at: { readonly turns: ReadonlyArray<number>; readonly transact?: number }, base: Layer.Layer<Sessions | JournalStorage | JournalErasure | Core>) => Effect.map(Ref.make(0), (turns) => ({
+  turns,
+  layer: Layer.effectContext(Effect.gen(function* () {
+    const inner = yield* Sessions
+    const refused = (began: Option.Option<boolean>) => new SessionRefused({ reason: "NoOpenTurn", message: "the turn was stopped", stop: "expired", ...Option.match(began, { onNone: () => ({}), onSome: (one) => ({ began: one }) }) })
+    const turn: Context.Service.Shape<typeof Sessions>["turn"] = (id, body) => !id.startsWith(KNOWLEDGE_OWNER)
+      ? inner.turn(id, body)
+      : Effect.flatMap(Ref.updateAndGet(turns, (n) => n + 1), (n) => !at.turns.includes(n)
+        ? inner.turn(id, body)
+        : at.transact === undefined
+        ? Effect.fail(refused(Option.some(false)))
+        : Effect.flatMap(Ref.make(0), (made) => inner.turn(id, (open) => body({
+          ...open,
+          transact: (decide) => Effect.flatMap(Ref.updateAndGet(made, (m) => m + 1), (m) => (m === at.transact ? Effect.fail(refused(Option.none())) : open.transact(decide))),
+        }))))
+    return Context.make(Sessions, Sessions.of({ ...inner, turn })).pipe(
+      Context.add(JournalStorage, yield* JournalStorage),
+      Context.add(JournalErasure, yield* JournalErasure),
+      Context.add(Core, yield* Core),
+    )
+  })).pipe(Layer.provide(base)),
+}))
+
 describe("an erased turn stays erased (ADR 0048)", () => {
-  const reason = (outcome: Option.Option<CurationOutcome>) => Option.map(outcome, (one) => (one._tag === "Failed" ? one.reason : one._tag))
+  const reason =(outcome: Option.Option<CurationOutcome>) => Option.map(outcome, (one) => (one._tag === "Failed" ? one.reason : one._tag))
 
   test("a curation of turn 2 shown turn 1, which is erased while the curator is asked: it stores nothing of its reply, and is curated again without it", async () => {
     // The curator answers the turn about Pip, and, when its prompt holds turn 1, a memory quoting turn 1 too, which the
@@ -514,47 +568,160 @@ describe("an erased turn stays erased (ADR 0048)", () => {
     expect(journal).not.toContain("Porto")
   })
 
-  test("an erasure whose turn is cancelled while it redacts, and that goes on after a later erasure, redacts nothing it read before: what the later one erased stays erased", async () => {
+  test("an erasure whose turn is cancelled while it redacts fails with the stop: nothing it erases is read, and finishErasures carries it out", async () => {
     const result = await Effect.runPromise(Effect.gen(function* () {
-      const paused = yield* Deferred.make<void>()
-      const release = yield* Deferred.make<void>()
-      const pausesOnce = (inner: ErasureShape) => Effect.map(Ref.make(true), (first) => JournalErasure.of({
-        ...inner,
-        redact: (id, changes) => Effect.flatMap(Ref.getAndSet(first, false), (pause) => (pause
-          ? Effect.andThen(Effect.andThen(Deferred.succeed(paused, undefined), Deferred.await(release)), inner.redact(id, changes))
-          : inner.redact(id, changes))),
-      }))
+      const { paused, release, wrap } = yield* pausesOnce
       return yield* Effect.gen(function* () {
         const all = yield* Sessions
         const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
         yield* keepTurn(as, 1)
         yield* keepTurn(as, 2)
         const session = yield* ownedKnowledgeSession(ownerA)
-        const first = yield* Effect.forkChild(eraseSources(session, [SourceId.make("s1")]))
+        const first = yield* Effect.forkChild(Effect.flip(eraseSources(session, [SourceId.make("s1")])))
         yield* Deferred.await(paused)
-        // The host cancels the erasure's turn; its body goes on, its redaction made from the journal it read.
-        const open = (yield* all.read(session)).events.at(-1)?.turn ?? TurnNumber.make(1)
-        yield* all.cancel(session, open)
-        const second = yield* eraseSources(session, [SourceId.make("s2")])
+        // The host cancels the erasure's turn while it redacts (ADR 0041): its plugin stops the body there.
+        yield* all.cancel(session, (yield* all.read(session)).events.at(-1)?.turn ?? TurnNumber.make(1))
+        // A body the cancel did not stop would go on here, and redact.
         yield* Deferred.succeed(release, undefined)
-        // The first erasure's redaction, made from the journal it read before the second, is refused by the store
-        // (`SeqConflict`): made again over the journal as it stands, it finds what the second left, and it succeeds.
-        const exit = yield* Fiber.await(first)
-        // Nothing is left for a recovery to carry out, and the session takes the next curation.
+        const exit = yield* Fiber.await(first).pipe(Effect.timeout("5 seconds"))
+        const before = yield* ownedKnowledgeJournal(ownerA)
+        const knowledge = knowledgeOf(before)
         const left = yield* finishErasures(session)
         const kept = reason(yield* keepTurn(yield* talk(ownerA, "Person B has a cat."), 1))
         return {
-          first: Exit.match(exit, { onFailure: (cause) => `failed: ${String(cause)}`, onSuccess: (done) => `erased ${done.sources.join(", ")}, reset ${done.reset.join(", ")}` }),
-          second: second.sources, left, kept, journal: JSON.stringify(yield* ownedKnowledgeJournal(ownerA)),
+          first: stoppedOf(exit),
+          sources: knowledge.sources.map((one) => `${one.source.id} ${one.state._tag}`),
+          standing: standing(knowledge).map((one) => one.text),
+          visible: JSON.stringify(visibleRecords(before)),
+          stored: JSON.stringify(before),
+          left,
+          kept,
+          after: JSON.stringify(yield* ownedKnowledgeJournal(ownerA)),
         }
-      }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(storeOver(pausesOnce)))))
+      }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(storeOver(wrap)))))
     }).pipe(Effect.orDie))
-    expect(result.first).toBe("erased s1, reset s2")
+    expect(result.first).toBe("stopped: cancelled, began true")
+    // The tombstone decides for every reader: s1 is gone, s2 waits again without its curation, and no reader reads Porto.
+    expect(result.sources).toEqual(["s2 Pending"])
+    expect(result.standing).toEqual([])
+    expect(result.visible).not.toContain("Porto")
+    // The words are still stored until the redaction is carried out: the test would prove nothing otherwise.
+    expect(result.stored).toContain("Porto")
+    expect(result.left).toBeGreaterThan(0)
+    expect(result.after).not.toContain("Porto")
+    expect(result.after).not.toContain("has parrot Pip")
+    expect(result.kept).toEqual(Option.some("Curated"))
+  })
+
+  test("an erasure whose turn another plugin cancels runs on and fails with the stop: its redaction, read before a later erasure, writes nothing back", async () => {
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const { paused, release, wrap } = yield* pausesOnce
+      return yield* Effect.gen(function* () {
+        const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
+        yield* keepTurn(as, 1)
+        yield* keepTurn(as, 2)
+        const session = yield* ownedKnowledgeSession(ownerA)
+        const first = yield* Effect.forkChild(Effect.flip(eraseSources(session, [SourceId.make("s1")])))
+        yield* Deferred.await(paused)
+        // A second plugin over the store (another instance of the host) cancels the turn, then erases s2: the first
+        // plugin's body runs on, and learns of the stop at its next write (ADR 0041).
+        const second = yield* Effect.gen(function* () {
+          const other = yield* Sessions
+          yield* other.cancel(session, (yield* other.read(session)).events.at(-1)?.turn ?? TurnNumber.make(1))
+          return yield* eraseSources(session, [SourceId.make("s2")])
+        }).pipe(Effect.provide(sessions()))
+        yield* Deferred.succeed(release, undefined)
+        // The first erasure's redaction, made from the journal it read before the second, is refused by the store
+        // (`SeqConflict`): made again over the journal as it stands, it finds nothing left, and its end is refused.
+        const exit = yield* Fiber.await(first).pipe(Effect.timeout("5 seconds"))
+        const left = yield* finishErasures(session)
+        return { first: stoppedOf(exit), second: second.sources, left, journal: JSON.stringify(yield* ownedKnowledgeJournal(ownerA)) }
+      }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(storeOver(wrap)))))
+    }).pipe(Effect.orDie))
+    expect(result.first).toBe("stopped: cancelled, began unsaid")
     expect<unknown>(result.second).toEqual(["s2"])
     expect(result.left).toBe(0)
-    expect(result.kept).toEqual(Option.some("Curated"))
     expect(result.journal).not.toContain("parrot called Pip")
     expect(result.journal).not.toContain("Porto")
+  })
+
+  test("an erasure whose turn another plugin cancels while it redacts, the redaction then kept: it fails with the stop all the same", async () => {
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const { paused, release, wrap } = yield* pausesOnce
+      return yield* Effect.gen(function* () {
+        yield* keepTurn(yield* talk(ownerA, "My friend Person A lives in Porto."), 1)
+        const session = yield* ownedKnowledgeSession(ownerA)
+        const first = yield* Effect.forkChild(Effect.flip(eraseSources(session, [SourceId.make("s1")])))
+        yield* Deferred.await(paused)
+        yield* Effect.flatMap(Sessions, (other) => Effect.flatMap(other.read(session), (journal) => other.cancel(session, journal.events.at(-1)?.turn ?? TurnNumber.make(1))))
+          .pipe(Effect.provide(sessions()))
+        yield* Deferred.succeed(release, undefined)
+        // Nothing changed the records the redaction was made from: the store keeps it, and the body then writes nothing
+        // to its turn. The turn is read after the body, and the stop is told there.
+        const exit = yield* Fiber.await(first).pipe(Effect.timeout("5 seconds"))
+        return { first: stoppedOf(exit), left: yield* finishErasures(session), journal: JSON.stringify(yield* ownedKnowledgeJournal(ownerA)) }
+      }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(storeOver(wrap)))))
+    }).pipe(Effect.orDie))
+    expect(result).toEqual({ first: "stopped: cancelled, began unsaid", left: 0, journal: expect.not.stringContaining("Porto") })
+  })
+
+  test("a turn of the knowledge stopped (ADR 0041) fails every step that runs in it with the stop, asked for once: never a defect, never a success", async () => {
+    const failsOnce = (inner: ErasureShape) => Effect.map(Ref.make(true), (first) => JournalErasure.of({
+      ...inner,
+      redact: (id, changes) => Effect.flatMap(Ref.getAndSet(first, false), (fail) => (fail
+        ? Effect.fail(new JournalStorageError({ reason: "Unavailable", message: "the disk is full" }))
+        : inner.redact(id, changes))),
+    }))
+    const noObject = Layer.succeed(Curator, Curator.of({ curate: () => Effect.succeed("no object") }))
+    /** A step run where `at` stops a turn, after `before`: how it ended, the knowledge turns asked for, and what it read after. */
+    const run = <A, E, B>(
+      at: { readonly turns: ReadonlyArray<number>; readonly transact?: number },
+      step: Effect.Effect<A, E, Sessions | JournalStorage | JournalErasure | Curator | VectorSpaces>,
+      options: { readonly curator?: Layer.Layer<Curator>; readonly base?: Layer.Layer<Sessions | JournalStorage | JournalErasure | Core>; readonly after?: Effect.Effect<B, unknown, Sessions | JournalStorage | JournalErasure | Curator | VectorSpaces> } = {},
+    ): Promise<unknown> => Effect.runPromise(Effect.gen(function* () {
+      const { turns, layer } = yield* stopping(at, options.base ?? store())
+      return yield* Effect.gen(function* () {
+        const exit = yield* Effect.exit(Effect.flip(step))
+        return { ended: stoppedOf(exit), turns: yield* Ref.get(turns), after: yield* Effect.option(options.after ?? Effect.void) }
+      }).pipe(Effect.provide(Layer.mergeAll(options.curator ?? scripted(), inMemoryVectorSpaces()).pipe(Layer.provideMerge(layer))))
+    }).pipe(Effect.orDie))
+    const pip = Effect.flatMap(talk(ownerA, "Person A has a parrot called Pip."), (as) => keepTurn(as, 1))
+    const curated = Effect.andThen(pip, ownedKnowledgeSession(ownerA))
+    const opening = "stopped: expired, began false"
+    // `curate`: the turn that stores the source, the one that stores what was kept, and the one that stores a failure.
+    expect(await run({ turns: [1] }, pip)).toEqual({ ended: opening, turns: 1, after: Option.some(undefined) })
+    expect(await run({ turns: [2] }, pip)).toEqual({ ended: opening, turns: 2, after: Option.some(undefined) })
+    expect(await run({ turns: [2] }, pip, { curator: noObject })).toEqual({ ended: opening, turns: 2, after: Option.some(undefined) })
+    // A stop between a curation's records, at the second of them: the stop, not a defect. The source is left for
+    // `curateAgain`, which keeps it over the entity stored before the stop, named once.
+    const again = Effect.gen(function* () {
+      const session = yield* ownedKnowledgeSession(ownerA)
+      const outcome = yield* curateAgain(session, SourceId.make("s1"))
+      const knowledge = knowledgeOf(yield* ownedKnowledgeJournal(ownerA))
+      return { outcome: Option.map(outcome, (one) => one._tag), entities: knowledge.entities.map((one) => one.name), standing: standing(knowledge).map((one) => one.text) }
+    })
+    expect(await run({ turns: [2], transact: 2 }, pip, { after: again })).toEqual({
+      ended: "stopped: expired, began unsaid",
+      turns: 2,
+      after: Option.some({ outcome: Option.some("Curated"), entities: ["the user", "Person A"], standing: ["Person A has parrot Pip."] }),
+    })
+    // `curateAgain` of the source the stopped curation left pending.
+    expect(await run({ turns: [2, 3] }, Effect.andThen(Effect.ignore(pip, { log: "Debug", message: "stopped" }), Effect.flatMap(ownedKnowledgeSession(ownerA), (session) => curateAgain(session, SourceId.make("s1"))))))
+      .toEqual({ ended: opening, turns: 3, after: Option.some(undefined) })
+    // The erasures: the owner's, a source's and a conversation's, each stopped as it opens.
+    expect(await run({ turns: [3] }, Effect.andThen(curated, eraseKnowledgeOf(ownerA)))).toEqual({ ended: opening, turns: 3, after: Option.some(undefined) })
+    expect(await run({ turns: [3] }, Effect.flatMap(curated, (session) => eraseSources(session, [SourceId.make("s1")])))).toEqual({ ended: opening, turns: 3, after: Option.some(undefined) })
+    // `finishErasures` of a redaction the store refused, stopped; the next one carries it out.
+    expect(await run({ turns: [4] }, Effect.flatMap(curated, (session) => Effect.andThen(Effect.exit(eraseSources(session, [SourceId.make("s1")])), finishErasures(session))), {
+      base: storeOver(failsOnce),
+      after: Effect.map(Effect.flatMap(ownedKnowledgeSession(ownerA), finishErasures), (left) => left > 0),
+    })).toEqual({ ended: opening, turns: 4, after: Option.some(true) })
+    // An owner's erasure with their vectors, stopped: the space is dropped all the same, since a vector is kept under
+    // its sentence's text.
+    const space = Effect.flatMap(VectorSpaces, (spaces) => spaces.generation(SpaceName.make(ownedKnowledgeId(ownerA))))
+    expect(await run({ turns: [3] }, Effect.andThen(curated, eraseOwnedSources(ownerA, [SourceId.make("s1")])), { after: space }))
+      .toEqual({ ended: opening, turns: 3, after: Option.some(1) })
+    expect(await run({ turns: [3] }, Effect.andThen(curated, eraseOwnedKnowledge(ownerA)), { after: space })).toEqual({ ended: opening, turns: 3, after: Option.some(1) })
   })
 
   test("a curator's failure that quotes an earlier turn is stored in the kernel's words: erasing that turn leaves none of it", async () => {

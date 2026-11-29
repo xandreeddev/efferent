@@ -8,7 +8,7 @@ import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../
 import { ErasureRefused } from "../../contracts/erasure/erasure.entity.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
-import { postgresJournal } from "./postgres-journal.adapter.js"
+import { ownTransaction, postgresJournal } from "./postgres-journal.adapter.js"
 import { DEFAULT_POSTGRES_SCHEMA, EventRow, PlaceRow, POSTGRES_LAYOUT, POSTGRES_STORE, PostgresMarker } from "./postgres-journal.entity.js"
 import type { PostgresJournalOptions } from "./postgres-journal.entity.js"
 import { schemaProblem, sqlMessageOf, storageErrorOf } from "./postgres-journal.entity.functions.js"
@@ -42,8 +42,10 @@ const unreadable = (what: string) => new JournalStorageError({ reason: "Unreadab
  *   0048), then written again as its draft at its place, with its turn and time (`redactedEvent`); a place the
  *   journal does not hold, or an event changed since, refuses the whole (`SeqConflict`) before anything is written.
  *
- * Each runs at READ COMMITTED, and inside a transaction the host opened on the same client is a savepoint of it, as
- * the journal's own calls are (ADR 0038); inside a host's transaction above READ COMMITTED each is refused, with
+ * Each runs at READ COMMITTED under the journal's bounds (`timeouts`: `SET LOCAL statement_timeout` and `lock_timeout`
+ * as it begins, so a lock held past them fails the call as `Unavailable` with nothing changed), and inside a
+ * transaction the host opened on the same client is a savepoint of it under the host's bounds, as the journal's own
+ * calls are (ADR 0038); inside a host's transaction above READ COMMITTED each is refused, with
  * nothing changed (`ErasureRefused`, ADR 0048), since its snapshot could not see an event appended since it began. A
  * redaction reads its places 10,000 at a time, under the limit of parameters of one statement, in its one
  * transaction. Every `SqlError` is the journal's `storageErrorOf`. Each call is one span, `journal_postgres.<call>`.
@@ -59,9 +61,8 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
   if (!sql.onDialectOrElse({ pg: () => true, orElse: () => false })) {
     return yield* Effect.fail(format(`the client of the journal's schema ${schema} is not a Postgres client`))
   }
-  /** One of the erasure's own transactions, at READ COMMITTED, as the journal's are. */
-  const own = <A, E, R>(work: Effect.Effect<A, E, R>) =>
-    sql.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED"))
+  /** One of the erasure's own transactions, at READ COMMITTED and under the journal's `timeouts`, as the journal's are. */
+  const own = yield* ownTransaction(sql, options.timeouts)
 
   // The schema must hold a journal of this layout: its store row is read, and nothing else is.
   const marked = yield* sql`SELECT to_regclass(${`${schema}.store`}) IS NOT NULL AS there`.pipe(

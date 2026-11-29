@@ -118,6 +118,43 @@ describe("erasure of journals in Postgres", () => {
     expect(result).toEqual({ erased: true, events: 0, sessions: 0 })
   }, 30_000)
 
+  test.skipIf(postgresOff)("an erase or a redaction whose session's row another connection holds past the journal's lock bound fails as Unavailable, with nothing changed", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const { storage } = yield* openIn(schema)
+      const bounded = Context.get(yield* Effect.orDie(Layer.build(postgresJournalErasure({ schema, timeouts: { lock: "200 millis" } }).pipe(Layer.provide(pgClient())))), JournalErasure)
+      const header = { id: SessionId.make("s-locked"), owner: anasHeader, createdAt: 1, format: JOURNAL_FORMAT }
+      yield* storage.create(header)
+      const first = yield* storage.append(header.id, Seq.make(0), TurnNumber.make(1), userMessage("first"))
+      const held = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      // Another connection holds the session's row, as an erase of its own would, until it is let go.
+      const holder = yield* Effect.forkScoped(onDatabase((sql) => sql.withTransaction(Effect.gen(function* () {
+        yield* sql`SELECT id FROM ${sql(`${schema}.sessions`)} WHERE id = ${header.id} FOR UPDATE`
+        yield* Deferred.succeed(held, undefined)
+        yield* Deferred.await(release)
+      }))))
+      yield* Deferred.await(held)
+      // Bounded here, so a store that waits for the lock unbounded fails the test rather than hang it.
+      const reasonOf = <A, E>(exit: Exit.Exit<A, E>) => Exit.match(exit, {
+        onSuccess: () => "done",
+        onFailure: (cause) => Option.match(Cause.findErrorOption(cause), {
+          onNone: () => "defect",
+          onSome: (error) => Predicate.isTagged(error, "JournalStorageError") && Predicate.hasProperty(error, "reason") && Predicate.hasProperty(error, "message")
+            ? `${String(error.reason)}${String(error.message).includes("lock timeout") ? ", lock timeout" : ""}`
+            : Predicate.hasProperty(error, "_tag") ? String(error._tag) : "failed",
+        }),
+      })
+      const erase = reasonOf(yield* Effect.exit(bounded.erase(header.id).pipe(Effect.timeout("5 seconds"))))
+      const redact = reasonOf(yield* Effect.exit(bounded.redact(header.id, [{ place: first.seq, was: first, draft: userMessage("redacted") }]).pipe(Effect.timeout("5 seconds"))))
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(holder)
+      const events = (yield* storage.read(header.id)).events
+      return { erase, redact, events: events.length, redacted: JSON.stringify(events).includes("redacted") }
+    })))
+    expect(result).toEqual({ erase: "Unavailable, lock timeout", redact: "Unavailable, lock timeout", events: 1, redacted: false })
+  }, 30_000)
+
   test.skipIf(postgresOff)("an erase or a redaction inside a host's REPEATABLE READ transaction is refused, with nothing changed: its snapshot could not see an event appended since", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const schema = yield* freshSchema

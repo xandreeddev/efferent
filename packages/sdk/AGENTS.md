@@ -399,7 +399,17 @@ imports `node:path` and must be caught.
   the reason `erased` (`ErasedSources`: `sources`, `reset`, `records`). An
   erasure's turn takes its body's exit inside the turn, which ends as on
   success, and gives its failure after it, so no turn's end keeps a failing
-  listener's or store's words. Each redaction is a compare and set, made
+  listener's or store's words. Its caller's interruption never cuts it short
+  once begun; a stop of its turn (ADR 0041: a cancel, an expiry, the plugin
+  closing) does, the body interrupted by its own plugin or refused at its
+  next read of the turn (`openJournal`, a check-then-append that stores
+  nothing, before each redaction and once after the body), and the erasure
+  fails with the stop (`NoOpenTurn` with its `stop`, `stopOf`), never a
+  defect or a success: its tombstone already decides for every reader, and
+  `finishErasures` carries out what it did not. A stop of a curation's turn
+  fails `curate` and `curateAgain` the same way, a stop between two of its
+  records refusing the rest, the source left for `curateAgain`, which keeps
+  it over what was stored before. Each redaction is a compare and set, made
   again over the journal as it stands, eight times at most, when another
   writer changed a record it was made from. `finishErasures(session)`
   redacts what a failed redaction left, opening no turn when nothing is
@@ -416,7 +426,9 @@ imports `node:path` and must be caught.
   conversation)` (which makes the owner's session first, so the tombstone is
   held before anything of the conversation was curated) and
   `eraseOwnedSources(owner, sources)` do the same and drop the owner's space
-  of `VectorSpaces` after, for a host that recalls by meaning; the fold keeps
+  of `VectorSpaces` after, for a host that recalls by meaning, whatever came
+  of the erasure (a stop, a refused redaction: a vector is kept under its
+  sentence's text), its failure given after the drop; the fold keeps
   an entity whose source an erasure named, lists the erased sources' ids
   (`Knowledge.erased`) and what the tombstones left (`Knowledge.erasures`,
   `Erasures`: their count, the generation, the turns and the
@@ -1086,9 +1098,13 @@ imports `node:path` and must be caught.
   the session taking turns after; a redaction that fails after its
   tombstone, recall and a later curation leaving out what it erases and
   `finishErasures` carrying it out; a new curation taking no id still stored
-  meanwhile; an erasure whose turn is cancelled while it redacts, its fiber
-  ending as it read, nothing left for `finishErasures`, the next curation
-  kept, and nothing a later erasure took out written back; a curator's
+  meanwhile; an erasure whose turn is cancelled while it redacts failing with
+  the stop, nothing it erases read, `finishErasures` carrying it out and the
+  next curation kept; one whose turn another plugin cancels running on,
+  nothing a later erasure took out written back, and failing with the stop,
+  as one whose redaction the store then keeps does; a stop of each turn of
+  `curate`, `curateAgain`, the erasures and `finishErasures` failing the step
+  with it, asked for once, the owner's space dropped all the same; a curator's
   failure stored in the kernel's words and gone with its turn's reset; a
   source taken up again after its conversation was erased refused; by
   meaning, each owner's vectors in their own space, searched for their
@@ -1443,8 +1459,10 @@ the package roots.
   session's row (`FOR UPDATE`, which an append's key check waits on), then
   deletes the session's events and header, in one transaction; a redaction holds the
   session's row (`FOR UPDATE`), checks the places, and writes each event again
-  as its draft at its place, turn and time, all at READ COMMITTED and a
-  savepoint inside the host's transaction, every `SqlError` `storageErrorOf`;
+  as its draft at its place, turn and time, all at READ COMMITTED under the
+  journal's `timeouts` (`ownTransaction`, the journal's own: a lock held past
+  them fails the call as `Unavailable`, nothing changed) and a savepoint
+  under the host's bounds inside the host's transaction, every `SqlError` `storageErrorOf`;
   inside a host's transaction above READ COMMITTED both are refused before
   they change anything (`ErasureRefused`, `isolation`, ADR 0048), and a
   redaction reads its places 10,000 at a time (`REDACT_CHUNK`), under the
@@ -1757,7 +1775,9 @@ the package roots.
   context) and then the owner, counted by the database: no row of the
   knowledge session holds their words, and its session row stays with its
   stubs; an erase while another connection's append is uncommitted waiting
-  for it and erasing it too), `vectors-postgres/*.test.ts` (the same database and
+  for it and erasing it too; an erase and a redaction whose session's row
+  another connection holds past a lock bound of 200 milliseconds failing as
+  `Unavailable` with nothing changed), `vectors-postgres/*.test.ts` (the same database and
   rules, helpers in `postgres.testing.ts`: the store's kit and the spaces'
   kit; a vector of zeros scoring 0 and a dropped space leaving no row; a drop
   while a host's transaction holds the store's own put into the space,
