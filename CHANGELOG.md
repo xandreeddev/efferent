@@ -10,6 +10,11 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
+- Docs: ADR 0049 says what an erasure does not reach, a memory recalled
+  into another conversation and kept there (a tool's result, an answer),
+  why the kernel keeps no record of where recalled text went, and what a
+  host can do: recall through the note alone, keep its own record of
+  `plugin.knowledge.recalled`, erase those conversations, or the owner.
 - `@xandreed/sdk`: `SessionIndex` (ADR 0049), one owner's sessions a page at
   a time: `owned(owner, { after?, limit? })` gives the sessions whose header
   names the owner, by creation time then id (code points), at most `limit`

@@ -203,8 +203,41 @@ had to reach past the contracts, or could not do what it needed at all:
 - A `VectorSpaces` of a host's own adds `keys`. A page of keys in Postgres sorts the space's keys each time: a
   space is one owner's memories, thousands of rows (ADR 0047).
 
+## What an erasure does not reach: text recalled into another conversation
+
+An erasure (or a forgetting, `asked`) takes a memory out of the knowledge, so no later request is sent it. It does not
+take out what an earlier request was sent and kept elsewhere. The note `withKnowledge` adds is part of one context and
+is never stored, but a conversation that recalled a memory may hold it in its own journal: a host's tool that returns
+memories (its result stored whole as the call's), and the model's answer that repeats one. A later turn of that
+conversation sends them again, and a source curated from it holds them in its `said` (as the assistant's or the tool's
+part), and the erasure of the first source resets only the later sources of its own conversation.
+
+The kernel leaves this to the host, on purpose, and adds no code for it:
+
+- **No provenance is kept of where a text went.** `plugin.knowledge.recalled` is live and never stored (ADR 0023);
+  storing which memory each request was sent would put a record in every conversation's journal on every request, for
+  the case of an erasure.
+- **A copy cannot be found by its words.** A tool's result or an answer may hold a memory clipped, translated or said
+  another way; a search of every journal of the store for a memory's text is unbounded and still misses them, and a
+  redaction that rewrites what a conversation said, on a guess, is worse than none.
+- **The other conversation is a unit of its own** (ADR 0048: the owner, the conversation, the source), and a host
+  decides whether erasing a memory erases what was said with it in view.
+
+What a host can do, in the order of what it costs:
+
+- Recall through the memory note alone, and give no tool that returns memories: then only what the model wrote from a
+  note is kept, and nothing of the memory's text is stored but where the model chose to say it.
+- Keep its own record of what it recalled where: a listener of `plugin.knowledge.recalled` (each request's session and
+  the memories sent first) writes the host's own table, and an erasure looks the memory's conversations up there.
+- Erase those conversations' knowledge too (`eraseOwnedConversation`), so no source curated from them keeps the text,
+  and rewrite or erase their journals with `JournalErasure` (`redact`, `erase`), the host deciding what a record becomes.
+- Erase the owner whole (`eraseOwnedKnowledge` and the owner's sessions, listed by `SessionIndex`), the one erasure that
+  reaches every copy by construction.
+
 ## What would reopen this
 
+- A host that must reach every copy of an erased memory without keeping its own record: the kernel would store, per
+  request, what it recalled, and an erasure would follow it.
 - A host whose curations of one owner must run side by side (many sources at once, a backlog): an order that waits
   only for sources of the same conversation, or a lease a curation renews.
 - A host that must admit by something the header does not hold (the root's owner, a plan the session names): the
