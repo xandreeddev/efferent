@@ -1,3 +1,4 @@
+class IndexOpenFailed
 class JournalOpenFailed
 const DEFAULT_IGNORE
 const DEFAULT_MAX_BYTES
@@ -13,8 +14,11 @@ const OpenRefusal
 const OtlpCompression
 const OtlpProtocol
 const OtlpTemporality
+const POSTGRES_INDEX_LAYOUT
 const POSTGRES_LAYOUT
+const POSTGRES_PASSAGES_STORE
 const POSTGRES_STORE
+const POSTGRES_VECTORS_STORE
 const PostgresMarker
 const SQLITE_APPLICATION_ID
 const SQLITE_SCHEMA
@@ -25,6 +29,7 @@ const anthropicModel
 const directoryJournal
 const directoryMedia
 const diskFiles
+const erasablePostgresJournal
 const flushTelemetry
 const isSpendRefusal
 const openAiCompatibleEmbedder
@@ -34,6 +39,8 @@ const otlpTelemetryFromEnv
 const otlpTelemetryFromEnvOver
 const otlpTelemetryOver
 const postgresJournal
+const postgresPassages
+const postgresVectors
 const processShell
 const spendRefusalOf
 const sqliteJournal
@@ -50,7 +57,9 @@ interface OpenAiCompatibleRequestOptions
 interface OpenAiCompatibleTimeouts
 interface OtlpSpanPolicy
 interface OtlpTelemetryOptions
+interface PostgresIndexOptions
 interface PostgresJournalOptions
+interface PostgresVectorsOptions
 interface ProcessShellOptions
 interface SqliteJournalOptions
 interface SseNodePeerOptions

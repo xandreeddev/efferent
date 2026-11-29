@@ -8,7 +8,7 @@ import {
 } from "@xandreed/core"
 import type { StoredDefinition } from "@xandreed/core"
 import {
-  aliasedEvent, curatedEvent, curationFailedEvent, decidedEvent, entityEvent, factsOf, FACTS_OWNER, forgottenEvent, grantsOf, KNOWLEDGE_OWNER, knowledgeOf, learnedEvent, Memory,
+  aliasedEvent, curatedEvent, curationFailedEvent, decidedEvent, entityEvent, factsOf, FACTS_OWNER, forgottenEvent, grantsOf, KNOWLEDGE_OWNER, knowledgeErasedEvent, knowledgeOf, knowledgeTombstoneEvent, learnedEvent, Memory,
   memoryEndedEvent, memoryEvent, memoryRestatedEvent, queuedEvent, recoverTurns, sessions, sourceEvent, standing, summarizedEvent, Summarizer, summaryMemory, turnsOf, viewEvent,
 } from "../index.js"
 import { DIRECTORY_LAYOUT, DIRECTORY_STORE } from "./journal-directory/directory-journal.entity.js"
@@ -44,7 +44,7 @@ const fixtures = await Effect.runPromise(Effect.forEach(files, (file) => Effect.
 const definitions: ReadonlyMap<string, StoredDefinition<Schema.Json>> = new Map<string, StoredDefinition<Schema.Json>>([
   userMessageEvent, assistantMessageEvent, toolResultEvent, turnStartedEvent, turnEndedEvent, listenerFailedEvent, decidedEvent, learnedEvent, forgottenEvent,
   summarizedEvent, viewEvent, sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent,
-  curationFailedEvent, queuedEvent,
+  curationFailedEvent, knowledgeErasedEvent, knowledgeTombstoneEvent, queuedEvent,
 ].map((definition): readonly [string, StoredDefinition<Schema.Json>] => [definition.name, definition as StoredDefinition<Schema.Json>]))
 
 /** A directory journal holding `sessions` as that store writes them: its marker, and a file per session, a line per header and event. */

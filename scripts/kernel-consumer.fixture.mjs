@@ -12,7 +12,8 @@ import { assistantMessage, Core, inspectionOf, JournalStorage, journalStorageCon
 import { afterOf, Feed, FeedEvent, feed, feedConformance, serveSse } from "@xandreed/sdk"
 import { sseNodePeer } from "@xandreed/sdk/node"
 import { callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
-import { anthropicModel, directoryJournal, directoryMedia, diskFiles, flushTelemetry, isSpendRefusal, OpenAiCompatibleRequest, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, processShell, sqliteJournal } from "@xandreed/sdk/node"
+import { erasableInProcessJournal, inMemoryPassages, inMemoryVectorSpaces, JournalErasure, journalErasureConformance, PassageStore, passageStoreConformance, VectorSpaces, vectorSpacesConformance } from "@xandreed/sdk"
+import { anthropicModel, directoryJournal, directoryMedia, diskFiles, erasablePostgresJournal, flushTelemetry, isSpendRefusal, OpenAiCompatibleRequest, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, postgresPassages, postgresVectors, processShell, sqliteJournal } from "@xandreed/sdk/node"
 
 const system = "You are a kit."
 const budgetTokens = 200
@@ -40,6 +41,8 @@ const webOver = (store) => built(JournalStorage, webStorageJournal(store, { pref
 /** The session plugin over a store as the kit's `around` gives it back, and that store: what the sessions kit asks for. */
 const sessionsOver = (core, around, store) => Effect.flatMap(built(JournalStorage, store, Layer.empty), (storage) =>
   Effect.map(built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage)))), (all) => ({ sessions: all, storage })))
+/** A store that can erase, as the erasure kit asks for it: its storage and its erasure, of one build. */
+const erasureOver = (store) => Effect.map(Effect.orDie(Layer.build(store)), (services) => ({ storage: Context.get(services, JournalStorage), erasure: Context.get(services, JournalErasure) }))
 
 /** Where the durable journals of this run are kept: one folder, removed when the process exits. */
 const scratch = mkdtempSync(join(tmpdir(), "kernel-consumer-"))
@@ -74,6 +77,11 @@ const postgresKits = postgresUrl === "" ? {} : {
     pair: Effect.suspend(() => { const schema = freshSchema(); return Effect.all([postgresOver(schema), postgresOver(schema)], { concurrency: 1 }) }),
   }),
   sessionsOverPostgres: sessionsConformance({ open: (core, around) => sessionsOver(core, around, Layer.provide(postgresJournal({ schema: freshSchema() }), pgClient())) }),
+  // Erasure, vectors and passages in Postgres (ADRs 0046 and 0047), pgvector's extension the database's.
+  postgresErasure: journalErasureConformance({ open: Effect.suspend(() => erasureOver(Layer.provide(erasablePostgresJournal({ schema: freshSchema() }), pgClient()))) }),
+  postgresVectors: vectorStoreConformance({ open: Effect.suspend(() => built(VectorStore, postgresVectors({ schema: freshSchema() }), pgClient())) }),
+  postgresVectorSpaces: vectorSpacesConformance({ open: Effect.suspend(() => built(VectorSpaces, postgresVectors({ schema: freshSchema() }), pgClient())) }),
+  postgresPassages: passageStoreConformance({ open: Effect.suspend(() => built(PassageStore, postgresPassages({ schema: freshSchema() }), pgClient())) }),
 }
 
 /** A fresh folder under the scratch folder, by its real path (what `pwd -P` prints). */
@@ -124,6 +132,10 @@ const kits = {
     }), Layer.empty),
   }),
   vectors: vectorStoreConformance({ open: built(VectorStore, inMemoryVectors(), Layer.empty) }),
+  // Spaces of vectors, passages and erasure (ADRs 0046 and 0047), in memory.
+  vectorSpaces: vectorSpacesConformance({ open: built(VectorSpaces, inMemoryVectorSpaces(), Layer.empty) }),
+  passages: passageStoreConformance({ open: built(PassageStore, inMemoryPassages(), Layer.empty) }),
+  erasure: journalErasureConformance({ open: erasureOver(erasableInProcessJournal()) }),
   // The media stores (ADR 0034): in memory, and a folder of the Node entry, each at a small bound.
   mediaInMemory: mediaStoreConformance({ open: built(MediaStore, inMemoryMedia({ maxBytes: 4096 }), Layer.empty) }),
   mediaDirectory: mediaStoreConformance({ open: Effect.suspend(() => built(MediaStore, directoryMedia({ directory: fresh("media"), maxBytes: 4096 }), Layer.empty)) }),

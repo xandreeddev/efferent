@@ -269,7 +269,7 @@ export interface Lesson {
      * Load the world: every sentence kept in the knowledge session in one turn, with no model, or nothing. What it
      * stored, in words, or why it stored nothing. The runtime provides its own base `Sessions`.
      */
-    readonly load: Effect.Effect<string, string, Sessions>
+    readonly load: Effect.Effect<string, string, Sessions | JournalStorage>
   }
   /**
    * The lesson's recall by meaning (lesson 20): a `data-embedder` button ("Load the embedder") and, with the world

@@ -32,7 +32,7 @@ import { AiError, LanguageModel, Prompt, Response } from "effect/ai"
 import { Core, dataOf, JournalStorage, JournalStorageError, kernel, SessionId, Sessions, turnEndedEvent, turnStartedEvent } from "@xandreed/core"
 import type { KernelEvent, SessionHeader, StoredEvent, TurnNumber } from "@xandreed/core"
 import {
-  Approval, curatedEvent, curationFailedEvent, Curator, CurrentTurn, Embedder, EmbedFailed, Files, inMemoryFiles, inMemoryVectors, inProcessJournal, knowledgeSession, Memory, sessions, sourceEvent,
+  Approval, curatedEvent, curationFailedEvent, Curator, CurrentTurn, Embedder, EmbedFailed, Files, inMemoryFiles, inMemoryVectors, inProcessJournal, KNOWLEDGE_SESSION, Memory, sessions, sourceEvent,
   Summarizer, TaskReports, VectorStore,
 } from "@xandreed/sdk"
 import type { Decision, KeyValueStore, TaskReport } from "@xandreed/sdk"
@@ -700,7 +700,7 @@ export class LessonRuntime {
      * stored the source. A store that cannot be read files them under turn 0 of no session, and the call goes on.
      */
     const placeOfSource = (source: string): Effect.Effect<{ readonly session: string; readonly turn: number }> =>
-      Effect.provideService(knowledgeSession, Sessions, sessionsOf).pipe(
+      Effect.succeed(KNOWLEDGE_SESSION).pipe(
         Effect.flatMap((session) => Effect.map(sessionsOf.read(session), (journal) => ({
           session: String(session),
           turn: Number(journal.events.find((event) => Option.exists(dataOf(sourceEvent, event), (data) => data.id === source))?.turn ?? 0),
@@ -1069,7 +1069,10 @@ export class LessonRuntime {
     })
     this.kitAlone = true
     try {
-      const ran = await Effect.runPromise(Effect.exit(load.pipe(Effect.provideService(Sessions, Context.get(this.base, Sessions)))))
+      const ran = await Effect.runPromise(Effect.exit(load.pipe(
+        Effect.provideService(Sessions, Context.get(this.base, Sessions)),
+        Effect.provideService(JournalStorage, Context.get(this.base, JournalStorage)),
+      )))
       return Exit.isSuccess(ran) ? Result.succeed(ran.value) : Result.fail(Option.match(Cause.findErrorOption(ran.cause), { onNone: () => buildFailure(ran.cause), onSome: (words) => words }))
     } finally {
       this.kitAlone = false

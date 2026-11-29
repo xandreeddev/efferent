@@ -1660,7 +1660,7 @@ model.
 
 The host's program calls the kernel's curation step after each turn's
 answer, `curate(session, source, options?)`, with the knowledge session
-(`knowledgeSession`, the first whose owner is `KNOWLEDGE_OWNER`, created when
+(`knowledgeSession`, the session at `KNOWLEDGE_SESSION`, created there when
 there is none) and the turn as a source:
 
 <!-- pinned: packages/sdk/src/knowledge.test.ts#curate -->
@@ -1927,6 +1927,87 @@ to what was shown; they cannot tell a true sentence from a false one. A
 name in a script written without spaces is not found as a run of whole
 words, and a memory about no entity is not shown to the curator again.
 ADR 0022 has the measurements and their limits.
+
+### Knowledge per owner, and erasing it
+
+A host that serves many people from one store keeps each person's knowledge
+in a session of its own, read by its id (`ownedKnowledgeId(owner)`: the
+prefix `plugin.knowledge/` and the SHA-256 of the owner), never looked for in
+a list (ADRs 0046 and 0048). An owner is an `OwnerId`: not blank, at most 200
+code units of well-formed Unicode, and never a plugin's owner (`plugin.`),
+whose sessions are not branched and no feed serves. A conversation's owner is
+its root's (`conversationOwner`: a task's session is its caller's person's,
+and a session of another person under the root is refused, so it recalls
+nothing). A plugin's session under a person's root is a trusted host's, never
+run on behalf of anyone else. The host curates each turn into that owner's
+session, which keeps no turn of another person's conversation
+(`NOT_CURATED.otherOwner`):
+
+<!-- pinned: packages/sdk/src/knowledge-owners.test.ts#owned-curate -->
+
+```ts
+/** After a turn is answered: the turn as a source, curated into the knowledge of the conversation's owner. */
+const keepTurn = (conversation: SessionId, turn: number) => Effect.gen(function* () {
+  const all = yield* Sessions
+  const said = turnSource(turnsOf((yield* all.read(conversation)).events), TurnNumber.make(turn))
+  if (Option.isNone(said)) return Option.none<CurationOutcome>()
+  const session = yield* ownedKnowledgeSession(yield* conversationOwner(conversation))
+  return Option.some(yield* curate(session, { said: said.value.said, context: said.value.context, at: NOON, from: { session: conversation, turn: TurnNumber.make(turn) } }))
+})
+```
+
+`withOwnedKnowledge` and `withOwnedKnowledgeByMeaning` recall for each
+request from the conversation's owner's knowledge alone, the second among
+the owner's vectors, kept in the space of `VectorSpaces` named after the
+owner's session; no option names the owner, so recall cannot be pointed at
+another's. A store that can erase gives `JournalErasure` beside
+`JournalStorage` (`erasableInProcessJournal`, and `erasablePostgresJournal`
+on the Node entry). An erasure has three units, and nothing else is traced:
+the owner, `eraseKnowledgeOf(owner)`, which replaces every record of the
+owner's session with `plugin.knowledge.erased`, leaving the session with no
+word of what it held, so a curation asked before finds its source gone; the
+conversation, `eraseConversation(session, conversation)`, every source of
+it and every turn of it, whenever it comes; and the source,
+`eraseSources(session, sources)`, which replaces, at their places, every
+record that holds what the sources said or what was made of it. A branch is
+a conversation of its own: erasing a turn in the conversation it was cut
+from does not reach its copy, and a host erases each conversation it wants
+gone. Erasing a source resets every later source of its conversation, since
+its curation was made with the erased turn in view: what it made goes, and
+it waits for `curateAgain`, which a host runs for each source the erasure
+answers in `reset`; a memory a source ended stands again. Each erasure
+first appends a tombstone (`plugin.knowledge.tombstone`) naming the turns
+and conversations it takes out, each conversation by a key, never its id,
+the sources it erases and those it resets. The tombstone decides at once:
+every reader goes through it (`visibleRecords`, which `knowledgeOf` and
+`keptFrom` read), so a redaction that fails after it exposes nothing, and
+the next erasure, or `finishErasures(session)`, carries it out. A
+redaction is a compare and set: it changes a record only while it is the
+one it was made from, so an erasure cut short never writes back what a
+later one took out. A failure is stored in the kernel's words, never the
+curator's, and every erasure leaves each failed turn's reason as `erased`.
+The tombstones count the knowledge's generation: a curation that overlaps
+any erasure stores nothing and waits for `curateAgain`
+(`NOT_CURATED.stale`), since what its curator was shown may hold the erased
+words; an erased turn or conversation is never curated again, whatever
+source id it comes under (`NOT_CURATED.tombstoned`), and a later turn's
+new source is stored without the context the host gives. The owner's
+vectors are an index of the journal: a host that recalls by meaning erases
+with `eraseOwnedKnowledge`, `eraseOwnedConversation` and
+`eraseOwnedSources`, which also drop the owner's space. A drop counts one
+more generation of the space, and a request that read the knowledge before
+it has its put refused, so nothing erased is put back; a request reads the
+generations again after it embeds, and reads the knowledge again when one
+moved; the next request embeds what stands again. Documents a person
+brought are a `PassageStore`'s, by an `OwnerId` and a source
+(`indexPassages`, `findPassages`), erased by source or by owner with a
+generation of their own (ADR 0047); on the Node entry `postgresVectors` and
+`postgresPassages` keep both in Postgres with pgvector, an owner by their
+hash, and a put checks the generation and the vectors' length under its
+row's lock, so a drop, or another length, is seen even inside a host's
+REPEATABLE READ transaction; a drop or an erasure there is refused
+(`ErasureRefused`), since its delete could not see a row put since the
+snapshot.
 
 ## The inbox: queueing messages for a turn
 
