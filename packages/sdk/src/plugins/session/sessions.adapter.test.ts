@@ -1620,6 +1620,28 @@ describe("a session plugin's bounds on its listeners and its store", () => {
     expect(result).toEqual({ cancelled: true, ended: true, failure: Option.some("NoOpenTurn"), ranOn: false, outcome: "cancelled" })
   })
 
+  test("a body interrupted by its caller reports the interruption, never NoOpenTurn, though a cancel of the turn comes as it ends", async () => {
+    const result = await run(Effect.gen(function* () {
+      const { turns } = yield* closable()
+      const id = yield* turns.create({ owner })
+      const inside = yield* Deferred.make<void>()
+      const cut = yield* Deferred.make<void>()
+      // The caller's interrupt reaches the body first; the body, as it is cut, has a cancel of its turn asked. Its
+      // signals are inside the region its handler guards, so an interrupt that lands as it signals still runs it.
+      const turning = yield* Effect.forkScoped(turns.turn(id, () => Effect.onInterrupt(Effect.andThen(Deferred.succeed(inside, undefined), Effect.never), () => Deferred.succeed(cut, undefined))), { startImmediately: true })
+      yield* Deferred.await(inside)
+      const cancelling = yield* Effect.forkScoped(Effect.andThen(Deferred.await(cut), turns.cancel(id, TurnNumber.make(1))), { startImmediately: true })
+      yield* Fiber.interrupt(turning)
+      const ended = yield* Fiber.await(turning)
+      yield* Fiber.await(cancelling)
+      return {
+        interruptedOnly: Exit.isFailure(ended) && Cause.hasInterruptsOnly(ended.cause),
+        noOpenTurn: Exit.isFailure(ended) && Option.exists(Cause.findErrorOption(ended.cause), (error) => typeof error === "object" && error !== null && "reason" in error && error.reason === "NoOpenTurn"),
+      }
+    }).pipe(Effect.timeout("3 seconds")))
+    expect(result).toEqual({ interruptedOnly: true, noOpenTurn: false })
+  })
+
   test("a body that never returns is interrupted by a cancel: the turn ends", async () => {
     const result = await run(Effect.gen(function* () {
       const { turns } = yield* closable()

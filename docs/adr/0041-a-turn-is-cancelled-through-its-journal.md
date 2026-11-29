@@ -238,6 +238,10 @@ with that writer's end at once.
   close: it runs to its end, and its records after the cancel are refused. That is the price of a journal that is
   the only channel between writers.
 - `Sessions` gains `cancel`; `OpenSession` and `RunningTurn` gain `closed`. A hand-written one must add them.
+- Once a publisher's wait has run out on one listener, each later waiting listener of that event that suspends is cut
+  too, so one stuck waiting listener costs the others their run on every event: a waiting listener must be quick, and
+  slow work belongs in a background listener or on a fiber of its own the listener does not wait past its bound for
+  (the learn track's naming of sessions reads its store so).
 - `outcomeOf(exit)` still writes no mark: a turn's own interrupt is not a cancel.
 - The development journal fixture holds a turn cancelled while it ran, in a conversation of its own.
 

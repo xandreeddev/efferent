@@ -5,16 +5,16 @@
 // memory call; one that calls it through `modelAnswer` names its own turn,
 // so two sessions calling at once are told apart.
 import { afterEach, describe, expect, test } from "bun:test"
-import { Effect, Result, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Result, Stream } from "effect"
 import { LanguageModel, Prompt } from "effect/ai"
-import { assistantMessage, Sessions, turnEndedEvent, userMessage } from "@xandreed/core"
+import { assistantMessage, Core, JournalStorage, kernel, Sessions, turnEndedEvent, userMessage } from "@xandreed/core"
 import type { OpenSession } from "@xandreed/core"
-import { flatMemory, Memory, modelAnswer } from "@xandreed/sdk"
+import { flatMemory, inProcessJournal, Memory, modelAnswer, sessions } from "@xandreed/sdk"
 import type { Lesson } from "./lesson.ts"
 import { loadEcho } from "./models/mock.ts"
 import { Chat } from "./page-chat.ts"
-import { LessonRuntime } from "./runtime.ts"
-import type { Trace } from "./runtime.ts"
+import { LessonRuntime, sessionNames } from "./runtime.ts"
+import type { SessionTrace, Trace } from "./runtime.ts"
 import { emptyBoard, record, viewOf } from "./trace-model.ts"
 
 const opened: Array<LessonRuntime> = []
@@ -164,5 +164,29 @@ describe("a turn in a second session, inside the chat's turn", () => {
     const view = viewOf(board, 1)
     expect(view.calls.length).toBe(2)
     expect(JSON.stringify(view.calls)).not.toContain("a task of its own")
+  })
+
+  test("a session's header read from a store slower than the publisher's wait is still told to the page, once: the listener is cut, the read goes on", async () => {
+    const named = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      // A store whose list answers after the turn's start has stopped waiting for its listeners (listenWait).
+      const slow = Layer.effect(JournalStorage, Effect.gen(function* () {
+        const store = yield* JournalStorage
+        return JournalStorage.of({ ...store, list: Effect.andThen(Effect.sleep("150 millis"), store.list) })
+      }))
+      const built = yield* Layer.build(sessions({ listenWait: "20 millis" }).pipe(Layer.provideMerge(slow.pipe(Layer.provide(inProcessJournal()))), Layer.provideMerge(kernel())))
+      const said: Array<SessionTrace> = []
+      const told = yield* Deferred.make<void>()
+      yield* sessionNames(Context.get(built, Core), Context.get(built, Sessions), () => false, (trace) => {
+        said.push(trace)
+        Deferred.doneUnsafe(told, Exit.void)
+      })
+      const turns = Context.get(built, Sessions)
+      const helper = yield* turns.create({ owner: "helper" })
+      yield* turns.turn(helper, () => Effect.void)
+      yield* turns.turn(helper, () => Effect.void)
+      yield* Deferred.await(told)
+      return said.map((trace) => [trace.session === helper, trace.owner])
+    })).pipe(Effect.timeout("3 seconds")))
+    expect(named).toEqual([[true, "helper"]])
   })
 })
