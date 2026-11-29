@@ -28,20 +28,47 @@ export const PassageSource = Schema.String.check(Schema.isMinLength(1), Schema.i
 export type PassageSource = typeof PassageSource.Type
 
 /**
- * A passage to keep: its text, and its vector, which the model `PassageStore.put` names made from the text.
+ * Where a passage's text starts in its source's text (ADR 0049), in UTF-16 code units, as JavaScript counts a string's
+ * length: a whole number of 0 or more.
  *
  * @public
  */
-export const PassageEntry = Schema.Struct({ text: PassageText, vector: Vector })
+export const PassageOffset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+/**
+ * How long a passage's text is in its source's text, in UTF-16 code units: a whole number of 1 or more. A source's
+ * `text.slice(offset, offset + length)` is the passage's text, when `passagesOf` cut it.
+ *
+ * @public
+ */
+export const PassageLength = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+
+/**
+ * A piece of a text `passagesOf` cut (ADR 0049): its text, and where it sits in the text it was cut from (`offset`
+ * and `length`, in UTF-16 code units), so `text.slice(offset, offset + length)` is the piece.
+ *
+ * @public
+ */
+export const PassagePiece = Schema.Struct({ text: PassageText, offset: PassageOffset, length: PassageLength })
+export type PassagePiece = typeof PassagePiece.Type
+
+/**
+ * A passage to keep: its text, where it sits in its source's text (`offset` and `length`, ADR 0049), and its vector,
+ * which the model `PassageStore.put` names made from the text.
+ *
+ * @public
+ */
+export const PassageEntry = Schema.Struct({ text: PassageText, offset: PassageOffset, length: PassageLength, vector: Vector })
 export type PassageEntry = typeof PassageEntry.Type
 
 /**
- * A passage a search found: its source, its place in the source (from 0), its text and its score, a cosine for a
- * search by meaning and the store's own score for one by words.
+ * A passage a search found: its source, its place in the source (from 0), where it sits in the source's text
+ * (`offset` and `length`, as it was put, ADR 0049), its text and its score, a cosine for a search by meaning and the
+ * store's own score for one by words.
  *
  * @public
  */
-export const FoundPassage = Schema.Struct({ source: PassageSource, place: Schema.Int, text: PassageText, score: Schema.Finite })
+export const FoundPassage = Schema.Struct({ source: PassageSource, place: Schema.Int, offset: PassageOffset, length: PassageLength, text: PassageText, score: Schema.Finite })
 export type FoundPassage = typeof FoundPassage.Type
 
 /**
@@ -99,7 +126,8 @@ export interface PassageSplit {
 }
 
 /**
- * A passage `findPassages` found, with what each list made of it: its place and cosine in the list by meaning, its
+ * A passage `findPassages` found, where it sits in its source's text (`offset`, `length`), with what each list made
+ * of it: its place and cosine in the list by meaning, its
  * place and score in the list by words, and its fused score, `1 / (10 + p)` for each list it is in.
  *
  * @public
@@ -107,6 +135,8 @@ export interface PassageSplit {
 export interface FusedPassage {
   readonly source: PassageSource
   readonly place: number
+  readonly offset: number
+  readonly length: number
   readonly text: PassageText
   readonly score: number
   readonly meaning: Option.Option<{ readonly place: number; readonly cosine: number }>

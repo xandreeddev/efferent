@@ -1943,7 +1943,11 @@ generations again after it embeds, and reads the knowledge again when one
 moved; the next request embeds what stands again. Documents a person
 brought are a `PassageStore`'s, by an `OwnerId` and a source
 (`indexPassages`, `findPassages`), erased by source or by owner with a
-generation of their own (ADR 0047); on the Node entry `postgresVectors` and
+generation of their own (ADR 0047); a found passage says where it sits in
+its document's text, `offset` and `length` in UTF-16 code units, so the
+host shows it in place without searching for it
+([ADR 0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md));
+on the Node entry `postgresVectors` and
 `postgresPassages` keep both in Postgres with pgvector, an owner by their
 hash, and a put checks the generation and the vectors' length under its
 row's lock, so a drop, or another length, is seen even inside a host's

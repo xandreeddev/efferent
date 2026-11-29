@@ -10,7 +10,7 @@ import { VectorSpaces } from "../../contracts/vector-store/vector-spaces.port.js
 import { VectorStore } from "../../contracts/vector-store/vector-store.port.js"
 import { openIndex } from "./postgres-index.adapter.js"
 import type { OpenedIndex } from "./postgres-index.adapter.js"
-import { DEFAULT_SPACE, DEFAULT_VECTORS_SCHEMA, DimsRow, POSTGRES_VECTORS_STORE } from "./postgres-index.entity.js"
+import { DEFAULT_SPACE, DEFAULT_VECTORS_SCHEMA, DimsRow, POSTGRES_INDEX_LAYOUT, POSTGRES_VECTORS_STORE } from "./postgres-index.entity.js"
 import type { IndexOpenFailed, PostgresVectorsOptions } from "./postgres-index.entity.js"
 import { indexSqlMessageOf, isSqlError, vectorText } from "./postgres-index.entity.functions.js"
 
@@ -135,7 +135,7 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
  */
 export const postgresVectors = (options: PostgresVectorsOptions = {}): Layer.Layer<VectorSpaces | VectorStore, IndexOpenFailed, SqlClient.SqlClient> =>
   Layer.effectContext(Effect.gen(function* () {
-    const index = yield* openIndex(options.schema ?? DEFAULT_VECTORS_SCHEMA, POSTGRES_VECTORS_STORE, ({ sql, table, vector }) =>
+    const index = yield* openIndex(options.schema ?? DEFAULT_VECTORS_SCHEMA, POSTGRES_VECTORS_STORE, POSTGRES_INDEX_LAYOUT, ({ sql, table, vector }) =>
       Effect.asVoid(sql`CREATE TABLE ${table("vectors")} (
         space text NOT NULL,
         key text NOT NULL,

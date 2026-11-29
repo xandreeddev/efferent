@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Array as Arr, Effect, Order } from "effect"
 import type { Context, Scope } from "effect"
 import type { ConformanceCheck, ConformanceFailure } from "@xandreed/core"
 import { expect, refuses, show, unexpected } from "../conformance.entity.functions.js"
@@ -26,7 +26,7 @@ const MODEL = "kit-model"
 const ana = OwnerId.make("kit-ana")
 const bruno = OwnerId.make("kit-bruno")
 const source = (name: string): PassageSource => PassageSource.make(name)
-const passage = (text: string, vector: Vector = [1, 0, 0]): PassageEntry => ({ text: PassageText.make(text), vector })
+const passage = (text: string, vector: Vector = [1, 0, 0], offset = 0): PassageEntry => ({ text: PassageText.make(text), offset, length: text.length, vector })
 /** A text the kit hands a store as it is, to see it refused: a store checks what it is given. */
 const unchecked = (text: string): PassageText => text as PassageText
 const places = (found: ReadonlyArray<FoundPassage>) => found.map((one) => `${one.source}#${one.place}`)
@@ -140,8 +140,8 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
   }).pipe(unexpected("erase"))],
   ["refused", "a text that is no passage, numbers that are no vector and a model with no name are refused, and the source keeps what it had", (store) => Effect.gen(function* () {
     yield* putNow(store,ana, source("doc"), MODEL, [passage("the kept passage")])
-    yield* refuses("refused", "a put of an empty passage", putNow(store,ana, source("doc"), MODEL, [{ text: unchecked(""), vector: [1, 0, 0] }]), isRefused("text"))
-    yield* refuses("refused", `a put of a passage of ${PASSAGE_LIMIT + 1} characters`, putNow(store,ana, source("doc"), MODEL, [{ text: unchecked("x".repeat(PASSAGE_LIMIT + 1)), vector: [1, 0, 0] }]), isRefused("text"))
+    yield* refuses("refused", "a put of an empty passage", putNow(store,ana, source("doc"), MODEL, [{ text: unchecked(""), offset: 0, length: 1, vector: [1, 0, 0] }]), isRefused("text"))
+    yield* refuses("refused", `a put of a passage of ${PASSAGE_LIMIT + 1} characters`, putNow(store,ana, source("doc"), MODEL, [{ text: unchecked("x".repeat(PASSAGE_LIMIT + 1)), offset: 0, length: PASSAGE_LIMIT + 1, vector: [1, 0, 0] }]), isRefused("text"))
     yield* refuses("refused", "a put of a vector that holds no number", putNow(store,ana, source("doc"), MODEL, [passage("no vector", [])]), isRefused("vector"))
     yield* refuses("refused", "a put that names no model", putNow(store,ana, source("doc"), " ", [passage("no model")]), isRefused("model"))
     const found = yield* store.matching(ana, "kept passage", { limit: 10 })
@@ -163,6 +163,19 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
     const after = yield* store.generation(ana)
     yield* expect("generation", after === next + 1, `after the owner's erasure the generation is ${show(after)}, not ${next + 1}`)
   }).pipe(unexpected("generation"))],
+  ["places", "a found passage says where it sits in its source's text, as it was put, by meaning and by words; a passage that sits nowhere is refused", (store) => Effect.gen(function* () {
+    yield* putNow(store, ana, source("doc"), MODEL, [passage("the first lines", [1, 0, 0], 0), passage("the lines after", [0, 1, 0], 14)])
+    const placed = (found: ReadonlyArray<FoundPassage>) => found.map((one) => `${one.source}#${one.place}@${one.offset}+${one.length}`)
+    const words = yield* store.matching(ana, "lines", { limit: 10 })
+    const near = yield* store.nearest(ana, MODEL, [0, 1, 0], { limit: 10 })
+    yield* expect("places", show(Arr.sort(placed(words), Order.String)) === show(["doc#0@0+15", "doc#1@14+15"]) && show(placed(near)) === show(["doc#1@14+15", "doc#0@0+15"]),
+      `the passages were found by words at ${show(placed(words))} and by meaning at ${show(placed(near))}`)
+    for (const [offset, length] of [[-1, 4], [0, 0], [1.5, 4]] as const) {
+      yield* refuses("places", `a put of a passage at ${offset} of length ${length}`, putNow(store, ana, source("doc"), MODEL, [{ ...passage("sits nowhere"), offset, length }]), isRefused("text"))
+    }
+    const kept = yield* store.matching(ana, "lines", { limit: 10 })
+    yield* expect("places", kept.length === 2, `after the refused puts, the source holds ${show(placed(kept))}`)
+  }).pipe(unexpected("places"))],
 ]
 
 /**
@@ -177,8 +190,10 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
  * source put again included, and by a search (`dimension`); an erased source, or owner, is found and listed no more (`erase`); a text that is no
  * passage, numbers that are no vector and a model with no name are refused, the source keeping what it had
  * (`refused`); an erasure counts one more generation of its owner, a put at the one before refused as `erased` and
- * keeping nothing (`generation`). The words are ASCII letters, and no check pins a words' score beyond its order of
- * more and fewer.
+ * keeping nothing (`generation`); a found passage says where it sits in its source's text, its offset and length as it
+ * was put, by meaning and by words, and a passage that sits nowhere (a negative or fractional offset, a length of 0) is
+ * refused (`places`, ADR 0049). The words are ASCII letters, and no check pins a words' score beyond its order of more
+ * and fewer.
  *
  * @public
  */

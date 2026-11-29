@@ -2,7 +2,7 @@ import { Array as Arr, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { SqlError, Statement } from "effect/sql"
 import { ErasureRefused } from "../../contracts/erasure/erasure.entity.js"
-import { ExtensionRow, FoundSchema, GenerationRow, INDEX_LOCK_NAMESPACE, IndexMarker, IndexOpenFailed, POSTGRES_INDEX_LAYOUT, StoreColumns } from "./postgres-index.entity.js"
+import { ExtensionRow, FoundSchema, GenerationRow, INDEX_LOCK_NAMESPACE, IndexMarker, IndexOpenFailed, StoreColumns } from "./postgres-index.entity.js"
 import { indexSchemaProblem, indexSqlMessageOf, quotedIdentifier } from "./postgres-index.entity.functions.js"
 
 const decodeIsolation = Schema.decodeUnknownResult(Schema.Struct({ isolation: Schema.String }))
@@ -77,12 +77,14 @@ const isolationOf = (sql: SqlClient.SqlClient) =>
  * Open an index schema (ADR 0047): the client checked to be Postgres's; under a database-wide advisory lock, pgvector's
  * extension created when it is not there and the schema it lives in read; then, under a lock of the schema's, the
  * schema and its tables made when it holds none (`create`, then the store row), or checked to be this store's at
- * `POSTGRES_INDEX_LAYOUT`. All in one transaction at READ COMMITTED. A schema of anything else is refused (`Format`)
- * and left as it was; a database that fails or refuses is `Unavailable`, with its words.
+ * `layout` (`POSTGRES_INDEX_LAYOUT` for vectors, `POSTGRES_PASSAGES_LAYOUT` for passages). All in one transaction at
+ * READ COMMITTED. A schema of anything else is refused (`Format`) and left as it was; a database that fails or refuses
+ * is `Unavailable`, with its words.
  */
 export const openIndex = Effect.fn("postgres_index.open")(function* (
   schema: string,
   store: string,
+  layout: number,
   create: (index: OpenedIndex) => Effect.Effect<void, SqlError.SqlError>,
 ): Effect.fn.Return<OpenedIndex, IndexOpenFailed, SqlClient.SqlClient> {
   yield* Option.match(indexSchemaProblem(schema), { onNone: () => Effect.void, onSome: (problem) => Effect.die(new Error(problem)) })
@@ -153,7 +155,7 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
       yield* sql`CREATE TABLE ${table("store")} (store text NOT NULL, layout integer NOT NULL)`
       yield* sql`CREATE TABLE ${generations} (name text NOT NULL PRIMARY KEY, generation integer NOT NULL, dims jsonb NOT NULL DEFAULT '{}'::jsonb)`
       yield* create(index)
-      yield* sql`INSERT INTO ${table("store")} (store, layout) VALUES (${store}, ${POSTGRES_INDEX_LAYOUT})`
+      yield* sql`INSERT INTO ${table("store")} (store, layout) VALUES (${store}, ${layout})`
       return index
     }
     if (!found.marked) return yield* Effect.fail(format(`the schema ${schema} holds other tables and no index's store row: it is not this index's schema`))
@@ -170,8 +172,8 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
     })
     if (Result.isFailure(marker)) return yield* Effect.fail(format(`the store table of the schema ${schema} does not say what it holds: ${marker.failure}`))
     if (marker.success.store !== store) return yield* Effect.fail(format(`the schema ${schema} is another store's (${marker.success.store}), not ${store}'s`))
-    if (marker.success.layout !== POSTGRES_INDEX_LAYOUT) {
-      return yield* Effect.fail(format(`the schema ${schema} is at layout ${marker.success.layout}; this release reads layout ${POSTGRES_INDEX_LAYOUT} only, and does not migrate`))
+    if (marker.success.layout !== layout) {
+      return yield* Effect.fail(format(`the schema ${schema} is at layout ${marker.success.layout}; this release reads layout ${layout} only, and does not migrate`))
     }
     return index
   })

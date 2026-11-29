@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Effect, Fiber, Layer } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Scope } from "effect"
 import {
-  findPassages, Generation, indexPassages, OwnerId, ownerKeyOf, PassageSource, PassageStore, passageStoreConformance, PassageText, recordedEmbedder,
+  findPassages, Generation, indexPassages, OwnerId, ownerKeyOf, passagesOf, PassageSource, PassageStore, passageStoreConformance, PassageText, recordedEmbedder,
 } from "../../index.js"
 import { failedChecks } from "../testing.js"
 import { postgresPassages } from "./postgres-passages.adapter.js"
-import { POSTGRES_PASSAGES_STORE } from "./postgres-index.entity.js"
+import { POSTGRES_PASSAGES_LAYOUT, POSTGRES_PASSAGES_STORE } from "./postgres-index.entity.js"
 import { freshSchema, hostClient, onDatabase, pgClient, postgresOff, repeatableRead, rowsHolding, waitsOnLock } from "./postgres.testing.js"
 
 /*
@@ -37,6 +37,24 @@ const embedder = recordedEmbedder({
 })
 
 describe("passages in Postgres", () => {
+  test.skipIf(postgresOff)("keep where each passage sits in its document, and refuse a schema of the layout before it (ADR 0049)", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const store = yield* storeIn(schema)
+      const text = "  Preface.\n\nThe spare key is under the blue pot."
+      const pieces = Result.getOrThrow(passagesOf(text, { size: 20, overlap: 0 }))
+      yield* store.put(ana, manual, "passages-model", pieces.map((piece) => ({ ...piece, vector: [1, 0] })), yield* store.generation(ana))
+      const found = yield* store.matching(ana, "spare key preface", { limit: 10 })
+      const sliced = found.map((one) => text.slice(one.offset, one.offset + one.length) === one.text)
+      yield* onDatabase((sql) => sql`UPDATE ${sql(`${schema}.store`)} SET layout = 3`)
+      const refused = yield* Effect.flip(Layer.build(postgresPassages({ schema }).pipe(Layer.provide(pgClient()))))
+      return { sliced, refused: [refused.reason, refused.message] }
+    })))
+    expect(result.sliced.length).toBeGreaterThan(0)
+    expect(result.sliced.every((one) => one)).toBe(true)
+    expect<unknown>(result.refused).toEqual(["Format", expect.stringContaining(`is at layout 3; this release reads layout ${POSTGRES_PASSAGES_LAYOUT} only`)])
+  }, 30_000)
+
   test.skipIf(postgresOff)("pass the passage store's kit", async () => {
     expect(await failedChecks(passageStoreConformance({ open: Effect.flatMap(freshSchema, storeIn) }))).toEqual([])
   }, 60_000)
@@ -76,7 +94,7 @@ describe("passages in Postgres", () => {
       const commit = yield* Deferred.make<void>()
       // The store's own put, in a transaction of the host's that is not yet committed.
       const holding = yield* Effect.forkScoped(host.withTransaction(Effect.gen(function* () {
-        yield* mine.put(ana, PassageSource.make("late-doc"), "passages-model", [{ text: PassageText.make("a late passage"), vector: [1, 0] }], Generation.make(0))
+        yield* mine.put(ana, PassageSource.make("late-doc"), "passages-model", [{ offset: 0, length: 1, text: PassageText.make("a late passage"), vector: [1, 0] }], Generation.make(0))
         yield* Deferred.succeed(put, undefined)
         yield* Deferred.await(commit)
       })))
@@ -103,7 +121,7 @@ describe("passages in Postgres", () => {
         // The host's transaction reads the generation, so its snapshot is taken before the erasure.
         const at = yield* mine.generation(ana)
         yield* other.erase(ana)
-        return yield* Effect.result(mine.put(ana, manual, "passages-model", [{ text: PassageText.make("a passage read before the erasure"), vector: [1, 0] }], at))
+        return yield* Effect.result(mine.put(ana, manual, "passages-model", [{ offset: 0, length: 1, text: PassageText.make("a passage read before the erasure"), vector: [1, 0] }], at))
       }))
       return { put: put._tag === "Failure" ? (put.failure._tag === "PassagesRefused" ? put.failure.reason : put.failure.message) : "put", left: yield* rowsHolding(schema, "passages", "text", "before the erasure") }
     }), { concurrency: 1 })))
@@ -116,11 +134,11 @@ describe("passages in Postgres", () => {
       const host = yield* hostClient
       const mine = yield* storeOn(schema, host)
       const other = yield* storeIn(schema)
-      yield* other.put(ana, PassageSource.make("doc-1"), "passages-model", [{ text: PassageText.make("an early passage"), vector: [1, 0] }], yield* other.generation(ana))
+      yield* other.put(ana, PassageSource.make("doc-1"), "passages-model", [{ offset: 0, length: 1, text: PassageText.make("an early passage"), vector: [1, 0] }], yield* other.generation(ana))
       const erased = yield* repeatableRead(host, Effect.gen(function* () {
         // The host's snapshot is taken; another connection then puts a passage.
         const at = yield* mine.generation(ana)
-        yield* other.put(ana, PassageSource.make("doc-2"), "passages-model", [{ text: PassageText.make("a passage put since"), vector: [0, 1] }], at)
+        yield* other.put(ana, PassageSource.make("doc-2"), "passages-model", [{ offset: 0, length: 1, text: PassageText.make("a passage put since"), vector: [0, 1] }], at)
         return yield* Effect.result(mine.erase(ana))
       }))
       const kept = { generation: yield* other.generation(ana), left: yield* rowsHolding(schema, "passages", "text", "passage") }
@@ -142,8 +160,8 @@ describe("passages in Postgres", () => {
       const put = yield* repeatableRead(host, Effect.gen(function* () {
         // The host's snapshot is taken before the owner holds a passage; another connection then puts one of two numbers.
         const at = yield* mine.generation(ana)
-        yield* other.put(ana, PassageSource.make("doc-1"), "passages-model", [{ text: PassageText.make("two numbers long"), vector: [1, 0] }], at)
-        return yield* Effect.result(mine.put(ana, PassageSource.make("doc-2"), "passages-model", [{ text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], at))
+        yield* other.put(ana, PassageSource.make("doc-1"), "passages-model", [{ offset: 0, length: 1, text: PassageText.make("two numbers long"), vector: [1, 0] }], at)
+        return yield* Effect.result(mine.put(ana, PassageSource.make("doc-2"), "passages-model", [{ offset: 0, length: 1, text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], at))
       }))
       const lengths = yield* onDatabase((sql) => sql<{ readonly dims: number }>`SELECT DISTINCT dims FROM ${sql(`${schema}.passages`)} ORDER BY dims`)
       return { refused: put._tag === "Failure", lengths: lengths.map((row) => row.dims) }
@@ -156,10 +174,10 @@ describe("passages in Postgres", () => {
       const schema = yield* freshSchema
       const store = yield* storeIn(schema)
       const at = () => store.generation(ana)
-      yield* store.put(ana, PassageSource.make("doc-1"), "passages-model", [{ text: PassageText.make("two numbers long"), vector: [1, 0] }], yield* at())
-      const replaced = yield* Effect.result(store.put(ana, PassageSource.make("doc-1"), "passages-model", [{ text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], yield* at()))
+      yield* store.put(ana, PassageSource.make("doc-1"), "passages-model", [{ offset: 0, length: 1, text: PassageText.make("two numbers long"), vector: [1, 0] }], yield* at())
+      const replaced = yield* Effect.result(store.put(ana, PassageSource.make("doc-1"), "passages-model", [{ offset: 0, length: 1, text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], yield* at()))
       yield* store.erase(ana, PassageSource.make("doc-1"))
-      const after = yield* Effect.result(store.put(ana, PassageSource.make("doc-2"), "passages-model", [{ text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], yield* at()))
+      const after = yield* Effect.result(store.put(ana, PassageSource.make("doc-2"), "passages-model", [{ offset: 0, length: 1, text: PassageText.make("three numbers long"), vector: [1, 0, 0] }], yield* at()))
       return { replaced: replaced._tag === "Failure" ? (replaced.failure._tag === "PassagesRefused" ? replaced.failure.reason : replaced.failure.message) : "put", after: after._tag }
     })))
     expect<unknown>(result).toEqual({ replaced: "dimension", after: "Success" })
@@ -170,7 +188,7 @@ describe("passages in Postgres", () => {
       const schema = yield* freshSchema
       const store = yield* storeIn(schema)
       const named = (table: string, column: string) => rowsHolding(schema, table, column, "owner-a")
-      yield* store.put(ana, manual, "passages-model", [{ text: PassageText.make("The spare key is under the blue pot."), vector: [0, 1] }], yield* store.generation(ana))
+      yield* store.put(ana, manual, "passages-model", [{ offset: 0, length: 1, text: PassageText.make("The spare key is under the blue pot."), vector: [0, 1] }], yield* store.generation(ana))
       const before = [yield* named("passages", "owner"), yield* rowsHolding(schema, "passages", "owner", ownerKeyOf(ana))]
       yield* store.erase(ana)
       const after = [yield* named("passages", "owner"), yield* named("generations", "name"), yield* rowsHolding(schema, "generations", "name", ownerKeyOf(ana))]

@@ -308,7 +308,11 @@ imports `node:path` and must be caught.
   of the words without case, more of them first, none holding none;
   `sources(owner)`; `erase(owner, source?)`, with one more generation in the
   same step), `PassageText` (1 to
-  `PASSAGE_LIMIT`, 4,000), `PassageSource`, `PassageEntry`, `FoundPassage`,
+  `PASSAGE_LIMIT`, 4,000), `PassageSource`, `PassageEntry`, `FoundPassage`
+  (each with where the passage sits in its source's text, `offset` and
+  `length` in UTF-16 code units, `PassageOffset`, `PassageLength`, ADR 0049;
+  `passagesOf` gives `PassagePiece`s, `text.slice(offset, offset + length)`
+  the piece; the kit's `places`; Postgres at `POSTGRES_PASSAGES_LAYOUT` 4),
   `PassagesRefused` (`text`, `vector`, `dimension`, `model`, `limit`, `erased`),
   `PassagesUnavailable` (a defect of the caller's call), the pure
   `passagesOf(text, { size?, overlap? })` (pieces of at most 1,000
@@ -325,7 +329,7 @@ imports `node:path` and must be caught.
   why, a blank query finding nothing) and its kit
   (`passageStoreConformance`, `PassageStoreSubject`: `replace`, `nearest`,
   `words`, `limit`, `sources`, `owners`, `models`, `dimension`, `erase`,
-  `refused`, `generation`; it pins no words' score past more before fewer, so Postgres's
+  `refused`, `generation`, `places`; it pins no words' score past more before fewer, so Postgres's
   `ts_rank` and the store in memory pass alike);
   `contracts/knowledge` holds memory kept by a curator
   (ADR 0022) and recalled from what a conversation names (ADR 0023):

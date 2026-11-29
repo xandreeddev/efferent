@@ -9,7 +9,7 @@ import type { PassageSearch } from "../../contracts/passages/passages.entity.js"
 import { passageOrder, refusedLimit, refusedNearest, refusedPassagePut } from "../../contracts/passages/passages.entity.functions.js"
 import { PassageStore } from "../../contracts/passages/passages.port.js"
 import { openIndex } from "./postgres-index.adapter.js"
-import { DEFAULT_PASSAGES_SCHEMA, DimsRow, POSTGRES_PASSAGES_STORE } from "./postgres-index.entity.js"
+import { DEFAULT_PASSAGES_SCHEMA, DimsRow, POSTGRES_PASSAGES_LAYOUT, POSTGRES_PASSAGES_STORE } from "./postgres-index.entity.js"
 import type { IndexOpenFailed, PostgresIndexOptions } from "./postgres-index.entity.js"
 import { indexSqlMessageOf, isSqlError, vectorText } from "./postgres-index.entity.functions.js"
 
@@ -38,8 +38,9 @@ const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Resu
  * `PassageStore`. Node 24 and Bun alike: it imports no driver.
  *
  * - Two tables in the schema (`efferent_passages` unless the host names another): `store`, its one row
- *   (`POSTGRES_PASSAGES_STORE`, `POSTGRES_INDEX_LAYOUT`), and `passages`, a row a passage (its owner's hash, source,
- *   place, model, text and vector, the vector's length, and the text's words as a `tsvector` of Postgres's `simple`
+ *   (`POSTGRES_PASSAGES_STORE`, `POSTGRES_PASSAGES_LAYOUT`), and `passages`, a row a passage (its owner's hash, source,
+ *   place, where it sits in its source's text, ADR 0049, model, text and vector, the vector's length, and the text's
+ *   words as a `tsvector` of Postgres's `simple`
  *   configuration, kept beside it). Made as `postgresVectors` makes its own, under the same rules. An owner is keyed
  *   by their hash (`ownerKeyOf`) in every row, lock and generation: no owner's name is stored.
  * - A put is one transaction at READ COMMITTED (a savepoint of the host's, when it is in one) under a lock of its
@@ -63,11 +64,13 @@ const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Resu
  */
 export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Layer<PassageStore, IndexOpenFailed, SqlClient.SqlClient> =>
   Layer.effect(PassageStore, Effect.gen(function* () {
-    const index = yield* openIndex(options.schema ?? DEFAULT_PASSAGES_SCHEMA, POSTGRES_PASSAGES_STORE, (index) =>
+    const index = yield* openIndex(options.schema ?? DEFAULT_PASSAGES_SCHEMA, POSTGRES_PASSAGES_STORE, POSTGRES_PASSAGES_LAYOUT, (index) =>
       Effect.asVoid(index.sql`CREATE TABLE ${index.table("passages")} (
         owner text NOT NULL,
         source text NOT NULL,
         place integer NOT NULL,
+        text_offset integer NOT NULL,
+        text_length integer NOT NULL,
         model text NOT NULL,
         text text NOT NULL,
         dims integer NOT NULL,
@@ -110,8 +113,8 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         const replaced = yield* sql`DELETE FROM ${passages} WHERE owner = ${owner} AND source = ${source} RETURNING model`
         // Each vector is kept at length 1 (or as the zeros it is), so pgvector's cosine never meets a square past a float.
         for (const [place, entry] of entries.entries()) {
-          yield* sql`INSERT INTO ${passages} (owner, source, place, model, text, dims, vector)
-            VALUES (${owner}, ${source}, ${place}, ${model}, ${entry.text}, ${entry.vector.length}, ${vectorText(unitVector(entry.vector))}::${vector})`
+          yield* sql`INSERT INTO ${passages} (owner, source, place, text_offset, text_length, model, text, dims, vector)
+            VALUES (${owner}, ${source}, ${place}, ${entry.offset}, ${entry.length}, ${model}, ${entry.text}, ${entry.vector.length}, ${vectorText(unitVector(entry.vector))}::${vector})`
         }
         // A model none of whose vectors the owner holds once these are replaced takes any length again, as the store in
         // memory measures it (ADR 0048); the put's own model is held by the rows just inserted. Read at READ COMMITTED
@@ -130,11 +133,11 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         const asked = vectorText(unitVector(searched))
         const rows = yield* sql`
           WITH scored AS (
-            SELECT source, place, text, CASE WHEN ${norm}(vector) = 0 OR ${norm}(${asked}::${vector}) = 0 THEN 0::float8
+            SELECT source, place, text_offset AS "offset", text_length AS length, text, CASE WHEN ${norm}(vector) = 0 OR ${norm}(${asked}::${vector}) = 0 THEN 0::float8
               ELSE 1 - (vector ${distance} ${asked}::${vector}) END AS score
             FROM ${passages} WHERE owner = ${owner} AND model = ${model} AND ${sourcesOf(search)}
           )
-          SELECT source, place, text, score FROM scored
+          SELECT source, place, "offset", length, text, score FROM scored
           WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
         return yield* best(rows, search)
       }))),
@@ -145,10 +148,10 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         const rows = yield* sql`
           WITH asked AS (SELECT replace(plainto_tsquery('simple', ${words})::text, '&', '|')::tsquery AS query),
           scored AS (
-            SELECT source, place, text, ts_rank(words, asked.query)::float8 AS score
+            SELECT source, place, text_offset AS "offset", text_length AS length, text, ts_rank(words, asked.query)::float8 AS score
             FROM ${passages}, asked WHERE owner = ${owner} AND ${sourcesOf(search)} AND words @@ asked.query
           )
-          SELECT source, place, text, score FROM scored
+          SELECT source, place, "offset", length, text, score FROM scored
           WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
         return yield* best(rows, search)
       })),

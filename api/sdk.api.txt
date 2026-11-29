@@ -159,6 +159,9 @@ const PASSAGE_LIMIT
 const PATH_LIMIT
 const PATTERN_LIMIT
 const PassageEntry
+const PassageLength
+const PassageOffset
+const PassagePiece
 const PassageSource
 const PassageText
 const PassagesRefusedBecause
@@ -591,6 +594,7 @@ type OwnSkills
 type OwnTools
 type OwnerId
 type PassageEntry
+type PassagePiece
 type PassageSource
 type PassageText
 type PassagesRefusedBecause

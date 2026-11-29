@@ -30,6 +30,19 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `inMemoryVectorSpaces` and `postgresVectors` give it (Postgres orders by
   the keys' UTF-8 bytes, never a collation); the spaces kit checks it
   (`keys`). **Migration**: a `VectorSpaces` of a host's own adds `keys`.
+- **Breaking** `@xandreed/sdk`: a passage says where it sits in its
+  document's text (ADR 0049). `passagesOf` gives `PassagePiece`s (`text`,
+  `offset`, `length`, in UTF-16 code units: `text.slice(offset, offset +
+  length)` is the piece) where it gave texts; `PassageEntry` takes `offset`
+  and `length` (`PassageOffset`, `PassageLength`), a store refusing a
+  negative or fractional offset or a length under 1 as `text`;
+  `FoundPassage` and `FusedPassage` give them back; the passages kit checks
+  it (`places`). `@xandreed/sdk/node`: `postgresPassages` keeps them in two
+  columns at the passages' own layout, `POSTGRES_PASSAGES_LAYOUT` 4; the
+  vectors' schema stays at `POSTGRES_INDEX_LAYOUT` 3. **Migration**: read
+  `passagesOf(...)`'s pieces' `text`; give `offset` and `length` with a
+  passage put by hand; a passages schema of an earlier release is refused
+  (`IndexOpenFailed`, `Format`): drop it and index the documents again.
 
 - `@xandreed/sdk/node`: `postgresJournal({ schema? })` (`PostgresJournalOptions`,
   `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), a `JournalStorage` in a

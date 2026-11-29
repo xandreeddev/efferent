@@ -45,15 +45,26 @@ export const POSTGRES_VECTORS_STORE = "efferent.kernel.vectors-postgres"
 export const POSTGRES_PASSAGES_STORE = "efferent.kernel.passages-postgres"
 
 /**
- * The layout of an index schema this release reads and writes: `store`, the marker's one row; `vectors` (a space, a
- * key, the vector's length and the vector, of length 1 or 0) or `passages` (an owner's hash, a source, a place, the
- * model, the text, the vector's length, the vector, of length 1 or 0, and the text's words); and `generations` (a
- * space's name or an owner's hash, how many times it was erased, and the length of its vectors by model). An earlier
- * layout (1, with no `generations` and owners by name; 2, with no lengths there) is refused, never migrated.
+ * The layout of a vectors' schema this release reads and writes: `store`, the marker's one row; `vectors` (a space, a
+ * key, the vector's length and the vector, of length 1 or 0); and `generations` (a space's name, how many times it was
+ * dropped, and the length of its vectors). An earlier layout (1, with no `generations`; 2, with no lengths there) is
+ * refused, never migrated.
  *
  * @public
  */
 export const POSTGRES_INDEX_LAYOUT = 3
+
+/**
+ * The layout of a passages' schema this release reads and writes (ADR 0049): `store`, the marker's one row; `passages`
+ * (an owner's hash, a source, a place, where the passage sits in its source's text, `text_offset` and `text_length`,
+ * the model, the text, the vector's length, the vector, of length 1 or 0, and the text's words); and `generations` (an
+ * owner's hash, how many times their passages were erased, and the length of their vectors by model). An earlier
+ * layout (3, a passage with no place in its text, and before) is refused, never migrated: passages are an index of a
+ * host's documents, made again from them.
+ *
+ * @public
+ */
+export const POSTGRES_PASSAGES_LAYOUT = 4
 
 /**
  * The first key of every advisory lock an index takes (`pg_advisory_xact_lock(namespace, key)`): its own space of

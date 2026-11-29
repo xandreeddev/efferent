@@ -14,6 +14,8 @@ interface Row {
   readonly owner: OwnerId
   readonly source: PassageSource
   readonly place: number
+  readonly offset: number
+  readonly length: number
   readonly model: string
   readonly text: PassageText
   readonly vector: Vector
@@ -54,7 +56,7 @@ export const inMemoryPassages = (): Layer.Layer<PassageStore> => Layer.effect(Pa
         ...now,
         rows: [
           ...now.rows.filter((row) => !(row.owner === owner && row.source === source)),
-          ...entries.map(({ text, vector }, place) => ({ owner, source, place, model, text, vector: [...vector] })),
+          ...entries.map(({ text, offset, length, vector }, place) => ({ owner, source, place, offset, length, model, text, vector: [...vector] })),
         ],
       }],
     })
@@ -63,7 +65,7 @@ export const inMemoryPassages = (): Layer.Layer<PassageStore> => Layer.effect(Pa
     onSome: (refused) => Effect.fail(refused),
     onNone: () => Effect.succeed(Arr.sort(
       rows.filter((row) => row.owner === owner && row.model === model && amongSources(search, row.source))
-        .map((row): FoundPassage => ({ source: row.source, place: row.place, text: row.text, score: cosine(vector, row.vector) })),
+        .map((row): FoundPassage => ({ source: row.source, place: row.place, offset: row.offset, length: row.length, text: row.text, score: cosine(vector, row.vector) })),
       passageOrder,
     ).slice(0, search.limit)),
   })),
@@ -74,7 +76,7 @@ export const inMemoryPassages = (): Layer.Layer<PassageStore> => Layer.effect(Pa
       return Effect.succeed(Arr.sort(
         rows.filter((row) => row.owner === owner && amongSources(search, row.source)).flatMap((row): ReadonlyArray<FoundPassage> => {
           const count = wordsOf(row.text).filter((word) => asked.has(word)).length
-          return count === 0 ? [] : [{ source: row.source, place: row.place, text: row.text, score: count }]
+          return count === 0 ? [] : [{ source: row.source, place: row.place, offset: row.offset, length: row.length, text: row.text, score: count }]
         }),
         passageOrder,
       ).slice(0, search.limit))

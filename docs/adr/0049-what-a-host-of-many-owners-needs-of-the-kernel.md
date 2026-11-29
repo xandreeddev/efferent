@@ -5,8 +5,10 @@
   `contracts/session-index`: `SessionIndex`, `SessionCursor`, `SessionPage`, `SessionPageRequest`, `SESSION_PAGE`,
   `SESSION_PAGE_LIMIT`, `ownedPageOf`, `codePointOrder`, `sessionIndexConformance`, `SessionIndexSubject`; changed:
   `erasableInProcessJournal`; `VectorSpaces.keys`, `KeysRequest`, `KeyPage`, `KEYS_PAGE_LIMIT`, the spaces kit's
-  `keys`; changed: `inMemoryVectorSpaces`), `@xandreed/sdk/node` (changed: `erasablePostgresJournal`,
-  `postgresVectors`)
+  `keys`; `PassagePiece`, `PassageOffset`, `PassageLength`, the passages kit's `places`; changed:
+  `inMemoryVectorSpaces`, `passagesOf`, `PassageEntry`, `FoundPassage`, `FusedPassage`, `inMemoryPassages`),
+  `@xandreed/sdk/node` (new: `POSTGRES_PASSAGES_LAYOUT`; changed: `erasablePostgresJournal`, `postgresVectors`,
+  `postgresPassages`)
 - **Amends:** ADR 0045 (an admission is told the owner, and refuses with `NotAdmitted`)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
@@ -22,6 +24,8 @@ had to reach past the contracts, or could not do what it needed at all:
   kernel's.
 - **Sessions could not be listed by owner.** `Sessions.list` gives every header of the store; a host read them all to
   find one person's conversations, which over Postgres is every conversation of every person, for each request.
+- **A found passage did not say where it was.** A host that shows a passage in its document (a highlight in an
+  attachment) searched the document's text for it again, and a passage that occurs twice was found at the wrong one.
 - **A space's keys could not be listed.** A host or an eval that wanted to know what an owner's space holds (how many
   memories are embedded, which model's) read the vectors' table of the database directly.
 
@@ -55,6 +59,14 @@ had to reach past the contracts, or could not do what it needed at all:
   the space's keys by their UTF-8 bytes (`convert_to`), never a collation (ADR 0047). The spaces kit checks it
   (`keys`), with careless spaces that order by code units or take any limit. `VectorStore` does not change: a key
   listing belongs to a space a host can name.
+- **A passage says where it sits in its source's text.** `passagesOf` gives each piece with its `offset` and
+  `length` in UTF-16 code units (`PassagePiece`), so `text.slice(offset, offset + length)` is the piece, trimmed of
+  white space as it was; `PassageEntry` takes both, `PassageStore.put` keeps them (a negative or fractional offset, or
+  a length under 1, refused as `text`), and every `FoundPassage` and `FusedPassage` gives them back. Code units are
+  what a JavaScript host slices with; a host of another language converts. In Postgres they are two columns of
+  `passages`, at a layout of the passages' own, `POSTGRES_PASSAGES_LAYOUT` 4: a schema of layout 3 is refused, never
+  migrated, and a host drops it and indexes its documents again, which passages exist for (ADR 0047). The vectors'
+  schema stays at `POSTGRES_INDEX_LAYOUT` 3. The passages kit checks it (`places`).
 
 ## Rejected
 
@@ -68,6 +80,10 @@ had to reach past the contracts, or could not do what it needed at all:
 - **An `owner` column in the `sessions` table.** A new layout, which would refuse every journal an earlier release
   made; the expression index reads the same header and changes none.
 - **Pages by offset.** A session made between two pages would move every later one by a place.
+- **A passage's place in its text worked out when it is found** (the source's text searched for the passage's). The
+  store does not keep the text, and a passage that occurs twice has two places.
+- **One layout for both index schemas, moved to 4.** A host's vectors' schema would be refused for a change of the
+  passages', and the owner's vectors are re-embedded at the embedder's price.
 
 ## Consequences
 
@@ -77,6 +93,9 @@ had to reach past the contracts, or could not do what it needed at all:
 - `erasableInProcessJournal` and `erasablePostgresJournal` provide `SessionIndex` beside what they did; the plain
   journals' types are unchanged. The first open of a large journal schema by this release builds the index once, under
   the journal's statement timeout.
+- A passages' schema an earlier release made (layout 3) is refused: the host drops it and indexes its documents
+  again. A `PassageStore` of a host's own keeps and gives back `offset` and `length`; a host that puts passages by
+  hand gives them, and reads `passagesOf`'s pieces where it read texts.
 - A `VectorSpaces` of a host's own adds `keys`. A page of keys in Postgres sorts the space's keys each time: a
   space is one owner's memories, thousands of rows (ADR 0047).
 

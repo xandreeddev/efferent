@@ -84,7 +84,7 @@ export { codePointOrder, ownedPageOf } from "./contracts/session-index/session-i
 export { sessionIndexConformance } from "./contracts/session-index/session-index.conformance.js"
 export type { SessionIndexSubject } from "./contracts/session-index/session-index.conformance.js"
 export { PassageStore } from "./contracts/passages/passages.port.js"
-export { FoundPassage, PASSAGE_LIMIT, PassageEntry, PassagesRefused, PassagesRefusedBecause, PassageSource, PassagesUnavailable, PassageText } from "./contracts/passages/passages.entity.js"
+export { FoundPassage, PASSAGE_LIMIT, PassageEntry, PassageLength, PassageOffset, PassagePiece, PassagesRefused, PassagesRefusedBecause, PassageSource, PassagesUnavailable, PassageText } from "./contracts/passages/passages.entity.js"
 export type { FindPassagesOptions, FoundPassages, FusedPassage, PassageSearch, PassageSplit } from "./contracts/passages/passages.entity.js"
 export { passageOrder, passagesOf } from "./contracts/passages/passages.entity.functions.js"
 export { findPassages, indexPassages } from "./contracts/passages/passages.usecase.js"

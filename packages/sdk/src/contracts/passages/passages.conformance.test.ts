@@ -34,7 +34,7 @@ const bruno = OwnerId.make("kit-bruno")
 describe("the passage store kit", () => {
   test("has the checks its doc comment lists, and passes on the store in memory", async () => {
     const stock = careless(() => ({}))
-    expect(passageStoreConformance(stock).map((check) => check.id)).toEqual(["replace", "nearest", "words", "limit", "sources", "owners", "models", "dimension", "erase", "refused", "generation"])
+    expect(passageStoreConformance(stock).map((check) => check.id)).toEqual(["replace", "nearest", "words", "limit", "sources", "owners", "models", "dimension", "erase", "refused", "generation", "places"])
     expect(await failedChecks(passageStoreConformance(stock))).toEqual([])
   })
 
@@ -98,8 +98,15 @@ describe("the passage store kit", () => {
       ageless: await failedChecks(passageStoreConformance(careless((stock) => ({
         put: (owner, source, model, entries) => Effect.flatMap(stock.generation(owner), (now) => stock.put(owner, source, model, entries, now)),
       })))),
+      // Finds each passage at the start of its source, wherever it was put.
+      placeless: await failedChecks(passageStoreConformance(careless((stock) => ({
+        nearest: (owner, model, vector, search) => Effect.map(stock.nearest(owner, model, vector, search), (found) => found.map((one) => ({ ...one, offset: 0 }))),
+        matching: (owner, words, search) => Effect.map(stock.matching(owner, words, search), (found) => found.map((one) => ({ ...one, offset: 0 }))),
+      })))),
     }
+    // A store that takes a text that is no passage takes one that sits nowhere too.
     expect(failed).toEqual({
+      placeless: ["places"],
       keeping: ["replace"],
       halving: ["nearest"],
       cased: ["words"],
@@ -109,7 +116,7 @@ describe("the passage store kit", () => {
       modelBlind: ["models"],
       lenient: ["dimension"],
       wholesale: ["erase", "generation"],
-      textBlind: ["refused"],
+      textBlind: ["places", "refused"],
       ageless: ["generation"],
     })
   })

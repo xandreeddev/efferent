@@ -1,12 +1,31 @@
 import { describe, expect, test } from "bun:test"
 import { Option, Result } from "effect"
 import { PassageSource, PassageText } from "./passages.entity.js"
-import type { FoundPassage } from "./passages.entity.js"
+import type { FoundPassage, PassageSplit } from "./passages.entity.js"
 import { checkedFind, fusedPassages, passagesOf, wordsOf } from "./passages.entity.functions.js"
 
-const pieces = (text: string, size: number, overlap: number) => Result.getOrThrow(passagesOf(text, { size, overlap }))
+const cutOf = (text: string, split: PassageSplit = {}) => Result.getOrThrow(passagesOf(text, split))
+const pieces = (text: string, size: number, overlap: number) => cutOf(text, { size, overlap }).map((piece) => piece.text)
 
 describe("a text cut into passages (ADR 0047)", () => {
+  test("each piece says where it sits in the text, in code units: the text's slice there is the piece (ADR 0049)", () => {
+    const texts = [
+      "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+      "  leading white space,\n\ttabs and lines  between   words and after \n",
+      `${"😀".repeat(5)} faces and ${"🚀 ".repeat(6)}rockets, 中文没有空格的文字也要切开`,
+      Array.from({ length: 300 }, (_, at) => `word${at}`).join(" "),
+    ]
+    for (const text of texts) {
+      for (const split of [{}, { size: 20, overlap: 6 }, { size: 7, overlap: 2 }]) {
+        const cut = cutOf(text, split)
+        expect(cut.length).toBeGreaterThan(0)
+        for (const piece of cut) expect(text.slice(piece.offset, piece.offset + piece.length)).toBe(piece.text)
+      }
+    }
+    expect<unknown>(cutOf("  one two three \n").map((piece) => [piece.offset, piece.length])).toEqual([[2, 13]])
+    expect<unknown>(cutOf("😀😀 ab", { size: 4, overlap: 0 }).map((piece) => [piece.text, piece.offset, piece.length])).toEqual([["😀😀", 0, 4], ["ab", 5, 2]])
+  })
+
   test("pieces end at white space and start at a word within the overlap, else where the one before was cut", () => {
     expect<unknown>(pieces("alpha beta gamma delta epsilon zeta eta theta iota kappa", 20, 6)).toEqual(["alpha beta gamma", "gamma delta epsilon", "zeta eta theta iota", "iota kappa"])
   })
@@ -19,10 +38,10 @@ describe("a text cut into passages (ADR 0047)", () => {
   })
 
   test("a short text is one passage, trimmed; white space alone is none; every piece is within the size", () => {
-    expect<unknown>(Result.getOrThrow(passagesOf("  one two three \n"))).toEqual(["one two three"])
-    expect<unknown>(Result.getOrThrow(passagesOf(" \n\t "))).toEqual([])
+    expect<unknown>(cutOf("  one two three \n").map((piece) => piece.text)).toEqual(["one two three"])
+    expect<unknown>(cutOf(" \n\t ")).toEqual([])
     const long = Array.from({ length: 400 }, (_, at) => `word${at}`).join(" ")
-    const cut = Result.getOrThrow(passagesOf(long))
+    const cut = cutOf(long).map((piece) => piece.text)
     expect(cut.length).toBeGreaterThan(2)
     expect(cut.every((piece) => piece.length <= 1000)).toBe(true)
     // Every word of the text is in some passage.
@@ -46,11 +65,11 @@ describe("the words a store in memory compares", () => {
 })
 
 describe("two lists of passages fused by rank", () => {
-  const found = (source: string, place: number, score: number): FoundPassage => ({ source: PassageSource.make(source), place, text: PassageText.make(`${source} ${place}`), score })
+  const found = (source: string, place: number, score: number): FoundPassage => ({ source: PassageSource.make(source), place, offset: place * 10, length: 3, text: PassageText.make(`${source} ${place}`), score })
 
   test("a passage in both lists comes first, each with its place and score in each list", () => {
     const fused = fusedPassages([found("a", 0, 0.9), found("b", 0, 0.8)], [found("b", 0, 3), found("c", 1, 2)], 3)
-    expect(fused.map((one) => `${one.source}#${one.place}`)).toEqual(["b#0", "a#0", "c#1"])
+    expect(fused.map((one) => `${one.source}#${one.place}@${one.offset}+${one.length}`)).toEqual(["b#0@0+3", "a#0@0+3", "c#1@10+3"])
     expect(fused[0]?.score).toBeCloseTo(1 / 11 + 1 / 10, 12)
     expect(fused[0]?.meaning).toEqual(Option.some({ place: 1, cosine: 0.8 }))
     expect(fused[0]?.words).toEqual(Option.some({ place: 0, score: 3 }))
