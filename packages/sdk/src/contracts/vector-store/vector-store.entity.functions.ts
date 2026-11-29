@@ -1,8 +1,9 @@
 import { Array as Arr, Option, Order, Schema } from "effect"
 import type { Vector } from "../embedder/embedder.entity.js"
 import { cosine, notAVector, quoted } from "../embedder/embedder.entity.functions.js"
-import { KEY_LIMIT, VectorKey, VectorsRefused } from "./vector-store.entity.js"
-import type { Scored, SearchOptions, VectorEntry } from "./vector-store.entity.js"
+import { codePointOrder } from "../session-index/session-index.entity.functions.js"
+import { KEY_LIMIT, KEYS_PAGE_LIMIT, VectorKey, VectorsRefused } from "./vector-store.entity.js"
+import type { KeyPage, KeysRequest, Scored, SearchOptions, VectorEntry } from "./vector-store.entity.js"
 
 const isKey = Schema.is(VectorKey)
 
@@ -35,6 +36,25 @@ export const refusedPut = (dimension: Option.Option<number>, entries: ReadonlyAr
     length = Option.some(vector.length)
   }
   return Option.none()
+}
+
+/** Why a store refuses a page of keys (ADR 0049): a limit that is no whole number of 1 to `KEYS_PAGE_LIMIT`; or nothing. */
+export const refusedKeys =(request: KeysRequest): Option.Option<VectorsRefused> =>
+  Number.isInteger(request.limit) && request.limit >= 1 && request.limit <= KEYS_PAGE_LIMIT
+    ? Option.none()
+    : Option.some(new VectorsRefused({ reason: "limit", message: `The limit ${String(request.limit)} is no whole number of 1 to ${KEYS_PAGE_LIMIT}.` }))
+
+/**
+ * A page of `keys` (ADR 0049): those after `request.after` in the order of their code points, at most its limit, and
+ * the last of them when more follow. For a store that keeps its keys in the process; the limit checked first
+ * (`refusedKeys`).
+ */
+export const keysPageOf = (keys: Iterable<VectorKey>, request: KeysRequest): KeyPage => {
+  const after = request.after
+  const ordered = Arr.sort(Array.from(keys).filter((key) => after === undefined || codePointOrder(key, after) > 0), codePointOrder)
+  const page = ordered.slice(0, request.limit)
+  const last = page.at(-1)
+  return { keys: page, next: ordered.length > request.limit && last !== undefined ? Option.some(last) : Option.none() }
 }
 
 /**

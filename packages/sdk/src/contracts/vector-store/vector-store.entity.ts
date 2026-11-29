@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import type { Option } from "effect"
 import { Vector } from "../embedder/embedder.entity.js"
 
 /**
@@ -76,6 +77,35 @@ export class VectorsRefused extends Schema.TaggedError<VectorsRefused>()("Vector
   reason: RefusedBecause,
   message: Schema.String,
 }) {}
+
+/**
+ * The most keys one page of `VectorSpaces.keys` holds (ADR 0049).
+ *
+ * @public
+ */
+export const KEYS_PAGE_LIMIT = 1000
+
+/**
+ * What a page of a space's keys is asked for (ADR 0049): those after `after` (from the first when left out), at most
+ * `limit` (a whole number of 1 to `KEYS_PAGE_LIMIT`).
+ *
+ * @public
+ */
+export interface KeysRequest {
+  readonly after?: VectorKey
+  readonly limit: number
+}
+
+/**
+ * A page of a space's keys: in the order of their code points (their UTF-8 bytes), and the key the next page starts
+ * after, none when no key of the space follows.
+ *
+ * @public
+ */
+export interface KeyPage {
+  readonly keys: ReadonlyArray<VectorKey>
+  readonly next: Option.Option<VectorKey>
+}
 
 /**
  * The medium that holds the vectors failed. The caller treats it as a defect of its call, as the files contract's

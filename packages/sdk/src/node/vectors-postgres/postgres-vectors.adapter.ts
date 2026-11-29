@@ -5,7 +5,7 @@ import { Generation } from "../../contracts/erasure/erasure.entity.js"
 import type { ErasureRefused } from "../../contracts/erasure/erasure.entity.js"
 import { Scored, VectorKey, VectorsRefused, VectorsUnavailable } from "../../contracts/vector-store/vector-store.entity.js"
 import type { SpaceName } from "../../contracts/vector-store/vector-store.entity.js"
-import { bestFirst, refusedPut, refusedSearch } from "../../contracts/vector-store/vector-store.entity.functions.js"
+import { bestFirst, refusedKeys, refusedPut, refusedSearch } from "../../contracts/vector-store/vector-store.entity.functions.js"
 import { VectorSpaces } from "../../contracts/vector-store/vector-spaces.port.js"
 import { VectorStore } from "../../contracts/vector-store/vector-store.port.js"
 import { openIndex } from "./postgres-index.adapter.js"
@@ -125,6 +125,9 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
  *   ties by key in code-unit order. A drop counts one more generation, locking its row, then deletes the space's rows,
  *   in one transaction under the space's lock; inside a host's transaction above READ COMMITTED it is refused, with
  *   nothing changed (`ErasureRefused`, ADR 0048), since its delete could not see a row put since the snapshot.
+ * - A page of a space's keys (ADR 0049) is one statement: the keys after the cursor by their UTF-8 bytes
+ *   (`convert_to`, never a collation), one more than the limit; the database sorts the space's keys for it, as a
+ *   search scores its rows.
  *
  * A database that fails is `VectorsUnavailable`, with its words.
  *
@@ -155,6 +158,20 @@ export const postgresVectors = (options: PostgresVectorsOptions = {}): Layer.Lay
         yield* index.countErased(name)
         yield* index.sql`DELETE FROM ${index.table("vectors")} WHERE space = ${name}`
       }))).pipe(Effect.withSpan("postgres_vectors.drop")),
+      // A page in one statement, ordered by the keys' UTF-8 bytes (`convert_to`), never by a collation, so it pages as
+      // the store in memory does; one more key than the limit read, to know whether more follow (ADR 0049).
+      keys: (name, request) => unavailable(`the keys of the space ${name} could not be listed`)(Effect.gen(function* () {
+        yield* Option.match(refusedKeys(request), { onNone: () => Effect.void, onSome: Effect.fail })
+        const vectors = index.table("vectors")
+        const rows = yield* (request.after === undefined
+          ? index.sql`SELECT key FROM ${vectors} WHERE space = ${name} ORDER BY convert_to(key, 'UTF8') LIMIT ${request.limit + 1}`
+          : index.sql`SELECT key FROM ${vectors} WHERE space = ${name} AND convert_to(key, 'UTF8') > convert_to(${request.after}::text, 'UTF8')
+              ORDER BY convert_to(key, 'UTF8') LIMIT ${request.limit + 1}`)
+        const read = (yield* decoded(rows, decodeKey, "a key")).map((row) => row.key)
+        const page = read.slice(0, request.limit)
+        const last = page.at(-1)
+        return { keys: page, next: read.length > request.limit && last !== undefined ? Option.some(last) : Option.none() }
+      })).pipe(Effect.withSpan("postgres_vectors.keys")),
     })
     return Context.make(VectorSpaces, spaces).pipe(Context.add(VectorStore, spaceOf(index, options.space ?? DEFAULT_SPACE, Option.none())))
   }))

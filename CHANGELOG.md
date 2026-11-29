@@ -22,6 +22,14 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   host's own store, `codePointOrder` is the order of ids, and
   `sessionIndexConformance` (`owned`, `paged`, `limit`) is the kit, run in
   the packed consumer over both stores.
+- **Breaking for a hand-written `VectorSpaces`** `@xandreed/sdk`:
+  `VectorSpaces.keys(name, { after?, limit })` (ADR 0049) lists a space's
+  keys a page at a time, in code points, at most `limit` (1 to
+  `KEYS_PAGE_LIMIT`, 1,000, any other `VectorsRefused` `limit`), with the
+  key the next page starts after (`KeyPage`, `KeysRequest`).
+  `inMemoryVectorSpaces` and `postgresVectors` give it (Postgres orders by
+  the keys' UTF-8 bytes, never a collation); the spaces kit checks it
+  (`keys`). **Migration**: a `VectorSpaces` of a host's own adds `keys`.
 
 - `@xandreed/sdk/node`: `postgresJournal({ schema? })` (`PostgresJournalOptions`,
   `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), a `JournalStorage` in a

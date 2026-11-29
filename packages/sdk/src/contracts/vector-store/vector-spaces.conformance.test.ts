@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Context, Effect, Layer, Order } from "effect"
+import { Array as Arr, Context, Effect, Layer, Option, Order } from "effect"
 import type { ConformanceCheck } from "@xandreed/core"
 import { inMemoryVectorSpaces } from "../../plugins/vectors-in-memory/in-memory-vectors.adapter.js"
 import { vectorSpacesConformance } from "./vector-spaces.conformance.js"
@@ -30,7 +30,7 @@ const careless = (change: (stock: SpacesShape) => Partial<SpacesShape>): VectorS
 describe("the vector spaces kit", () => {
   test("has the store's checks and its own, and passes on the spaces in memory", async () => {
     const stock = careless(() => ({}))
-    expect(vectorSpacesConformance(stock).map((check) => check.id)).toEqual(["replace", "order", "ties", "limit", "among", "has", "dimension", "empty", "apart", "drop", "generation"])
+    expect(vectorSpacesConformance(stock).map((check) => check.id)).toEqual(["replace", "order", "ties", "limit", "among", "has", "dimension", "empty", "apart", "drop", "generation", "keys"])
     expect(await failedChecks(vectorSpacesConformance(stock))).toEqual([])
   })
 
@@ -56,7 +56,20 @@ describe("the vector spaces kit", () => {
       ageless: await failedChecks(vectorSpacesConformance(careless((stock) => ({
         space: (name, at) => ({ ...stock.space(name, at), put: (entries) => Effect.flatMap(Effect.orDie(stock.generation(name)), (now) => stock.space(name, now).put(entries)) }),
       })))),
+      // Lists a space's keys in code-unit order, as `Order.String` sorts them.
+      byUnits: await failedChecks(vectorSpacesConformance(careless((stock) => ({
+        keys: (name, request) => Effect.map(stock.keys(name, { limit: 1000 }), (all) => {
+          const sorted = Arr.sort(all.keys, Order.String).filter((one) => request.after === undefined || one > request.after)
+          const keys = sorted.slice(0, request.limit)
+          return { keys, next: sorted.length > request.limit ? Option.fromNullishOr(keys.at(-1)) : Option.none() }
+        }),
+      })))),
+      // Takes any limit, as many keys as asked.
+      unbounded: await failedChecks(vectorSpacesConformance(careless((stock) => ({
+        keys: (name, request) => stock.keys(name, { ...request, limit: Math.min(1000, Math.max(1, Math.floor(request.limit))) }),
+      })))),
     }
-    expect(failed).toEqual({ leaky: ["apart"], stubborn: ["drop", "generation"], ageless: ["generation"] })
+    // A drop that keeps the space's vectors keeps its keys too.
+    expect(failed).toEqual({ leaky: ["apart"], stubborn: ["drop", "generation", "keys"], ageless: ["generation"], byUnits: ["keys"], unbounded: ["keys"] })
   })
 })

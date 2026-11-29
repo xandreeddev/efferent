@@ -3,7 +3,7 @@ import type { Vector } from "../../contracts/embedder/embedder.entity.js"
 import { Generation } from "../../contracts/erasure/erasure.entity.js"
 import { VectorsRefused } from "../../contracts/vector-store/vector-store.entity.js"
 import type { SpaceName, VectorKey } from "../../contracts/vector-store/vector-store.entity.js"
-import { ranked, refusedPut, refusedSearch } from "../../contracts/vector-store/vector-store.entity.functions.js"
+import { keysPageOf, ranked, refusedKeys, refusedPut, refusedSearch } from "../../contracts/vector-store/vector-store.entity.functions.js"
 import { VectorSpaces } from "../../contracts/vector-store/vector-spaces.port.js"
 import { VectorStore } from "../../contracts/vector-store/vector-store.port.js"
 
@@ -70,7 +70,8 @@ const erasedSince = (name: SpaceName, at: Generation) =>
 /**
  * Spaces of vectors in memory (ADR 0047): `VectorSpaces` over a map of spaces in one `Ref`, gone when the layer's
  * scope closes. Each space is a store as `inMemoryVectors` keeps one, with its generation; a put checks the
- * generation and keeps its entries in one change, and a drop empties the space and counts one more in one change.
+ * generation and keeps its entries in one change, and a drop empties the space and counts one more in one change. A
+ * page of a space's keys is read in one step and ordered by code points (ADR 0049).
  *
  * @public
  */
@@ -88,4 +89,8 @@ export const inMemoryVectorSpaces = (): Layer.Layer<VectorSpaces> =>
       }),
     ),
     drop: (name) => Ref.update(spaces, (all) => new Map([...all, [name, { held: EMPTY, generation: Generation.make((all.get(name) ?? NEW_SPACE).generation + 1) }]])),
+    keys: (name, request) => Option.match(refusedKeys(request), {
+      onSome: (refused) => Effect.fail(refused),
+      onNone: () => Effect.map(Ref.get(spaces), (all) => keysPageOf((all.get(name) ?? NEW_SPACE).held.vectors.keys(), request)),
+    }),
   })))

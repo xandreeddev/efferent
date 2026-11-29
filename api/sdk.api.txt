@@ -114,6 +114,7 @@ const FoundPassage
 const Generation
 const INPUT_LIMIT
 const InboxQueuedData
+const KEYS_PAGE_LIMIT
 const KEY_LIMIT
 const KNOWLEDGE_BY_MEANING
 const KNOWLEDGE_CHECKS
@@ -455,7 +456,9 @@ interface InMemoryMediaOptions
 interface InboxOptions
 interface JournalErasureSubject
 interface KeptRecords
+interface KeyPage
 interface KeyValueStore
+interface KeysRequest
 interface Knowledge
 interface KnowledgeOptions
 interface KnowledgeRecall

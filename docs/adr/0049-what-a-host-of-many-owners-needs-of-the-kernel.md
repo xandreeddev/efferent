@@ -4,7 +4,9 @@
 - **Applies to:** `@xandreed/core` (new: `NotAdmitted`, `Admission.owner`; changed: `Admit`), `@xandreed/sdk` (new:
   `contracts/session-index`: `SessionIndex`, `SessionCursor`, `SessionPage`, `SessionPageRequest`, `SESSION_PAGE`,
   `SESSION_PAGE_LIMIT`, `ownedPageOf`, `codePointOrder`, `sessionIndexConformance`, `SessionIndexSubject`; changed:
-  `erasableInProcessJournal`), `@xandreed/sdk/node` (changed: `erasablePostgresJournal`)
+  `erasableInProcessJournal`; `VectorSpaces.keys`, `KeysRequest`, `KeyPage`, `KEYS_PAGE_LIMIT`, the spaces kit's
+  `keys`; changed: `inMemoryVectorSpaces`), `@xandreed/sdk/node` (changed: `erasablePostgresJournal`,
+  `postgresVectors`)
 - **Amends:** ADR 0045 (an admission is told the owner, and refuses with `NotAdmitted`)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
@@ -20,6 +22,8 @@ had to reach past the contracts, or could not do what it needed at all:
   kernel's.
 - **Sessions could not be listed by owner.** `Sessions.list` gives every header of the store; a host read them all to
   find one person's conversations, which over Postgres is every conversation of every person, for each request.
+- **A space's keys could not be listed.** A host or an eval that wanted to know what an owner's space holds (how many
+  memories are embedded, which model's) read the vectors' table of the database directly.
 
 ## Decision
 
@@ -44,6 +48,13 @@ had to reach past the contracts, or could not do what it needed at all:
   made when the schema has none as the layer is built, under the journal's advisory lock: an index changes no row
   and no answer, so the journal's layout is the same, and a schema an earlier release made gets it as it opens. Its
   kit, `sessionIndexConformance` (`owned`, `paged`, `limit`).
+- **A space's keys are listed a page at a time: `VectorSpaces.keys(name, { after?, limit })`**, the keys the space
+  holds, in code points (as the sessions are), those after `after`, at most `limit` (1 to `KEYS_PAGE_LIMIT`, 1,000,
+  any other refused, `VectorsRefused` `limit`, as a search's limit is), and the key the next page starts after
+  (`KeyPage`). Only the space's own, never another's; a dropped space lists none. In Postgres one statement orders
+  the space's keys by their UTF-8 bytes (`convert_to`), never a collation (ADR 0047). The spaces kit checks it
+  (`keys`), with careless spaces that order by code units or take any limit. `VectorStore` does not change: a key
+  listing belongs to a space a host can name.
 
 ## Rejected
 
@@ -66,6 +77,8 @@ had to reach past the contracts, or could not do what it needed at all:
 - `erasableInProcessJournal` and `erasablePostgresJournal` provide `SessionIndex` beside what they did; the plain
   journals' types are unchanged. The first open of a large journal schema by this release builds the index once, under
   the journal's statement timeout.
+- A `VectorSpaces` of a host's own adds `keys`. A page of keys in Postgres sorts the space's keys each time: a
+  space is one owner's memories, thousands of rows (ADR 0047).
 
 ## What would reopen this
 

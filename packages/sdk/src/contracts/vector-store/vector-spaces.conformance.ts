@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import type { Context, Scope } from "effect"
 import type { ConformanceCheck, ConformanceFailure } from "@xandreed/core"
 import { expect, show, unexpected } from "../conformance.entity.functions.js"
@@ -88,6 +88,32 @@ const checks: ReadonlyArray<readonly [string, string, (spaces: SpacesShape) => E
     const taken = yield* after.has([key("c")])
     yield* expect("generation", show(taken) === show(["c"]), `a put at the space's generation kept ${show(taken)}`)
   }).pipe(unexpected("generation"))],
+  ["keys", "a space's keys are listed alone, a page at a time in code points, each page after the key the one before ended at; a limit that is none is refused", (spaces) => Effect.gen(function* () {
+    const name = spaceNamed("kit-listed")
+    const empty = yield* spaces.keys(name, { limit: 5 })
+    yield* expect("keys", empty.keys.length === 0 && Option.isNone(empty.next), `a space that holds nothing listed ${show(empty.keys)}, the next page after ${show(empty.next)}`)
+    const listed = spaces.space(name, FIRST)
+    // U+E000 comes before U+10000 by code points, after it by code units.
+    yield* listed.put(["b", "\u{10000}", "a", "c", "\u{E000}"].map((text) => ({ key: key(text), vector: [1, 0] })))
+    yield* spaces.space(spaceNamed("kit-beside"), FIRST).put([{ key: key("a-neighbour's"), vector: [1, 0] }])
+    const pages: Array<string> = []
+    let after = Option.none<VectorKey>()
+    for (let page = 0; page < 4; page++) {
+      const read = yield* spaces.keys(name, { limit: 2, ...Option.match(after, { onNone: () => ({}), onSome: (one) => ({ after: one }) }) })
+      pages.push(`${show(read.keys)} then ${show(Option.getOrNull(read.next))}`)
+      after = read.next
+      if (Option.isNone(after)) break
+    }
+    const expected = [`${show(["a", "b"])} then "b"`, `${show(["c", "\u{E000}"])} then "\u{E000}"`, `${show(["\u{10000}"])} then null`]
+    yield* expect("keys", show(pages) === show(expected), `pages of two of the space's keys were ${show(pages)}`)
+    for (const limit of [0, 1.5, 1001]) {
+      const refused = yield* Effect.result(spaces.keys(name, { limit }))
+      yield* expect("keys", refused._tag === "Failure" && refused.failure._tag === "VectorsRefused" && refused.failure.reason === "limit", `a page of the limit ${limit} gave ${show(refused)}, not a refusal of its limit`)
+    }
+    yield* spaces.drop(name)
+    const dropped = yield* spaces.keys(name, { limit: 5 })
+    yield* expect("keys", dropped.keys.length === 0, `a dropped space listed ${show(dropped.keys)}`)
+  }).pipe(unexpected("keys"))],
 ]
 
 /**
@@ -96,7 +122,9 @@ const checks: ReadonlyArray<readonly [string, string, (spaces: SpacesShape) => E
  * space of its own beside a neighbour that holds a vector of another length under one of its keys; then two spaces
  * find, have and measure only their own vectors (`apart`); a dropped space holds nothing and takes any length
  * again, the others as they were (`drop`); and a drop counts one more generation, a put at the one before it refused
- * as `erased` and keeping nothing (`generation`).
+ * as `erased` and keeping nothing (`generation`); and a space's keys are listed alone, a page at a time in code points
+ * (U+E000 before U+10000), each page after the key the one before ended at, the last saying none follows, a limit
+ * that is no whole number of 1 to 1,000 refused (`limit`), and a dropped space listing none (`keys`, ADR 0049).
  *
  * @public
  */
