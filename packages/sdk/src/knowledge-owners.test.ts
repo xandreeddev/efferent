@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Result } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Result, Schedule } from "effect"
 import type { Prompt } from "effect/ai"
 import { assistantMessage, Core, dataOf, JournalStorage, JournalStorageError, kernel, Owner, SessionId, SessionRefused, Sessions, stopOf, TurnNumber, userMessage } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
@@ -220,8 +220,9 @@ describe("knowledge kept per owner", () => {
       return { done, before, after: yield* ask(ownerA, "Where does Person A live?"), standingAfter: standing(knowledgeOf(events)).map((one) => one.text), journal: JSON.stringify(events) }
     }).pipe(Effect.provide(Layer.mergeAll(words, scripted()).pipe(Layer.provideMerge(store()))), Effect.orDie))
     expect(notes(before)).toContain("Person A lives in Braga.")
-    // The source, the entity it named (Braga), its memory, the end of the memory it replaced, and its curation.
-    expect<unknown>(done).toEqual({ sources: ["s2"], reset: [], records: 5 })
+    // The source, the entity it named (Braga), its memory, which holds the end of the memory it replaced (ADR 0049),
+    // and its curation.
+    expect<unknown>(done).toEqual({ sources: ["s2"], reset: [], records: 4 })
     expect(standingAfter).toEqual(["Person A lives in Porto."])
     expect(notes(after)).toContain("Person A lives in Porto.")
     expect(notes(after)).not.toContain("Braga")
@@ -974,6 +975,61 @@ describe("knowledge kept per owner, found by meaning", () => {
     const wrapped = withOwnedKnowledgeByMeaning()(Layer.succeed(Memory, Memory.of({ context: () => Effect.succeed([]) })))
     const needs: Same<Needs<typeof wrapped>, Sessions | Embedder | VectorSpaces> = true
     expect(needs).toBe(true)
+  })
+})
+
+describe("a correction curated while the extraction before it is under way (ADR 0049)", () => {
+  /** What the owner's knowledge holds once both turns are curated: each memory and how it ended. */
+  const held = Effect.map(ownedKnowledgeJournal(ownerA), (journal) => knowledgeOf(journal).memories.map((one) => `${one.id} ${one.text} ${Option.match(one.ended, { onNone: () => "stands", onSome: (end) => `ended by ${Option.getOrElse(end.by, () => "nothing")}` })}`))
+  /** Until the knowledge holds the source of the conversation's turn `turn`: the correction's own is stored before it waits. */
+  const storedTurn = (turn: number) => Effect.repeat(Effect.map(ownedKnowledgeJournal(ownerA), (journal) => knowledgeOf(journal).sources.some((one) => one.source.from?.turn === turn)), {
+    until: (there) => there,
+    schedule: Schedule.spaced("5 millis"),
+  })
+  /** The extraction of turn 1 held at its curator while turn 2, which ends what turn 1 says, is curated by `second`. */
+  const raced = (second: (curation: Effect.Effect<unknown, unknown, Sessions | JournalStorage | Curator>) => Effect.Effect<unknown, unknown, Sessions | JournalStorage | JournalErasure | Curator | Core>) =>
+    Effect.runPromise(Effect.gen(function* () {
+      const { asked, release, curator } = yield* heldOnce
+      return yield* Effect.gen(function* () {
+        const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "And she moved to Braga last month.")
+        const first = yield* Effect.forkChild(keepTurn(as, 1))
+        yield* Deferred.await(asked)
+        const correction = yield* Effect.forkChild(second(keepTurn(as, 2)))
+        yield* storedTurn(2)
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(first)
+        yield* Fiber.join(correction)
+        return yield* held
+      }).pipe(Effect.provide(curator.pipe(Layer.provideMerge(store()))))
+    }).pipe(Effect.orDie))
+
+  test("the correction waits for the extraction before it, then ends what it kept: the replaced memory does not stand beside its replacement", async () => {
+    expect(await raced((curation) => curation)).toEqual(["m1 Person A lives in Porto. ended by m2", "m2 Person A lives in Braga. stands"])
+  })
+
+  test("so it does when the correction is curated by another session plugin over the same store, as another process would", async () => {
+    const elsewhere = (curation: Effect.Effect<unknown, unknown, Sessions | JournalStorage | Curator>) => Effect.scoped(Effect.flatMap(Layer.build(sessions()), (built) => Effect.provideService(curation, Sessions, Context.get(built, Sessions))))
+    expect(await raced(elsewhere)).toEqual(["m1 Person A lives in Porto. ended by m2", "m2 Person A lives in Braga. stands"])
+  })
+
+  test("a source whose curation died holds a later one back no longer than its time in flight, and is curated again after", async () => {
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const { asked, curator } = yield* heldOnce
+      return yield* Effect.gen(function* () {
+        const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
+        // The first curation dies while its curator is asked: its source stays pending, and nothing settles it.
+        const first = yield* Effect.forkChild(keepTurn(as, 1))
+        yield* Deferred.await(asked)
+        yield* Fiber.interrupt(first)
+        const session = yield* ownedKnowledgeSession(ownerA)
+        const all = yield* Sessions
+        const said = Option.getOrThrow(turnSource(turnsOf((yield* all.read(as)).events), TurnNumber.make(2)))
+        const later = yield* curate(session, { said: said.said, at: NOON, from: { session: as, turn: TurnNumber.make(2) } }, { inFlight: "200 millis" })
+        const again = yield* curateAgain(session, SourceId.make("s1"))
+        return { later: later._tag, again: Option.map(again, (one) => one._tag), standing: standing(knowledgeOf(yield* ownedKnowledgeJournal(ownerA))).map((one) => one.text) }
+      }).pipe(Effect.provide(curator.pipe(Layer.provideMerge(store()))))
+    }).pipe(Effect.timeout("10 seconds"), Effect.orDie))
+    expect(result).toEqual({ later: "Curated", again: Option.some("Curated"), standing: ["Person A has parrot Pip.", "Person A lives in Porto."] })
   })
 })
 

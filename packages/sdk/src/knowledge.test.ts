@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } from "effect"
 import type { Prompt } from "effect/ai"
-import { assistantMessage, Core, JournalStorage, kernel, readJournal, Sessions, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
+import { assistantMessage, Core, dataOf, JournalStorage, kernel, readJournal, Sessions, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
 import type { SessionId, StoredDraft } from "@xandreed/core"
 import {
   aliasedEvent, curate, curateAgain, curatedEvent, CurationFailed, Curator, endedBy, memoryEvent, USER_ENTITY, EntityId, EntityKind, EntityName, entityEvent, flatMemory, inProcessJournal, KNOWLEDGE_OWNER, sourceEvent, KNOWLEDGE_VOCABULARY, knowledgeJournal, knowledgeOf, knowledgeRecalledEvent,
@@ -121,10 +121,12 @@ describe("knowledge kept by a curator", () => {
       [["n2", "n4"], "she moved to Braga last month", "user", "2026-10"],
     ])
     // The journal is the whole of it: each source in a turn of its own, then what its curation kept and that it was curated.
+    // A memory that replaces another holds what it replaced in its own record: the two never stand apart.
     expect(journal.events.map((event) => String(event.name)).filter((name) => name.startsWith("plugin."))).toEqual([
       "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.memory", "plugin.knowledge.curated",
-      "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.ended", "plugin.knowledge.curated",
+      "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.curated",
     ])
+    expect<unknown>(journal.events.flatMap((event) => Option.toArray(Option.flatMap(dataOf(memoryEvent, event), (data) => Option.fromNullishOr(data.replaces))))).toEqual([{ ids: ["m1"], why: "changed" }])
     // #endregion records
 
     // #region recalled
@@ -213,7 +215,8 @@ describe("knowledge kept by a curator", () => {
     const curator = scripted(() => Effect.succeed(REPLIES.s1 ?? "{}"))
     const { outcome, journal } = await Effect.runPromise(Effect.gen(function* () {
       const session = yield* knowledgeSession
-      const outcome = yield* curate(session, { said: [{ by: "user", text: "My friend Ana Silva lives in Porto." }], at: MONDAY }, { review: false })
+      // The other writer's source is no curation of this test's: none is waited for (ADR 0049).
+      const outcome = yield* curate(session, { said: [{ by: "user", text: "My friend Ana Silva lives in Porto." }], at: MONDAY }, { review: false, inFlight: "0 millis" })
       return { outcome, journal: (yield* Effect.flatMap(Sessions, (all) => all.read(session))).events }
     }).pipe(Effect.provide(Layer.provideMerge(curator.layer, sessions().pipe(Layer.provideMerge(storage), Layer.provideMerge(kernel())))), Effect.orDie))
     const knowledge = knowledgeOf(journal)
@@ -453,13 +456,14 @@ describe("recall from the knowledge", () => {
     expect(() => withKnowledge({ walk: 11 })).toThrow("withKnowledge's walk is a whole number from 0 to 10: how many more places the walk by subject may add. It was given 11")
   })
 
-  test("type-level: what withKnowledge needs beside the memory it wraps is Sessions; the curation step needs Sessions and Curator", () => {
+  test("type-level: what withKnowledge needs beside the memory it wraps is Sessions; the curation step needs Sessions, Curator and the store's clock", () => {
     type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
     type Needs<L> = L extends Layer.Layer<infer _A, infer _E, infer R> ? R : never
     const wrapped = withKnowledge()(Layer.succeed(Memory, Memory.of({ context: () => Effect.succeed([]) })))
     const needs: Same<Needs<typeof wrapped>, Sessions> = true
     const step = curate(undefined as never, { said: [{ by: "user", text: "Hi." }], at: 0 })
-    const stepNeeds: Same<Effect.Services<typeof step>, Sessions | Curator> = true
+    // `JournalStorage` for its `now`: a curation under way is told by when its source was stored (ADR 0049).
+    const stepNeeds: Same<Effect.Services<typeof step>, Sessions | Curator | JournalStorage> = true
     expect([needs, stepNeeds]).toEqual([true, true])
   })
 })

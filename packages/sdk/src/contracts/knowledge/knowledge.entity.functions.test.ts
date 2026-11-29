@@ -6,7 +6,7 @@ import { OwnerId } from "../erasure/erasure.entity.js"
 import type { Redaction } from "../erasure/erasure.entity.js"
 import { ownerIdOf, redactedEvent } from "../erasure/erasure.entity.functions.js"
 import {
-  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, knowledgeTombstoneEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, MemoryId, MemoryText, Quote, SourceData,
+  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, knowledgeTombstoneEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, memoryEvent, MemoryId, MemoryText, Quote, SourceData,
   sourceEvent,
   SourceId, USER_ENTITY,
 } from "./knowledge.entity.js"
@@ -330,6 +330,30 @@ describe("what an erasure of sources takes out (ADRs 0046 and 0048)", () => {
     expect(JSON.stringify(after)).not.toContain("sister")
     // No erased source's id is given again.
     expect<unknown>(nextIds(knowledge).source).toBe("s5")
+  })
+
+  test("a memory that holds what it replaces (ADR 0049): erasing it lets what it replaced stand again; erasing what it replaced rewrites it to replace nothing", () => {
+    // Two sources of no conversation, so each is erased alone: s1 says Porto, s2 says Braga and replaces it in its own record.
+    const replacing = journalOf(
+      source("s1", parts(["user", "Ana Silva lives in Porto."])), entity("n2", "Ana Silva"), memory("m1", "Ana Silva lives in Porto.", ["n2"]), curated("s1", 2),
+      source("s2", parts(["user", "She moved to Braga."])), memory("m2", "Ana Silva lives in Braga.", ["n2"], { from: "s2", replaces: ["m1"] }), curated("s2", 1),
+    )
+    const before = knowledgeOf(replacing)
+    expect<unknown>(standing(before).map((one) => one.id)).toEqual(["m2"])
+    expect<unknown>(endedBy(before, MemoryId.make("m2")).map((one) => one.id)).toEqual(["m1"])
+    expect<unknown>(keptFrom(replacing, SourceId.make("s2")).ended).toEqual([{ id: "m1", why: "changed", by: "m2", source: "s2" }])
+    const withoutS2 = marked(replacing, tombstoneOf(KNOWLEDGE, replacing, [SourceId.make("s2")]))
+    expect<unknown>(standing(knowledgeOf(withoutS2)).map((one) => one.id)).toEqual(["m1"])
+    const withoutS1 = marked(replacing, tombstoneOf(KNOWLEDGE, replacing, [SourceId.make("s1")]))
+    const changes = erasureOf(withoutS1).map((change) => `${change.place}:${change.draft.name === knowledgeErasedEvent.name ? "erased" : "rewritten"}`)
+    expect(changes).toEqual(["1:erased", "3:erased", "4:erased", "6:rewritten"])
+    const after = finished(withoutS1)
+    const rewritten = Option.flatMap(Option.fromNullishOr(after[5]), (event) => dataOf(memoryEvent, event))
+    expect(Option.map(rewritten, (data) => data.replaces)).toEqual(Option.some(undefined))
+    expect<unknown>(standing(knowledgeOf(after)).map((one) => one.id)).toEqual(["m2"])
+    // A reader sees it rewritten before the redaction runs, as the tombstone decides.
+    expect(Option.map(Option.flatMap(Option.fromNullishOr(visibleRecords(withoutS1).find((event) => event.seq === 6)), (event) => dataOf(memoryEvent, event)), (data) => data.replaces)).toEqual(Option.some(undefined))
+    expect(erasureOf(after)).toEqual([])
   })
 
   test("a turn that ended a memory erased: the memory stands again, and the later turn's curation, which said it again, is reset", () => {

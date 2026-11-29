@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import type { Effect, Option } from "effect"
+import type { Duration, Effect, Option } from "effect"
 import { SessionId, storedEvent, TurnNumber, vocabularyOf } from "@xandreed/core"
 import type { Vocabulary } from "@xandreed/core"
 import { Generation } from "../erasure/erasure.entity.js"
@@ -273,9 +273,20 @@ export type AliasedData = typeof AliasedData.Type
 export const aliasedEvent = storedEvent("knowledge", "aliased", { data: AliasedData, skippable: true, tags: ["memory"] })
 
 /**
+ * What a memory replaces (ADR 0049): the memories it ends, one or more, and why they ended, the world `changed` or
+ * they were `wrong`. Kept in the replacement's own record, so the replacement and the end of what it replaced are one
+ * append, which no crash or stop can split.
+ *
+ * @public
+ */
+export const MemoryReplaces = Schema.Struct({ ids: Schema.NonEmptyArray(MemoryId), why: Schema.Literals(["changed", "wrong"]) })
+export type MemoryReplaces = typeof MemoryReplaces.Type
+
+/**
  * The data of `plugin.knowledge.memory`: a memory's sentence, its kind, the entities it is about (none to eight),
- * the quote it rests on and who said the quote (never the assistant), the source the quote is from, and, for an
- * event, its day.
+ * the quote it rests on and who said the quote (never the assistant), the source the quote is from, for an event,
+ * its day, and, for a memory that replaces others, what it replaces (`replaces`, ADR 0049: each ended by it as a
+ * `plugin.knowledge.ended` naming it in `by` would end it).
  *
  * @public
  */
@@ -288,6 +299,7 @@ export const MemoryData = Schema.Struct({
   by: Schema.Literals(["user", "tool", "host"]),
   source: SourceId,
   on: Schema.optionalKey(MemoryDay),
+  replaces: Schema.optionalKey(MemoryReplaces),
 })
 export type MemoryData = typeof MemoryData.Type
 
@@ -827,6 +839,16 @@ export type NewSource = Omit<SourceData, "id">
 export type SourceScreen = (source: NewSource) => Effect.Effect<Option.Option<NewSource>>
 
 /**
+ * How long a source stored and not yet curated (`Pending`) is taken for a curation under way (ADR 0049), counted from
+ * when its record was stored, by the store's clock: two model calls, the extraction and its review, with room. A later
+ * curation of the same knowledge waits for it, at most this long, before it asks its curator, so a correction is made
+ * with what the extraction before it kept in view, and ends it.
+ *
+ * @public
+ */
+export const CURATION_IN_FLIGHT: Duration.Input = "2 minutes"
+
+/**
  * The options of the curation step (`curate`, `curateAgain`): whether a second call reviews the first one's reply
  * (`review`, on unless `false`: measured on 40 scripted turns, 39 of 40 right with it against 36 without, ADR 0022),
  * and the prompt's own options (`prompt`: the kinds of entity it offers, a line of the host's own); and, for `curate`,
@@ -836,6 +858,12 @@ export type SourceScreen = (source: NewSource) => Effect.Effect<Option.Option<Ne
  */
 export interface CurateOptions {
   readonly screen?: SourceScreen
+  /**
+   * How long a source stored before this one and not yet curated is taken for a curation under way, which this one
+   * waits for before it asks its curator (ADR 0049): `CURATION_IN_FLIGHT` when left out. Past it, a source no
+   * curation settled (its curation died, or an erasure left it waiting) holds no later one back.
+   */
+  readonly inFlight?: Duration.Input
   readonly review?: boolean
   readonly prompt?: CurationOptions
 }

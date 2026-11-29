@@ -1,6 +1,6 @@
-import { Clock, Effect, Exit, Option, Predicate, Result, Schedule } from "effect"
+import { Clock, Duration, Effect, Exit, Option, Predicate, Result, Schedule } from "effect"
 import type { Context } from "effect"
-import { isReservedOwner, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
+import { dataOf, isReservedOwner, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
 import type { Journal, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
 import type { Generation, OwnerId, Redaction } from "../erasure/erasure.entity.js"
 import { ownerIdOf } from "../erasure/erasure.entity.functions.js"
@@ -10,7 +10,7 @@ import type { VectorsUnavailable } from "../vector-store/vector-store.entity.js"
 import { VectorSpaces } from "../vector-store/vector-spaces.port.js"
 import { Curator } from "./curator.port.js"
 import {
-  curatedEvent, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeTombstoneEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, sourceEvent,
+  curatedEvent, CURATION_IN_FLIGHT, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeTombstoneEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, sourceEvent,
   SourceState,
 } from "./knowledge.entity.js"
 import type { CurateOptions, CurationOutcome, ErasedSources, FinishedErasures, Knowledge, KnowledgeTombstoneData, NewSource, SourceData, SourceFrom, SourceId } from "./knowledge.entity.js"
@@ -340,6 +340,39 @@ const tombstonedIn = (session: SessionId, knowledge: Knowledge, from: SourceFrom
   from !== undefined && tombstoned(knowledge.erasures, conversationKeyOf(session, from.session), from.turn)
 
 /**
+ * Wait while a source stored before `id` in the knowledge session is not curated yet (`Pending`), was stored less
+ * than `inFlight` ago, by the store's clock, and after the session's last tombstone (ADR 0049): a curation of it is taken to be under way, in this process or
+ * another, and what it keeps must be in view of this one's curator, so a correction said after it ends it rather
+ * than standing beside it. The journal is read again after a pause that doubles from 25 milliseconds to a second, and
+ * never past the moment the earliest such source stops counting as under way: a curation that died, or a source an
+ * erasure left waiting for `curateAgain`, holds a later one back `inFlight` at most from when it was stored. The wait
+ * is interruptible. A source that is no longer held (erased meanwhile) waits for nothing.
+ */
+const behind = (session: SessionId, id: SourceId, inFlight: Duration.Input) => Effect.gen(function* () {
+  const sessions = yield* Sessions
+  const storage = yield* JournalStorage
+  const lease = Duration.toMillis(inFlight)
+  let pause = 25
+  for (;;) {
+    const events = (yield* sessions.read(session)).events
+    const sources = knowledgeOf(events).sources
+    const at = sources.findIndex((one) => one.source.id === id)
+    if (at < 0) return
+    // An erasure after a source settles it for this: it reset the source to wait for `curateAgain`, or made the
+    // curation under way store nothing (ADR 0048).
+    const erasedAt = events.reduce((last, event) => (event.name === knowledgeTombstoneEvent.name ? event.seq : last), 0)
+    const placed = new Map(events.flatMap((event) => Option.toArray(Option.map(dataOf(sourceEvent, event), (data) => [data.id, event.seq] as const))))
+    const now = yield* storage.now
+    const until = sources.slice(0, at)
+      .filter((one) => one.state._tag === "Pending" && (placed.get(one.source.id) ?? 0) > erasedAt && one.stored + lease > now)
+      .map((one) => one.stored + lease - now)
+    if (until.length === 0) return
+    yield* Effect.sleep(Duration.millis(Math.max(1, Math.min(pause, ...until))))
+    pause = Math.min(pause * 2, 1000)
+  }
+})
+
+/**
  * One try at a stored source: the curator asked, the reply checked, and what passed stored with the record that the
  * source was curated; or, when a call fails or a reply holds no JSON object, the record that the try failed. The
  * model calls run outside any turn of the knowledge session, which takes one turn at a time. The source and the
@@ -356,6 +389,9 @@ const tombstonedIn = (session: SessionId, knowledge: Knowledge, from: SourceFrom
 const curateStored = (session: SessionId, id: SourceId, attempt: number, options: CurateOptions) => Effect.gen(function* () {
   const sessions = yield* Sessions
   const curator = yield* Curator
+  // A curation under way of a source stored before this one is waited for: what it keeps is in view of this one, and a
+  // correction ends it (ADR 0049).
+  yield* behind(session, id, options.inFlight ?? CURATION_IN_FLIGHT)
   const prompts: Array<string> = []
   const replies: Array<string> = []
   const calls = () => ({ prompts: [...prompts], replies: [...replies] })

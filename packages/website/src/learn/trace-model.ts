@@ -180,7 +180,10 @@ export const summaryOf = (record: Pick<StoredEvent, "name" | "data" | "tags" | "
       const aliased = dataOf(aliasedEvent, record)
       if (Option.isSome(aliased)) return clip(`entity ${aliased.value.id} is also called ${aliased.value.alias}, from ${aliased.value.source}`)
       const memory = dataOf(memoryEvent, record)
-      if (Option.isSome(memory)) return clip(`memory ${memory.value.id}, from ${memory.value.source}: ${memory.value.text}`)
+      if (Option.isSome(memory)) {
+        const replaces = memory.value.replaces
+        return clip(`memory ${memory.value.id}, from ${memory.value.source}: ${memory.value.text}${replaces === undefined ? "" : ` (replacing ${replaces.ids.join(", ")}, ${replaces.why})`}`)
+      }
       const again = dataOf(memoryRestatedEvent, record)
       if (Option.isSome(again)) return clip(`memory ${again.value.id} said again, in ${again.value.source}: "${again.value.quote}"`)
       const ended = dataOf(memoryEndedEvent, record)

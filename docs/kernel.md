@@ -957,9 +957,9 @@ when its writer has them.
 | `plugin.knowledge.source` | the curation step (`curate`), before a curator is asked: what was said, in parts | stored, in the knowledge session | `memory` |
 | `plugin.knowledge.entity` | the same, from a checked reply: a named thing | stored | `memory` |
 | `plugin.knowledge.aliased` | the same: another name an entity bears | stored; may be skipped | `memory` |
-| `plugin.knowledge.memory` | the same: a sentence about entities, with the quote it rests on | stored | `memory` |
+| `plugin.knowledge.memory` | the same: a sentence about entities, with the quote it rests on, and what it replaces (`replaces`, ADR 0049) | stored | `memory` |
 | `plugin.knowledge.restated` | the same: a standing memory said again | stored; may be skipped | `memory` |
-| `plugin.knowledge.ended` | the same: a memory that no longer stands, why, and what replaced it | stored | `memory` |
+| `plugin.knowledge.ended` | the same: a memory that no longer stands, why, and what replaced it (a forgetting; a replacement holds its ends in its own record) | stored | `memory` |
 | `plugin.knowledge.curated` | the curation step, after a source was read and what passed was stored | stored | `memory` |
 | `plugin.knowledge.failed` | the same, after a try that failed | stored | `memory` |
 | `plugin.knowledge.recalled` | the knowledge's memory wrapper, for every model call, with what its recall did | live only | `trace` |
@@ -1707,6 +1707,14 @@ the source it gives back is the one stored and sent to the curator, and
 none stores nothing at all and answers `Failed` with
 `NOT_CURATED.screened`
 ([ADR 0049](adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)).
+Curations of one knowledge run in the order their sources were stored:
+before its curator is asked, `curate` (and `curateAgain`) waits while a
+source stored before its own is not curated yet and was stored less than
+`inFlight` ago (`CURATION_IN_FLIGHT`, two minutes, by the store's clock,
+so the step needs `JournalStorage`), in this process or another. So a
+correction ("she moved to Braga") is curated with what the turn before it
+kept in view, and ends it; a memory that replaces others holds them in its
+own record (`replaces`), so no crash leaves both standing.
 Review is on by default: on ADR 0022's 40
 scripted turns, 39 were right with it and 36 without. The parts it is made
 of are the contract's, and a host may put them together itself:
@@ -1784,10 +1792,12 @@ expect<unknown>(knowledge.memories.map((memory) => [memory.about, memory.quote, 
   [["n2", "n4"], "she moved to Braga last month", "user", "2026-10"],
 ])
 // The journal is the whole of it: each source in a turn of its own, then what its curation kept and that it was curated.
+// A memory that replaces another holds what it replaced in its own record: the two never stand apart.
 expect(journal.events.map((event) => String(event.name)).filter((name) => name.startsWith("plugin."))).toEqual([
   "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.memory", "plugin.knowledge.curated",
-  "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.ended", "plugin.knowledge.curated",
+  "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.curated",
 ])
+expect<unknown>(journal.events.flatMap((event) => Option.toArray(Option.flatMap(dataOf(memoryEvent, event), (data) => Option.fromNullishOr(data.replaces))))).toEqual([{ ids: ["m1"], why: "changed" }])
 ```
 
 `standing(knowledge)` is the memories that stand, `endedBy(knowledge, id)`

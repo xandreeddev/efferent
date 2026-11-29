@@ -9,7 +9,8 @@ import {
   MemoryId, memoryRestatedEvent, OWNED_KNOWLEDGE_PREFIX, SourceId, sourceEvent, SourceState, USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./knowledge.entity.js"
 import type {
-  Erasures, KeptRecords, Knowledge, KnowledgeTombstoneData, KnownEntity, KnownMemory, KnownSource, NextIds, SaidBy, SourceData, SourcePart, TombstonedTurn,
+  Erasures, KeptRecords, Knowledge, KnowledgeTombstoneData, KnownEntity, KnownMemory, KnownSource, MemoryEndedData, NextIds, SaidBy, SourceData, SourcePart,
+  TombstonedTurn,
 } from "./knowledge.entity.js"
 
 /**
@@ -150,10 +151,16 @@ const foldOf = (journal: ReadonlyArray<StoredEvent>): Knowledge => {
       const known = [entity.name, ...entity.aliases].map(folded)
       if (!known.includes(folded(alias))) entities.set(id, { ...entity, aliases: [...entity.aliases, alias] })
     })
-    Option.map(dataOf(memoryEvent, event), ({ id, kind, text, about, quote, by, source, on }) => {
+    Option.map(dataOf(memoryEvent, event), ({ id, kind, text, about, quote, by, source, on, replaces }) => {
       const said = sources.get(source)
       if (memories.has(id) || said === undefined || about.some((entity) => !entities.has(entity))) return
       memories.set(id, { id, kind, text, about, quote, by, on: Option.fromNullishOr(on), count: 1, first: said.source.at, last: said.source.at, sources: [source], ended: Option.none() })
+      // What it replaces ends with it, as an end naming it in `by` would end it (ADR 0049): one that stands, once.
+      for (const old of replaces?.ids ?? []) {
+        const memory = memories.get(old)
+        if (memory === undefined || old === id || Option.isSome(memory.ended)) continue
+        memories.set(old, { ...memory, ended: Option.some({ at: said.source.at, why: replaces?.why ?? "changed", by: Option.some(id) }) })
+      }
     })
     Option.map(dataOf(memoryRestatedEvent, event), ({ id, source }) => {
       const memory = memories.get(id)
@@ -249,7 +256,14 @@ export const keptFrom = (journal: ReadonlyArray<StoredEvent>, source: SourceId):
     aliases: of((event) => dataOf(aliasedEvent, event)),
     memories: of((event) => dataOf(memoryEvent, event)),
     restated: of((event) => dataOf(memoryRestatedEvent, event)),
-    ended: of((event) => dataOf(memoryEndedEvent, event)),
+    // An end is its own record, or what a memory replaces in its record (ADR 0049), read as the end it stands for.
+    ended: visible.flatMap((event): ReadonlyArray<MemoryEndedData> => [
+      ...Option.toArray(Option.filter(dataOf(memoryEndedEvent, event), (data) => data.source === source)),
+      ...Option.match(Option.filter(dataOf(memoryEvent, event), (data) => data.source === source), {
+        onNone: () => [],
+        onSome: (data) => (data.replaces?.ids ?? []).map((id): MemoryEndedData => ({ id, why: data.replaces?.why ?? "changed", by: data.id, source })),
+      }),
+    ]),
     curated: Option.fromNullishOr(of((event) => dataOf(curatedEvent, event))[0]),
     failed: of((event) => dataOf(curationFailedEvent, event)),
   }
@@ -367,9 +381,11 @@ interface Decided {
   readonly contextless: ReadonlySet<SourceId>
   /** The sources erased: a tombstone's, and those an earlier redaction's stubs name. */
   readonly erased: ReadonlySet<SourceId>
+  /** The memories taken out, which a kept memory's `replaces` names no more (ADR 0049). */
+  readonly goneMemories: ReadonlySet<MemoryId>
 }
 
-const NOTHING_DECIDED: Decided = { hidden: new Set(), contextless: new Set(), erased: new Set() }
+const NOTHING_DECIDED: Decided = { hidden: new Set(), contextless: new Set(), erased: new Set(), goneMemories: new Set() }
 
 /**
  * What the tombstones of a journal decided: the records they take out and the contexts. Every record of an erased
@@ -419,12 +435,24 @@ const decidedOf = (journal: ReadonlyArray<StoredEvent>): Decided => {
     || Option.exists(dataOf(curatedEvent, event), (data) => named(data.source, event.seq))
     || Option.exists(dataOf(curationFailedEvent, event), (data) => named(data.source, event.seq))
   const hidden = new Set(journal.filter(holds).map((event) => event.seq))
-  return { hidden, contextless: new Set(resetBefore.keys()), erased }
+  return { hidden, contextless: new Set(resetBefore.keys()), erased, goneMemories }
 }
 
 /** A source's record without its context, at its place. */
 const withoutContextAt = (event: StoredEvent): Option.Option<StoredEvent> =>
   Option.flatMap(dataOf(sourceEvent, event), ({ context, ...rest }) => (context === undefined ? Option.none() : Option.some(redactedEvent(event, stored(sourceEvent, rest)))))
+
+/**
+ * A kept memory's record without the memories taken out among what it replaces (ADR 0049), as an end naming one is
+ * taken out: none when it names none of them.
+ */
+const withoutGoneReplaced = (event: StoredEvent, gone: ReadonlySet<MemoryId>): Option.Option<StoredDraft> =>
+  Option.flatMap(dataOf(memoryEvent, event), ({ replaces, ...rest }) => {
+    if (replaces === undefined || !replaces.ids.some((id) => gone.has(id))) return Option.none()
+    const kept = replaces.ids.filter((id) => !gone.has(id))
+    const [first, ...more] = kept
+    return Option.some(stored(memoryEvent, first === undefined ? rest : { ...rest, replaces: { ids: [first, ...more], why: replaces.why } }))
+  })
 
 /** The records of `journal` as `decided` leaves them. */
 const visibleOf = (journal: ReadonlyArray<StoredEvent>, decided: Decided): ReadonlyArray<StoredEvent> =>
@@ -433,7 +461,7 @@ const visibleOf = (journal: ReadonlyArray<StoredEvent>, decided: Decided): Reado
     : journal.flatMap((event) => {
       if (decided.hidden.has(event.seq)) return []
       if (Option.exists(dataOf(sourceEvent, event), (data) => decided.contextless.has(data.id))) return [Option.getOrElse(withoutContextAt(event), () => event)]
-      return [event]
+      return [Option.match(withoutGoneReplaced(event, decided.goneMemories), { onNone: () => event, onSome: (draft) => redactedEvent(event, draft) })]
     })
 
 /**
@@ -461,8 +489,9 @@ const ERASED_REASON = "erased"
  *   names, and every record but core's own before a whole erasure's tombstone. The stub at an erased source's own
  *   record names that source, never what it said; every other stub names none, so an erasure of many sources stores
  *   each once.
- * - Rewritten: each reset source without its context, and every failed turn's end with the reason `erased`, a failure's
- *   words (a listener's, a store's) being what may quote what was erased.
+ * - Rewritten: each reset source without its context, every kept memory without the memories taken out among what it
+ *   replaces (ADR 0049), and every failed turn's end with the reason `erased`, a failure's words (a listener's, a
+ *   store's) being what may quote what was erased.
  *
  * An entity an erased source made, this erasure's or an earlier one's, stays while a memory of a kept source is about
  * it: that memory names it; once none is, it goes. A memory a kept source said again goes with the source that said
@@ -483,7 +512,8 @@ export const erasureOf = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<Re
     const reason = Option.flatMap(dataOf(turnEndedEvent, event), (data): Option.Option<Redaction> => (data.outcome._tag === "Failed" && data.outcome.reason !== ERASED_REASON
       ? Option.some({ place: event.seq, was: event, draft: turnEnded(data.turn, { _tag: "Failed", reason: ERASED_REASON }) })
       : Option.none()))
-    return Option.toArray(Option.orElse(context, () => reason))
+    const replaced = Option.map(withoutGoneReplaced(event, decided.goneMemories), (draft): Redaction => ({ place: event.seq, was: event, draft }))
+    return Option.toArray(Option.orElse(context, () => Option.orElse(replaced, () => reason)))
   })
 }
 

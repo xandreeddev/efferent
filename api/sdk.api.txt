@@ -59,6 +59,7 @@ const BEFORE_SHOWN
 const CANCEL_TASK
 const COMMAND_TIMEOUT_LIMIT
 const CONTEXT_LIMIT
+const CURATION_IN_FLIGHT
 const CancelTask
 const CardView
 const CommandRun
@@ -148,6 +149,7 @@ const MemoryDay
 const MemoryEndedData
 const MemoryId
 const MemoryKind
+const MemoryReplaces
 const MemoryRestatedData
 const MemoryText
 const ModelScript
@@ -588,6 +590,7 @@ type MemoryEndedData
 type MemoryFailure
 type MemoryId
 type MemoryKind
+type MemoryReplaces
 type MemoryRestatedData
 type MemoryText
 type ModelScript

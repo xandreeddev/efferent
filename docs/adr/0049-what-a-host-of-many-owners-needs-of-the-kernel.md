@@ -5,13 +5,15 @@
   `contracts/session-index`: `SessionIndex`, `SessionCursor`, `SessionPage`, `SessionPageRequest`, `SESSION_PAGE`,
   `SESSION_PAGE_LIMIT`, `ownedPageOf`, `codePointOrder`, `sessionIndexConformance`, `SessionIndexSubject`; changed:
   `erasableInProcessJournal`; `VectorSpaces.keys`, `KeysRequest`, `KeyPage`, `KEYS_PAGE_LIMIT`, the spaces kit's
-  `keys`; `CurateOptions.screen`, `SourceScreen`, `NOT_CURATED.screened`; `KnowledgeTombstoneData.drop`, `owedDrop`, `finishOwnedErasures`, `FinishedErasures`; changed: the owned
+  `keys`; `CurateOptions.screen`, `SourceScreen`, `NOT_CURATED.screened`; `MemoryData.replaces`, `MemoryReplaces`,
+  `CurateOptions.inFlight`, `CURATION_IN_FLIGHT`; changed: `draftsOf`, `knowledgeOf`, `keptFrom`, `erasureOf`,
+  `curate` and `curateAgain` (they need `JournalStorage`); `KnowledgeTombstoneData.drop`, `owedDrop`, `finishOwnedErasures`, `FinishedErasures`; changed: the owned
   erasures; `PassagePiece`, `PassageOffset`, `PassageLength`, the passages kit's `places`; changed:
   `inMemoryVectorSpaces`, `passagesOf`, `PassageEntry`, `FoundPassage`, `FusedPassage`, `inMemoryPassages`),
   `@xandreed/sdk/node` (new: `POSTGRES_PASSAGES_LAYOUT`; changed: `erasablePostgresJournal`, `postgresVectors`,
   `postgresPassages`)
 - **Amends:** ADR 0045 (an admission is told the owner, and refuses with `NotAdmitted`), ADR 0046 (a store of many
-  owners lists one owner's sessions), ADR 0047 (a space lists its keys; a passage keeps its place in its text, at a
+  owners lists one owner's sessions), ADR 0022 (a replacement holds what it ends), ADR 0047 (a space lists its keys; a passage keeps its place in its text, at a
   layout of the passages' own), ADR 0048 (an owned erasure's tombstone records the drop it owes), ADR 0023 (`curate`
   runs a host's screen first)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
@@ -32,6 +34,10 @@ had to reach past the contracts, or could not do what it needed at all:
   (ADR 0023), then the curator is asked; a source the curator kept nothing of, or one holding what a host must never
   keep (a card's number, a password typed into a chat), stayed in the knowledge session. A host screened by hand
   before it called the step, and nothing tied the screen to the step.
+- **A correction could stand beside what it corrected.** Turn 1 says Person A lives in Porto; turn 2 says she moved
+  to Braga. Curated at once (two requests, two workers), turn 2's curator was asked before turn 1's memory was
+  stored, so it could not end it, and turn 1's memory, stored after, stood beside its replacement. And a replacement
+  was two appends, the memory and then `plugin.knowledge.ended`: a crash or a stop between them left both standing.
 - **An owed drop was recorded nowhere.** `eraseOwnedSources` and its siblings drop the owner's space after the
   erasure's turn (ADR 0048); one that failed or died between the two left vectors of erased sentences, and nothing in
   the journal said so. `finishErasures` finished the redaction alone, and a host had to infer the drop from
@@ -80,6 +86,28 @@ had to reach past the contracts, or could not do what it needed at all:
   process would be lost with it, and the turn never curated); its id is what the curation's records name; and it is
   the one record in the store that a curation of it is under way, which another process can read. A source the curator kept nothing of costs the store its words, which the screen is for
   keeping out and an erasure (`eraseSources`) takes out after.
+- **A replacement holds what it replaces, in one record.** `plugin.knowledge.memory` takes an optional `replaces`
+  (`MemoryReplaces`: the ids it ends, one or more, and why, `changed` or `wrong`), and `draftsOf` writes a memory's
+  ends there, never as `plugin.knowledge.ended` records after it: the replacement and the end are one append, which no
+  crash or stop splits. The fold ends each memory it names that stands, as an end naming it in `by` did (`endedBy`
+  is the same); `keptFrom` reads each as the end it stands for (`KeptRecords.ended`), so a host reads a curation's
+  ends as before. `plugin.knowledge.ended` stays for a forgetting (`asked`) and in every journal that holds one.
+  Erasing the replacement's source takes the record out, and what it replaced stands again; erasing a replaced
+  memory rewrites the replacement without it (`erasureOf`, read so at once by `visibleRecords`), as an end naming an
+  erased memory is taken out (ADR 0048). An optional key, so no format change: a journal of today's format decodes as
+  it did, and a kernel before this one reads the replacement's record and passes over the key, as it reads a
+  cancelled end as interrupted (ADR 0041).
+- **A curation waits for the one under way before it, in this process or another.** Before its curator is asked,
+  `curate` and `curateAgain` read the knowledge session, and wait while a source stored before theirs is `Pending`,
+  was stored after the session's last tombstone, and less than `CurateOptions.inFlight` ago (`CURATION_IN_FLIGHT`, two
+  minutes) by the store's clock (`JournalStorage.now`, ADR 0043, so the step needs `JournalStorage`): its curation is
+  taken to be under way. They read again after a pause that doubles from 25 milliseconds to a second, never past the
+  moment the earliest such source stops counting. So a correction is curated with what the extraction before it kept
+  in view, and ends it: the stored source is the record of the curation under way, which every process reads
+  (above). The order is the order the host stored its sources in, which is the order it called `curate`. A curation
+  that died, or a source an erasure left waiting (a tombstone after it reset it, or made its curation store
+  nothing), holds a later one back `inFlight` at most from when it was stored; a host that knows it dead takes it up
+  with `curateAgain`, which waits for nothing before it.
 - **A tombstone records the drop it owes, and `finishOwnedErasures` makes it.** An owned erasure
   (`eraseOwnedKnowledge`, `eraseOwnedSources`, `eraseOwnedConversation`) reads the owner's space's generation in its
   turn, just before its tombstone, and records it there (`KnowledgeTombstoneData.drop`, an optional key: a reader that
@@ -122,6 +150,18 @@ had to reach past the contracts, or could not do what it needed at all:
 - **A source stored only once something was kept from it**, with the curation's records in one turn after the
   curator answered. Above: a crash or a failed call would lose the turn, and a curation under way would be seen by no
   other process.
+- **A record of a new name for a replacement** (a memory and its ends, refused by a kernel that does not know it). The
+  fold, the erasure, `keptFrom`, the learn track's trace and every reader of memories would learn a second record of
+  a memory; an optional key on the one they read is the house's way for a key an older reader may pass over.
+- **One append of two records** (a batch on `JournalStorage.append` or `transact`). A change to core's contracts and
+  five stores for one pair of records.
+- **Serialising curation in the process** (a semaphore per knowledge session). Two processes over one Postgres
+  journal would race as before.
+- **Holding the knowledge session's turn while the curator is asked.** ADR 0023 asks it outside any turn: every other
+  writer of the session (an erasure, another curation) would wait out two model calls, past `whenFree`'s bound.
+- **Asking the curator again when another curation stored meanwhile.** A curation of an earlier source made after a
+  later correction would be shown the correction and could not end it the other way round: only the order of the
+  sources orders the curations.
 - **A screen with requirements or a typed failure.** Every curation's type would carry them; a host builds its screen
   where it has what it needs, as it builds its `Admit`.
 - **A `VectorSpaces` in `finishErasures`' requirements.** Every host that erases would provide vectors (ADR 0046).
@@ -144,6 +184,13 @@ had to reach past the contracts, or could not do what it needed at all:
 - `erasableInProcessJournal` and `erasablePostgresJournal` provide `SessionIndex` beside what they did; the plain
   journals' types are unchanged. The first open of a large journal schema by this release builds the index once, under
   the journal's statement timeout.
+- An owner's curations run one after another, in the order their sources were stored: a request's curation waits for
+  the one before it, two model calls at most. A host whose program died inside a curation finds the next one waiting
+  up to two minutes, or takes the source up with `curateAgain` first (the learn track does, each turn). `curate` and
+  `curateAgain` need `JournalStorage`, which every host that runs them provides. A host or a test that stores sources
+  of its own that no curation settles passes `inFlight` (`"0 millis"` turns the wait off).
+- A curation's ends are in its memories' records: a host that read `plugin.knowledge.ended` records to find
+  replacements reads `replaces` too, or reads the fold (`knowledgeOf`, `endedBy`, `keptFrom`), which reads both.
 - A host that keeps a secret out of its knowledge passes a screen to `curate`; one that wants no source the curator
   kept nothing of erases it after (`eraseSources` of the outcome's source when `kept` is empty).
 - A host whose owned erasure failed calls `finishOwnedErasures(owner)` (where it called `finishErasures`), and need not
@@ -158,6 +205,8 @@ had to reach past the contracts, or could not do what it needed at all:
 
 ## What would reopen this
 
+- A host whose curations of one owner must run side by side (many sources at once, a backlog): an order that waits
+  only for sources of the same conversation, or a lease a curation renews.
 - A host that must admit by something the header does not hold (the root's owner, a plan the session names): the
   admission would be handed the journal's chain.
 

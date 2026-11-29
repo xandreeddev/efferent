@@ -523,7 +523,15 @@ imports `node:path` and must be caught.
   program calls after a turn, `curate(session, source, { screen?, review?, prompt? })`
   (a host's `SourceScreen` run before anything is journaled, ADR 0049: the
   source it gives stored and curated, none storing nothing, no turn opened
-  and `NOT_CURATED.screened` answered)
+  and `NOT_CURATED.screened` answered; and, before its curator is asked,
+  a wait, by curation and `curateAgain` alike, while a source stored before
+  its own is `Pending`, stored after the last tombstone and less than
+  `inFlight` ago, `CURATION_IN_FLIGHT` two minutes, by `JournalStorage.now`,
+  so a correction is curated with what the extraction before it kept, in
+  any process; a replacement holds what it ends in its own record,
+  `MemoryData.replaces`, `MemoryReplaces`, one append, read by the fold,
+  `endedBy`, `keptFrom` and `erasureOf`, which rewrites it without an erased
+  memory)
   (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`): the
   source stored in a turn of its own, the curator asked (`extract`, then
   `review` unless `review: false`) outside any turn, the reply read and

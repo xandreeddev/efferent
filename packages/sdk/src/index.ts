@@ -117,7 +117,7 @@ export {
   AliasedData, aliasedEvent, CONTEXT_LIMIT, ConversationKey, TombstonedTurn, CuratedData, curatedEvent, Curation, CurationFailedData, curationFailedEvent, CurationRef, Dropped, DROPPED_SHOWN, EndedWhy,
   ENTITY_KINDS, ENTITY_NAME_LIMIT, EntityData, entityEvent, EntityId, EntityKind, EntityName, KNOWLEDGE_CHECKS, KNOWLEDGE_OWNER, KNOWLEDGE_PROMPT, KNOWLEDGE_SESSION,
   KNOWLEDGE_VOCABULARY, KnowledgeErasedData, knowledgeErasedEvent, KnowledgeTombstoneData, knowledgeTombstoneEvent, MEMORY_LIMIT, MemoryData, MemoryDay, MemoryEndedData, memoryEndedEvent, memoryEvent, MemoryId, MemoryKind,
-  MemoryRestatedData, memoryRestatedEvent, MemoryText, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, Quote, QUOTE_LIMIT, SaidBy, SHOWN_LIMITS,
+  CURATION_IN_FLIGHT, MemoryReplaces, MemoryRestatedData, memoryRestatedEvent, MemoryText, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, Quote, QUOTE_LIMIT, SaidBy, SHOWN_LIMITS,
   SOURCE_LIMIT, SourceCall, SourceContext, SourceData, sourceEvent, SourceFrom, SourceId, SourcePart, SourceState, SourceText, TURN_MESSAGE_SHOWN, TURN_RESULT_SHOWN,
   USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./contracts/knowledge/knowledge.entity.js"

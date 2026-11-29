@@ -28,6 +28,22 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   anything is journaled. The source it gives is the one stored and sent to
   the curator; none stores nothing, opens no turn, asks no curator, and
   answers `Failed` with the new `NOT_CURATED.screened`.
+- **Breaking** `@xandreed/sdk`: a correction can no longer stand beside
+  what it corrected (ADR 0049). A memory that replaces others holds them in
+  its own record, `plugin.knowledge.memory`'s new optional `replaces`
+  (`MemoryReplaces`: `ids`, `why`), so the replacement and the end are one
+  append; `draftsOf` writes no `plugin.knowledge.ended` for a replacement
+  (it still does for a forgetting), and `knowledgeOf`, `endedBy`, `keptFrom`
+  (`ended`) and `erasureOf` read it (no format change). `curate` and
+  `curateAgain` wait, before their curator is asked, while a source stored
+  before theirs is pending, stored after the last tombstone and less than
+  `CurateOptions.inFlight` ago (`CURATION_IN_FLIGHT`, two minutes, by the
+  store's clock), so a correction is curated with what the extraction
+  before it kept, in this process or another. **Migration**: both now need
+  `JournalStorage`; a host that read `plugin.knowledge.ended` to find
+  replacements reads `replaces` too, or the fold; a host whose program
+  died inside a curation takes the source up with `curateAgain` before it
+  curates the next, or the next waits out the source's time in flight.
 - `@xandreed/sdk`: an owned erasure's tombstone records the drop it owes
   (ADR 0049): `eraseOwnedKnowledge`, `eraseOwnedSources` and
   `eraseOwnedConversation` read the owner's space's generation in their

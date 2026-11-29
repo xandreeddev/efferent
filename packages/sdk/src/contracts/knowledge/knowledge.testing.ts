@@ -49,10 +49,16 @@ export const entity = (id: string, name: string, kind = "person", from = "s1"): 
 export const aliased = (id: string, alias: string, from = "s1"): StoredDraft =>
   stored(aliasedEvent, { id: EntityId.make(id), alias, source: SourceId.make(from) })
 
-export const memory = (id: string, text: string, about: ReadonlyArray<string>, more: { readonly kind?: MemoryKind; readonly quote?: string; readonly by?: MemoryData["by"]; readonly from?: string; readonly on?: string } = {}): StoredDraft =>
+export const memory = (
+  id: string,
+  text: string,
+  about: ReadonlyArray<string>,
+  more: { readonly kind?: MemoryKind; readonly quote?: string; readonly by?: MemoryData["by"]; readonly from?: string; readonly on?: string; readonly replaces?: readonly [string, ...Array<string>] } = {},
+): StoredDraft =>
   stored(memoryEvent, {
     id: MemoryId.make(id), kind: more.kind ?? "fact", text, about: about.map((one) => EntityId.make(one)), quote: more.quote ?? text, by: more.by ?? "user",
     source: SourceId.make(more.from ?? "s1"), ...(more.on === undefined ? {} : { on: more.on }),
+    ...(more.replaces === undefined ? {} : { replaces: { ids: [MemoryId.make(more.replaces[0]), ...more.replaces.slice(1).map((one) => MemoryId.make(one))], why: "changed" as const } }),
   })
 
 export const restated = (id: string, from = "s1", quote = "said again"): StoredDraft =>
