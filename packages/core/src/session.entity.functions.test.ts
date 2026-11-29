@@ -3,10 +3,46 @@ import { Array as Arr, Option, Result, Schema } from "effect"
 import { stored, storedEvent } from "./event.entity.functions.js"
 import type { StoredDraft, StoredEvent } from "./event.entity.js"
 import { EventName, Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
-import { abandonedTurn, beginTurn, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, newSession, noteTurn, sessionStateOf } from "./session.entity.functions.js"
-import { JOURNAL_FORMAT, SessionHeader as SessionHeaderSchema } from "./session.entity.js"
+import { abandonedTurn, beginTurn, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, newSession, noteTurn, sessionStateOf, stopOf, stopOfOutcome } from "./session.entity.functions.js"
+import { JOURNAL_FORMAT, SessionHeader as SessionHeaderSchema, SessionRefused } from "./session.entity.js"
 import type { SessionHeader, SessionState } from "./session.entity.js"
 import { turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
+
+describe("a turn's stop (ADR 0041)", () => {
+  test("is read from the end someone other than its scope stored: a cancel's, an expiry's or a recovery's; none for its own", () => {
+    expect([
+      { _tag: "Completed" as const },
+      { _tag: "Failed" as const, reason: "no" },
+      { _tag: "Interrupted" as const },
+      { _tag: "Interrupted" as const, cancelled: true as const },
+      { _tag: "Abandoned" as const, expired: true as const },
+      { _tag: "Abandoned" as const },
+    ].map(stopOfOutcome)).toEqual([Option.none(), Option.none(), Option.none(), Option.some("cancelled"), Option.some("expired"), Option.some("recovered")])
+  })
+
+  test("is read off a NoOpenTurn refusal that says it, with whether the body began; none for any other failure", () => {
+    const refused = (fields: Partial<ConstructorParameters<typeof SessionRefused>[0]>) => new SessionRefused({ reason: "NoOpenTurn", message: "stopped", ...fields })
+    expect([
+      refused({ stop: "cancelled", began: false }),
+      refused({ stop: "expired", began: true }),
+      refused({ stop: "closing" }),
+      refused({}),
+      new SessionRefused({ reason: "SessionBusy", message: "busy", stop: "cancelled" }),
+      { _tag: "SessionRefused", reason: "NoOpenTurn", stop: "not a stop" },
+      new Error("not a refusal"),
+      undefined,
+    ].map(stopOf)).toEqual([
+      Option.some({ stop: "cancelled", began: Option.some(false) }),
+      Option.some({ stop: "expired", began: Option.some(true) }),
+      Option.some({ stop: "closing", began: Option.none() }),
+      Option.none(),
+      Option.none(),
+      Option.none(),
+      Option.none(),
+      Option.none(),
+    ])
+  })
+})
 
 const free = (turns: number): SessionState => ({ _tag: "Free", turns })
 const open = (turn: number): SessionState => ({ _tag: "TurnOpen", turn: TurnNumber.make(turn) })

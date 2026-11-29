@@ -22,6 +22,7 @@ import {
   JournalStorageError,
   journalStorageConformance,
   sessionStateOf,
+  stopOf,
   turnStartedEvent,
   vocabularyOf,
   readJournal,
@@ -34,7 +35,7 @@ import {
 } from "@xandreed/core"
 import { memoryConformance } from "./contracts/memory/memory.conformance.js"
 import { Memory } from "./contracts/memory/memory.port.js"
-import type { ConformanceCheck, Decide, Decided, JournalStorageSubject, Message, OpenSession, PluginFailure, ReservedTag, SessionsSubject, StoredDraft, StoredEvent } from "@xandreed/core"
+import type { ConformanceCheck, Decide, Decided, JournalStorageSubject, Message, OpenSession, PluginFailure, ReservedTag, SessionsSubject, StoredDraft, StoredEvent, TurnStop } from "@xandreed/core"
 import type { MemorySubject } from "./contracts/memory/memory.conformance.js"
 import type { CuratorSubject, EmbedderSubject, FilePath, FilesSubject, KeyValueStore, SearchSubject, SummarizerSubject, Vector, VectorKey, VectorStoreSubject } from "./index.js"
 import { filesSearch, Search, searchConformance } from "./index.js"
@@ -210,12 +211,42 @@ describe("the sessions kit", () => {
     const inner = yield* built(Sessions, sessions(options), Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage))))
     return { sessions: inner, storage }
   })
-  const stock: SessionsSubject = { admits: true, claims: true, open: (core, around, options) => stockOver(core, around, inProcessJournal(), options) }
+  const stock: SessionsSubject = { admits: true, claims: true, closes: true, open: (core, around, options) => stockOver(core, around, inProcessJournal(), options) }
+  /**
+   * The stock plugin whose turns lose one cause of a stop (ADR 0041): their `closed` gives another, and a refusal of
+   * that cause says no stop.
+   */
+  const losingStop = (cause: TurnStop): SessionsSubject => ({
+    admits: true,
+    claims: true,
+    closes: true,
+    open: (core, around, options) => Effect.map(stockOver(core, around, inProcessJournal(), options), ({ sessions: inner, storage }) => {
+      const other: TurnStop = cause === "cancelled" ? "recovered" : "cancelled"
+      const forget = <E>(error: E): E => Option.exists(stopOf(error), (stopped) => stopped.stop === cause)
+        ? new SessionRefused({ reason: "NoOpenTurn", message: "the turn has closed" }) as E
+        : error
+      const wrap = (session: OpenSession): OpenSession => ({
+        ...session,
+        append: (event) => Effect.mapError(session.append(event), forget),
+        transact: <A, E, R>(decide: Decide<A, E, R>) => Effect.mapError(session.transact(decide), forget),
+        publish: (definition, data) => Effect.mapError(session.publish(definition, data), forget),
+        closed: Effect.map(session.closed, (stop) => stop === cause ? other : stop),
+      })
+      return {
+        storage,
+        sessions: Sessions.of({
+          ...inner,
+          open: (id) => Effect.map(inner.open(id), wrap),
+          turn: (id, body) => Effect.mapError(inner.turn(id, (session) => body(wrap(session))), forget),
+        }),
+      }
+    }),
+  })
   /** The stock plugin with something about it changed. */
   const changed = (change: (inner: SessionsShape, core: CoreShape, storage: StorageShape) => SessionsShape): SessionsSubject => ({
     open: (core, around) => Effect.map(stockOver(core, around), ({ sessions: inner, storage }) => ({ sessions: change(inner, core, storage), storage })),
   })
-  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation", "claim-note", "end-note", "recover-note", "cancel", "cancel-closed", "cancel-interrupts", "cancel-ordered", "closed-pending", "cancel-other-turn", "expiry-held", "expiry", "expiry-write", "admit-refused"]
+  const every = ["create", "turn", "announce", "busy", "isolated", "open", "closes", "interrupt", "listener", "close-listener", "ordered", "closed-append", "reserved-name", "not-a-draft", "publish", "missing", "invalid-session", "list", "recover", "recovered-writer", "format", "fork", "note-beside", "note-free", "note-redecide", "note-reserved", "transact-in-turn", "note-conversation", "claim-note", "end-note", "recover-note", "cancel", "cancel-closed", "cancel-interrupts", "cancel-ordered", "closed-pending", "cancel-other-turn", "expiry-held", "expiry", "expiry-write", "admit-refused", "stop-cancelled", "stop-recovered", "stop-expired", "stop-closing"]
   /** The stock plugin over the stock store with something about the store changed: what another writer, or the store, does. */
   const overStore = (change: (inner: StorageShape) => StorageShape): SessionsSubject => ({
     open: (core, around) => Effect.gen(function* () {
@@ -398,7 +429,7 @@ describe("the sessions kit", () => {
     closedOnOwnEnd: (): SessionsSubject => changed((inner) => Sessions.of({
       ...inner,
       turn: <A, E, R>(id: SessionId, body: (session: OpenSession) => Effect.Effect<A, E, R>) => Effect.flatMap(Deferred.make<void>(), (returned) =>
-        inner.turn(id, (session) => body({ ...session, closed: Effect.raceFirst(session.closed, Effect.as(Deferred.await(returned), { _tag: "Completed" as const })) }).pipe(
+        inner.turn(id, (session) => body({ ...session, closed: Effect.raceFirst(session.closed, Effect.as(Deferred.await(returned), "cancelled" as const)) }).pipe(
           Effect.ensuring(Deferred.succeed(returned, undefined)),
         ))),
     })),
@@ -511,6 +542,7 @@ describe("the sessions kit", () => {
     turnless: (): SessionsSubject => ({
       admits: true,
       claims: true,
+      closes: true,
       open: (core) => Effect.gen(function* () {
         const storage = yield* built(JournalStorage, inProcessJournal(), Layer.empty)
         const only = SessionId.make("the-only-session")
@@ -532,7 +564,7 @@ describe("the sessions kit", () => {
           append: appendTo(id),
           transact: decideThenAppend(id),
           // It knows no turn, so none is ever open: its closed answers at once.
-          closed: Effect.succeed({ _tag: "Completed" }),
+          closed: Effect.succeed("cancelled"),
         })
         return { storage, sessions: Sessions.of({
           create: () => Effect.as(Effect.ignore(storage.create({ id: only, owner: Owner.make("nobody"), createdAt: 0, format: 1 }), { log: "Debug", message: "the careless plugin keeps one session" }), only),
@@ -603,12 +635,17 @@ describe("the sessions kit", () => {
       unclaimed: await failedChecks(sessionsConformance(careless.unclaimed())),
       aheadClock: await failedChecks(sessionsConformance(careless.aheadClock())),
       halfClaim: await failedChecks(sessionsConformance(careless.halfClaim())),
+      losesCancelled: await failedChecks(sessionsConformance(losingStop("cancelled"))),
+      losesRecovered: await failedChecks(sessionsConformance(losingStop("recovered"))),
+      losesExpired: await failedChecks(sessionsConformance(losingStop("expired"))),
+      losesClosing: await failedChecks(sessionsConformance(losingStop("closing"))),
       deaf: await failedChecks(sessionsConformance(careless.deaf())),
     }
     // Its events, a published live one included, go to a Core of its own.
     // The end a recovery stores, the end another writer stored, a note, a check-then-append's record and a cancel's end are announced there too,
     // and so is a turn's own end, which the kit's waiting listener of it in `closed-pending` never hears.
-    expect(failed.private).toEqual(["announce", "cancel", "cancel-ordered", "close-listener", "closed-pending", "listener", "note-beside", "note-free", "ordered", "publish", "recover", "recovered-writer", "transact-in-turn"])
+    // The kit's waiting listener of a start that cancels the turn as it opens never hears it, so that body runs.
+    expect(failed.private).toEqual(["announce", "cancel", "cancel-ordered", "close-listener", "closed-pending", "listener", "note-beside", "note-free", "ordered", "publish", "recover", "recovered-writer", "stop-cancelled", "transact-in-turn"])
     // Beside an open turn it refuses every note as busy, a note of the conversation too, for the wrong reason.
     expect(failed.turnsOnly).toEqual(["note-beside", "note-conversation"])
     expect(failed.intolerant).toEqual(["note-beside"])
@@ -621,35 +658,45 @@ describe("the sessions kit", () => {
     expect(failed.endAsFailure).toEqual(["end-note"])
     expect(failed.recoverAsBusy).toEqual(["recover-note"])
     // A cancel asked by a listener stores its end unmarked as well.
-    expect(failed.cancelUnmarked).toEqual(["cancel", "cancel-ordered"])
-    expect(failed.closedNever).toEqual(["cancel-closed"])
-    expect(failed.uninterrupted).toEqual(["cancel-interrupts"])
+    // An end not marked cancelled is not read as a cancel: its turn is not said to be stopped as cancelled either.
+    expect(failed.cancelUnmarked).toEqual(["cancel", "cancel-ordered", "stop-cancelled"])
+    // Its closed never completes, which the checks of a stop another writer stored read too.
+    expect(failed.closedNever).toEqual(["cancel-closed", "stop-cancelled", "stop-recovered"])
+    // Its body runs on past the cancel, so it ends as it returns, not stopped.
+    expect(failed.uninterrupted).toEqual(["cancel-interrupts", "stop-cancelled"])
     expect(failed.cancelsAnyTurn).toEqual(["cancel-other-turn"])
     expect(failed.cancelWaitsForEnd).toEqual(["cancel-ordered"])
     expect(failed.closedOnOwnEnd).toEqual(["closed-pending"])
     expect(failed.uncounted).toEqual(["cancel-ordered"])
     expect(failed.unadmitted).toEqual(["admit-refused"])
-    expect(failed.unclaimed).toEqual(["expiry", "expiry-write"])
+    // No turn of it expires, so none is said to have.
+    expect(failed.unclaimed).toEqual(["expiry", "expiry-write", "stop-expired"])
     // Every turn past its claim as it opens, to whoever reads its clock: another turn takes the session within the
     // claim, and a turn another writer holds is closed at once. The holder's own writes are judged by the store, in the
     // step that stores them, by the clock it stamps with, so they hold to the claim.
     expect(failed.aheadClock).toEqual(["expiry", "expiry-held"])
     expect(failed.halfClaim).toEqual(["expiry-held"])
+    // Each loses one cause of a stop, and fails the check of that cause alone.
+    expect(failed.losesCancelled).toEqual(["stop-cancelled"])
+    expect(failed.losesRecovered).toEqual(["stop-recovered"])
+    expect(failed.losesExpired).toEqual(["stop-expired"])
+    expect(failed.losesClosing).toEqual(["stop-closing"])
     expect(failed.deaf).toEqual(["cancel-ordered"])
     // Its turn opened in a scope is already closed: a branch cut "before the open turn" takes that turn too, and a cancel
-    // of a turn held under `open` finds it closed.
-    expect(failed.detached).toEqual(["cancel", "cancel-closed", "fork", "open"])
+    // of a turn held under `open` finds it closed, as does the write of a holder whose turn another writer stopped.
+    expect(failed.detached).toEqual(["cancel", "cancel-closed", "fork", "open", "stop-cancelled", "stop-recovered"])
     expect(failed.oneFlag).toEqual(["isolated"])
     // A recovery asked of the plugin that does not hold the open turn closes it under the one that does. A cancel asked
     // of it is another writer's: the holder learns of it only at its next write, so its `closed` waits, its body runs on,
     // and both announce the end.
-    expect(failed.pooled).toEqual(["cancel", "cancel-closed", "cancel-interrupts", "cancel-ordered", "ordered", "recover"])
+    expect(failed.pooled).toEqual(["cancel", "cancel-closed", "cancel-interrupts", "cancel-ordered", "ordered", "recover", "stop-cancelled"])
     expect(failed.renaming).toEqual(["reserved-name"])
     expect(failed.forgiving).toEqual(["not-a-draft"])
     expect(failed.late).toEqual(["publish"])
     // An append to a turn another writer closed is refused the same way, and is "helpfully" stored too; so is one to a
-    // cancelled turn held under `open` (a body under `turn` is interrupted by the cancel before it writes again).
-    expect(failed.reopening).toEqual(["cancel", "closed-append", "recovered-writer"])
+    // cancelled turn held under `open` (a body under `turn` is interrupted by the cancel before it writes again), and
+    // one whose turn another writer stopped, which is then never told why.
+    expect(failed.reopening).toEqual(["cancel", "closed-append", "recovered-writer", "stop-cancelled", "stop-recovered"])
     expect(failed.trusting).toEqual(["invalid-session"])
     expect(failed.rootsOnly).toEqual(["list"])
     // It refuses no recovery either, a journal of another format's included.

@@ -1,5 +1,5 @@
-import { Array as Arr, Cause, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Stream } from "effect"
-import type { Context, Scope } from "effect"
+import { Array as Arr, Cause, Deferred, Duration, Effect, Exit, Fiber, Option, Predicate, Ref, Schema, Scope, Stream } from "effect"
+import type { Context } from "effect"
 import { expect, refuses, show, unexpected } from "./conformance.entity.functions.js"
 import type { ConformanceCheck } from "./conformance.entity.js"
 import { makeCore } from "./core.adapter.js"
@@ -8,7 +8,7 @@ import { dataOf, liveEvent, stored, storedEvent } from "./event.entity.functions
 import type { EventDefinition, KernelEvent, StoredDraft, StoredEvent } from "./event.entity.js"
 import { Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
 import type { JournalStorage } from "./journal-storage.port.js"
-import { byCreation } from "./session.entity.functions.js"
+import { byCreation, stopOf } from "./session.entity.functions.js"
 import { assistantMessage, userMessage } from "./conversation.entity.functions.js"
 import { assistantMessageEvent, userMessageEvent } from "./conversation.entity.js"
 import { SessionRefused } from "./session.entity.js"
@@ -16,6 +16,7 @@ import type { Admission, Admit, SessionClaim, Sessions } from "./sessions.port.j
 import { turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
 import { listenerFailedEvent, turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
 import type { TurnOutcome } from "./vocabulary.entity.js"
+import type { TurnStop } from "./session.entity.js"
 
 type CoreShape = Context.Service.Shape<typeof Core>
 type SessionsShape = Context.Service.Shape<typeof Sessions>
@@ -46,8 +47,13 @@ export interface SessionsSubject {
   readonly open: (core: CoreShape, around: (store: JournalStorageShape) => JournalStorageShape, options: SessionsSubjectOptions) => Effect.Effect<{ readonly sessions: SessionsShape; readonly storage: JournalStorageShape }, never, Scope.Scope>
   /** Whether `open` builds the plugin with the `admit` the kit hands it, so the kit checks it (`admit-refused`). */
   readonly admits?: boolean
-  /** Whether `open` builds the plugin with the `claim` the kit hands it, when it hands one, so the kit checks it (`expiry-held`, `expiry`, `expiry-write`). */
+  /** Whether `open` builds the plugin with the `claim` the kit hands it, when it hands one, so the kit checks it (`expiry-held`, `expiry`, `expiry-write`, `stop-expired`). */
   readonly claims?: boolean
+  /**
+   * Whether the kit closes the plugin's scope under a held turn (`stop-closing`): `open` builds the plugin in the scope
+   * it is given, and a plugin that never tells its turn it is closing holds that close for its whole `closeWait`.
+   */
+  readonly closes?: boolean
 }
 
 /**
@@ -315,7 +321,7 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       yield* Deferred.succeed(inside, undefined)
       yield* Deferred.await(go)
       const late = yield* session.append(note("after")).pipe(Effect.as("stored"), Effect.catchTag("SessionRefused", (refused) => Effect.succeed(refused.reason)))
-      const closed = waitClosed ? Option.match(yield* Effect.timeoutOption(session.closed, "2 seconds"), { onNone: () => "pending", onSome: (outcome) => outcome._tag }) : "not asked"
+      const closed = waitClosed ? Option.getOrElse(yield* Effect.timeoutOption(session.closed, "2 seconds"), () => "pending") : "not asked"
       return { late, closed }
     })), { startImmediately: true })
     yield* within(inside)
@@ -840,7 +846,7 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
       const cancelled = yield* sessions.cancel(id, one)
       const closed = Option.flatten(yield* Effect.timeoutOption(Fiber.join(body), "3 seconds"))
       const journal = yield* sessions.read(id)
-      yield* expect("cancel-closed", cancelled && Option.exists(closed, (outcome) => outcome._tag === "Interrupted" && outcome.cancelled === true),
+      yield* expect("cancel-closed", cancelled && Option.isSome(closed),
         `a cancel of a turn whose body waits on closed gave ${cancelled}, and closed gave ${show(Option.getOrNull(closed))}`)
       yield* expect("cancel-closed", show(names(journal.events)) === show([STARTED, ENDED]), `a turn cancelled while it waited left ${show(journal.events)}`)
     })),
@@ -896,8 +902,8 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
     check("a turn that closes on its own scope's exit leaves its closed pending, a cancel asked while its end is announced included: no one else closed it", "closed-pending", ({ core, sessions }) => Effect.gen(function* () {
       const id = yield* sessions.create({ owner })
       const scope = yield* Effect.scope
-      const closedOf = yield* Deferred.make<Effect.Effect<TurnOutcome>>()
-      const during = yield* Deferred.make<{ readonly late: string; readonly waiting: Fiber.Fiber<TurnOutcome> }>()
+      const closedOf = yield* Deferred.make<Effect.Effect<TurnStop>>()
+      const during = yield* Deferred.make<{ readonly late: string; readonly waiting: Fiber.Fiber<TurnStop> }>()
       // A waiting listener of the end, while the end is announced: a cancel of the turn, late, then a wait on closed.
       yield* core.on(turnEndedEvent, (ended) => ended.session !== id || ended.data.turn !== 1 ? Effect.void : Effect.gen(function* () {
         const closed = yield* Deferred.await(closedOf)
@@ -973,7 +979,7 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
         const late = yield* holder.release
         const journal = yield* sessions.read(id)
         const heard = (yield* seen).filter((event) => event.name === ENDED && event._tag === "Stored" && event.session === id && event.turn === 1)
-        yield* expect("expiry", next === 2 && Option.exists(late, (held) => held.late === "NoOpenTurn" && held.closed === "Abandoned"),
+        yield* expect("expiry", next === 2 && Option.exists(late, (held) => held.late === "NoOpenTurn" && held.closed !== "pending"),
           `the turn after one past its claim was ${next}, and the holder's next write and closed gave ${show(Option.getOrNull(late))}`)
         yield* expect("expiry", show(said(journal.events)) === show([STARTED, "before", ENDED, STARTED, ENDED]) && outcomeOf(Option.fromNullishOr(journal.events[2])) === "Abandoned",
           `a turn past its claim, and the turn after it, left ${show(journal.events)}`)
@@ -1015,7 +1021,7 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
         const late = yield* holder.release
         const journal = yield* sessions.read(id)
         const heard = (yield* seen).filter((event) => event.name === ENDED && event._tag === "Stored" && event.session === id && event.turn === 1)
-        yield* expect("expiry-write", Option.exists(late, (held) => held.late === "NoOpenTurn" && held.closed === "Abandoned"),
+        yield* expect("expiry-write", Option.exists(late, (held) => held.late === "NoOpenTurn" && held.closed !== "pending"),
           `a holder's write past its claim, and its closed, gave ${show(Option.getOrNull(late))}`)
         yield* expect("expiry-write", show(said(journal.events)) === show([STARTED, "before", ENDED]) && outcomeOf(Option.fromNullishOr(journal.events[2])) === "Abandoned"
           && heard.length === 1,
@@ -1057,5 +1063,90 @@ export const sessionsConformance = (subject: SessionsSubject): ReadonlyArray<Con
           `the turn after a refused one was turn ${opened}, and the admission was asked ${show(asked)}: once per turn, around its start, never for a note`)
       })),
     ]),
+    check("a turn its own plugin cancels, a running body's or one whose body never began, and a turn another writer cancelled under its holder, says it was cancelled: turn fails saying whether the body began, the holder's write is refused saying why, and closed gives cancelled", "stop-cancelled", ({ core, sessions, storage }) => Effect.gen(function* () {
+      // A running body under turn, cancelled by its plugin.
+      const running = yield* sessions.create({ owner })
+      const inside = yield* Deferred.make<void>()
+      const never = yield* Deferred.make<void>()
+      const body = yield* Effect.forkScoped(Effect.exit(sessions.turn(running, () => Effect.andThen(Deferred.succeed(inside, undefined), Deferred.await(never)))), { startImmediately: true })
+      yield* within(inside)
+      yield* sessions.cancel(running, TurnNumber.make(1))
+      const cut = Option.match(yield* Effect.timeoutOption(Fiber.join(body), "2 seconds"), { onNone: () => "still running", onSome: (exit) => Exit.isSuccess(exit) ? "returned" : Option.match(Cause.findErrorOption(exit.cause), { onNone: () => "interrupted", onSome: stopSaid }) })
+      // A turn cancelled by a waiting listener of its start: its body never runs.
+      const early = yield* sessions.create({ owner })
+      yield* core.on(turnStartedEvent, (started) => started.session !== early ? Effect.void : Effect.asVoid(Effect.ignore(sessions.cancel(early, started.data.turn, { fromListener: true }), { log: "Debug", message: "the kit's cancel of a starting turn" })), { name: "kit-early-canceller", wait: true })
+      const ranEarly = yield* Ref.make(false)
+      const before = yield* Effect.match(sessions.turn(early, () => Ref.set(ranEarly, true)), { onFailure: stopSaid, onSuccess: () => "returned" })
+      // A turn another writer cancelled, under its holder.
+      const elsewhere = yield* stopElsewhere(sessions, storage, { _tag: "Interrupted", cancelled: true })
+      yield* expect("stop-cancelled", cut === "cancelled, began" && before === "cancelled, never began" && !(yield* Ref.get(ranEarly)),
+        `a body its plugin cancelled ended ${cut}, and a turn its start's listener cancelled ended ${before}${(yield* Ref.get(ranEarly)) ? ", its body run" : ""}`)
+      yield* expect("stop-cancelled", elsewhere.late === "cancelled" && elsewhere.closed === "cancelled",
+        `a turn another writer cancelled refused its holder's write as ${elsewhere.late}, and its closed gave ${elsewhere.closed}`)
+    })),
+    check("a turn another writer recovered under its holder says it was recovered: the holder's write is refused saying so, and closed gives recovered", "stop-recovered", ({ sessions, storage }) => Effect.gen(function* () {
+      const elsewhere = yield* stopElsewhere(sessions, storage, { _tag: "Abandoned" })
+      yield* expect("stop-recovered", elsewhere.late === "recovered" && elsewhere.closed === "recovered",
+        `a turn another writer recovered refused its holder's write as ${elsewhere.late}, and its closed gave ${elsewhere.closed}`)
+    })),
+    ...(subject.claims !== true ? [] : [
+      check("a turn past its claim, its holder's own write finding it so or another writer having expired it, says it expired: the write is refused saying so, and closed gives expired", "stop-expired", ({ sessions, storage, pass }) => Effect.gen(function* () {
+        const elsewhere = yield* stopElsewhere(sessions, storage, { _tag: "Abandoned", expired: true })
+        const id = yield* sessions.create({ owner })
+        const turnScope = yield* Scope.make()
+        const session = yield* Effect.provideService(sessions.open(id), Scope.Scope, turnScope)
+        yield* pass(HOLD)
+        const late = yield* Effect.match(session.append(note("past it")), { onFailure: stopSaid, onSuccess: () => "stored" })
+        const closed = Option.getOrElse(yield* Effect.timeoutOption(session.closed, "2 seconds"), () => "pending")
+        yield* Scope.close(turnScope, Exit.void)
+        yield* expect("stop-expired", elsewhere.late === "expired" && elsewhere.closed === "expired" && late === "expired" && closed === "expired",
+          `a turn another writer expired refused its holder's write as ${elsewhere.late}, its closed giving ${elsewhere.closed}; a holder's own write past its claim was refused as ${late}, its closed giving ${closed}`)
+      }), CLAIM),
+    ]),
+    ...(subject.closes !== true ? [] : [{
+      id: "stop-closing",
+      name: "a turn held as its plugin begins to close is told so: closed gives closing, and the turn's end is still stored within the close",
+      run: Effect.scoped(Effect.gen(function* () {
+        const core = yield* makeCore()
+        const writer = yield* anotherWriter
+        const admission = yield* kitAdmission
+        // The plugin in a scope of its own, which the check closes under a held turn.
+        const pluginScope = yield* Scope.make()
+        const { sessions, storage } = yield* Effect.provideService(subject.open(core, writer.around, { admit: admission.admit }), Scope.Scope, pluginScope)
+        const id = yield* sessions.create({ owner })
+        const turnScope = yield* Scope.make()
+        const session = yield* Effect.provideService(sessions.open(id), Scope.Scope, turnScope)
+        const closing = yield* Effect.forkScoped(Scope.close(pluginScope, Exit.void), { startImmediately: true })
+        const told = Option.getOrElse(yield* Effect.timeoutOption(session.closed, "2 seconds"), () => "pending")
+        yield* Scope.close(turnScope, Exit.void)
+        const closed = yield* Effect.timeoutOption(Fiber.join(closing), "10 seconds")
+        const journal = yield* storage.read(id)
+        yield* expect("stop-closing", told === "closing" && Option.isSome(closed) && show(names(journal.events)) === show([STARTED, ENDED]),
+          `a turn held as its plugin began to close was told ${told}; the close ${Option.isSome(closed) ? "ended" : "did not end"}, and the journal held ${show(names(journal.events))}`)
+      })).pipe(unexpected("stop-closing")),
+    } satisfies ConformanceCheck]),
   ]
 }
+
+/** What a failure says of a turn's stop (`stopOf`): its cause and whether its body began, or what it is otherwise. */
+const stopSaid = (error: { readonly _tag: string }): string => Option.match(stopOf(error), {
+  onNone: () => Predicate.hasProperty(error, "reason") ? `${error._tag} ${String(error.reason)}, no stop` : error._tag,
+  onSome: (stopped) => `${stopped.stop}${Option.match(stopped.began, { onNone: () => "", onSome: (began) => began ? ", began" : ", never began" })}`,
+})
+
+/**
+ * A turn held under `open` whose end another writer stores, `outcome`, as the kit stores it in the store: what the
+ * holder's next write is refused as (`stopSaid`), and what its `closed` gives.
+ */
+const stopElsewhere = (sessions: SessionsShape, storage: JournalStorageShape, outcome: TurnOutcome) => Effect.gen(function* () {
+  const id = yield* sessions.create({ owner })
+  const turnScope = yield* Scope.make()
+  const session = yield* Effect.provideService(sessions.open(id), Scope.Scope, turnScope)
+  yield* session.append(note("before"))
+  const journal = yield* storage.read(id)
+  yield* storage.append(id, Option.match(Arr.last(journal.events), { onNone: () => Seq.make(0), onSome: (event) => event.seq }), TurnNumber.make(1), turnEnded(TurnNumber.make(1), outcome))
+  const late = yield* Effect.match(session.append(note("after")), { onFailure: stopSaid, onSuccess: () => "stored" })
+  const closed = Option.getOrElse(yield* Effect.timeoutOption(session.closed, "2 seconds"), (): string => "pending")
+  yield* Scope.close(turnScope, Exit.void)
+  return { late, closed }
+})

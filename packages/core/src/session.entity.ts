@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import type { Option } from "effect"
 import { StoredEvent } from "./event.entity.js"
 import { Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
 
@@ -96,11 +97,37 @@ export type SessionState = typeof SessionState.Type
  * until it is stored; or a note of a record of the conversation while a turn is open,
  * which could land between a tool call and its result (`ConversationInTurn`, ADR 0040); or a turn the host's
  * admission refused around its start, in the host's own words, with nothing stored (`NotAdmitted`, ADR 0045).
+ * A `NoOpenTurn` of a turn someone other than its own scope stopped says why (`stop`, ADR 0041) and, for a turn's
+ * caller, whether its body began (`began`): read them with `stopOf`, never by matching the message.
  */
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()("SessionRefused", {
   reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn", "NotAdmitted"]),
   message: Schema.String,
+  stop: Schema.optionalKey(Schema.Literals(["cancelled", "expired", "recovered", "closing"])),
+  began: Schema.optionalKey(Schema.Boolean),
 }) {}
+
+/**
+ * Why a turn was stopped by someone other than its own scope (ADR 0041, ADR 0044): a cancel, of its own plugin or of
+ * another writer (`cancelled`); its claim ran out (`expired`); a recovery closed it under its writer (`recovered`); or
+ * the session plugin holding it is closing (`closing`). What `OpenSession.closed` completes with, and what a refusal
+ * of the turn says (`SessionRefused.stop`).
+ *
+ * @public
+ */
+export const TurnStop = Schema.Literals(["cancelled", "expired", "recovered", "closing"])
+export type TurnStop = typeof TurnStop.Type
+
+/**
+ * How a host reads a stop off a refusal (`stopOf`): why the turn was stopped and, for a turn's caller, whether its
+ * body began (none when the refusal does not say).
+ *
+ * @public
+ */
+export interface Stopped {
+  readonly stop: TurnStop
+  readonly began: Option.Option<boolean>
+}
 
 /**
  * A session as a host inspects it (`inspectionOf`): its header, the state its journal folds to, and its journal.

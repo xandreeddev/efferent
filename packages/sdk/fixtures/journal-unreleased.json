@@ -1441,6 +1441,107 @@
           ]
         }
       ]
+    },
+    {
+      "header": {
+        "id": "00000000-0000-4000-8000-000000000007",
+        "owner": "fixture-expired",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1,
+            "holdFor": 600000
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "Hold this turn and never end it."
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1767226260000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Abandoned",
+              "expired": true
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 4,
+          "at": 1767226260000,
+          "turn": 2,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 2,
+            "holdFor": 600000
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 5,
+          "at": 1767226260000,
+          "turn": 2,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "The turn before ran out."
+          }
+        },
+        {
+          "seq": 6,
+          "at": 1767226260000,
+          "turn": 2,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 2,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
     }
   ]
 }

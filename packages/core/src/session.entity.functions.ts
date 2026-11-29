@@ -1,11 +1,12 @@
-import { Match, Option, Order, Result } from "effect"
+import { Match, Option, Order, Predicate, Result, Schema } from "effect"
 import type { StoredEvent } from "./event.entity.js"
 import { TurnNumber } from "./ids.entity.js"
 import type { Seq, SessionId } from "./ids.entity.js"
 import { readJournal } from "./journal.entity.functions.js"
 import type { Journal, UnknownRecord } from "./journal.entity.js"
-import { JOURNAL_FORMAT, SessionRefused } from "./session.entity.js"
-import type { Branch, Free, Inspection, NewSession, SessionHeader, SessionState, TurnOpen } from "./session.entity.js"
+import { JOURNAL_FORMAT, SessionRefused, TurnStop } from "./session.entity.js"
+import type { Branch, Free, Inspection, NewSession, SessionHeader, SessionState, Stopped, TurnOpen } from "./session.entity.js"
+import type { TurnOutcome } from "./vocabulary.entity.js"
 import { KERNEL_VOCABULARY, turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
 
 /**
@@ -149,3 +150,32 @@ export const currentFormat = (header: SessionHeader): Result.Result<SessionHeade
 export const inspectionOf = (journal: Journal): Result.Result<Inspection, UnknownRecord | SessionRefused> =>
   Result.flatMap(currentFormat(journal.header), (header) =>
     Result.map(sessionStateOf(journal.events), (state) => ({ header, state, events: journal.events })))
+
+/**
+ * Why a turn was stopped, read from the end someone other than its own scope stored (ADR 0041, ADR 0044): a cancel's
+ * (`Interrupted`, `cancelled`), an expiry's (`Abandoned`, `expired`), or a recovery's (`Abandoned`). None for an end a
+ * turn's own scope stores.
+ *
+ * @public
+ */
+export const stopOfOutcome = (outcome: TurnOutcome): Option.Option<TurnStop> => Match.valueTags(outcome, {
+  Completed: () => Option.none(),
+  Failed: () => Option.none(),
+  Interrupted: (interrupted) => interrupted.cancelled === true ? Option.some("cancelled" as const) : Option.none(),
+  Abandoned: (abandoned) => Option.some(abandoned.expired === true ? "expired" as const : "recovered" as const),
+})
+
+/**
+ * Whether a failure is a turn stopped by someone other than its own scope, and why (ADR 0041): its cause, and whether
+ * its body began, read off the `NoOpenTurn` refusal the session plugin gives. Never match a refusal's message: none
+ * for any other failure, a refusal of a turn its own scope closed included.
+ *
+ * @public
+ */
+export const stopOf = (error: unknown): Option.Option<Stopped> =>
+  Predicate.isTagged(error, "SessionRefused") && Predicate.hasProperty(error, "reason") && error.reason === "NoOpenTurn" && Predicate.hasProperty(error, "stop")
+    ? Option.map(Schema.decodeUnknownOption(TurnStop)(error.stop), (stop) => ({
+      stop,
+      began: Predicate.hasProperty(error, "began") && typeof error.began === "boolean" ? Option.some(error.began) : Option.none(),
+    }))
+    : Option.none()

@@ -31,7 +31,10 @@ export const turnStartedEvent: StoredDefinition<TurnStartedData> = coreStoredEve
  * it: ADR 0041), or abandoned: closed by `Sessions.recover`, not by the
  * writer that opened it, which was gone. The reply is not here: a turn's
  * workflow records it. `cancelled` is an optional key, written only when
- * true: a reader that does not know it reads an interrupted turn.
+ * true: a reader that does not know it reads an interrupted turn. So is
+ * `expired` on `Abandoned`, written by a turn closed because its claim ran
+ * out (ADR 0044), never by a recovery: a reader that does not know it reads
+ * an abandoned turn.
  *
  * @public
  */
@@ -39,7 +42,7 @@ export const TurnOutcome = Schema.Union([
   Schema.TaggedStruct("Completed", {}),
   Schema.TaggedStruct("Failed", { reason: Schema.String }),
   Schema.TaggedStruct("Interrupted", { cancelled: Schema.optionalKey(Schema.Literal(true)) }),
-  Schema.TaggedStruct("Abandoned", {}),
+  Schema.TaggedStruct("Abandoned", { expired: Schema.optionalKey(Schema.Literal(true)) }),
 ])
 export type TurnOutcome = typeof TurnOutcome.Type
 

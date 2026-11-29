@@ -1,6 +1,6 @@
 import { Context } from "effect"
 import type { Effect, Schema } from "effect"
-import type { Decide, LiveDefinition, Noted, SessionId, StoredDraft, StoredEvent, TurnNumber, TurnOutcome } from "@xandreed/core"
+import type { Decide, LiveDefinition, Noted, SessionId, StoredDraft, StoredEvent, TurnNumber, TurnStop } from "@xandreed/core"
 
 /**
  * The open turn as a piece of its work holds it: the session and the turn,
@@ -28,10 +28,11 @@ export interface RunningTurn {
   /** Publish a live event about the turn: stored nowhere. */
   readonly publish: <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.Effect<void>
   /**
-   * How the turn ended, once someone other than its own scope closed it (`OpenSession.closed`, ADR 0041): what work
-   * under `open`, or in a turn another writer closed, races; a body `turn` runs is interrupted by its own plugin's cancel.
+   * Why the turn was stopped, once someone other than its own scope stopped it (`OpenSession.closed`, ADR 0041): what
+   * work under `open`, or in a turn another writer closed, races; a body `turn` runs is interrupted by its own plugin's
+   * cancel or expiry.
    */
-  readonly closed: Effect.Effect<TurnOutcome>
+  readonly closed: Effect.Effect<TurnStop>
 }
 
 /**

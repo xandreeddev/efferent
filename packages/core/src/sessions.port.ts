@@ -3,8 +3,7 @@ import type { Duration, Effect, Option, Schema, Scope } from "effect"
 import type { ListenerFailed, LiveDefinition, StoredDraft, StoredEvent } from "./event.entity.js"
 import type { SessionId, TurnNumber } from "./ids.entity.js"
 import type { Journal, JournalStorageError, UnknownRecord } from "./journal.entity.js"
-import type { InvalidSession, NewSessionInput, SessionHeader, SessionRefused } from "./session.entity.js"
-import type { TurnOutcome } from "./vocabulary.entity.js"
+import type { InvalidSession, NewSessionInput, SessionHeader, SessionRefused, TurnStop } from "./session.entity.js"
 
 /**
  * What a check-then-append decides, given the journal as it stands (ADR 0040): the record to append, if any, and
@@ -132,18 +131,22 @@ export interface OpenSession {
    */
   readonly publish: <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.Effect<void, ListenerFailed | SessionRefused>
   /**
-   * How the turn ended, once someone other than its own scope closed it
-   * (ADR 0041): at once for a `Sessions.cancel` of this plugin, and, for an
-   * end another writer stored (a cancel or a recovery of another process
-   * or another `Sessions`), when a write of this turn finds the journal
-   * closed. It never completes for a turn its own scope closes, a cancel
-   * asked while that close is under way included. A holder under `open`, or
-   * a turn whose end another writer stored, races its answer against it:
-   * once it completes, every write of the turn is refused (`NoOpenTurn`) and
-   * its close stores nothing. A body `turn` runs is interrupted by a cancel
-   * of its own plugin before it could see it complete.
+   * Why the turn was stopped, once someone other than its own scope stopped
+   * it (ADR 0041, `TurnStop`): `cancelled`, `expired` or `recovered`, at
+   * once for a cancel or an expiry of this plugin and, for an end another
+   * writer stored, when a write of this turn finds the journal closed (read
+   * from that end); `closing`, as the session plugin holding it begins to
+   * close, when its writes are let in for its `closeWait` more and refused
+   * once the plugin is gone. It never completes for a turn its own scope
+   * closes, a cancel asked while that close is under way included. A holder
+   * under `open`, or a turn whose end another writer stored, races its answer
+   * against it: once it completes for a stored end, every write of the turn
+   * is refused (`NoOpenTurn`, its `stop` saying why: `stopOf`) and its close
+   * stores nothing. A body `turn` runs is interrupted by a cancel or an
+   * expiry of its own plugin before it could see it complete, and `turn`
+   * fails with that refusal, its `began` saying whether the body ran.
    */
-  readonly closed: Effect.Effect<TurnOutcome>
+  readonly closed: Effect.Effect<TurnStop>
 }
 
 /**

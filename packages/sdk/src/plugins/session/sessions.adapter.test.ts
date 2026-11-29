@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Order, Ref, Result, Schedule, Scheduler, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import { Core, dataOf, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, Owner, Seq, SessionId, SessionRefused, Sessions, JournalStorage, JournalStorageError, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
+import { Core, dataOf, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, Owner, Seq, SessionId, SessionRefused, Sessions, JournalStorage, JournalStorageError, stopOf, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
 import type { Admit, OpenSession, StoredDraft, TurnOutcome } from "@xandreed/core"
 import { inProcessJournal } from "../journal-in-process/journal.adapter.js"
 import { sessions } from "./sessions.adapter.js"
@@ -219,7 +219,7 @@ describe("the end of a turn", () => {
       const outcome = yield* Deferred.await(closed)
       return { budget, cancelled, outcome, ends: yield* Ref.get(ends) }
     }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }))
-    expect(results).toEqual(budgets.map((budget) => ({ budget, cancelled: true, outcome: Option.some({ _tag: "Interrupted", cancelled: true }), ends: 1 })))
+    expect(results).toEqual(budgets.map((budget) => ({ budget, cancelled: true, outcome: Option.some("cancelled"), ends: 1 })))
   })
 })
 
@@ -591,8 +591,8 @@ describe("a turn whose writer is taken for gone", () => {
       return { ...recovered, after, outcomes: outcomes((yield* storage.read(id)).events), next: yield* host.turn(id, (session) => Effect.succeed(Number(session.turn))) }
     }))
     expect(result.closed).toEqual(Option.some(TurnNumber.make(1)))
-    expect(result.late).toMatchObject({ _tag: "SessionRefused", reason: "NoOpenTurn" })
-    expect(result.late.message).toMatch(/^turn 1 of session .+ is no longer open in the journal: another writer closed it$/)
+    expect(result.late).toMatchObject({ _tag: "SessionRefused", reason: "NoOpenTurn", stop: "recovered" })
+    expect(result.late.message).toMatch(/^turn 1 of session .+ was closed as abandoned by a recovery while it was held$/)
     expect(result.after).toEqual([STARTED, "plugin.notes.noted", ENDED])
     expect(result.outcomes).toEqual(["Abandoned"])
     expect(result.next).toBe(2)
@@ -775,7 +775,7 @@ describe("a cancelled turn (ADR 0041)", () => {
     }))
     expect(result.cancelled).toBe(true)
     expect(result.late).toMatchObject({ _tag: "SessionRefused", reason: "NoOpenTurn" })
-    expect(result.closed).toEqual(Option.some(CANCELLED))
+    expect(result.closed).toEqual(Option.some("cancelled"))
     expect(result.after).toEqual([STARTED, noted.name, ENDED])
     expect(result.last).toEqual({ turn: 1, outcome: CANCELLED })
     expect(result.next).toBe(2)
@@ -1068,13 +1068,13 @@ describe("a cancelled turn (ADR 0041)", () => {
       const host = yield* Effect.forkScoped(Effect.gen(function* () {
         const outcome = yield* turns.turn(id, (session) => Effect.andThen(Deferred.succeed(inside, undefined), session.closed))
         const next = yield* Effect.exit(turns.turn(id, (session) => Effect.succeed(Number(session.turn))))
-        return { outcome: outcome._tag, next: next._tag === "Success" ? next.value : "refused" }
+        return { outcome, next: next._tag === "Success" ? next.value : "refused" }
       }), { startImmediately: true })
       yield* Deferred.await(inside)
       yield* Effect.forkScoped(turns.cancel(id, TurnNumber.make(1)), { startImmediately: true })
       return { budget, ...(yield* Fiber.join(host)) }
     }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget))), { concurrency: 1 }))
-    expect(results).toEqual(budgets.map((budget) => ({ budget, outcome: "Interrupted", next: 2 })))
+    expect(results).toEqual(budgets.map((budget) => ({ budget, outcome: "cancelled", next: 2 })))
   })
 
   test("recovered by a caller cut short at any point, never leaves the session held, and the end it stored is handed over once, wherever the plugin is preempted", async () => {
@@ -1116,7 +1116,7 @@ describe("a cancelled turn (ADR 0041)", () => {
       }))
       return { ...held, next: yield* writer.turn(id, (session) => Effect.succeed(Number(session.turn))) }
     }))
-    expect(result).toEqual({ theirs: true, mine: false, closed: Option.some({ _tag: "Interrupted", cancelled: true }), next: 2 })
+    expect(result).toEqual({ theirs: true, mine: false, closed: Option.some("cancelled"), next: 2 })
   })
 
   test("cancelled by a check-then-append's decision of its own, is refused as busy rather than waiting for itself", async () => {
@@ -1254,9 +1254,9 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
       return { turn, held, names: yield* names(id), ends }
     }).pipe(Effect.provide(TestClock.layer())))
     expect(result.turn).toBe(2)
-    expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Abandoned" } })
+    expect(result.held).toEqual({ late: "NoOpenTurn", closed: "expired" })
     expect(result.names).toEqual([STARTED, noted.name, ENDED, STARTED, ENDED])
-    expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
+    expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned", expired: true } }, { turn: 2, outcome: { _tag: "Completed" } }])
   })
 
   test("found past it by its holder's own write under open, frees its session for the same plugin's next turn while the holder still holds it: its end heard once, and the holder's close doing nothing", async () => {
@@ -1285,9 +1285,9 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
     }).pipe(Effect.provide(TestClock.layer())))
     expect(result.late).toBe("NoOpenTurn")
     expect(result.next).toBe(2)
-    expect(result.closed).toEqual({ _tag: "Abandoned" })
+    expect(result.closed).toEqual("expired")
     expect(result.names).toEqual([STARTED, noted.name, ENDED, STARTED, ENDED])
-    expect(result.heard).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
+    expect(result.heard).toEqual([{ turn: 1, outcome: { _tag: "Abandoned", expired: true } }, { turn: 2, outcome: { _tag: "Completed" } }])
   })
 
   test("a millisecond short of it, still holds the session: the other's turn is busy, and the holder's write is stored", async () => {
@@ -1321,11 +1321,14 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
         yield* write(session)
         return "returned"
       })))
-      return { ended: endedAs(ended), writes: yield* Ref.get(writes), last: (yield* storage.read(id)).events.at(-1)?.data }
+      const stop = Exit.match(ended, { onSuccess: () => Option.none(), onFailure: (cause) => Option.flatMap(Cause.findErrorOption(cause), stopOf) })
+      return { ended: endedAs(ended), stop, writes: yield* Ref.get(writes), last: (yield* storage.read(id)).events.at(-1)?.data }
     }).pipe(Effect.provide(TestClock.layer())))
     expect(result.ended).toBe("NoOpenTurn")
+    // The refusal says why, and that the body began.
+    expect(result.stop).toEqual(Option.some({ stop: "expired", began: Option.some(true) }))
     expect(result.writes).toEqual(["stored", "stored"])
-    expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Abandoned" } })
+    expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Abandoned", expired: true } })
   })
 
   /** What is stored of turn `turn` at or past its deadline, its end aside: nothing, when the store held the claim. */
@@ -1349,10 +1352,10 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
       const events = (yield* storage.read(id)).events
       return { held, names: events.map((event): string => event.name), past: pastItsClaim(events, 1), last: events.at(-1)?.data }
     }).pipe(Effect.provide(TestClock.layer())))
-    expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Abandoned" } })
+    expect(result.held).toEqual({ late: "NoOpenTurn", closed: "expired" })
     expect(result.names).toEqual([STARTED, noted.name, ENDED])
     expect(result.past).toEqual([])
-    expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Abandoned" } })
+    expect(result.last).toEqual({ turn: 1, outcome: { _tag: "Abandoned", expired: true } })
   })
 
   test("a check-then-append whose decision takes it past it stores nothing of the decision: the turn is ended as abandoned", async () => {
@@ -1370,7 +1373,7 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
       const events = (yield* storage.read(id)).events
       return { held, names: events.map((event): string => event.name), past: pastItsClaim(events, 1) }
     }).pipe(Effect.provide(TestClock.layer())))
-    expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Abandoned" } })
+    expect(result.held).toEqual({ late: "NoOpenTurn", closed: "expired" })
     expect(result.names).toEqual([STARTED, ENDED])
     expect(result.past).toEqual([])
   })
@@ -1544,7 +1547,7 @@ describe("a turn's claim (ADR 0044), on a test clock", () => {
       yield* Fiber.join(stopping)
       return yield* Fiber.join(turn)
     }).pipe(Effect.provide(TestClock.layer())))
-    expect(result).toEqual({ _tag: "Abandoned" })
+    expect(result).toEqual("expired")
   })
 
   test("of no time, or of a time that never ends, dies where the layer is built", async () => {
@@ -1851,7 +1854,7 @@ describe("a session plugin whose scope closed (the plugin is gone)", () => {
     expect(result).toEqual({ opened: "JournalStorageError Unavailable", journal: [STARTED, ENDED], stream: [STARTED, ENDED] })
   })
 
-  test("refuses a turn's append, a check-then-append and a publish once it is gone, typed, before the store is asked", async () => {
+  test("refuses a turn's append, a check-then-append and a publish once it is gone, typed and stopped as closing, before the store is asked: its closed told it so as the close began", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const { turns, core, storage, close, pause } = yield* closable({ closeWait: "50 millis" })
       const id = yield* turns.create({ owner })
@@ -1869,12 +1872,21 @@ describe("a session plugin whose scope closed (the plugin is gone)", () => {
       yield* Effect.yieldNow
       return {
         refused: [gone(append), gone(transact), gone(publish)],
+        stops: [append, transact, publish].map((error) => Option.map(stopOf(error), (stopped) => stopped.stop)),
+        closed: yield* session.closed,
         asked: (yield* Ref.get(asked)) - before,
         journal: (yield* storage.read(id)).events.map((event): string => event.name),
         stream: yield* heard,
       }
     })).pipe(Effect.timeout("2 seconds")))
-    expect(result).toEqual({ refused: ["JournalStorageError Unavailable", "JournalStorageError Unavailable", "SessionRefused NoOpenTurn"], asked: 0, journal: [STARTED], stream: [STARTED] })
+    expect(result).toEqual({
+      refused: ["SessionRefused NoOpenTurn", "SessionRefused NoOpenTurn", "SessionRefused NoOpenTurn"],
+      stops: [Option.some("closing"), Option.some("closing"), Option.some("closing")],
+      closed: "closing",
+      asked: 0,
+      journal: [STARTED],
+      stream: [STARTED],
+    })
   })
 
   test("refuses a note, a turn, a recovery and a cancel once it is gone, typed, storing nothing", async () => {

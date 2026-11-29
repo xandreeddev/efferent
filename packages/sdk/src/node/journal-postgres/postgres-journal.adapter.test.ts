@@ -548,7 +548,7 @@ describe("several instances of a host over one database", () => {
     }))
     expect(result.busy).toMatchObject({ _tag: "SessionRefused", reason: "SessionBusy" })
     expect(result.cancelled).toBe(true)
-    expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Interrupted", cancelled: true } })
+    expect(result.held).toEqual({ late: "NoOpenTurn", closed: "cancelled" })
     expect(result.next).toBe(2)
     expect(result.names).toEqual([turnStartedEvent.name, noted.name, turnEndedEvent.name, turnStartedEvent.name, turnEndedEvent.name])
     expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Interrupted", cancelled: true } }, { turn: 2, outcome: { _tag: "Completed" } }])
@@ -576,9 +576,9 @@ describe("several instances of a host over one database", () => {
     expect(result.busy).toMatchObject({ _tag: "SessionRefused", reason: "SessionBusy" })
     expect(result.start).toEqual({ turn: 1, holdFor: 400 })
     expect(result.next).toBe(2)
-    expect(result.held).toEqual({ late: "NoOpenTurn", closed: { _tag: "Abandoned" } })
+    expect(result.held).toEqual({ late: "NoOpenTurn", closed: "expired" })
     expect(result.pastClaim).toEqual([])
-    expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned" } }, { turn: 2, outcome: { _tag: "Completed" } }])
+    expect(result.ends).toEqual([{ turn: 1, outcome: { _tag: "Abandoned", expired: true } }, { turn: 2, outcome: { _tag: "Completed" } }])
   }, 30_000)
 
   test.skipIf(off)("take notes and queued input across instances: a note and an input queued by one while the other's turn runs are stored beside it, and the next turn of the other takes the input once", async () => {

@@ -45,7 +45,9 @@ import { missingRecords, SUMMARY_BUDGET, SUMMARY_PRESSURE, summaryPressure } fro
  * and marked `cancelled`. A third holds an input queued while it was free
  * (`plugin.queue.queued`, ADR 0042) and taken as its next turn's message, a
  * `conversation.user.message` naming it in `queued`. A fourth holds a turn
- * run under a claim (ADR 0044): its start records the hold, `holdFor`.
+ * run under a claim (ADR 0044): its start records the hold, `holdFor`. A
+ * fifth holds a turn held past its claim, closed by the next turn as
+ * abandoned and marked `expired` (ADR 0041's stop of a turn).
  *
  * The recorder refuses to write a recording that misses any kind of record
  * of `REQUIRED` (scripts/journal-fixture-coverage.ts), naming each, or whose
@@ -72,15 +74,19 @@ if (existsSync(target) && !(unreleased && force)) {
 
 const epoch = 1_767_225_600_000
 const realClock = Clock.Clock.defaultValue()
-const fixedClock: Clock.Clock = {
-  currentTimeMillisUnsafe: () => epoch,
-  currentTimeMillis: Effect.succeed(epoch),
-  currentTimeNanosUnsafe: () => BigInt(epoch) * 1_000_000n,
-  currentTimeNanos: Effect.succeed(BigInt(epoch) * 1_000_000n),
-  monotonicTimeNanosUnsafe: () => BigInt(epoch) * 1_000_000n,
-  monotonicTimeNanos: Effect.succeed(BigInt(epoch) * 1_000_000n),
+/** A clock that stands at `at`, its sleeps the real clock's. */
+const standingAt = (at: number): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => at,
+  currentTimeMillis: Effect.succeed(at),
+  currentTimeNanosUnsafe: () => BigInt(at) * 1_000_000n,
+  currentTimeNanos: Effect.succeed(BigInt(at) * 1_000_000n),
+  monotonicTimeNanosUnsafe: () => BigInt(at) * 1_000_000n,
+  monotonicTimeNanos: Effect.succeed(BigInt(at) * 1_000_000n),
   sleep: (duration) => realClock.sleep(duration),
-}
+})
+const fixedClock = standingAt(epoch)
+/** Eleven minutes after `epoch`: past the claim of ten minutes the recording's claimed turns are held under. */
+const laterClock = standingAt(epoch + 11 * 60_000)
 
 /* ── the host's tools ── */
 
@@ -195,6 +201,14 @@ const record = (directory: string) => Effect.gen(function* () {
     const claimed = Context.get(yield* Layer.build(sessions({ mintId, claim: { holdFor: "10 minutes" } }).pipe(Layer.provide(Layer.succeedContext(yield* Effect.context<Core | JournalStorage>())))), Sessions)
     const held = yield* claimed.create({ owner: "fixture-claimed" })
     yield* claimed.turn(held, (session) => session.append(userMessage("Keep this turn to ten minutes.")))
+    // A turn held past its claim (ADR 0044), in a conversation of its own: the next turn, eleven minutes on, closes it
+    // as abandoned and marked `expired`, then runs.
+    const lapsed = yield* claimed.create({ owner: "fixture-expired" })
+    yield* Effect.scoped(Effect.gen(function* () {
+      const session = yield* claimed.open(lapsed)
+      yield* session.append(userMessage("Hold this turn and never end it."))
+      yield* Effect.provideService(claimed.turn(lapsed, (next) => next.append(userMessage("The turn before ran out."))), Clock.Clock, laterClock)
+    }))
     const storage = yield* JournalStorage
     const headers = yield* storage.list
     return yield* Effect.forEach(headers, (header) => storage.read(header.id), { concurrency: 1 })
