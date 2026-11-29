@@ -253,10 +253,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   optional key `holdFor`; no format change): every instance judges a turn
   by the hold its start records, and a start with none never expires. Past
   it, the next `open`, `turn` or `note` of the session, on any instance
-  built with a claim, closes the turn as `Abandoned` (stored and announced
-  as any end) and goes on, and the holder's next write is refused
-  (`NoOpenTurn`) while its `closed` completes with `Abandoned`; a body that
-  returns past it ends `Abandoned`. Each write of the turn is asked of the
+  built with a claim, closes the turn as `Abandoned`, marked `expired`
+  (stored and announced as any end), and goes on, and the holder's next
+  write is refused (`NoOpenTurn`) while its `closed` completes with
+  `expired`; a body that returns past it ends `Abandoned`, `expired`. Each write of the turn is asked of the
   store `before` the deadline (`AppendOptions`), which every stock store
   decides in the step that stores it, so nothing of a turn but its end is
   stored past its claim. A turn of a plugin that another writer closed is
@@ -270,8 +270,37 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   by one reaching the other's turn, a claim run out by the database's clock
   letting the other take the session as the holder's write races it, and a
   feed on one following what the other writes, by its poll.
+- `@xandreed/core` and `@xandreed/sdk`: a stopped turn says why (ADR 0041,
+  amended). `TurnStop` is `cancelled`, `expired`, `recovered` or `closing`;
+  a refusal of a stopped turn is `NoOpenTurn` with the new optional fields
+  `stop` and, for `turn`'s caller, `began` (whether its body ran); `stopOf(error)`
+  reads both off any failure (`Stopped`), and `stopOfOutcome` the cause an
+  end says. A held turn is told `closing` as its plugin begins to close, its
+  writes refused saying so once the plugin is gone. An expiry's end is
+  `Abandoned` with the new optional key `expired` (no format change; a reader
+  that does not know it reads an abandoned turn). The sessions kit checks
+  each cause (`stop-cancelled`, `stop-recovered`, `stop-expired` for a
+  subject that `claims`, `stop-closing` for one that `closes`, the new
+  `SessionsSubject.closes`).
+- `@xandreed/sdk/node`: `postgresJournal({ timeouts: { statement, lock } })`
+  (`PostgresTimeouts`, 30 and 10 seconds by default): each of the journal's
+  own transactions sets `statement_timeout` and `lock_timeout` for itself,
+  so a call held past either fails as `Unavailable` having committed
+  nothing; inside the host's transaction it sets none. And
+  `postgresJournal({ clock: "effect" })`: stamps, `now` and an append's
+  `before` by Effect's `Clock` instead of the database's (the default,
+  `"database"`).
 
 ### Changed
+
+- **Breaking** `@xandreed/core`: `OpenSession.closed` (and the sdk's
+  `RunningTurn.closed`) completes with a `TurnStop` instead of the end's
+  `TurnOutcome`. **Migration**: read the cause (`"cancelled"`, `"expired"`,
+  `"recovered"`, `"closing"`) instead of the outcome's tag; a host that
+  matched `NoOpenTurn` by its message reads `stopOf(error)` instead.
+- `@xandreed/sdk`: an expiry of a turn of this plugin stops a body `turn`
+  runs, as a cancel does, through the cancel's one step; a note asked from
+  outside the session that expires a turn returns once its end was heard.
 
 - `@xandreed/sdk/node`: `openAiCompatibleModel`'s `generateText` sends one
   request with no `stream` and reads the `chat.completion` whole, where it

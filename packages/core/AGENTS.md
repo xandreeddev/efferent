@@ -235,7 +235,8 @@ kernel's rules:
 - A turn's claim may expire (ADR 0044): a plugin built with a
   `SessionClaim` (`holdFor`) records the hold in its turns' starts
   (`core.session.turn.started`'s optional `holdFor`, in milliseconds; none,
-  never expires), and closes as `Abandoned`, at the next `open`, `turn` or
+  never expires), and closes as `Abandoned` marked `expired` (an optional
+  key, so no format change), at the next `open`, `turn` or
   `note` of the session, a turn open past its start's `at` plus the hold that
   start records, by the store's `now`, as a cancel closes one: its end
   stored and put in line in the cancel's one step, the turn marked closed
@@ -250,6 +251,17 @@ kernel's rules:
   back as much), so its checks need no sleep and run over any clock:
   `expiry-held`, `expiry`, `expiry-write`, with the careless `unclaimed`,
   `aheadClock` and `halfClaim` in `kits.test.ts`.
+- A stop says why (ADR 0041, amended). `TurnStop` is `cancelled`,
+  `expired`, `recovered` or `closing`: `OpenSession.closed` completes with
+  it, and a refusal of the stopped turn is `NoOpenTurn` with optional
+  `stop` and, for `turn`'s caller, `began` (whether the body ran).
+  `stopOf(error)` reads both (`Stopped`), `stopOfOutcome` the cause of an
+  end someone other than the turn's scope stored; never match a refusal's
+  message. A turn its own scope closed has no stop. The sessions kit checks
+  `stop-cancelled`, `stop-recovered`, `stop-expired` (a subject that
+  `claims`) and `stop-closing` (a subject that `closes`: built in the scope
+  the kit closes), each with a careless subject that loses that cause alone
+  in `kits.test.ts`.
 - A host may admit a turn (ADR 0045): `Admit`, given the append of a turn's
   start and its `Admission` (the session and the turn it would open), runs
   it or refuses with `SessionRefused` `NotAdmitted` in the host's words; a

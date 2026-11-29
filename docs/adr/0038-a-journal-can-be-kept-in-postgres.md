@@ -50,6 +50,13 @@ case its tests hold. What is missing is a store whose refusal of that append hol
   build of layers at once under each default. A serialization failure that still reaches the store (a host's
   transaction, below) stays `Unavailable`: it says the database refused the transaction, not that the place was
   taken.
+- **Each of its own transactions bounds itself** (amended with ADR 0041's rule that a store bounds its own calls): it
+  begins with `SET LOCAL statement_timeout` and `SET LOCAL lock_timeout` (`timeouts: { statement, lock }`, 30 and 10
+  seconds unless the host gives its own; a bound that is no finite duration above zero is a defect where the layer is
+  built), so a call held past either (a row another connection locked, a statement that runs long) fails as
+  `Unavailable` with the database having rolled it back: never committed after its caller was told it failed. Inside
+  the host's own transaction it sets nothing: the host's bounds are the host's (a test reads them back unchanged).
+  A test holds an event row's lock on another connection and finds the append refused within each bound.
 - **A call made inside the host's own transaction joins it.** On the same client, an append or a branch inside the
   host's `sql.withTransaction` is a savepoint of it, at the host's isolation: not committed when it returns, and
   committed or rolled back with the host's transaction, so a host may put a turn's claim beside its own writes.
@@ -60,6 +67,7 @@ case its tests hold. What is missing is a store whose refusal of that append hol
 - **No process lock.** The store has many writers, and the turn's claim is what refuses the second of two that race
   to open a turn of one session (`SessionBusy`), across processes as in one; a test races two stacks, each on its
   own pool, whose reads are held until both read the journal free.
+- **The clock is the database's** unless the host asks for Effect's (`clock: "effect"`, ADR 0043, amended).
 - **A dead writer's turn is the host's to close.** No process holds the store, so nothing tells a live writer from a
   dead one: a turn whose writer died stays open, and its session busy, until the host calls `Sessions.recover`,
   when it knows that writer is gone (a request that timed out, an instance it saw stop). `recoverTurns` at a process's

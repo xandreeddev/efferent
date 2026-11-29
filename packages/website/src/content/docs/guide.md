@@ -1117,10 +1117,10 @@ session, a tool or a memory, publishes a live fact about its turn with
 ```ts
 const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
   yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
-  yield* gone
+  yield* goneFor(open)                                            // nothing more once the plugin is gone: stopped, closing
   const inside = yield* insideOf(open.id)
   const kept = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
-    if (yield* Ref.get(open.closed)) return yield* Effect.fail(closedHere(open))
+    if (yield* Ref.get(open.closed)) return yield* closedHere(open)
     // In the journal, after any note before it, before the turn's claim runs out (ADR 0044), and in line to be announced.
     return yield* withinClaim(open, store(open, event, false, told(!waits(inside)), open.deadline))
   }))
@@ -1192,13 +1192,19 @@ stopped through its journal too, whoever holds it (ADR 0041):
 `cancelled: true`, announces it and gives true, or false and stores
 nothing for a free session, another turn's number or a turn that closed
 by then. It does not refuse a turn this plugin holds. The turn's
-`session.closed` (also on `RunningTurn`) completes with that outcome: at
-once for a cancel of the same plugin, and for another writer's end (a
-cancel or a recovery of another process or another `Sessions`) at the
-turn's next write, which is refused (`NoOpenTurn`). A body `turn` runs is
-interrupted by a cancel of its own plugin, and `turn` fails with
-`NoOpenTurn`; a holder under `open`, or a turn another writer closed,
-races its answer against `closed`; the turn's close stores nothing. A cancel returns
+`session.closed` (also on `RunningTurn`) completes with why it was
+stopped, `TurnStop`: `cancelled`, `expired` (its claim ran out, below),
+`recovered` or `closing` (the session plugin holding it is closing): at
+once for a cancel or an expiry of the same plugin, and for another writer's
+end (a cancel, an expiry or a recovery of another process or another
+`Sessions`) at the turn's next write, which is refused (`NoOpenTurn`). A
+body `turn` runs is interrupted by a cancel or an expiry of its own plugin,
+and `turn` fails with `NoOpenTurn`; a holder under `open`, or a turn
+another writer closed, races its answer against `closed`; the turn's close
+stores nothing. Every refusal of a stopped turn carries the cause (`stop`)
+and, to `turn`'s caller, whether the body began (`began`); a host reads
+them with `stopOf(error)`, an `Option` of both, never by matching a tag or
+a message. A cancel returns
 once the end was handed over and the session is free, so a host that stops a
 turn and then sends the next message opens the next turn. A cancel's end
 is in the session's line of announcements after every event stored or said
@@ -2173,9 +2179,11 @@ key of `core.session.turn.started`), and every instance judges the turn by
 it, whatever claim it was built with; a start with no hold, written with no
 claim, never expires. Past it, the next `open`, `turn` or `note` of the
 session, on any instance built with a claim, closes the turn as
-`Abandoned`, announced as any end, and goes on. The holder learns it at its
-next write, which is refused (`NoOpenTurn`) while its `closed` completes
-with `Abandoned`; a body that returns past it is ended `Abandoned` too. Each
+`Abandoned` marked `expired`, announced as any end, and goes on, a body
+`turn` runs on this instance stopped as a cancel stops it. The holder
+learns it at its next write, which is refused (`NoOpenTurn`, `stop:
+expired`) while its `closed` completes with `expired`; a body that returns
+past it is ended `Abandoned`, `expired`, too. Each
 write of a turn asks the store to keep it only before the deadline
 (`JournalStorage.append`'s `before`), and the store decides in the step that
 would store it, by the clock it stamps with: a `transact` that decided for

@@ -28,6 +28,10 @@ store shares is the store's.
   transaction, after the place is checked and before the insert, so `at` is the database's time too: across writers,
   `at` follows the database's one clock. `clock_timestamp()`, not `now()`: inside a host's transaction `now()` is the
   time the transaction began, which can be long before the append.
+- **Or Effect's, when the host says so.** `postgresJournal({ clock: "effect" })` stamps `at`, tells `now` and holds an
+  append's `before` by Effect's `Clock` instead, all three by the one clock, so a host that pins or moves its clock
+  (`TestClock`) moves the store's; the default is `"database"`. A host whose writers do not share one clock keeps the
+  default: claims that expire compare their clocks otherwise. Both kits run over either (`clock`, `deadline`).
 - **The other stores read Effect's `Clock`**, as their appends already did: one process (or one tab) writes them, and
   its clock is the store's. A test that moves Effect's clock (`TestClock`) moves theirs.
 - **The storage kit checks it (`clock`):** an append's `at`, as returned and as read back, lies between `now` read

@@ -51,6 +51,7 @@ interface OpenAiCompatibleTimeouts
 interface OtlpSpanPolicy
 interface OtlpTelemetryOptions
 interface PostgresJournalOptions
+interface PostgresTimeouts
 interface ProcessShellOptions
 interface SqliteJournalOptions
 interface SseNodePeerOptions

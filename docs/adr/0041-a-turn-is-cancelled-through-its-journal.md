@@ -233,6 +233,38 @@ cancel of this plugin closes one (its writes refused, its close storing, announc
 announced here and the session freed), unless the turn's own scope is closing it; the cancel stored nothing and still
 gives false.
 
+## A stop says why (amended)
+
+A host had no one signal that a turn was stopped, or why: `closed` gave the end's outcome, a cancel's or a recovery's
+(an expiry's was a recovery's, ADR 0044), and a refusal was `NoOpenTurn` in words. A stop now has a cause, declared
+once, `TurnStop`: `cancelled` (a cancel, of this plugin or of another writer), `expired` (the turn's claim ran out, ADR
+0044), `recovered` (a recovery closed it under its writer) or `closing` (the session plugin holding it is closing).
+The turn records the first cause it is given (`Turn.stop`); `closed` completes with it, and every refusal of the turn
+after it is `NoOpenTurn` carrying it as `stop`, with `began` on a refusal `turn`'s caller gets: false when the turn
+was stopped before its body ran (while it opened), true when its body was stopped running. `stopOf(error)` reads both
+off any failure (`Stopped`), so a host never matches a tag or a message. An expiry's end is `Abandoned` marked
+`expired`, an optional key as `cancelled` is on `Interrupted`, so a holder tells it from a recovery's; a reader of
+0.24.0 reads an abandoned turn, and today's reads 0.24.0's abandoned end as a recovery's. `NoOpenTurn` stays the reason,
+with optional fields: most hosts compared the reason, and a new one would have stopped matching silently.
+
+| Stopped by | `closed` gives | `turn` fails with | A later write gets | `began` |
+|---|---|---|---|---|
+| a cancel of this plugin | `cancelled`, at once | `NoOpenTurn`, `stop: cancelled` | `NoOpenTurn`, `stop: cancelled` | true for a running body, false for one that never ran |
+| a cancel of another writer | `cancelled`, at the holder's next write | the body runs on; its next write is refused | `NoOpenTurn`, `stop: cancelled` | not said |
+| an expiry here (the holder's own write past the claim, or the next `open`, `turn` or `note`) | `expired`, at once | `NoOpenTurn`, `stop: expired` | `NoOpenTurn`, `stop: expired` | as for a cancel here |
+| an expiry by another writer | `expired`, at the holder's next write | the body runs on; its next write is refused | `NoOpenTurn`, `stop: expired` | not said |
+| a recovery (another writer's, while the holder lives) | `recovered`, at the holder's next write | the body runs on; its next write is refused | `NoOpenTurn`, `stop: recovered` | not said |
+| the plugin closing | `closing`, as the close begins | the body runs on within `closeWait` | let in until the plugin is gone, then `NoOpenTurn`, `stop: closing` | not said |
+| its own scope | never | the body's own exit | `NoOpenTurn`, no `stop` | none |
+| its body returning past its claim | never | the body's own exit; the end is stored `Abandoned`, `expired` | none: the turn is closed | none |
+
+The last two are no stop: nobody but the turn's scope closed it. A cancel of another writer, an expiry by another
+writer and a recovery reach a body under `turn` only at its next write, which is refused: the journal is the only
+channel between processes, and the holder's plugin interrupts only a body it stopped itself. The sessions kit checks
+each cause (`stop-cancelled`, its body stopped running and before it ran, and another writer's cancel under a holder;
+`stop-recovered`; `stop-expired` for a subject that `claims`; `stop-closing` for one that `closes`, which builds its
+plugin in the scope the kit closes), and a careless subject that loses one cause fails that check alone.
+
 ## Consequences
 
 - A host stops a turn from anywhere that reaches its store: a request handler beside the one that runs the turn calls

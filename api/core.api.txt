@@ -50,6 +50,7 @@ const TurnNumber
 const TurnOpen
 const TurnOutcome
 const TurnStartedData
+const TurnStop
 const Usage
 const UserMessage
 const UserMessageData
@@ -84,6 +85,8 @@ const outcomeOf
 const readJournal
 const sessionStateOf
 const sessionsConformance
+const stopOf
+const stopOfOutcome
 const stored
 const storedEvent
 const taggedWith
@@ -114,6 +117,7 @@ interface PublishOptions
 interface SessionClaim
 interface SessionsSubject
 interface SessionsSubjectOptions
+interface Stopped
 interface StoredDefinition
 type Admit
 type AnnouncedEvent
@@ -163,6 +167,7 @@ type TurnNumber
 type TurnOpen
 type TurnOutcome
 type TurnStartedData
+type TurnStop
 type Usage
 type UserMessage
 type UserMessageData

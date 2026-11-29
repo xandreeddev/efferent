@@ -35,13 +35,18 @@ alone.
   does not know it reads the start as before.
 - **The next `open`, `turn` or `note` of an expired session closes it**, in a plugin built with a claim (one built
   without looks at no deadline and takes not a step more). It stores `core.session.turn.ended` with the outcome
-  `Abandoned`, announced as any end is, and goes on: the `open` or `turn` opens the next turn, the note is taken on the
-  free session. It reads the store's `now` only when the journal holds a turn open whose start records a hold. It goes
-  the way a cancel goes (ADR 0041), with `Abandoned` for `cancelled`: a turn of another writer is closed and announced
-  as `recover` closes one; a turn this plugin holds has its `closed` completed at once, its writes refused and its
-  close storing nothing, and the session is freed before the end reaches the background; a turn of this plugin opening
-  or closing is `SessionBusy` to an `open` (a note goes on beside it). A note does not wait for an end of the session
-  this plugin is announcing: a waiting listener of that end may be the one asking for it.
+  `Abandoned` marked `expired` (an optional key, as `cancelled` is on `Interrupted`, so a holder tells it from a
+  recovery's: ADR 0041, amended), announced as any end is, and goes on: the `open` or `turn` opens the next turn, the
+  note is taken on the free session. It reads the store's `now` only when the journal holds a turn open whose start
+  records a hold. It goes the way a cancel goes (ADR 0041), with `Abandoned` for `cancelled`, through the cancel's one
+  uninterruptible step (`closeHeld`: the end stored, the turn marked closed, the end put in line): a turn of another
+  writer is closed and announced as `recover` closes one; a turn this plugin holds has its `closed` completed at once
+  (`expired`), its writes refused and its close storing nothing, a body `turn` runs is stopped through the body's
+  phase as a cancel stops it (`turn` failing `NoOpenTurn`, `stop: expired`, `began: true`), a holder under `open` is
+  not interrupted, and the session is freed before the end reaches the background; a turn of this plugin opening or
+  closing is `SessionBusy` to an `open` (a note goes on beside it). A note asked from inside the session (a waiting
+  listener of one of its announcements, by its fiber) does not wait for the end it put in line, which may be waiting
+  for that listener; one asked from anywhere else waits for it, so the session is free when it returns.
 - **A turn of this plugin that another writer closed is taken back here.** Its body may still run, and its session
   would stay held here for good when the body waits on something other than a write. The next `open`, `turn` or `note`
   of the session finds the journal no longer holds the turn open and closes it here with that writer's end: its
@@ -58,14 +63,15 @@ alone.
   still stored before the end, at the place before it, since whoever stores the end conflicts with it on that place and
   reads the journal again. The start, notes and an `Abandoned` end carry no deadline.
 - **The holder learns it at its next write.** A write of a turn the store refused as past the deadline is refused
-  (`NoOpenTurn`) and its `closed` completes with `Abandoned`. When no one closed the turn yet, the holder stores the end
-  itself and closes the turn as a cancel of its plugin would: the end announced at once on a fiber of the plugin, the
-  session freed, the holder's close storing, announcing and freeing nothing, so the next turn of the session opens
-  while the holder's body still runs (a start still being announced leaves the end's announcement to the holder's
-  close). Storing that end and completing `closed` are one step no interrupt cuts. When another writer closed it, the
-  write finds the journal closed, as after any other writer's end, and the holder's close adopts that end and
-  announces it. A body that writes nothing learns it at its close: its end is asked before the deadline and, refused,
-  stored `Abandoned` instead: the journal says the same whoever closes the turn first.
+  (`NoOpenTurn`, `stop: expired`) and its `closed` completes with `expired`. When no one closed the turn yet, the
+  holder stores the end itself and closes the turn as a cancel of its plugin would, in the same uninterruptible step
+  (`expire`, through `closeHeld`): the end put in line, the session freed, a body `turn` runs stopped, the holder's
+  close storing, announcing and freeing nothing, so the next turn of the session opens at once. When another writer
+  closed it, the write finds the journal closed, as after any other writer's end (`closed` giving `expired` or
+  `recovered`, by the end's mark), and the holder's close adopts that end and announces it. A body that writes nothing
+  and returns past its deadline learns nothing: its end is asked before the deadline and, refused, stored `Abandoned`,
+  `expired` instead, the journal saying the same whoever closes the turn first; its caller gets the body's own exit,
+  since nobody but its scope closed it.
 - **No renewal.** A turn's writes do not move its deadline: `holdFor` is the run's whole deadline, counted from the
   start. A renewal by "its own writes" cannot be read from the journal: the envelope names no writer (ADR 0040), so a
   note beside the turn, any other writer's, would renew it as well; and a turn that writes now and then but never ends
@@ -75,14 +81,17 @@ alone.
   asked to be stored before now is refused (`PastDeadline`) and stores nothing. The sessions kit, for a subject that
   says its plugin takes the kit's claim (`claims`): a minute short of the deadline, the session is busy to another
   turn, and the holder's writes and a note beside it are stored, and another writer's turn whose start records no hold
-  is never closed (`expiry-held`); past it, a turn of the plugin is closed `Abandoned` by the next turn, heard once,
+  is never closed (`expiry-held`, the holder under `open`, which no expiry interrupts); past it, a turn of the plugin
+  is closed `Abandoned` by the next turn, heard once, a body under `turn` stuck in its wait stopped and failing
+  `NoOpenTurn`,
   the holder's `closed` completing with it and its next write refused, and another writer's turn is judged by the hold
   its start records, a note past the kit's claim stored beside it and the next note past its own closing it
   (`expiry`); a holder's own write past the deadline is refused and its `closed` completes, the end stored `Abandoned`,
   and a body that returns past its deadline is closed `Abandoned` (`expiry-write`). The kit moves time through the
   store it hands the plugin (`around`): its `now` runs ahead by what the check says has passed, and a deadline asked of
   the store through it is moved back by as much, so the checks need no sleep and run over a database's clock as over
-  Effect's.
+  Effect's. The stop's own check, `stop-expired`, holds that the holder's write is refused saying `expired` and its
+  `closed` gives `expired`, whether its own write found it past or another writer expired it (ADR 0041, amended).
 
 ## Consequences
 
