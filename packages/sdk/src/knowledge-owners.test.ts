@@ -711,6 +711,18 @@ describe("an erased turn stays erased (ADR 0048)", () => {
     // The erasures: the owner's, a source's and a conversation's, each stopped as it opens.
     expect(await run({ turns: [3] }, Effect.andThen(curated, eraseKnowledgeOf(ownerA)))).toEqual({ ended: opening, turns: 3, after: Option.some(undefined) })
     expect(await run({ turns: [3] }, Effect.flatMap(curated, (session) => eraseSources(session, [SourceId.make("s1")])))).toEqual({ ended: opening, turns: 3, after: Option.some(undefined) })
+    const conversation = Effect.gen(function* () {
+      const as = yield* talk(ownerA, "Person A has a parrot called Pip.")
+      yield* keepTurn(as, 1)
+      return as
+    })
+    expect(await run({ turns: [3] }, Effect.flatMap(conversation, (as) => Effect.flatMap(ownedKnowledgeSession(ownerA), (session) => eraseConversation(session, as)))))
+      .toEqual({ ended: opening, turns: 3, after: Option.some(undefined) })
+    // A stop told at the erasure's read of its turn before it redacts, the tombstone stored: it redacts nothing, and
+    // `finishErasures` carries the erasure out.
+    expect(await run({ turns: [3], transact: 1 }, Effect.flatMap(curated, (session) => eraseSources(session, [SourceId.make("s1")])), {
+      after: Effect.map(Effect.flatMap(ownedKnowledgeSession(ownerA), finishErasures), (left) => left > 0),
+    })).toEqual({ ended: "stopped: expired, began unsaid", turns: 3, after: Option.some(true) })
     // `finishErasures` of a redaction the store refused, stopped; the next one carries it out.
     expect(await run({ turns: [4] }, Effect.flatMap(curated, (session) => Effect.andThen(Effect.exit(eraseSources(session, [SourceId.make("s1")])), finishErasures(session))), {
       base: storeOver(failsOnce),
@@ -722,6 +734,7 @@ describe("an erased turn stays erased (ADR 0048)", () => {
     expect(await run({ turns: [3] }, Effect.andThen(curated, eraseOwnedSources(ownerA, [SourceId.make("s1")])), { after: space }))
       .toEqual({ ended: opening, turns: 3, after: Option.some(1) })
     expect(await run({ turns: [3] }, Effect.andThen(curated, eraseOwnedKnowledge(ownerA)), { after: space })).toEqual({ ended: opening, turns: 3, after: Option.some(1) })
+    expect(await run({ turns: [3] }, Effect.flatMap(conversation, (as) => eraseOwnedConversation(ownerA, as)), { after: space })).toEqual({ ended: opening, turns: 3, after: Option.some(1) })
   })
 
   test("a curator's failure that quotes an earlier turn is stored in the kernel's words: erasing that turn leaves none of it", async () => {
