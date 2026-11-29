@@ -69,7 +69,7 @@ had to reach past the contracts, or could not do what it needed at all:
   index. In Postgres it reads the `sessions` table by an expression index of the header's owner and creation time,
   made when the schema has none as the layer is built, under the journal's advisory lock: an index changes no row
   and no answer, so the journal's layout is the same, and a schema an earlier release made gets it as it opens. Its
-  kit, `sessionIndexConformance` (`owned`, `paged`, `limit`).
+  kit, `sessionIndexConformance` (`alone`, `order`, `paged`, `limit`, `default`).
 - **`curate` takes a host's screen, run before anything is journaled** (`CurateOptions.screen`, a `SourceScreen`):
   given the source as the host handed it, it gives the source to keep, the same or with what must not be kept taken
   out, or none. With none, nothing is journaled, not even a turn of the knowledge session, no curator is asked, and

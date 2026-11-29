@@ -4,7 +4,7 @@ import { byCreation, JournalStorage } from "@xandreed/core"
 import type { ConformanceCheck } from "@xandreed/core"
 import { erasableInProcessJournal } from "../../plugins/journal-in-process/journal.adapter.js"
 import { sessionIndexConformance } from "./session-index.conformance.js"
-import { SESSION_PAGE } from "./session-index.entity.js"
+import { SESSION_PAGE, SESSION_PAGE_LIMIT } from "./session-index.entity.js"
 import { ownedPageOf } from "./session-index.entity.functions.js"
 import type { SessionIndexSubject } from "./session-index.conformance.js"
 import { SessionIndex } from "./session-index.port.js"
@@ -34,7 +34,7 @@ const careless = (change: (stock: IndexShape, storage: StorageShape) => Partial<
 describe("the session index kit", () => {
   test("has the checks its doc comment lists, and passes on the in-process journal that can erase", async () => {
     const stock = careless(() => ({}))
-    expect(sessionIndexConformance(stock).map((check) => check.id)).toEqual(["owned", "paged", "limit"])
+    expect(sessionIndexConformance(stock).map((check) => check.id)).toEqual(["alone", "order", "paged", "limit", "default"])
     expect(await failedChecks(sessionIndexConformance(stock))).toEqual([])
   })
 
@@ -57,7 +57,11 @@ describe("the session index kit", () => {
       unbounded: await failedChecks(sessionIndexConformance(careless((stock) => ({
         owned: (owner, request) => stock.owned(owner, { ...request, limit: Math.min(500, Math.max(1, Math.floor(request?.limit ?? 100))) }),
       })))),
+      // Gives a page asked for with no limit as many sessions as the largest page holds.
+      generous: await failedChecks(sessionIndexConformance(careless((stock) => ({
+        owned: (owner, request = {}) => stock.owned(owner, { ...request, limit: request.limit ?? SESSION_PAGE_LIMIT }),
+      })))),
     }
-    expect(failed).toEqual({ everyone: ["owned", "paged"], byUnits: ["owned"], repeating: ["paged"], unbounded: ["limit"] })
+    expect(failed).toEqual({ everyone: ["alone", "paged"], byUnits: ["order"], repeating: ["paged"], unbounded: ["limit"], generous: ["default"] })
   })
 })

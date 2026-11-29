@@ -3,6 +3,7 @@ import type { Context, Scope } from "effect"
 import { JOURNAL_FORMAT, Owner, SessionId } from "@xandreed/core"
 import type { ConformanceCheck, ConformanceFailure, JournalStorage, SessionHeader } from "@xandreed/core"
 import { expect, show, unexpected } from "../conformance.entity.functions.js"
+import { SESSION_PAGE } from "./session-index.entity.js"
 import type { SessionPage } from "./session-index.entity.js"
 import type { SessionIndex } from "./session-index.port.js"
 
@@ -32,21 +33,26 @@ const ids = (page: SessionPage) => page.sessions.map((header) => header.id)
 const cursor = (page: SessionPage) => Option.match(page.next, { onNone: () => "none", onSome: (next) => `${next.createdAt} ${next.id}` })
 
 const checks: ReadonlyArray<readonly [string, string, (subject: { readonly storage: StorageShape; readonly index: IndexShape }) => Effect.Effect<void, ConformanceFailure>]> = [
-  ["owned", "an owner's sessions are listed alone, by when each was created, then by id in code points, and an owner with none lists none", ({ storage, index }) => Effect.gen(function* () {
+  ["alone", "an owner's sessions are listed alone, each header as stored, and an owner with none lists none", ({ storage, index }) => Effect.gen(function* () {
+    yield* made(storage, "kit-mine", ana, 10)
+    yield* made(storage, "kit-other", bruno, 20)
+    yield* made(storage, "kit-also", ana, 30)
+    const page = yield* index.owned(ana, { limit: 10 })
+    const headers = page.sessions.map((header) => `${header.id} ${header.owner} ${header.createdAt}`)
+    yield* expect("alone", show(headers) === show([`kit-mine ${ana} 10`, `kit-also ${ana} 30`]) && Option.isNone(page.next),
+      `the first owner's sessions were listed as ${show(headers)} with the next page after ${cursor(page)}`)
+    const none = yield* index.owned(nobody)
+    yield* expect("alone", none.sessions.length === 0 && Option.isNone(none.next), `an owner with no session listed ${show(ids(none))} with the next page after ${cursor(none)}`)
+  }).pipe(unexpected("alone"))],
+  ["order", "an owner's sessions are listed by when each was created, then by id in code points", ({ storage, index }) => Effect.gen(function* () {
     yield* made(storage, "kit-late", ana, 30)
-    yield* made(storage, "kit-other", bruno, 10)
     yield* made(storage, "kit-first", ana, 10)
     // Two made at one time: by their ids' code points, U+E000 before U+10000, which code units order the other way.
     yield* made(storage, "kit-\u{10000}", ana, 20)
     yield* made(storage, "kit-\u{E000}", ana, 20)
     const page = yield* index.owned(ana, { limit: 10 })
-    yield* expect("owned", show(ids(page)) === show(["kit-first", "kit-\u{E000}", "kit-\u{10000}", "kit-late"]) && Option.isNone(page.next),
-      `the first owner's sessions were listed as ${show(ids(page))} with the next page after ${cursor(page)}`)
-    const headers = page.sessions.map((header) => `${header.owner} ${header.createdAt}`)
-    yield* expect("owned", show(headers) === show([`${ana} 10`, `${ana} 20`, `${ana} 20`, `${ana} 30`]), `the listed headers read back as ${show(headers)}`)
-    const none = yield* index.owned(nobody)
-    yield* expect("owned", none.sessions.length === 0 && Option.isNone(none.next), `an owner with no session listed ${show(ids(none))} with the next page after ${cursor(none)}`)
-  }).pipe(unexpected("owned"))],
+    yield* expect("order", show(ids(page)) === show(["kit-first", "kit-\u{E000}", "kit-\u{10000}", "kit-late"]), `the owner's sessions were listed as ${show(ids(page))}`)
+  }).pipe(unexpected("order"))],
   ["paged", "pages of a limit list every session of the owner once, each after the cursor of the one before, and the last says none follows", ({ storage, index }) => Effect.gen(function* () {
     for (const at of [1, 2, 3, 4, 5]) yield* made(storage, `kit-${at}`, ana, at * 10)
     yield* made(storage, "kit-theirs", bruno, 25)
@@ -67,14 +73,21 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
       yield* expect("limit", Exit.isFailure(exit) && Exit.hasDies(exit), `a page of the limit ${limit} gave ${show(exit)}, not a defect`)
     }
   }).pipe(unexpected("limit"))],
+  ["default", "a page asked for with no limit holds 100 sessions at most, and says where the next starts", ({ storage, index }) => Effect.gen(function* () {
+    for (let at = 1; at <= SESSION_PAGE + 1; at++) yield* made(storage, `kit-${String(at).padStart(3, "0")}`, ana, at)
+    const page = yield* index.owned(ana)
+    yield* expect("default", page.sessions.length === SESSION_PAGE && cursor(page) === `${SESSION_PAGE} kit-${String(SESSION_PAGE).padStart(3, "0")}`,
+      `a page with no limit held ${page.sessions.length} sessions with the next page after ${cursor(page)}`)
+  }).pipe(unexpected("default"))],
 ]
 
 /**
  * The `SessionIndex` contract as checks (ADR 0049), each on a fresh, empty store: an owner's sessions are listed
- * alone, by when each was created, then by id in code points (U+E000 before U+10000), and an owner with none lists
- * none (`owned`); pages of a limit list every session of the owner once, each after the cursor of the one before, a
- * session made after a page's cursor found later and one made before it not, and the last page says none follows
- * (`paged`); a limit that is no whole number of 1 to 500 is a defect (`limit`).
+ * alone, each header as stored, and an owner with none lists none (`alone`); by when each was created, then by id in
+ * code points, U+E000 before U+10000 (`order`); pages of a limit list every session of the owner once, each after the
+ * cursor of the one before, a session made after a page's cursor found later and one made before it not, and the last
+ * page says none follows (`paged`); a limit that is no whole number of 1 to 500 is a defect (`limit`); a page with no
+ * limit holds `SESSION_PAGE` (100) at most, with its cursor (`default`).
  *
  * @public
  */
