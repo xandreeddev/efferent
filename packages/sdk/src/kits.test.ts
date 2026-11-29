@@ -582,6 +582,11 @@ describe("the sessions kit", () => {
     }),
     // It says it is built with the kit's admission, and is built without it: every turn opens.
     unadmitted: (): SessionsSubject => ({ admits: true, open: (core, around) => stockOver(core, around) }),
+    // It hands the kit's admission another owner than the session's: a host could not decide per owner.
+    ownerless: (): SessionsSubject => ({
+      admits: true,
+      open: (core, around, options) => stockOver(core, around, inProcessJournal(), { ...options, admit: (start, admission) => options.admit(start, { ...admission, owner: Owner.make("nobody") }) }),
+    }),
     // It says it is built with the kit's claim, and is built without it: no turn ever expires.
     unclaimed: (): SessionsSubject => ({ claims: true, open: (core, around) => stockOver(core, around) }),
     // Its store's clock runs two claims ahead of the times it stamps: every turn is past its claim as it opens.
@@ -632,6 +637,7 @@ describe("the sessions kit", () => {
       closedOnOwnEnd: await failedChecks(sessionsConformance(careless.closedOnOwnEnd())),
       uncounted: await failedChecks(sessionsConformance(careless.uncounted())),
       unadmitted: await failedChecks(sessionsConformance(careless.unadmitted())),
+      ownerless: await failedChecks(sessionsConformance(careless.ownerless())),
       unclaimed: await failedChecks(sessionsConformance(careless.unclaimed())),
       aheadClock: await failedChecks(sessionsConformance(careless.aheadClock())),
       halfClaim: await failedChecks(sessionsConformance(careless.halfClaim())),
@@ -665,6 +671,7 @@ describe("the sessions kit", () => {
     expect(failed.closedOnOwnEnd).toEqual(["closed-pending"])
     expect(failed.uncounted).toEqual(["cancel-ordered"])
     expect(failed.unadmitted).toEqual(["admit-refused"])
+    expect(failed.ownerless).toEqual(["admit-refused"])
     // No turn of it expires, so none is said to have.
     expect(failed.unclaimed).toEqual(["expiry", "expiry-write", "stop-expired"])
     // Every turn past its claim as it opens, to whoever reads its clock: another turn takes the session within the

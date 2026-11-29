@@ -263,13 +263,17 @@ kernel's rules:
   the kit closes), each with a careless subject that loses that cause alone
   in `kits.test.ts`.
 - A host may admit a turn (ADR 0045): `Admit`, given the append of a turn's
-  start and its `Admission` (the session and the turn it would open), runs
-  it or refuses with `SessionRefused` `NotAdmitted` in the host's words; a
+  start and its `Admission` (the session, the turn it would open and the
+  session's own owner, ADR 0049), runs it or refuses with `NotAdmitted` in
+  the host's words, which the plugin gives as `SessionRefused` `NotAdmitted`;
+  its type is generic in the start's value alone, the start failing with
+  `JournalStorageError`, so it lets a turn through only by running the start. A
   plugin that takes one runs it around that append alone, each try, and
   nothing else. `Admit` needs nothing. The sessions kit hands its own to
   `SessionsSubject.open` as a third argument (`SessionsSubjectOptions`) and
-  checks it for a subject that `admits` (`admit-refused`), with the careless
-  `unadmitted` in `kits.test.ts`.
+  checks it for a subject that `admits` (`admit-refused`, the owner it was
+  told included), with the careless `unadmitted` and `ownerless` in
+  `kits.test.ts`.
 - `conversation.user.message`'s data has two optional keys: `from`, the
   session a report came from (ADR 0018), and `queued`, the id of the stored
   input the message took (ADR 0042, the sdk's queue), so the person's

@@ -464,6 +464,16 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   checks of a claim), and a subject that sets `admits` or `claims` builds
   its plugin with them; a caller that matched every reason must handle
   `NotAdmitted`.
+- **Breaking** `@xandreed/core`: a host's admission (ADR 0049) is told the
+  session's owner (`Admission.owner`, the header's) and refuses with the new
+  `NotAdmitted({ message })`, which the session plugin gives the caller as
+  `SessionRefused` `NotAdmitted` in those words. `Admit` is
+  `<A>(start: Effect<A, JournalStorageError>, admission: Admission) =>
+  Effect<A, JournalStorageError | NotAdmitted>`, no longer generic in the
+  start's error. **Migration**: an `Admit` that failed with
+  `new SessionRefused({ reason: "NotAdmitted", message })` fails with
+  `new NotAdmitted({ message })`; any other failure of its own is a
+  `JournalStorageError`.
 
 ## 0.24.0 — 2026-11-24
 

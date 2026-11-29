@@ -2315,9 +2315,12 @@ tried. Over Postgres, the host runs the start inside its own transaction on
 the client its journal is given, beside its own count, so the allowance is
 spent if and only if the turn's start is stored; a start whose place another
 writer took fails inside it and rolls the count back, and the next try is
-admitted again. A refusal is `SessionRefused` with the reason `NotAdmitted`
-and the host's words: nothing is stored or announced, and the body never
-runs. An admission that refuses or breaks after a store outside its
+admitted again. The admission is told the session's owner, as its header
+names it, so a host counts per person
+([ADR 0049](adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)).
+It refuses by failing with `NotAdmitted` in its own words, and the turn is
+refused as `SessionRefused` with the reason `NotAdmitted` and those words:
+nothing is stored or announced, and the body never runs. An admission that refuses or breaks after a store outside its
 transaction kept the start (any store but the host's own Postgres
 transaction) has that start closed as `Abandoned`, both announced, so the
 session is free. A slow admission holds its transaction's locks as long as

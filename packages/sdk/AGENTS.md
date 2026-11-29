@@ -841,8 +841,10 @@ imports `node:path` and must be caught.
   failure, the turn left open). `SessionsOptions.admit` (ADR 0045) runs
   around the store's own append of a turn's start (`admittedStart`), before
   a conflict is read as none, so a start that lost its place fails inside it
-  and the next try is admitted again; a refusal (`NotAdmitted`) stores and
-  holds nothing; an admission that refuses, fails or is interrupted after a
+  and the next try is admitted again, told the session's owner from the
+  header it read (ADR 0049); a refusal (the host's `NotAdmitted`, given to
+  the caller as `SessionRefused` `NotAdmitted`) stores and holds nothing;
+  an admission that refuses, fails or is interrupted after a
   store outside its transaction kept the start has that start, read back from
   the journal, closed `Abandoned` and both announced (`unadmitted`), so the
   session is free. `SessionsOptions.claim` (ADR 0044, `holdFor` a finite

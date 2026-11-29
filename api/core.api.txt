@@ -7,6 +7,7 @@ class ListenerFailed
 class ModelSpend
 class ModelSpendExceeded
 class ModelSpendUnavailable
+class NotAdmitted
 class SessionRefused
 class Sessions
 class UnknownRecord

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Order, Ref, Result, Schedule, Scheduler, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import { Core, dataOf, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, Owner, Seq, SessionId, SessionRefused, Sessions, JournalStorage, JournalStorageError, stopOf, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
+import { Core, dataOf, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, NotAdmitted, Owner, Seq, SessionId, SessionRefused, Sessions, JournalStorage, JournalStorageError, stopOf, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
 import type { Admit, OpenSession, StoredDraft, TurnOutcome } from "@xandreed/core"
 import { inProcessJournal } from "../journal-in-process/journal.adapter.js"
 import { sessions } from "./sessions.adapter.js"
@@ -1150,7 +1150,7 @@ describe("a host's admission of a turn (ADR 0045)", () => {
   test("runs around each try of the start: a try whose place a note took fails inside it, and the next try is admitted again", async () => {
     const result = await run(Effect.gen(function* () {
       const tries = yield* Ref.make<ReadonlyArray<string>>([])
-      const admit: Admit = (start, admission) => Effect.onExit(start, (exit) => Ref.update(tries, (all) => [...all, `turn ${admission.turn}: ${Exit.isSuccess(exit) ? "stored" : "failed"}`]))
+      const admit: Admit = (start, admission) => Effect.onExit(start, (exit) => Ref.update(tries, (all) => [...all, `turn ${admission.turn} of ${admission.owner}: ${Exit.isSuccess(exit) ? "stored" : "failed"}`]))
       const { plugins: [turns], taken, names } = yield* over(1, { admit })
       if (turns === undefined) return yield* Effect.die("no session plugin")
       const id = yield* turns.create({ owner })
@@ -1158,14 +1158,30 @@ describe("a host's admission of a turn (ADR 0045)", () => {
       const turn = yield* turns.turn(id, (session) => Effect.succeed(Number(session.turn)))
       return { turn, tries: yield* Ref.get(tries), names: yield* names(id) }
     }))
-    expect(result).toEqual({ turn: 1, tries: ["turn 1: failed", "turn 1: stored"], names: [noted.name, STARTED, ENDED] })
+    expect(result).toEqual({ turn: 1, tries: ["turn 1 of learner: failed", "turn 1 of learner: stored"], names: [noted.name, STARTED, ENDED] })
+  })
+
+  test("is given the session's owner, so a host decides per owner: one owner's turns refused, another's let through", async () => {
+    const result = await run(Effect.gen(function* () {
+      const admit: Admit = (start, admission) => admission.owner === "over-quota"
+        ? Effect.fail(new NotAdmitted({ message: `${admission.owner} has no turn left` }))
+        : start
+      const { plugins: [turns] } = yield* over(1, { admit })
+      if (turns === undefined) return yield* Effect.die("no session plugin")
+      const theirs = yield* turns.create({ owner: "over-quota" })
+      const ours = yield* turns.create({ owner })
+      const refused = yield* Effect.flip(turns.turn(theirs, () => Effect.void))
+      return { refused, opened: yield* turns.turn(ours, (session) => Effect.succeed(Number(session.turn))) }
+    }))
+    expect(result.refused).toMatchObject({ _tag: "SessionRefused", reason: "NotAdmitted", message: "over-quota has no turn left" })
+    expect(result.opened).toBe(1)
   })
 
   test("refused, refuses the turn as NotAdmitted in the host's words: its body never runs, nothing is stored, and the session is free", async () => {
     const result = await run(Effect.gen(function* () {
       const open = yield* Ref.make(false)
       const admit: Admit = (start) => Effect.andThen(
-        Effect.flatMap(Ref.get(open), (yes) => yes ? Effect.void : Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: "no turn is left this month" }))),
+        Effect.flatMap(Ref.get(open), (yes) => yes ? Effect.void : Effect.fail(new NotAdmitted({ message: "no turn is left this month" }))),
         start,
       )
       const { plugins: [turns], names } = yield* over(1, { admit })
@@ -1187,7 +1203,7 @@ describe("a host's admission of a turn (ADR 0045)", () => {
     const result = await run(Effect.gen(function* () {
       const late = yield* Ref.make<"refuse" | "die" | "admit">("refuse")
       const admit: Admit = (start) => Effect.tap(start, () => Effect.flatMap(Ref.get(late), (how) => how === "refuse"
-        ? Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: "the count went over as the start was stored" }))
+        ? Effect.fail(new NotAdmitted({ message: "the count went over as the start was stored" }))
         : how === "die" ? Effect.die("the host's count broke") : Effect.void))
       const { plugins: [turns], core, storage } = yield* over(1, { admit })
       if (turns === undefined) return yield* Effect.die("no session plugin")

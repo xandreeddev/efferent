@@ -1,9 +1,9 @@
 import { Context } from "effect"
 import type { Duration, Effect, Option, Schema, Scope } from "effect"
 import type { ListenerFailed, LiveDefinition, StoredDraft, StoredEvent } from "./event.entity.js"
-import type { SessionId, TurnNumber } from "./ids.entity.js"
+import type { Owner, SessionId, TurnNumber } from "./ids.entity.js"
 import type { Journal, JournalStorageError, UnknownRecord } from "./journal.entity.js"
-import type { InvalidSession, NewSessionInput, SessionHeader, SessionRefused, TurnStop } from "./session.entity.js"
+import type { InvalidSession, NewSessionInput, NotAdmitted, SessionHeader, SessionRefused, TurnStop } from "./session.entity.js"
 
 /**
  * What a check-then-append decides, given the journal as it stands (ADR 0040): the record to append, if any, and
@@ -35,27 +35,31 @@ export interface Noted<A> {
 export type Decide<A, E, R> = (events: ReadonlyArray<StoredEvent>) => Effect.Effect<Decided<A>, E, R>
 
 /**
- * The turn a host is asked to admit (ADR 0045): the session, and the number the turn opens with if its start is
- * stored.
+ * The turn a host is asked to admit (ADR 0045): the session, the number the turn opens with if its start is
+ * stored, and the session's owner as its header names it (ADR 0049): the session's own, never its root's, so a
+ * helper's or a task's session is admitted under the owner it was created with.
  *
  * @public
  */
 export interface Admission {
   readonly id: SessionId
   readonly turn: TurnNumber
+  readonly owner: Owner
 }
 
 /**
  * A host's admission of a turn (ADR 0045), run around the append of the turn's start and nothing else, each time the
  * session plugin tries one: given that append as `start`, it runs it (inside the host's own transaction, next to its
- * own count, say) or refuses with `SessionRefused` `NotAdmitted` in its own words, and nothing is stored. It fails
- * with whatever `start` fails with, untouched: a start whose place another writer took (`SeqConflict`) is read again
- * and admitted again by the plugin. A database's failure of the host's own is a `JournalStorageError`
- * (`Unavailable`). It needs nothing: a host builds it where it has what it needs.
+ * own count, say) or refuses with `NotAdmitted` in its own words (ADR 0049), and nothing is stored; the turn is then
+ * refused as `SessionRefused` with the reason `NotAdmitted`. It fails with whatever `start` fails with, untouched: a
+ * start whose place another writer took (`SeqConflict`) is read again and admitted again by the plugin. A database's
+ * failure of the host's own is a `JournalStorageError` (`Unavailable`). The value is the start's: an admission cannot
+ * make one up, so it runs `start` to let the turn through. It needs nothing: a host builds it where it has what it
+ * needs.
  *
  * @public
  */
-export type Admit = <A, E>(start: Effect.Effect<A, E>, admission: Admission) => Effect.Effect<A, E | SessionRefused | JournalStorageError>
+export type Admit = <A>(start: Effect.Effect<A, JournalStorageError>, admission: Admission) => Effect.Effect<A, JournalStorageError | NotAdmitted>
 
 /**
  * How long a turn's claim holds its session (ADR 0044): `holdFor`, counted from the `at` of the turn's start, by the

@@ -32,7 +32,7 @@ import {
   turnStartedEvent,
   waitingDelivery,
 } from "@xandreed/core"
-import type { Admit, AnnouncedEvent, CancelOptions, Decide, KernelEvent, ListenerFailed, LiveDefinition, Noted, OpenSession, SessionClaim, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome, TurnStop } from "@xandreed/core"
+import type { Admit, AnnouncedEvent, CancelOptions, Decide, KernelEvent, ListenerFailed, LiveDefinition, Noted, OpenSession, Owner, SessionClaim, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome, TurnStop } from "@xandreed/core"
 import { CONVERSATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, SESSION_ATTRIBUTE, TURN_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 
 /**
@@ -73,8 +73,9 @@ export interface SessionsOptions {
   readonly mintId?: Effect.Effect<SessionId>
   /**
    * The host's admission of a turn (ADR 0045), run around the append of the turn's start and nothing else, each time
-   * one is tried: a host runs it in its own transaction beside its own count, or refuses with `SessionRefused`
-   * `NotAdmitted`, and then nothing is stored, announced or held. Every turn is let through when left out.
+   * one is tried, told the session's owner (ADR 0049): a host runs it in its own transaction beside its own count, or
+   * refuses with `NotAdmitted`, and then nothing is stored, announced or held, and the turn is refused as
+   * `SessionRefused` `NotAdmitted` in the host's words. Every turn is let through when left out.
    */
   readonly admit?: Admit
   /**
@@ -772,7 +773,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       const { turn } = begun.success
       // Let in, its store, the turn made and its start in line are one step: a start the close's drain admitted is
       // stored, put in line and announced whole; one it did not is refused before the store is asked.
-      const opened = yield* admitted(Effect.flatMap(admittedStart(id, placeOf(journal.events), turn), (stored) => Option.match(stored, {
+      const opened = yield* admitted(Effect.flatMap(admittedStart(id, journal.header.owner, placeOf(journal.events), turn), (stored) => Option.match(stored, {
         onNone: () => Effect.succeed(Option.none<Opened>()),
         onSome: (started) => Effect.map(opening(token, turn, started), Option.some),
       })))
@@ -787,9 +788,11 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * that lost its place fails inside it, so a host's transaction around it rolls back, and the next try is admitted
    * again. An admission that refuses or breaks after the store kept the start leaves a start no turn holds: on a store
    * outside the host's transaction it is still in the journal, and is closed (`unadmitted`); a start the host's
-   * transaction rolled back is not, and nothing is done. Under a claim (ADR 0044) the start records the hold.
+   * transaction rolled back is not, and nothing is done. Under a claim (ADR 0044) the start records the hold. The
+   * admission is told the session's owner as its header names it, and a host's `NotAdmitted` refuses the turn as
+   * `SessionRefused` `NotAdmitted` in the host's words (ADR 0049).
    */
-  const admittedStart = (id: SessionId, place: Seq, turn: TurnNumber): Effect.Effect<Option.Option<StoredEvent>, JournalStorageError | SessionRefused> => {
+  const admittedStart = (id: SessionId, owner: Owner, place: Seq, turn: TurnNumber): Effect.Effect<Option.Option<StoredEvent>, JournalStorageError | SessionRefused> => {
     const draft = turnStarted(turn, Option.getOrUndefined(holdFor))
     const conflict = (stored: Effect.Effect<StoredEvent, JournalStorageError | SessionRefused>) => stored.pipe(
       Effect.map(Option.some),
@@ -798,8 +801,9 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     const admit = options.admit
     if (admit === undefined) return conflict(storage.append(id, place, turn, draft))
     return Effect.flatMap(Ref.make(Option.none<StoredEvent>()), (kept) => conflict(
-      admit(Effect.tap(storage.append(id, place, turn, draft), (started) => Ref.set(kept, Option.some(started))), { id, turn }).pipe(
+      admit(Effect.tap(storage.append(id, place, turn, draft), (started) => Ref.set(kept, Option.some(started))), { id, turn, owner }).pipe(
         Effect.onError(() => Effect.flatMap(Ref.get(kept), Option.match({ onNone: () => Effect.void, onSome: (started) => unadmitted(id, started) }))),
+        Effect.catchTag("NotAdmitted", (refused) => Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: refused.message }))),
       )))
   }
 

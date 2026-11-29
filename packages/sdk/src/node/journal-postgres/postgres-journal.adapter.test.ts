@@ -14,7 +14,7 @@ import {
   Owner,
   Seq,
   SessionId,
-  SessionRefused,
+  NotAdmitted,
   Sessions,
   sessionsConformance,
   stored,
@@ -652,10 +652,10 @@ describe("several instances of a host over one database", () => {
    * A host's admission (ADR 0045) that takes one of a table's allowances in its own transaction, around the start:
    * none left is `NotAdmitted`, and a start that fails rolls its allowance back.
    */
-  const allowances = (schema: string, after: Effect.Effect<void, SessionRefused> = Effect.void) => (sql: SqlClient.SqlClient): SessionsOptions => ({
+  const allowances = (schema: string, after: Effect.Effect<void, NotAdmitted> = Effect.void) => (sql: SqlClient.SqlClient): SessionsOptions => ({
     admit: (start) => sql.withTransaction(Effect.gen(function* () {
       const taken = yield* sql`UPDATE ${sql(`${schema}_host.allowance`)} SET remaining = remaining - 1 WHERE remaining > 0 RETURNING remaining`
-      if (taken.length === 0) return yield* Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: "the host has no turn left to give" }))
+      if (taken.length === 0) return yield* Effect.fail(new NotAdmitted({ message: "the host has no turn left to give" }))
       const value = yield* start
       yield* after
       return value
@@ -694,7 +694,7 @@ describe("several instances of a host over one database", () => {
     const result = await run(Effect.gen(function* () {
       const schema = yield* freshSchema
       yield* hostTable(schema, 1)
-      const refusesLate = yield* instance(schema, allowances(schema, Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: "the host changed its mind" }))))
+      const refusesLate = yield* instance(schema, allowances(schema, Effect.fail(new NotAdmitted({ message: "the host changed its mind" }))))
       const id = yield* refusesLate.sessions.create({ owner: "host" })
       const refused = yield* Effect.flip(refusesLate.sessions.turn(id, () => Effect.void))
       const journal = yield* refusesLate.storage.read(id)

@@ -119,6 +119,17 @@ export class SessionRefused extends Schema.TaggedError<SessionRefused>()("Sessio
 }) {}
 
 /**
+ * A host's refusal of a turn around its start (ADR 0045, amended by ADR 0049), in the host's own words: what an
+ * `Admit` fails with to say no. The session plugin stores, announces and holds nothing for it, and refuses the turn
+ * as `SessionRefused` with the reason `NotAdmitted` and these words.
+ *
+ * @public
+ */
+export class NotAdmitted extends Schema.TaggedError<NotAdmitted>()("NotAdmitted", {
+  message: Schema.String,
+}) {}
+
+/**
  * How a host reads a stop off a refusal (`stopOf`): why the turn was stopped and, for a turn's caller, whether its
  * body began (none when the refusal does not say).
  *
