@@ -15,9 +15,13 @@ test("the development recording holds every kind of record a fixture must hold, 
 })
 
 test("a recording without one kind of record is named for it, each kind on its own", () => {
+  const events = recorded.sessions.flatMap((journal) => journal.events)
   for (const kind of REQUIRED) {
     const without = recorded.sessions.map((journal) => ({ ...journal, events: journal.events.filter((event) => !kind.is(event)) }))
-    expect(missingRecords(without)).toEqual([kind.name])
+    // A kind every record of which is also this one goes with it: a replacement is a memory (ADR 0049).
+    const gone = REQUIRED.filter((other) => other === kind || events.filter(other.is).every(kind.is)).map((other) => other.name)
+    expect(missingRecords(without)).toEqual(gone)
+    expect(gone.length <= 2).toBe(true)
   }
 })
 

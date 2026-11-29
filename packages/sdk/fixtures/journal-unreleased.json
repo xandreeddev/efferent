@@ -525,6 +525,345 @@
     {
       "header": {
         "id": "00000000-0000-4000-8000-000000000002",
+        "owner": "plugin.facts",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "plugin.facts.learned",
+          "data": {
+            "id": "f1",
+            "text": "The user prefers green tea.",
+            "from": {
+              "session": "00000000-0000-4000-8000-000000000001",
+              "turn": 2
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 3,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
+    },
+    {
+      "header": {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "owner": "fixture-cancelled",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "Read me the whole archive, every note."
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Interrupted",
+              "cancelled": true
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
+    },
+    {
+      "header": {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "owner": "fixture-queued",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "plugin.queue.queued",
+          "data": {
+            "id": "command-1",
+            "text": "Is the archive open on Sunday?",
+            "delivery": "next"
+          },
+          "skippable": false,
+          "tags": [
+            "ui"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 3,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.user.message",
+          "data": {
+            "queued": "command-1"
+          },
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "Is the archive open on Sunday?"
+          }
+        },
+        {
+          "seq": 4,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
+    },
+    {
+      "header": {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "owner": "fixture-claimed",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1,
+            "holdFor": 600000
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "Keep this turn to ten minutes."
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
+    },
+    {
+      "header": {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "owner": "fixture-expired",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1,
+            "holdFor": 600000
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "Hold this turn and never end it."
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1767226260000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Abandoned",
+              "expired": true
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 4,
+          "at": 1767226260000,
+          "turn": 2,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 2,
+            "holdFor": 600000
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 5,
+          "at": 1767226260000,
+          "turn": 2,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "The turn before ran out."
+          }
+        },
+        {
+          "seq": 6,
+          "at": 1767226260000,
+          "turn": 2,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 2,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
+    },
+    {
+      "header": {
+        "id": "plugin.knowledge",
         "owner": "plugin.knowledge",
         "createdAt": 1767225600000,
         "format": 2
@@ -549,7 +888,6 @@
           "turn": 1,
           "name": "plugin.knowledge.source",
           "data": {
-            "id": "s1",
             "said": [
               {
                 "by": "user",
@@ -573,7 +911,8 @@
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 1
-            }
+            },
+            "id": "s1"
           },
           "skippable": false,
           "tags": [
@@ -697,7 +1036,6 @@
           "turn": 3,
           "name": "plugin.knowledge.source",
           "data": {
-            "id": "s2",
             "said": [
               {
                 "by": "user",
@@ -721,7 +1059,8 @@
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 2
-            }
+            },
+            "id": "s2"
           },
           "skippable": false,
           "tags": [
@@ -829,7 +1168,6 @@
           "turn": 5,
           "name": "plugin.knowledge.source",
           "data": {
-            "id": "s3",
             "said": [
               {
                 "by": "user",
@@ -853,7 +1191,8 @@
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 3
-            }
+            },
+            "id": "s3"
           },
           "skippable": false,
           "tags": [
@@ -940,7 +1279,6 @@
           "turn": 7,
           "name": "plugin.knowledge.source",
           "data": {
-            "id": "s4",
             "said": [
               {
                 "by": "user",
@@ -956,7 +1294,8 @@
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 4
-            }
+            },
+            "id": "s4"
           },
           "skippable": false,
           "tags": [
@@ -1044,7 +1383,13 @@
             ],
             "quote": "I prefer black tea now",
             "by": "user",
-            "source": "s4"
+            "source": "s4",
+            "replaces": {
+              "ids": [
+                "m2"
+              ],
+              "why": "changed"
+            }
           },
           "skippable": false,
           "tags": [
@@ -1055,27 +1400,11 @@
           "seq": 29,
           "at": 1767225600000,
           "turn": 8,
-          "name": "plugin.knowledge.ended",
-          "data": {
-            "id": "m2",
-            "why": "changed",
-            "by": "m4",
-            "source": "s4"
-          },
-          "skippable": false,
-          "tags": [
-            "memory"
-          ]
-        },
-        {
-          "seq": 30,
-          "at": 1767225600000,
-          "turn": 8,
           "name": "plugin.knowledge.curated",
           "data": {
             "source": "s4",
             "calls": 2,
-            "kept": 4,
+            "kept": 3,
             "dropped": []
           },
           "skippable": false,
@@ -1084,7 +1413,7 @@
           ]
         },
         {
-          "seq": 31,
+          "seq": 30,
           "at": 1767225600000,
           "turn": 8,
           "name": "core.session.turn.ended",
@@ -1100,7 +1429,7 @@
           ]
         },
         {
-          "seq": 32,
+          "seq": 31,
           "at": 1767225600000,
           "turn": 9,
           "name": "core.session.turn.started",
@@ -1113,12 +1442,11 @@
           ]
         },
         {
-          "seq": 33,
+          "seq": 32,
           "at": 1767225600000,
           "turn": 9,
           "name": "plugin.knowledge.source",
           "data": {
-            "id": "s5",
             "said": [
               {
                 "by": "user",
@@ -1134,7 +1462,8 @@
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 5
-            }
+            },
+            "id": "s5"
           },
           "skippable": false,
           "tags": [
@@ -1142,7 +1471,7 @@
           ]
         },
         {
-          "seq": 34,
+          "seq": 33,
           "at": 1767225600000,
           "turn": 9,
           "name": "core.session.turn.ended",
@@ -1158,7 +1487,7 @@
           ]
         },
         {
-          "seq": 35,
+          "seq": 34,
           "at": 1767225600000,
           "turn": 10,
           "name": "core.session.turn.started",
@@ -1171,7 +1500,7 @@
           ]
         },
         {
-          "seq": 36,
+          "seq": 35,
           "at": 1767225600000,
           "turn": 10,
           "name": "plugin.knowledge.curated",
@@ -1187,351 +1516,12 @@
           ]
         },
         {
-          "seq": 37,
+          "seq": 36,
           "at": 1767225600000,
           "turn": 10,
           "name": "core.session.turn.ended",
           "data": {
             "turn": 10,
-            "outcome": {
-              "_tag": "Completed"
-            }
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        }
-      ]
-    },
-    {
-      "header": {
-        "id": "00000000-0000-4000-8000-000000000003",
-        "owner": "plugin.facts",
-        "createdAt": 1767225600000,
-        "format": 2
-      },
-      "events": [
-        {
-          "seq": 1,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.started",
-          "data": {
-            "turn": 1
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        },
-        {
-          "seq": 2,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "plugin.facts.learned",
-          "data": {
-            "id": "f1",
-            "text": "The user prefers green tea.",
-            "from": {
-              "session": "00000000-0000-4000-8000-000000000001",
-              "turn": 2
-            }
-          },
-          "skippable": false,
-          "tags": [
-            "memory"
-          ]
-        },
-        {
-          "seq": 3,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.ended",
-          "data": {
-            "turn": 1,
-            "outcome": {
-              "_tag": "Completed"
-            }
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        }
-      ]
-    },
-    {
-      "header": {
-        "id": "00000000-0000-4000-8000-000000000004",
-        "owner": "fixture-cancelled",
-        "createdAt": 1767225600000,
-        "format": 2
-      },
-      "events": [
-        {
-          "seq": 1,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.started",
-          "data": {
-            "turn": 1
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        },
-        {
-          "seq": 2,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "conversation.user.message",
-          "data": {},
-          "skippable": false,
-          "tags": [
-            "conversation"
-          ],
-          "message": {
-            "_tag": "User",
-            "text": "Read me the whole archive, every note."
-          }
-        },
-        {
-          "seq": 3,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.ended",
-          "data": {
-            "turn": 1,
-            "outcome": {
-              "_tag": "Interrupted",
-              "cancelled": true
-            }
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        }
-      ]
-    },
-    {
-      "header": {
-        "id": "00000000-0000-4000-8000-000000000005",
-        "owner": "fixture-queued",
-        "createdAt": 1767225600000,
-        "format": 2
-      },
-      "events": [
-        {
-          "seq": 1,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "plugin.queue.queued",
-          "data": {
-            "id": "command-1",
-            "text": "Is the archive open on Sunday?",
-            "delivery": "next"
-          },
-          "skippable": false,
-          "tags": [
-            "ui"
-          ]
-        },
-        {
-          "seq": 2,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.started",
-          "data": {
-            "turn": 1
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        },
-        {
-          "seq": 3,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "conversation.user.message",
-          "data": {
-            "queued": "command-1"
-          },
-          "skippable": false,
-          "tags": [
-            "conversation"
-          ],
-          "message": {
-            "_tag": "User",
-            "text": "Is the archive open on Sunday?"
-          }
-        },
-        {
-          "seq": 4,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.ended",
-          "data": {
-            "turn": 1,
-            "outcome": {
-              "_tag": "Completed"
-            }
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        }
-      ]
-    },
-    {
-      "header": {
-        "id": "00000000-0000-4000-8000-000000000006",
-        "owner": "fixture-claimed",
-        "createdAt": 1767225600000,
-        "format": 2
-      },
-      "events": [
-        {
-          "seq": 1,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.started",
-          "data": {
-            "turn": 1,
-            "holdFor": 600000
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        },
-        {
-          "seq": 2,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "conversation.user.message",
-          "data": {},
-          "skippable": false,
-          "tags": [
-            "conversation"
-          ],
-          "message": {
-            "_tag": "User",
-            "text": "Keep this turn to ten minutes."
-          }
-        },
-        {
-          "seq": 3,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.ended",
-          "data": {
-            "turn": 1,
-            "outcome": {
-              "_tag": "Completed"
-            }
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        }
-      ]
-    },
-    {
-      "header": {
-        "id": "00000000-0000-4000-8000-000000000007",
-        "owner": "fixture-expired",
-        "createdAt": 1767225600000,
-        "format": 2
-      },
-      "events": [
-        {
-          "seq": 1,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "core.session.turn.started",
-          "data": {
-            "turn": 1,
-            "holdFor": 600000
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        },
-        {
-          "seq": 2,
-          "at": 1767225600000,
-          "turn": 1,
-          "name": "conversation.user.message",
-          "data": {},
-          "skippable": false,
-          "tags": [
-            "conversation"
-          ],
-          "message": {
-            "_tag": "User",
-            "text": "Hold this turn and never end it."
-          }
-        },
-        {
-          "seq": 3,
-          "at": 1767226260000,
-          "turn": 1,
-          "name": "core.session.turn.ended",
-          "data": {
-            "turn": 1,
-            "outcome": {
-              "_tag": "Abandoned",
-              "expired": true
-            }
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        },
-        {
-          "seq": 4,
-          "at": 1767226260000,
-          "turn": 2,
-          "name": "core.session.turn.started",
-          "data": {
-            "turn": 2,
-            "holdFor": 600000
-          },
-          "skippable": false,
-          "tags": [
-            "turn"
-          ]
-        },
-        {
-          "seq": 5,
-          "at": 1767226260000,
-          "turn": 2,
-          "name": "conversation.user.message",
-          "data": {},
-          "skippable": false,
-          "tags": [
-            "conversation"
-          ],
-          "message": {
-            "_tag": "User",
-            "text": "The turn before ran out."
-          }
-        },
-        {
-          "seq": 6,
-          "at": 1767226260000,
-          "turn": 2,
-          "name": "core.session.turn.ended",
-          "data": {
-            "turn": 2,
             "outcome": {
               "_tag": "Completed"
             }

@@ -55,7 +55,9 @@ test("explicit development recording writes only the isolated unreleased fixture
   expect(fixture.version).toBe("unreleased")
   expect(fixture.journalFormat).toBe(JOURNAL_FORMAT)
   const names = new Set<string>(fixture.sessions.flatMap((session) => session.events.map((event) => event.name)))
-  expect(["conversation.tool.result", "plugin.approval.decided", "plugin.facts.learned", "plugin.summary.summarized", "plugin.knowledge.memory", "plugin.knowledge.ended"].filter((name) => !names.has(name))).toEqual([])
+  expect(["conversation.tool.result", "plugin.approval.decided", "plugin.facts.learned", "plugin.summary.summarized", "plugin.knowledge.memory"].filter((name) => !names.has(name))).toEqual([])
+  // A replacement holds what it ends in its own record (ADR 0049).
+  expect(fixture.sessions.some((session) => session.events.some((event) => event.name === "plugin.knowledge.memory" && JSON.stringify(event.data).includes('"replaces":')))).toBe(true)
   expect(report.stdout).toContain("journal-unreleased.json")
   // A second recording writes the same bytes: nothing of the time, the machine or the folder it ran in.
   expect((await invoke(directory, ["--unreleased", "--force"])).code).toBe(0)
