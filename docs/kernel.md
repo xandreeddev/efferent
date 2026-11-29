@@ -2146,7 +2146,14 @@ does not decode is `Unreadable`, which trying again does not help.
 A host finds its sessions in the store. `Sessions.list` gives every header,
 ordered by `byCreation`: the time the session was created at, then its id.
 The order is a function of the headers alone, so a store keeps no index,
-and a host keeps none of its own.
+and a host keeps none of its own. A store of many people's conversations
+lists one person's a page at a time
+([ADR 0049](adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)):
+`SessionIndex.owned(owner, { after?, limit? })`, which
+`erasableInProcessJournal` and `erasablePostgresJournal` give, pages the
+sessions whose header names the owner by their creation time, then their id,
+each page ending with the cursor the next one starts after, so no request
+reads every header of the store.
 
 A process that dies inside a turn leaves it open in the journal, and
 nothing of the kernel will close it: the journal cannot say whether its

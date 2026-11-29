@@ -3,6 +3,9 @@ import { byCreation, JournalStorage, JournalStorageError, Seq } from "@xandreed/
 import type { Journal, SessionId, StoredEvent } from "@xandreed/core"
 import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
+import { SESSION_PAGE_LIMIT } from "../../contracts/session-index/session-index.entity.js"
+import { ownedPageOf, pageLimitOf } from "../../contracts/session-index/session-index.entity.functions.js"
+import { SessionIndex } from "../../contracts/session-index/session-index.port.js"
 
 type Journals = ReadonlyMap<SessionId, Journal>
 /** What a write decided: its answer, and the journals after it. */
@@ -67,6 +70,14 @@ const erasureOver = (journals: Ref.Ref<Journals>) => JournalErasure.of({
   }).pipe(Effect.flatten),
 })
 
+/** An owner's sessions over the same map, a page at a time (ADR 0049): the map's headers filtered and ordered in one read. */
+const indexOver = (journals: Ref.Ref<Journals>) => SessionIndex.of({
+  owned: (owner, request = {}) => Option.match(pageLimitOf(request), {
+    onNone: () => Effect.die(new Error(`a page of sessions holds a whole number of 1 to ${SESSION_PAGE_LIMIT} sessions, not ${String(request.limit)}`)),
+    onSome: (limit) => Effect.map(Ref.get(journals), (all) => ownedPageOf(Array.from(all.values(), (journal) => journal.header), owner, request, limit)),
+  }),
+})
+
 /**
  * Journals kept in the process: the journals of one agent, gone with the
  * layer's scope. It keeps envelopes and knows nothing else. An append
@@ -80,8 +91,10 @@ export const inProcessJournal = (): Layer.Layer<JournalStorage> => Layer.effect(
 /**
  * Journals kept in the process, as `inProcessJournal` keeps them, that can also be erased (ADR 0046): its
  * `JournalErasure` removes a session from the same map, or replaces events at their places, each in one change of it.
+ * A store of many owners, it lists one owner's sessions too: its `SessionIndex` (ADR 0049) pages them out of the same
+ * map.
  *
  * @public
  */
-export const erasableInProcessJournal = (): Layer.Layer<JournalStorage | JournalErasure> => Layer.effectContext(Effect.map(Ref.make<Journals>(new Map()), (journals) =>
-  Context.make(JournalStorage, storageOver(journals)).pipe(Context.add(JournalErasure, erasureOver(journals)))))
+export const erasableInProcessJournal = (): Layer.Layer<JournalStorage | JournalErasure | SessionIndex> => Layer.effectContext(Effect.map(Ref.make<Journals>(new Map()), (journals) =>
+  Context.make(JournalStorage, storageOver(journals)).pipe(Context.add(JournalErasure, erasureOver(journals)), Context.add(SessionIndex, indexOver(journals)))))

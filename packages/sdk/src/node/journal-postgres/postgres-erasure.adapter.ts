@@ -7,19 +7,19 @@ import type { SessionId } from "@xandreed/core"
 import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
 import { ErasureRefused } from "../../contracts/erasure/erasure.entity.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
+import type { SessionIndex } from "../../contracts/session-index/session-index.port.js"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
-import { ownTransaction, postgresJournal } from "./postgres-journal.adapter.js"
-import { DEFAULT_POSTGRES_SCHEMA, EventRow, PlaceRow, POSTGRES_LAYOUT, POSTGRES_STORE, PostgresMarker } from "./postgres-journal.entity.js"
+import { journalMarked, ownTransaction, postgresJournal } from "./postgres-journal.adapter.js"
+import { DEFAULT_POSTGRES_SCHEMA, EventRow, PlaceRow } from "./postgres-journal.entity.js"
 import type { PostgresJournalOptions } from "./postgres-journal.entity.js"
-import { schemaProblem, sqlMessageOf, storageErrorOf } from "./postgres-journal.entity.functions.js"
+import { schemaProblem, storageErrorOf } from "./postgres-journal.entity.functions.js"
+import { postgresSessionIndex } from "./postgres-session-index.adapter.js"
 
 const eventJson = Schema.fromJsonString(StoredEvent)
 const decodeEvent = Schema.decodeUnknownResult(eventJson)
 const encodeEvent = Schema.encodeUnknownEffect(eventJson)
-const decodeMarker = Schema.decodeUnknownResult(PostgresMarker)
 const decodeEventRow = Schema.decodeUnknownResult(EventRow)
 const decodePlace = Schema.decodeUnknownResult(PlaceRow)
-const decodeThere = Schema.decodeUnknownResult(Schema.Struct({ there: Schema.Boolean }))
 const decodeIsolation = Schema.decodeUnknownResult(Schema.Struct({ isolation: Schema.String }))
 
 /** How many places a redaction reads in one statement: Postgres takes at most 65,535 parameters in one. */
@@ -65,16 +65,7 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
   const own = yield* ownTransaction(sql, options.timeouts)
 
   // The schema must hold a journal of this layout: its store row is read, and nothing else is.
-  const marked = yield* sql`SELECT to_regclass(${`${schema}.store`}) IS NOT NULL AS there`.pipe(
-    Effect.flatMap((rows) => Result.getOrElse(decodeThere(rows[0]), () => ({ there: false })).there
-      ? sql`SELECT store, layout FROM ${table("store")}`
-      : Effect.succeed([])),
-    Effect.catchTag("SqlError", (cause) => Effect.fail(new JournalOpenFailed({ reason: "Unavailable", store: schema, message: `the journal's schema ${schema} could not be read: ${sqlMessageOf(cause)}`, cause }))),
-  )
-  const marker = marked.length === 1 ? decodeMarker(marked[0]) : Result.fail(undefined)
-  if (Result.isFailure(marker) || marker.success.store !== POSTGRES_STORE || marker.success.layout !== POSTGRES_LAYOUT) {
-    return yield* Effect.fail(format(`the schema ${schema} holds no journal of layout ${POSTGRES_LAYOUT}: there is nothing of a journal's to erase`))
-  }
+  yield* journalMarked(sql, schema, "there is nothing of a journal's to erase")
 
   /** A call's database failure as the contract says it. */
   const refused = (what: string) => <A, R>(call: Effect.Effect<A, JournalStorageError | ErasureRefused | SqlError.SqlError, R>) =>
@@ -142,9 +133,11 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
 /**
  * Journals in a schema of a Postgres database that can also be erased (ADR 0046): `postgresJournal`, which makes or
  * checks the schema as it is built, then its `JournalErasure` over the same tables (`postgresJournalErasure`), on the
- * host's `SqlClient`. The options and the refusals are the journal's.
+ * host's `SqlClient`. A store of many owners, it lists one owner's sessions too: its `SessionIndex` (ADR 0049) pages
+ * them by an index of the `sessions` table it makes when the schema has none. The options and the refusals are the
+ * journal's.
  *
  * @public
  */
-export const erasablePostgresJournal = (options: PostgresJournalOptions = {}): Layer.Layer<JournalStorage | JournalErasure, JournalOpenFailed, SqlClient.SqlClient> =>
-  postgresJournalErasure(options).pipe(Layer.provideMerge(postgresJournal(options)))
+export const erasablePostgresJournal = (options: PostgresJournalOptions = {}): Layer.Layer<JournalStorage | JournalErasure | SessionIndex, JournalOpenFailed, SqlClient.SqlClient> =>
+  Layer.merge(postgresJournalErasure(options), postgresSessionIndex(options)).pipe(Layer.provideMerge(postgresJournal(options)))

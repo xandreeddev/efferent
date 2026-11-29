@@ -5,7 +5,7 @@ import { assistantMessage, JOURNAL_FORMAT, JournalStorage, kernel, Owner, Seq, S
 import type { Scope } from "effect"
 import {
   conversationOwner, curate, Curator, eraseKnowledgeOf, eraseSources, JournalErasure, journalErasureConformance, knowledgeErasedEvent, knowledgeOf, ownedKnowledgeId, ownedKnowledgeJournal,
-  ownedKnowledgeSession, OwnerId, sessions, SourceId, standing, turnSource, turnsOf,
+  ownedKnowledgeSession, OwnerId, SessionIndex, sessionIndexConformance, sessions, SourceId, standing, turnSource, turnsOf,
 } from "../../index.js"
 import { failedChecks } from "../testing.js"
 import { freshSchema, hostClient, onDatabase, pgClient, postgresOff, repeatableRead, rowsHolding } from "../vectors-postgres/postgres.testing.js"
@@ -35,6 +35,18 @@ const curator = Layer.succeed(Curator, Curator.of({ curate: ({ prompt }) => Effe
 describe("erasure of journals in Postgres", () => {
   test.skipIf(postgresOff)("passes the erasure kit", async () => {
     expect(await failedChecks(journalErasureConformance({ open: Effect.flatMap(freshSchema, openIn) }))).toEqual([])
+  }, 60_000)
+
+  test.skipIf(postgresOff)("passes the session index kit (ADR 0049), and finds an owner's sessions by an index of the owner", async () => {
+    const open = Effect.flatMap(freshSchema, (schema) => Effect.map(Effect.orDie(Layer.build(storeIn(schema))), (built) => ({ storage: Context.get(built, JournalStorage), index: Context.get(built, SessionIndex) })))
+    expect(await failedChecks(sessionIndexConformance({ open }))).toEqual([])
+    const indexed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      // Two layers built over one schema make the index once.
+      yield* Effect.orDie(Layer.build(Layer.merge(storeIn(schema), storeIn(schema))))
+      return yield* onDatabase((sql) => sql<{ readonly indexdef: string }>`SELECT indexdef FROM pg_catalog.pg_indexes WHERE schemaname = ${schema} AND indexname = 'sessions_by_owner'`)
+    })))
+    expect(indexed.length).toBe(1)
   }, 60_000)
 
   test.skipIf(postgresOff)("a schema that holds no journal is refused, and nothing is made in it", async () => {

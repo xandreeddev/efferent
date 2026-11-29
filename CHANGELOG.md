@@ -10,6 +10,19 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
+- `@xandreed/sdk`: `SessionIndex` (ADR 0049), one owner's sessions a page at
+  a time: `owned(owner, { after?, limit? })` gives the sessions whose header
+  names the owner, by creation time then id (code points), at most `limit`
+  (100 by default, 500 at most, `SESSION_PAGE`, `SESSION_PAGE_LIMIT`), and
+  the `SessionCursor` the next page starts after. `erasableInProcessJournal`
+  and, on the Node entry, `erasablePostgresJournal` provide it beside what
+  they provided; the Postgres one reads an expression index of the header's
+  owner and creation time, made as the layer is built when the schema has
+  none (no layout change). `ownedPageOf` pages a list of headers for a
+  host's own store, `codePointOrder` is the order of ids, and
+  `sessionIndexConformance` (`owned`, `paged`, `limit`) is the kit, run in
+  the packed consumer over both stores.
+
 - `@xandreed/sdk/node`: `postgresJournal({ schema? })` (`PostgresJournalOptions`,
   `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), a `JournalStorage` in a
   Postgres schema (`efferent` by default) over the `SqlClient` the host

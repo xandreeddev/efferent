@@ -51,6 +51,25 @@ export const ownTransaction = Effect.fnUntraced(function* (sql: SqlClient.SqlCli
   return <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.flatMap(Effect.serviceOption(sql.transactionService), (outer) =>
     sql.withTransaction(Option.isSome(outer) ? work : Effect.andThen(bounds, work)).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED")))
 })
+const decodeThere = Schema.decodeUnknownResult(Schema.Struct({ there: Schema.Boolean }))
+
+/**
+ * Whether `schema` holds a journal of this layout, its `store` row read and nothing else: a layer built over a journal's
+ * tables (its erasure, its index of sessions by owner) refuses any other schema (`JournalOpenFailed`, `Format`), writing
+ * nothing to it.
+ */
+export const journalMarked = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, schema: string, why: string) {
+  const marked = yield* sql`SELECT to_regclass(${`${schema}.store`}) IS NOT NULL AS there`.pipe(
+    Effect.flatMap((rows) => Result.getOrElse(decodeThere(rows[0]), () => ({ there: false })).there
+      ? sql`SELECT store, layout FROM ${sql(`${schema}.store`)}`
+      : Effect.succeed([])),
+    Effect.catchTag("SqlError", (cause) => Effect.fail(new JournalOpenFailed({ reason: "Unavailable", store: schema, message: `the journal's schema ${schema} could not be read: ${sqlMessageOf(cause)}`, cause }))),
+  )
+  const marker = marked.length === 1 ? decodeMarker(marked[0]) : Result.fail(undefined)
+  if (Result.isFailure(marker) || marker.success.store !== POSTGRES_STORE || marker.success.layout !== POSTGRES_LAYOUT) {
+    return yield* Effect.fail(new JournalOpenFailed({ reason: "Format", store: schema, message: `the schema ${schema} holds no journal of layout ${POSTGRES_LAYOUT}: ${why}` }))
+  }
+})
 const decodeColumns = Schema.decodeUnknownResult(StoreColumns)
 const decodeMarker = Schema.decodeUnknownResult(PostgresMarker)
 const decodeSessionRow = Schema.decodeUnknownResult(SessionRow)

@@ -37,6 +37,7 @@ class QueueRefused
 class Search
 class SearchUnavailable
 class SentWhole
+class SessionIndex
 class Shell
 class ShellRefused
 class ShellUnavailable
@@ -189,6 +190,8 @@ const RunEnded
 const RunRequest
 const SEARCH_FILES
 const SEARCH_LIMIT
+const SESSION_PAGE
+const SESSION_PAGE_LIMIT
 const SHOWN_LIMITS
 const SKIPPED_SHOWN
 const SOURCE_LIMIT
@@ -200,6 +203,7 @@ const SearchFiles
 const SearchMatch
 const SearchQuery
 const SeedWay
+const SessionCursor
 const SkillId
 const SourceCall
 const SourceContext
@@ -254,6 +258,7 @@ const checkedKnowledgeOptions
 const checkedMeaningOptions
 const clipTo
 const clippedMarker
+const codePointOrder
 const conversationKeyOf
 const conversationOwner
 const conversationTombstoneOf
@@ -344,6 +349,7 @@ const ownedJournal
 const ownedKnowledgeId
 const ownedKnowledgeJournal
 const ownedKnowledgeSession
+const ownedPageOf
 const ownerIdOf
 const ownerKeyOf
 const paired
@@ -375,6 +381,7 @@ const searchHandlers
 const searchTools
 const seedsOf
 const serveSse
+const sessionIndexConformance
 const sessions
 const shellConformance
 const shellHandlers
@@ -484,6 +491,9 @@ interface SearchOptions
 interface SearchSubject
 interface Seed
 interface SentMemory
+interface SessionIndexSubject
+interface SessionPage
+interface SessionPageRequest
 interface SessionsOptions
 interface ShellSubject
 interface Shown
@@ -604,6 +614,7 @@ type ScriptedRun
 type SearchMatch
 type SearchQuery
 type SeedWay
+type SessionCursor
 type SkillId
 type SkillTools
 type SourceCall

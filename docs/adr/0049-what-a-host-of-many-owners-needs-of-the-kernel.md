@@ -1,7 +1,10 @@
 # ADR 0049: What a host of many owners needs of the kernel
 
 - **Status:** accepted, 29 November 2026
-- **Applies to:** `@xandreed/core` (new: `NotAdmitted`, `Admission.owner`; changed: `Admit`)
+- **Applies to:** `@xandreed/core` (new: `NotAdmitted`, `Admission.owner`; changed: `Admit`), `@xandreed/sdk` (new:
+  `contracts/session-index`: `SessionIndex`, `SessionCursor`, `SessionPage`, `SessionPageRequest`, `SESSION_PAGE`,
+  `SESSION_PAGE_LIMIT`, `ownedPageOf`, `codePointOrder`, `sessionIndexConformance`, `SessionIndexSubject`; changed:
+  `erasableInProcessJournal`), `@xandreed/sdk/node` (changed: `erasablePostgresJournal`)
 - **Amends:** ADR 0045 (an admission is told the owner, and refuses with `NotAdmitted`)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
@@ -15,6 +18,8 @@ had to reach past the contracts, or could not do what it needed at all:
   that rations turns per person read the header again inside its transaction. Its type was generic in the error of
   the start it wraps, so a host's own refusal was any `SessionRefused`, which a host made by hand with a reason of the
   kernel's.
+- **Sessions could not be listed by owner.** `Sessions.list` gives every header of the store; a host read them all to
+  find one person's conversations, which over Postgres is every conversation of every person, for each request.
 
 ## Decision
 
@@ -26,6 +31,19 @@ had to reach past the contracts, or could not do what it needed at all:
   with the reason `NotAdmitted`. The value stays generic, so an admission cannot make a start up: it lets a turn
   through only by running the start. The sessions kit's admission records the owner it was told
   (`admit-refused`), and a careless plugin that hands it another owner fails that check alone.
+- **A store of many owners lists one owner's sessions, a page at a time: `SessionIndex`**, a contract of the sdk's
+  beside `JournalStorage`, as `JournalErasure` is (ADR 0046). `owned(owner, { after?, limit? })` gives the sessions
+  whose header names the owner (the header's own owner, never a root's), by when each was created, then by id in
+  the order of its code points (its UTF-8 bytes, so a database pages them as the store in memory does, whatever its
+  collation), at most `limit` (100 when none is asked, `SESSION_PAGE`; 1 to `SESSION_PAGE_LIMIT`, 500, any other a
+  defect of the call), with the cursor (`SessionCursor`: the last one's `createdAt` and id) the next page starts after,
+  none when no more follow. A session made between two pages is listed once: after the cursor it is on a later page,
+  before it on none. `erasableInProcessJournal` and `erasablePostgresJournal` give it, the stores a host of many
+  owners keeps (ADR 0046); `ownedPageOf` is the page over a list of headers, for a store of a host's own with no
+  index. In Postgres it reads the `sessions` table by an expression index of the header's owner and creation time,
+  made when the schema has none as the layer is built, under the journal's advisory lock: an index changes no row
+  and no answer, so the journal's layout is the same, and a schema an earlier release made gets it as it opens. Its
+  kit, `sessionIndexConformance` (`owned`, `paged`, `limit`).
 
 ## Rejected
 
@@ -33,12 +51,21 @@ had to reach past the contracts, or could not do what it needed at all:
   that rations by the root reads `conversationOwner` itself. The header is what the plugin already holds.
 - **Keeping `SessionRefused` as the host's refusal.** A host had to name a reason of the kernel's, and could name any
   other (`SessionBusy`, which the plugin and every caller read as "try again").
+- **A list by owner on `JournalStorage` and `Sessions`.** Every store and every hand-written `Sessions` would have to
+  learn it for a need of the stores of many owners; ADR 0046 kept erasure off `JournalStorage` for the same reason.
+  The directory, SQLite and web storage journals are one person's or one process's.
+- **An `owner` column in the `sessions` table.** A new layout, which would refuse every journal an earlier release
+  made; the expression index reads the same header and changes none.
+- **Pages by offset.** A session made between two pages would move every later one by a place.
 
 ## Consequences
 
 - A host's `Admit` written for ADR 0045 changes: it fails with `NotAdmitted({ message })` where it failed with
   `SessionRefused({ reason: "NotAdmitted", message })`, and any other failure of its own is a `JournalStorageError`.
   What a caller of `turn` or `open` sees is unchanged.
+- `erasableInProcessJournal` and `erasablePostgresJournal` provide `SessionIndex` beside what they did; the plain
+  journals' types are unchanged. The first open of a large journal schema by this release builds the index once, under
+  the journal's statement timeout.
 
 ## What would reopen this
 
