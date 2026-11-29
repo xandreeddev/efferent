@@ -81,8 +81,8 @@ export interface OpenSession {
    * `Core` under the same name, and return it as stored. A waiting listener
    * that fails fails the append, after the event is stored, while the
    * announcement waits for it: one slower than the plugin's bound on an
-   * announcement is left behind, and its failure reported when it ends,
-   * never the append's. A store that does not answer within the plugin's
+   * announcement is cut (interrupted, waited for by nobody) and reported,
+   * never failing the append. A store that does not answer within the plugin's
    * bound fails it (`JournalStorageError`, `Unavailable`), and the event may
    * or may not be in the journal, unannounced. Once the turn
    * closed, an append is refused (`SessionRefused`, `NoOpenTurn`), and so
@@ -263,7 +263,7 @@ export class Sessions extends Context.Service<Sessions, {
    * refused rather than waiting for itself. The end is heard after every
    * event of the session stored or said before it (the turn's start, its
    * appends and `transact`s, its live events), within the plugin's one bound
-   * on a turn's close: a listener slower than that is left behind, and each
+   * on a turn's close: a listener slower than that is cut, and each
    * event is handed over all the same, in order. A cancel marks the turn
    * closed in the step that stores its end, before any listener can run, so
    * a body that has not begun never runs after it. The only cancel that

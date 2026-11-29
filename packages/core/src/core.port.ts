@@ -42,20 +42,15 @@ export interface PublishOptions {
   /**
    * When the publisher stops waiting. Once this effect completes, the
    * publish waits for no waiting listener: the one it is waiting for is
-   * left running, not interrupted, and each after it is called and left
-   * running too, none skipped and none failing the publish, even one that
-   * fails as it is called; the event is then handed over. A listener left so
-   * reports its failure (`core.listener.failed`) when it ends. While it runs
-   * it is not called again, by any publish, for events of the same session
-   * (it is for another session's, until eight of its calls are left running
-   * at once: then for none, said once, until one ends): what it misses is
-   * counted on that call and reported once, when the call ends ("not called
-   * for N events"), after those events were handed over, so a stuck listener
-   * is left once, never once per event, and its reports do not crowd the
-   * events out of the stream; the first miss of a stretch is logged as a
-   * warning at once. The listener's unregistering interrupts its calls
-   * still left running, and the Core's close every one, waiting for none. Until the signal the publish waits as it
-   * always does. The session plugin bounds each of its announcements so.
+   * interrupted, waited for by nobody (one inside an uninterruptible step
+   * ends when it leaves it), and reported once, after the hand-over
+   * (`core.listener.failed`: it ran longer than its publisher waits); each
+   * after it is still called, and is reported the same unless it ended as
+   * it was called (its failure then reported, never the publish's); the
+   * event is then handed over. Nothing of a call cut so holds the listener
+   * back: every later event calls it afresh. Until the signal the publish
+   * waits as it always does. The session plugin bounds each of its
+   * announcements so.
    */
   readonly stopWaiting?: Effect.Effect<void>
 }
@@ -87,13 +82,15 @@ export interface PublishOptions {
  * a call of the listener that is under way either. Whatever a handler ends
  * with is its own failure, an interrupt it was not sent included: only the
  * interruption of whoever waits cuts a listener short. A publisher that
- * would stop waiting without cutting its listeners short says when
- * (`PublishOptions.stopWaiting`): from then on it waits for none, leaves
- * them running and hands the event over; a listener left running misses the
- * session's events published until it ends, reported once. A publish on a
- * Core whose scope closed, before it or while its listeners ran, hands
- * nothing over, and is the publisher's defect whatever its listeners did,
- * never a success and never a listener's failure. A waiting listener's own fiber is
+ * would bound its wait says when (`PublishOptions.stopWaiting`): from then
+ * on it waits for none, interrupts the listener still running, reports it,
+ * and hands the event over. Every listener call, waiting or background,
+ * runs among the Core's own, so the Core's close interrupts them all,
+ * waiting for none. A publish on a Core whose scope closed, before it or
+ * while its listeners ran, hands nothing over, and is the publisher's
+ * defect whatever its listeners did, never a success and never a
+ * listener's failure: a publish waiting for a listener that never returns
+ * ends so when the Core closes. A waiting listener's own fiber is
  * marked for as long as it handles the event (`waitingDelivery`, by the
  * fiber's id, so a fiber it forks is not marked).
  */
