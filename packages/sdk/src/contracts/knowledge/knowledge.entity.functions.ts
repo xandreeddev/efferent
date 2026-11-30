@@ -365,13 +365,24 @@ export const wholeTombstoneOf = (knowledge: SessionId, journal: ReadonlyArray<St
 
 /**
  * Whether an owner's space of `VectorSpaces` still owes a drop to an erasure of their knowledge (ADR 0049): a tombstone
- * of the journal names the space's generation it was decided at (`drop`), and the space, now at `generation`, has not
- * been dropped since. A drop counts one more generation, so any drop after the tombstone's read pays it. Pure.
+ * of the journal owes one (`drop`) and no drop since it was stored was recorded in it (`dropped`). Decided from the
+ * journal alone: no generation of the space can tell a drop made after the tombstone from another erasure's made
+ * between this one's read and its tombstone. Pure.
  *
  * @public
  */
-export const owedDrop = (journal: ReadonlyArray<StoredEvent>, generation: Generation): boolean =>
-  journal.some((event) => Option.exists(dataOf(knowledgeTombstoneEvent, event), (data) => data.drop !== undefined && generation <= data.drop))
+export const owedDrop = (journal: ReadonlyArray<StoredEvent>): boolean => paidBy(journal).length > 0
+
+/**
+ * What a drop of an owner's space pays (ADR 0049): each tombstone of `journal`, read just before the drop began, that
+ * owes one, rewritten as paid (`dropped`), a compare and set of the record it was read from. Only these: a tombstone
+ * stored after the drop began may erase a sentence a request put after it. Pure.
+ *
+ * @public
+ */
+export const paidBy = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<Redaction> =>
+  journal.flatMap((event) => Option.toArray(Option.flatMap(dataOf(knowledgeTombstoneEvent, event), (data): Option.Option<Redaction> =>
+    data.drop === undefined || data.dropped === true ? Option.none() : Option.some({ place: event.seq, was: event, draft: stored(knowledgeTombstoneEvent, { ...data, dropped: true }) }))))
 
 /** What the tombstones of a journal decided (ADR 0048), read once for every reader and every redaction. */
 interface Decided {

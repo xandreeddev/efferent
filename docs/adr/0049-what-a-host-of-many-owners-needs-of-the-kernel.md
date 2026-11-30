@@ -7,7 +7,7 @@
   `erasableInProcessJournal`; `VectorSpaces.keys`, `KeysRequest`, `KeyPage`, `KEYS_PAGE_LIMIT`, the spaces kit's
   `keys`; `CurateOptions.screen`, `SourceScreen`, `NOT_CURATED.screened`; `MemoryData.replaces`, `MemoryReplaces`,
   `CurateOptions.inFlight`, `CURATION_IN_FLIGHT`; changed: `draftsOf`, `knowledgeOf`, `keptFrom`, `erasureOf`,
-  `curate` and `curateAgain` (they need `JournalStorage`); `KnowledgeTombstoneData.drop`, `owedDrop`, `finishOwnedErasures`, `FinishedErasures`; changed: the owned
+  `curate` and `curateAgain` (they need `JournalStorage`); `KnowledgeTombstoneData.drop`, `KnowledgeTombstoneData.dropped`, `owedDrop`, `paidBy`, `finishOwnedErasures`, `FinishedErasures`; changed: the owned
   erasures; `PassagePiece`, `PassageOffset`, `PassageLength`, the passages kit's `places`; changed:
   `inMemoryVectorSpaces`, `passagesOf`, `PassageEntry`, `FoundPassage`, `FusedPassage`, `inMemoryPassages`),
   `@xandreed/sdk/node` (new: `POSTGRES_PASSAGES_LAYOUT`; changed: `erasablePostgresJournal`, `postgresVectors`,
@@ -123,12 +123,18 @@ had to reach past the contracts, or could not do what it needed at all:
   which waits for nothing before it.
 - **A tombstone records the drop it owes, and `finishOwnedErasures` makes it.** An owned erasure
   (`eraseOwnedKnowledge`, `eraseOwnedSources`, `eraseOwnedConversation`) reads the owner's space's generation in its
-  turn, just before its tombstone, and records it there (`KnowledgeTombstoneData.drop`, an optional key: a reader that
-  does not know it reads the same knowledge). A drop counts one generation, so the drop is owed while the space is
-  still at that generation (`owedDrop(journal, generation)`, pure): decided from the journal and the space alone, never
-  from `Knowledge.erased`. `finishOwnedErasures(owner)` carries out what a redaction left (`finishErasures`), then
-  drops the space when a tombstone owes it, whatever came of the redaction, and answers what it did
-  (`FinishedErasures`: `records`, `dropped`); a second call finds the space moved and drops nothing. It needs
+  turn, just before its tombstone, and records there that it owes a drop (`KnowledgeTombstoneData.drop`, with that
+  generation, an optional key: a reader that does not know it reads the same knowledge). A drop is paid by a drop of
+  the space that began once the tombstone was stored, and by nothing else: a request that read the knowledge before
+  the tombstone may have put what it erases at any generation up to the tombstone's, another erasure's drop between
+  the read and the tombstone included, and only a later drop takes that out. So the debt is the erasure's own: after
+  each drop, the tombstones that owed one when it began (read just before it, `paidBy`) are marked paid in their own
+  record (`dropped`, a compare and set of each, in a turn of the owner's session), never a tombstone stored after the
+  drop began. `owedDrop(journal)` is a tombstone with `drop` and no `dropped`, pure, decided from the journal alone and
+  never from a generation or `Knowledge.erased`. A mark that fails leaves the drop owed, which costs one more drop.
+  `finishOwnedErasures(owner)` carries out what a redaction left (`finishErasures`), then drops the space when a
+  tombstone owes it, whatever came of the redaction, marks what it paid, and answers what it did (`FinishedErasures`:
+  `records`, `dropped`); a second call finds nothing owed and drops nothing. It needs
   `VectorSpaces`, as the owned erasures do; `finishErasures` stays without it (ADR 0046: a host without vectors is not
   made to provide them). The owned erasures still drop after their turn whatever came of it (ADR 0048).
 
@@ -178,10 +184,12 @@ had to reach past the contracts, or could not do what it needed at all:
 - **A screen with requirements or a typed failure.** Every curation's type would carry them; a host builds its screen
   where it has what it needs, as it builds its `Admit`.
 - **A `VectorSpaces` in `finishErasures`' requirements.** Every host that erases would provide vectors (ADR 0046).
-- **A record of the drop made, written after it** (`plugin.knowledge.dropped`). Exact where the generation can be
-  paid by another erasure's drop that came between the read and the tombstone, but a record a fold, an erasure and
-  every reader would learn, and a write outside a turn after every owned erasure, for a window the width of two steps
-  of one turn and a death inside it.
+- **A record of the drop made, written after it** (`plugin.knowledge.dropped`). As exact as the mark on the
+  tombstone, but a record of a new name a fold, an erasure and every reader would learn; the mark is a key of the
+  tombstone itself, which a reader that does not know it passes over.
+- **The debt read from the space's generation** (owed while the space is still at the generation the tombstone read).
+  Another erasure's drop between this one's read and its tombstone moved the generation and read as the drop paid,
+  while a request had put a sentence this one erases after that drop: `keys` listed it until the space's next drop.
 - **Dropping inside the erasure's turn alone.** A turn stopped before its body ran would drop nothing, where ADR 0048
   drops whatever came of the erasure.
 - **A passage's place in its text worked out when it is found** (the source's text searched for the passage's). The
@@ -209,9 +217,8 @@ had to reach past the contracts, or could not do what it needed at all:
 - A host that keeps a secret out of its knowledge passes a screen to `curate`; one that wants no source the curator
   kept nothing of erases it after (`eraseSources` of the outcome's source when `kept` is empty).
 - A host whose owned erasure failed calls `finishOwnedErasures(owner)` (where it called `finishErasures`), and need not
-  ask the erasure again. Another erasure's drop that lands between an owned erasure's read of the generation and its
-  tombstone counts as the drop owed; the vectors a request put between that drop and the tombstone stay only when
-  the erasure then dies before its own drop, until the space's next drop.
+  ask the erasure again. Each owned erasure and `finishOwnedErasures` that drops writes one more turn to the owner's
+  knowledge session, the marks of the drops it paid.
 - A passages' schema an earlier release made (layout 3) is refused: the host drops it and indexes its documents
   again. A `PassageStore` of a host's own keeps and gives back `offset` and `length`; a host that puts passages by
   hand gives them, and reads `passagesOf`'s pieces where it read texts.

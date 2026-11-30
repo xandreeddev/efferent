@@ -453,11 +453,18 @@ export const KnowledgeTombstoneData = Schema.Struct({
   reset: Schema.Array(SourceId),
   whole: Schema.Boolean,
   /**
-   * For an erasure of an owner's knowledge with their vectors (ADR 0049): the generation of the owner's space of
-   * `VectorSpaces`, read in the erasure's turn just before this tombstone. A drop of the space is owed while the
-   * space is still at it (`owedDrop`); `finishOwnedErasures` makes it. Left out by an erasure that drops nothing.
+   * For an erasure of an owner's knowledge with their vectors (ADR 0049): it owes the owner's space of `VectorSpaces` a
+   * drop, and the space's generation read in the erasure's turn just before this tombstone, kept to say when it was
+   * decided. Left out by an erasure that drops nothing.
    */
   drop: Schema.optionalKey(Generation),
+  /**
+   * The drop this tombstone owed was made (ADR 0049): written, as a compare and set of this record, after a drop of the
+   * space that began once this tombstone was stored, so a vector a request put from what it erases before it decided is
+   * gone. A drop that began before the tombstone, another erasure's included, pays nothing it owes. Until it is
+   * written the drop is owed (`owedDrop`), and `finishOwnedErasures` makes it.
+   */
+  dropped: Schema.optionalKey(Schema.Literal(true)),
 })
 export type KnowledgeTombstoneData = typeof KnowledgeTombstoneData.Type
 

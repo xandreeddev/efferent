@@ -7,7 +7,8 @@ import {
   conversationOwner, curate, curateAgain, CurationFailed, Curator, Embedder, erasableInProcessJournal, eraseConversation, eraseKnowledgeOf, finishErasures, finishOwnedErasures, owedDrop, VectorsUnavailable, eraseOwnedConversation, eraseOwnedKnowledge,
   eraseOwnedSources, eraseSources, flatMemory, inMemoryVectorSpaces,
   JournalErasure, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeJournal, knowledgeOf, knowledgeTombstoneEvent, knowledgeSession, meaningKey, Memory, NOT_CURATED, ownedJournal, ownedKnowledgeId,
-  ownedKnowledgeJournal, ownedKnowledgeSession, OwnerId, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorSpaces, visibleRecords, withOwnedKnowledge,
+  ownedKnowledgeJournal, ownedKnowledgeSession, OwnerId, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorKey, VectorSpaces, visibleRecords, withOwnedKnowledge,
+  Generation,
   withOwnedKnowledgeByMeaning,
 } from "./index.js"
 import type { CurationJob, CurationOutcome, SourceScreen } from "./index.js"
@@ -1102,7 +1103,7 @@ describe("a drop an erasure owes the owner's space (ADR 0049)", () => {
       yield* keepTurn(as, 2)
       yield* Ref.set(failing, true)
       const failed = yield* Effect.flip(eraseOwnedSources(ownerA, [SourceId.make("s2")]))
-      const owedBefore = owedDrop(yield* ownedKnowledgeJournal(ownerA), yield* generation)
+      const owedBefore = owedDrop(yield* ownedKnowledgeJournal(ownerA))
       yield* Ref.set(failing, false)
       const first = yield* finishOwnedErasures(ownerA)
       const second = yield* finishOwnedErasures(ownerA)
@@ -1123,12 +1124,61 @@ describe("a drop an erasure owes the owner's space (ADR 0049)", () => {
       yield* Effect.flatMap(VectorSpaces, (spaces) => spaces.drop(space))
       yield* Ref.set(failing, true)
       yield* Effect.flip(eraseOwnedKnowledge(ownerA))
-      const owed = owedDrop(yield* ownedKnowledgeJournal(ownerA), yield* generation)
+      const owed = owedDrop(yield* ownedKnowledgeJournal(ownerA))
       yield* Ref.set(failing, false)
       const finished = yield* finishOwnedErasures(ownerA)
       return { plain, recorded: yield* recorded, owed, finished, generation: yield* generation }
     }))
     expect<unknown>(result).toEqual({ plain: { records: 0, dropped: false }, recorded: [1], owed: true, finished: { records: 0, dropped: true }, generation: 2 })
+  })
+
+  test("another erasure's drop between this one's read of the generation and its tombstone pays nothing this one owes: a vector put after that drop goes with the drop owed", async () => {
+    const result = await run((failing) => Effect.gen(function* () {
+      const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
+      yield* keepTurn(as, 1)
+      yield* keepTurn(as, 2)
+      const spaces = yield* VectorSpaces
+      // Erasure B reads the generation (0) in its turn; erasure A's drop lands just after it, before B's tombstone; and a
+      // request that read the knowledge before B's tombstone puts the sentence B erases at the new generation (1).
+      const raced = Layer.succeed(VectorSpaces, VectorSpaces.of({
+        ...spaces,
+        generation: (name) => Effect.tap(spaces.generation(name), () => Effect.orDie(Effect.andThen(
+          spaces.drop(name),
+          spaces.space(name, Generation.make(1)).put([{ key: VectorKey.make("embedded Person A has a parrot called Pip."), vector: [1, 0] }]),
+        )).pipe(Effect.andThen(Ref.set(failing, true)))),
+      }))
+      // Then B's own drop fails, and B is not asked again.
+      yield* Effect.flip(eraseOwnedSources(ownerA, [SourceId.make("s2")]).pipe(Effect.provide(raced)))
+      yield* Ref.set(failing, false)
+      const owed = owedDrop(yield* ownedKnowledgeJournal(ownerA))
+      const finished = yield* finishOwnedErasures(ownerA)
+      const keys = yield* spaces.keys(space, { limit: 10 })
+      const again = yield* finishOwnedErasures(ownerA)
+      return { owed, finished, keys: keys.keys, again, owedAfter: owedDrop(yield* ownedKnowledgeJournal(ownerA)) }
+    }))
+    expect<unknown>(result).toEqual({ owed: true, finished: { records: 0, dropped: true }, keys: [], again: { records: 0, dropped: false }, owedAfter: false })
+  })
+
+  test("a drop marks paid only the tombstones in the journal before it began: one stored after it stays owed", async () => {
+    const result = await run((failing) => Effect.gen(function* () {
+      const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
+      yield* keepTurn(as, 1)
+      yield* keepTurn(as, 2)
+      const spaces = yield* VectorSpaces
+      // The first erasure's drop, once made, lets a second owned erasure run before it marks what it paid: the second's
+      // tombstone is stored after that drop, and its own drop fails.
+      const once = yield* Ref.make(true)
+      const context = yield* Effect.context<Sessions | JournalStorage | JournalErasure | Curator | VectorSpaces>()
+      const second = Effect.andThen(Ref.set(failing, true), Effect.andThen(Effect.exit(eraseOwnedSources(ownerA, [SourceId.make("s1")])), Ref.set(failing, false))).pipe(Effect.provide(context))
+      const late = Layer.succeed(VectorSpaces, VectorSpaces.of({
+        ...spaces,
+        drop: (name) => Effect.andThen(spaces.drop(name), Effect.flatMap(Ref.getAndSet(once, false), (first) => (first ? second : Effect.void))),
+      }))
+      yield* eraseOwnedSources(ownerA, [SourceId.make("s2")]).pipe(Effect.provide(late))
+      const tombstones = (yield* ownedKnowledgeJournal(ownerA)).flatMap((event) => Option.toArray(dataOf(knowledgeTombstoneEvent, event)))
+      return { owed: owedDrop(yield* ownedKnowledgeJournal(ownerA)), paid: tombstones.map((data) => data.dropped === true) }
+    }))
+    expect(result).toEqual({ owed: true, paid: [true, false] })
   })
 
   test("type-level: finishOwnedErasures needs Sessions, JournalErasure and VectorSpaces; finishErasures no VectorSpaces", () => {

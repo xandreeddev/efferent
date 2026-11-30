@@ -15,7 +15,7 @@ import {
 } from "./knowledge.entity.js"
 import type { CurateOptions, CurationOutcome, ErasedSources, FinishedErasures, Knowledge, KnowledgeTombstoneData, NewSource, SourceData, SourceFrom, SourceId } from "./knowledge.entity.js"
 import {
-  contextHeld, conversationKeyOf, conversationTombstoneOf, erasureOf, keptFrom, knowledgeOf, nextIds, owedDrop, ownedKnowledgeId, tombstoned, tombstoneOf, wholeTombstoneOf,
+  contextHeld, conversationKeyOf, conversationTombstoneOf, erasureOf, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, paidBy, tombstoned, tombstoneOf, wholeTombstoneOf,
 } from "./knowledge.entity.functions.js"
 import { curationOf, draftsOf, staged } from "./knowledge-curation.entity.functions.js"
 import { curationPrompt, reviewPrompt } from "./knowledge-prompt.entity.functions.js"
@@ -684,10 +684,32 @@ export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* 
  * erasure's own failure is given after the drop; a drop that fails is the failure.
  */
 const droppingSpace = <A, E, R>(owner: OwnerId, erase: Effect.Effect<A, E, R>) => Effect.gen(function* () {
-  const spaces = yield* VectorSpaces
   const exit = yield* Effect.exit(erase)
-  yield* spaces.drop(SpaceName.make(ownedKnowledgeId(owner)))
+  yield* dropOwed(owner, true)
   return yield* Exit.match(exit, { onSuccess: (done) => Effect.succeed(done), onFailure: (cause) => Effect.failCause(cause) })
+})
+
+/**
+ * Drop the owner's space when a tombstone of their knowledge owes it a drop, or `always` (ADR 0049), then mark paid the
+ * tombstones that owed one before the drop began (`paidBy`, read before it): a tombstone stored after the drop began
+ * stays owed, since a request may have put what it erases after the drop. The marks are a redaction in a turn of the
+ * owner's session, a compare and set; one that fails leaves the drop owed, which costs a later drop and nothing more,
+ * so it is logged and never fails the step. Whether the space was dropped.
+ */
+const dropOwed = (owner: OwnerId, always: boolean) => Effect.gen(function* () {
+  const sessions = yield* Sessions
+  const spaces = yield* VectorSpaces
+  const session = ownedKnowledgeId(owner)
+  const owing = Option.match(yield* heldJournal(sessions, session), { onNone: () => [], onSome: (journal) => paidBy(journal.events) })
+  if (!always && owing.length === 0) return false
+  yield* spaces.drop(SpaceName.make(session))
+  if (owing.length > 0) {
+    yield* erasureTurn(sessions, session, () => Effect.flatMap(JournalErasure, (erasure) => erasure.redact(session, owing))).pipe(
+      Effect.tapCause((cause) => Effect.logWarning(`the drops paid in ${session} could not be marked; they stay owed`, cause)),
+      Effect.ignore({ log: "Warn", message: "the drops an erasure paid stay owed" }),
+    )
+  }
+  return true
 })
 
 /**
@@ -726,15 +748,9 @@ export const eraseOwnedConversation = Effect.fn("knowledge.erase_owned_conversat
  * @public
  */
 export const finishOwnedErasures = Effect.fn("knowledge.finish_owned_erasures")(function* (owner: OwnerId) {
-  const sessions = yield* Sessions
-  const spaces = yield* VectorSpaces
-  const session = ownedKnowledgeId(owner)
-  const redacted = yield* Effect.exit(finishErasures(session))
-  const journal = yield* heldJournal(sessions, session)
-  const name = SpaceName.make(session)
-  const owed = Option.isSome(journal) && owedDrop(journal.value.events, yield* spaces.generation(name))
-  if (owed) yield* spaces.drop(name)
+  const redacted = yield* Effect.exit(finishErasures(ownedKnowledgeId(owner)))
+  const dropped = yield* dropOwed(owner, false)
   const records = yield* Exit.match(redacted, { onSuccess: (done) => Effect.succeed(done), onFailure: (cause) => Effect.failCause(cause) })
-  const finished: FinishedErasures = { records, dropped: owed }
+  const finished: FinishedErasures = { records, dropped }
   return finished
 })

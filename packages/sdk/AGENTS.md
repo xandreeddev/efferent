@@ -430,12 +430,16 @@ imports `node:path` and must be caught.
   again over the journal as it stands, eight times at most, when another
   writer changed a record it was made from. `finishErasures(session)`
   redacts what a failed redaction left, opening no turn when nothing is
-  left. An owned erasure's tombstone records the owner's space's generation
-  it read in its turn (`drop`, ADR 0049), so a drop that failed after it is
-  owed while the space is still there (`owedDrop`), and
-  `finishOwnedErasures(owner)` finishes the redaction and makes the drop
-  (`FinishedErasures`: `records`, `dropped`), needing `VectorSpaces` as the
-  owned erasures do. `curate` stores no source of a turn or a conversation a tombstone
+  left. An owned erasure's tombstone records that it owes the owner's space
+  a drop (`drop`, with the generation it read, ADR 0049), paid only by a
+  drop that began after it was stored: after each drop the tombstones read
+  just before it (`paidBy`) are marked in their own record (`dropped`, a
+  compare and set in a turn of the session; a mark that fails leaves the
+  drop owed, logged), so another erasure's drop between this one's read and
+  its tombstone pays nothing; `owedDrop(journal)` is a tombstone with
+  `drop` and no `dropped`, and `finishOwnedErasures(owner)` finishes the
+  redaction, makes the drop and marks it (`FinishedErasures`: `records`,
+  `dropped`), needing `VectorSpaces` as the owned erasures do. `curate` stores no source of a turn or a conversation a tombstone
   names (`NOT_CURATED.tombstoned`), none into an owner's knowledge whose
   conversation is another person's or cannot be told, told in the turn that
   stores, by `curateAgain` too (`NOT_CURATED.otherOwner`; a source with no

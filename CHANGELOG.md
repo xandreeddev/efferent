@@ -62,10 +62,14 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   (ADR 0049): `eraseOwnedKnowledge`, `eraseOwnedSources` and
   `eraseOwnedConversation` read the owner's space's generation in their
   turn and keep it in `plugin.knowledge.tombstone`'s new optional `drop`
-  (no format change); `owedDrop(journal, generation)` says whether a drop
-  is still owed, and `finishOwnedErasures(owner)` finishes the redaction
-  (`finishErasures`) and makes the drop, answering `FinishedErasures`
-  (`records`, `dropped`). `finishErasures` still needs no `VectorSpaces`.
+  (no format change). A drop pays only the tombstones stored before it
+  began (`paidBy`), each then marked in its own record (`dropped`), so
+  another erasure's drop between this one's read and its tombstone pays
+  nothing this one owes; `owedDrop(journal)` says whether a drop is still
+  owed, and `finishOwnedErasures(owner)` finishes the redaction
+  (`finishErasures`), makes the drop and marks it, answering
+  `FinishedErasures` (`records`, `dropped`). `finishErasures` still needs
+  no `VectorSpaces`.
 - **Breaking for a hand-written `VectorSpaces`** `@xandreed/sdk`:
   `VectorSpaces.keys(name, { after?, limit })` (ADR 0049) lists a space's
   keys a page at a time, in code points, at most `limit` (1 to
