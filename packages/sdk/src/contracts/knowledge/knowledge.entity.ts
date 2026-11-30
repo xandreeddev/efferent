@@ -546,7 +546,7 @@ export class OwnerRefused extends Schema.TaggedError<OwnerRefused>()("OwnerRefus
 }) {}
 
 /**
- * The vocabulary of the knowledge session: core's own records and the ten of this contract. A journal read with
+ * The vocabulary of the knowledge session: core's own records and the eleven of this contract. A journal read with
  * it (`readJournal`) passes over a skippable record it does not know and refuses any other.
  *
  * @public
@@ -870,10 +870,10 @@ export type NewSource = Omit<SourceData, "id">
 export type SourceScreen = (source: NewSource) => Effect.Effect<Option.Option<NewSource>>
 
 /**
- * How long a source stored and not yet curated (`Pending`) is taken for a curation under way (ADR 0049), counted from
- * when its record was stored, by the store's clock: two model calls, the extraction and its review, with room. A later
- * curation of the same knowledge waits for it, at most this long, before it asks its curator, so a correction is made
- * with what the extraction before it kept in view, and ends it.
+ * How long a curation not yet settled is taken to be under way (ADR 0049, `curationsUnderWay`), counted from its start
+ * (the source's record, or `plugin.knowledge.retried` for a try again) by the store's clock: two model calls, the
+ * extraction and its review, with room. A later curation of the same knowledge waits for it, at most this long, before
+ * it asks its curator, so a correction is made with what the curation before it kept in view, and ends it.
  *
  * @public
  */
@@ -891,9 +891,10 @@ export const CURATION_IN_FLIGHT: Duration.Input = "2 minutes"
 export interface CurateOptions {
   readonly screen?: SourceScreen
   /**
-   * How long a source stored before this one and not yet curated is taken for a curation under way, which this one
-   * waits for before it asks its curator (ADR 0049): `CURATION_IN_FLIGHT` when left out. Past it, a source no
-   * curation settled (its curation died, or an erasure left it waiting) holds no later one back.
+   * How long the unsettled curation of a source stored before this one is taken to be under way from its start (its
+   * record, or a try again's `retried` mark), which this one waits for before it asks its curator (ADR 0049):
+   * `CURATION_IN_FLIGHT` when left out. Past it, a start no curation settled (its curation died, or an erasure left
+   * the source waiting) holds no later one back.
    */
   readonly inFlight?: Duration.Input
   readonly review?: boolean

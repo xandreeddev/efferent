@@ -340,13 +340,14 @@ const tombstonedIn = (session: SessionId, knowledge: Knowledge, from: SourceFrom
   from !== undefined && tombstoned(knowledge.erasures, conversationKeyOf(session, from.session), from.turn)
 
 /**
- * Wait while a source stored before `id` in the knowledge session is not curated yet (`Pending`), was stored less
- * than `inFlight` ago, by the store's clock, and after the session's last tombstone (ADR 0049): a curation of it is taken to be under way, in this process or
- * another, and what it keeps must be in view of this one's curator, so a correction said after it ends it rather
- * than standing beside it. The journal is read again after a pause that doubles from 25 milliseconds to a second, and
- * never past the moment the earliest such source stops counting as under way: a curation that died, or a source an
- * erasure left waiting for `curateAgain`, holds a later one back `inFlight` at most from when it was stored. The wait
- * is interruptible. A source that is no longer held (erased meanwhile) waits for nothing.
+ * Wait while the curation of a source stored before `id` in the knowledge session is under way (ADR 0049,
+ * `curationsUnderWay`): its latest start, the source's record or a try again of it (`plugin.knowledge.retried`), has
+ * no `curated` or `failed` after it, was stored less than `inFlight` ago, by the store's clock, and after the session's
+ * last tombstone. What it keeps must be in view of this one's curator, in this process or another, so a correction
+ * said after it ends it rather than standing beside it. The journal is read again after a pause that doubles from 25
+ * milliseconds to a second, and never past the moment the earliest such start stops counting as under way: a curation
+ * that died, or a source an erasure left waiting for `curateAgain`, holds a later one back `inFlight` at most from its
+ * start. The wait is interruptible. A source that is no longer held (erased meanwhile) waits for nothing.
  */
 const behind = (session: SessionId, id: SourceId, inFlight: Duration.Input) => Effect.gen(function* () {
   const sessions = yield* Sessions
@@ -548,7 +549,8 @@ export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId
   // What the screen gives back is what is said and kept; whose it is stays the host's source's (ADR 0049): a screen
   // that leaves `from` out decides nothing of the owner, the tombstones or the context, and the stored source keeps it.
   const from = given.from
-  const source: NewSource = { ...screened.value, ...(from === undefined ? {} : { from }) }
+  const { from: _screenedFrom, ...kept } = screened.value
+  const source: NewSource = { ...kept, ...(from === undefined ? {} : { from }) }
   // The source's id is decided on the journal at the place it is stored (ADR 0040): another writer's source between
   // the read and the write has it decided again. An owner's knowledge keeps only its owner's turns (ADR 0048), told
   // in the turn that stores the source.
@@ -581,6 +583,10 @@ export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId
  * The curation step for a source already stored that no curation kept (`Pending`, or `Failed`): a source whose
  * curation was cut short, or failed, or was never asked for after a restart, or one an erasure reset (ADR 0048). Its
  * try is one more than those that failed. None when the session holds no such source, or the source was curated.
+ * It waits, as `curate` does, for the curation under way of a source stored before it; runs the host's screen over the
+ * stored source (`options.screen`: what it keeps is what the curator is shown, none asks no curator and answers
+ * `NOT_CURATED.screened`); and, once the source is still to be curated, stores `plugin.knowledge.retried` in a turn of
+ * the session before it asks its curator (ADR 0049), so a later curation in any process waits for it.
  *
  * @public
  */
@@ -742,12 +748,13 @@ export const eraseOwnedConversation = Effect.fn("knowledge.erase_owned_conversat
 /**
  * Carry out what the erasures of an owner's knowledge decided and did not finish, with their vectors (ADR 0049): what
  * a redaction left (`finishErasures` of the owner's session), then the drop of the owner's space a tombstone still
- * owes. An owned erasure records in its tombstone the space's generation it read in its turn (`drop`), and drops the
- * space after its turn; one that failed or died between the two leaves the space at that generation, which
- * `owedDrop` reads from the journal and the space alone. The space is dropped whatever came of the redaction, and the
- * redaction's failure given after the drop, as an owned erasure gives it. With nothing owed it drops nothing: a second
- * call finds the space moved. A drop of the space that came between an erasure's read of the generation and its
- * tombstone (another erasure's, which drops after its own turn) counts as the one owed. No session: nothing to do.
+ * owes. An owned erasure records in its tombstone that it owes a drop (`drop`), and drops the space after its turn,
+ * then marks the tombstone paid (`dropped`); one that failed or died before the mark leaves the drop owed, which
+ * `owedDrop` reads from the journal alone. Only a drop that began after a tombstone was stored pays it: a drop that
+ * came between an erasure's read of the generation and its tombstone (another erasure's) pays nothing it owes. The
+ * space is dropped whatever came of the redaction, the tombstones that owed it before it began marked paid (`paidBy`),
+ * and the redaction's failure given after, as an owned erasure gives it. With nothing owed it drops nothing: a second
+ * call finds every tombstone marked. No session: nothing to do.
  *
  * @public
  */

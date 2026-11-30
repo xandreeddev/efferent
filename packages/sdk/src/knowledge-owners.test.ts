@@ -815,7 +815,7 @@ describe("an erased turn stays erased (ADR 0048)", () => {
   test("a host's screen that gives back the source without its conversation decides nothing of whose it is (ADR 0049): another's turn, an erased turn and a kept source are judged and stored by the conversation they came from", async () => {
     // A screen that keeps the words and the time alone, as a host that rebuilds what it screens might.
     const screen: SourceScreen = (source) => Effect.succeed(Option.some({ said: source.said, at: source.at }))
-    const { other, erased, kept } = await Effect.runPromise(Effect.gen(function* () {
+    const { other, erased, kept, unnamed } = await Effect.runPromise(Effect.gen(function* () {
       const bs = yield* talk(ownerB, "My friend Person A lives in Porto.")
       const as = yield* talk(ownerA, "Person A has a parrot called Pip.", "My friend Person A lives in Porto.")
       const all = yield* Sessions
@@ -829,11 +829,16 @@ describe("an erased turn stays erased (ADR 0048)", () => {
       const erased = reason(Option.some(yield* curate(session, yield* source(as, 2), { screen })))
       const cs = yield* talk(ownerA, "Person A has a parrot called Pip.")
       const done = yield* curate(session, yield* source(cs, 1), { screen })
-      return { other, erased, kept: done._tag === "Curated" ? Option.fromNullishOr(done.source.from) : Option.none() }
+      // A screen that adds a conversation to a source the host gave none: the source stays the host's, with none.
+      const adding: SourceScreen = (given) => Effect.succeed(Option.some({ ...given, from: { session: bs, turn: TurnNumber.make(1) } }))
+      const unnamed = yield* curate(session, { said: [{ by: "host", text: "Person A has a parrot called Pip." }], at: NOON }, { screen: adding })
+      const stored = knowledgeOf(yield* ownedKnowledgeJournal(ownerA)).sources.find((one) => one.source.id === unnamed.source.id)
+      return { other, erased, kept: done._tag === "Curated" ? Option.fromNullishOr(done.source.from) : Option.none(), unnamed: [unnamed.source.from, stored?.source.from] }
     }).pipe(Effect.provide(Layer.mergeAll(scripted(), inMemoryVectorSpaces()).pipe(Layer.provideMerge(store()))), Effect.orDie))
     expect(other).toEqual(Option.some(NOT_CURATED.otherOwner))
     expect(erased).toEqual(Option.some(NOT_CURATED.tombstoned))
     expect(Option.map(kept, (from) => from.turn)).toEqual(Option.some(TurnNumber.make(1)))
+    expect(unnamed).toEqual([undefined, undefined])
   })
 
   test("curateAgain screens the source it takes up (ADR 0049): what the screen keeps is what the curator is shown, and a source it keeps nothing of is not asked for", async () => {
