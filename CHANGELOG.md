@@ -25,7 +25,7 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   owner and creation time, made as the layer is built when the schema has
   none (no layout change). `ownedPageOf` pages a list of headers for a
   host's own store, `codePointOrder` is the order of ids, and
-  `sessionIndexConformance` (`alone`, `order`, `paged`, `limit`, `default`) is the kit, run in
+  `sessionIndexConformance` (`alone`, `order`, `paged`, `ties`, `limit`, `default`) is the kit, run in
   the packed consumer over both stores.
 - `@xandreed/sdk`: `curate` takes a host's screen (ADR 0049):
   `CurateOptions.screen`, a `SourceScreen` (`(source) =>

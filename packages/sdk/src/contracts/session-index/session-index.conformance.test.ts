@@ -34,7 +34,7 @@ const careless = (change: (stock: IndexShape, storage: StorageShape) => Partial<
 describe("the session index kit", () => {
   test("has the checks its doc comment lists, and passes on the in-process journal that can erase", async () => {
     const stock = careless(() => ({}))
-    expect(sessionIndexConformance(stock).map((check) => check.id)).toEqual(["alone", "order", "paged", "limit", "default"])
+    expect(sessionIndexConformance(stock).map((check) => check.id)).toEqual(["alone", "order", "paged", "ties", "limit", "default"])
     expect(await failedChecks(sessionIndexConformance(stock))).toEqual([])
   })
 
@@ -57,11 +57,17 @@ describe("the session index kit", () => {
       unbounded: await failedChecks(sessionIndexConformance(careless((stock) => ({
         owned: (owner, request) => stock.owned(owner, { ...request, limit: Math.min(500, Math.max(1, Math.floor(request?.limit ?? 100))) }),
       })))),
+      // Starts the next page after the cursor's time alone: the sessions made at that time after its id are skipped.
+      timeOnly: await failedChecks(sessionIndexConformance(careless((stock, storage) => ({
+        owned: (owner, request = {}) => request.after === undefined
+          ? stock.owned(owner, request)
+          : Effect.flatMap(stock.owned(owner, { limit: SESSION_PAGE_LIMIT }), (all) => Effect.succeed(ownedPageOf(all.sessions.filter((header) => header.createdAt > (request.after?.createdAt ?? 0)), owner, {}, request.limit ?? SESSION_PAGE))),
+      })))),
       // Gives a page asked for with no limit as many sessions as the largest page holds.
       generous: await failedChecks(sessionIndexConformance(careless((stock) => ({
         owned: (owner, request = {}) => stock.owned(owner, { ...request, limit: request.limit ?? SESSION_PAGE_LIMIT }),
       })))),
     }
-    expect(failed).toEqual({ everyone: ["alone", "paged"], byUnits: ["order"], repeating: ["paged"], unbounded: ["limit"], generous: ["default"] })
+    expect(failed).toEqual({ everyone: ["alone", "paged"], byUnits: ["order"], repeating: ["paged", "ties"], unbounded: ["limit"], generous: ["default"], timeOnly: ["ties"] })
   })
 })

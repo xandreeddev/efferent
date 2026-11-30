@@ -295,7 +295,7 @@ imports `node:path` and must be caught.
   other a defect), and the `SessionCursor` the next page starts after),
   `ownedPageOf` (the page over a list of headers), and its kit
   (`sessionIndexConformance`, `SessionIndexSubject`: `alone`, `order`,
-  `paged`, `limit`, `default`; careless ones in its test); `erasableInProcessJournal` and
+  `paged`, `ties`, `limit`, `default`; careless ones in its test); `erasableInProcessJournal` and
   `erasablePostgresJournal` give it; `contracts/passages` holds documents kept as passages
   (ADR 0047): `PassageStore` (`passages.port.ts`, key
   `@xandreed/sdk/PassageStore`: `generation(owner)`, how many times an
