@@ -8,6 +8,28 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Changed
+
+- `@xandreed/sdk`: a tool call whose arguments do not read as a JSON object
+  never reaches its tool. `callTool` stores a failed result for its id that
+  the model reads in the same turn: `{ error: "IncompleteArguments", message:
+  "The call to <tool> arrived incomplete, so it did not run: its arguments
+  stop after N characters, before they are whole JSON. They were most likely
+  cut off because the call was larger than one answer's output allows. Send
+  the work in smaller calls." }` for text cut before it is whole JSON, and
+  `{ error: "ArgumentsNotAnObject", message: "The call to <tool> did not
+  run: its arguments are whole JSON, but not a JSON object. Call <tool> again
+  with its arguments as one JSON object." }` for whole JSON that is no object
+  (`refusedArguments`). It was the toolkit's `Expected object`, after which a
+  model cut at its output cap sent the same oversize call again. A refused
+  call reaches no `aroundTools` wrapper, as it reaches no handler. The
+  OpenAI-compatible provider hands such arguments on as the text that came,
+  streamed or whole, whatever the finish says (a provider can stop a call at
+  its output cap and still say `tool_calls`); it handed on a bare JSON value
+  decoded. A streamed call's span counts the chunks it could not read and
+  passed over, a piece of a call with no index among them
+  (`efferent.model.chunks_dropped`).
+
 ## 0.25.0 — 2026-12-02
 
 ### Added

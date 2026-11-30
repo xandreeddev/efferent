@@ -13,7 +13,7 @@ import type { Charge, Reported } from "../model-spend/model-spend.entity.js"
 import type { Reading } from "./chat-wire.entity.js"
 import { chunkOf, completionOf, endReading, errorIn, failureOf, readChunk, reportedOf, requestBody, startReading, streamRefusal, wholeAnswer, wholeFinish } from "./chat-wire.entity.functions.js"
 import { OpenAiCompatibleRequest } from "./openai-compatible-request.port.js"
-import { OPENAI_COMPATIBLE, WHOLE_TIMEOUT } from "./openai-compatible.entity.js"
+import { CHUNKS_DROPPED, OPENAI_COMPATIBLE, WHOLE_TIMEOUT } from "./openai-compatible.entity.js"
 import type { OpenAiCompatibleOptions } from "./openai-compatible.entity.js"
 
 /** The provider's two ways to send a call, which its failures name. */
@@ -49,11 +49,15 @@ const annotated = (span: Tracer.Span, part: Response.StreamPartEncoded | Respons
  * The answer's stream read from the response's body: text and a call's parameters handed on as they come, each call
  * whole at the end, the usage reported to the charge once the answer is whole. A provider that fails part way, a
  * connection that ends before the answer's finish, a wait between two pieces longer than `idle`, and an answer cut
- * before any word each fail the call: an empty or half answer never ends as if it were whole.
+ * before any word each fail the call: an empty or half answer never ends as if it were whole. A `data:` line that is no
+ * chunk the wire's schema reads (a piece of a call with no index makes its whole chunk one) is passed over and counted
+ * on the call's span (`CHUNKS_DROPPED`), from 0, never silently.
  */
-const answerOf = (body: Stream.Stream<Uint8Array, unknown>, url: string, idle: Duration.Duration, report: (reported: Reported) => Effect.Effect<void>): Stream.Stream<Response.StreamPartEncoded, AiError.AiError> =>
+const answerOf = (body: Stream.Stream<Uint8Array, unknown>, url: string, idle: Duration.Duration, span: Tracer.Span, report: (reported: Reported) => Effect.Effect<void>): Stream.Stream<Response.StreamPartEncoded, AiError.AiError> =>
   Stream.suspend(() => {
     let reading: Reading = startReading
+    let dropped = 0
+    span.attribute(CHUNKS_DROPPED, dropped)
     // What the provider reported is reported to the charge first, however the answer then ends.
     const end = Stream.unwrap(Effect.suspend(() => Option.match(reportedOf(reading.usage), { onNone: () => Effect.void, onSome: report }).pipe(
       Effect.map((): Stream.Stream<Response.StreamPartEncoded, AiError.AiError> => {
@@ -75,7 +79,11 @@ const answerOf = (body: Stream.Stream<Uint8Array, unknown>, url: string, idle: D
         return Option.match(errorIn(data), {
           onSome: (words) => Stream.fail(failed("streamText", new AiError.InternalProviderError({ description: `the provider failed part way through the answer: ${words}` }))),
           onNone: () => Option.match(chunkOf(data), {
-            onNone: () => Stream.empty,
+            onNone: () => {
+              dropped += 1
+              span.attribute(CHUNKS_DROPPED, dropped)
+              return Stream.empty
+            },
             onSome: (chunk) => {
               const read = readChunk(reading, chunk)
               reading = read.reading
@@ -183,7 +191,7 @@ export const openAiCompatibleModel = (options: OpenAiCompatibleOptions): Layer.L
           asked(provider.span)
           return chargedStream(charging, "streamText", charge, (report) => Stream.unwrap(Effect.map(post("streamText", body), (response) => Stream.concat(
             Stream.succeed<Response.StreamPartEncoded>({ type: "response-metadata", modelId: options.model }),
-            answerOf(response.stream, url, idle, report),
+            answerOf(response.stream, url, idle, provider.span, report),
           )))).pipe(Stream.tap((part) => Effect.sync(() => annotated(provider.span, part))))
         }),
       })))

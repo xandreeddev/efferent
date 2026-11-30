@@ -168,4 +168,35 @@ describe("callTool", () => {
       isFailure: true,
     }])
   })
+
+  test("a call whose arguments came as text cut before they are whole JSON is a failed result saying it arrived incomplete, and the tool does not run", async () => {
+    // What a provider hands on when the model's answer stopped mid-call: the arguments as the text that came.
+    const cut = "{\"text\":\"Add the totals from the second quar"
+    expect(await results([{ name: "echo", params: cut }])).toEqual([{
+      _tag: "ToolResult",
+      id: "call-0",
+      name: "echo",
+      result: {
+        error: "IncompleteArguments",
+        message: "The call to echo arrived incomplete, so it did not run: its arguments stop after 44 characters, before they are whole JSON. They were most likely cut off because the call was larger than one answer's output allows. Send the work in smaller calls.",
+      },
+      isFailure: true,
+    }])
+  })
+
+  test("a call whose arguments came as whole JSON that is no object is a failed result saying so, and the tool does not run", async () => {
+    // Nothing was cut: the model wrote a value whole, but no tool takes anything but an object.
+    const answers = await results([{ name: "echo", params: "\"hi\"" }, { name: "manual", params: "[1, 2]" }])
+    expect(answers).toEqual([
+      { _tag: "ToolResult", id: "call-0", name: "echo", result: { error: "ArgumentsNotAnObject", message: "The call to echo did not run: its arguments are whole JSON, but not a JSON object. Call echo again with its arguments as one JSON object." }, isFailure: true },
+      { _tag: "ToolResult", id: "call-1", name: "manual", result: { error: "ArgumentsNotAnObject", message: "The call to manual did not run: its arguments are whole JSON, but not a JSON object. Call manual again with its arguments as one JSON object." }, isFailure: true, whole: true },
+    ])
+  })
+
+  test("a call with text for its arguments to a tool the toolkit has not is the toolkit's unknown tool, and an object is handed to the tool as before", async () => {
+    const [unknown, plain] = await results([{ name: "search", params: "{\"q\":" }, { name: "echo", params: { text: "hi" } }])
+    expect(unknown).toMatchObject({ _tag: "ToolResult", name: "search", isFailure: true })
+    expect(unknown?._tag === "ToolResult" ? JSON.stringify(unknown.result) : "").not.toContain("IncompleteArguments")
+    expect(plain).toEqual({ _tag: "ToolResult", id: "call-1", name: "echo", result: "hi", isFailure: false })
+  })
 })
