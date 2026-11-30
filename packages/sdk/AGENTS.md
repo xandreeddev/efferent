@@ -1507,8 +1507,12 @@ the package roots.
   limit of parameters of one statement, in its one transaction. It gives a
   `SessionIndex` too (ADR 0049, `postgres-session-index.adapter.ts`, the
   store row checked by `journalMarked`): an expression index of the header's
-  owner and creation time (`sessions_by_owner`), made when the schema has
-  none under the journal's advisory lock, no layout change; a page one
+  owner and creation time (`sessions_by_owner_text`), each read from the
+  header's text by a regular expression, the owner left JSON-escaped, never
+  cast to `json` or `jsonb` (both refuse an escaped NUL an owner may hold),
+  made when the schema has none under the journal's advisory lock (an
+  earlier build's `jsonb` index, `sessions_by_owner`, dropped), no layout
+  change; a page one
   statement, ordered by creation time then `convert_to(id, 'UTF8')`, never a
   collation, one more row than the limit read to know whether more follow.
 - Vectors and passages in Postgres (`vectors-postgres/`, ADR 0047), each a

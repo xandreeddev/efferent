@@ -14,7 +14,22 @@ const decodeHeader = Schema.decodeUnknownResult(Schema.fromJsonString(SessionHea
 const decodeSessionRow = Schema.decodeUnknownResult(SessionRow)
 
 /** The name of the index an owner's sessions are found by: their owner and when each was created, read from the header. */
-const OWNER_INDEX = "sessions_by_owner"
+const OWNER_INDEX = "sessions_by_owner_text"
+/** The index an earlier build of this release made over `jsonb`, which a header holding an escaped NUL fails: dropped. */
+const JSONB_INDEX = "sessions_by_owner"
+
+/**
+ * The owner as the header's text holds it, JSON-escaped and never decoded, and when the session was created, read with
+ * a regular expression and never as JSON (ADR 0049): Postgres's `json` and `jsonb` both refuse a string holding an
+ * escaped NUL (`\u0000`), which a header may, and one such row would fail the index and every page. A header is what
+ * the journal's encoder wrote, so `,"owner":"` and `,"createdAt":` are keys wherever they are found: a quote inside a
+ * string is escaped. Both are immutable, so they can be indexed.
+ */
+const OWNER_OF = `substring(header FROM ',"owner":"((?:[^"\\\\]|\\\\.)*)"')`
+const CREATED_OF = `(substring(header FROM ',"createdAt":(-?[0-9][0-9.eE+-]*)')::float8)`
+
+/** An owner as `OWNER_OF` reads it from a header: the encoder's JSON string, without its quotes. */
+const ownerText = (owner: string): string => JSON.stringify(owner).slice(1, -1)
 
 /**
  * An owner's sessions in a Postgres journal's schema (ADR 0049): `SessionIndex` over the `sessions` table
@@ -37,10 +52,13 @@ export const postgresSessionIndex = (options: PostgresJournalOptions = {}): Laye
   const sessions = sql(`${schema}.sessions`)
   yield* journalMarked(sql, schema, "there are no sessions of a journal's to list")
   // The index, made once under the lock the journal is made under, so layers built at once make it once.
-  yield* own(Effect.andThen(
-    sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_STORE}:${schema}`}))`,
-    sql`CREATE INDEX IF NOT EXISTS ${sql(OWNER_INDEX)} ON ${sessions} (((header::jsonb) ->> 'owner'), (((header::jsonb) ->> 'createdAt')::float8))`,
-  )).pipe(Effect.catchTag("SqlError", (cause) => Effect.fail(new JournalOpenFailed({ reason: "Unavailable", store: schema, message: `the index of the sessions of the schema ${schema} could not be made: ${sqlMessageOf(cause)}`, cause }))))
+  const ownerOf = sql.literal(OWNER_OF)
+  const createdOf = sql.literal(CREATED_OF)
+  yield* own(Effect.gen(function* () {
+    yield* sql`SELECT pg_advisory_xact_lock(hashtext(${`${POSTGRES_STORE}:${schema}`}))`
+    yield* sql`DROP INDEX IF EXISTS ${sql(`${schema}.${JSONB_INDEX}`)}`
+    yield* sql`CREATE INDEX IF NOT EXISTS ${sql(OWNER_INDEX)} ON ${sessions} (${ownerOf}, ${createdOf})`
+  })).pipe(Effect.catchTag("SqlError", (cause) => Effect.fail(new JournalOpenFailed({ reason: "Unavailable", store: schema, message: `the index of the sessions of the schema ${schema} could not be made: ${sqlMessageOf(cause)}`, cause }))))
 
   const unreadable = new JournalStorageError({ reason: "Unreadable", message: "a session row of an owner is not a journal's" })
   return SessionIndex.of({
@@ -50,12 +68,13 @@ export const postgresSessionIndex = (options: PostgresJournalOptions = {}): Laye
         onSome: Effect.succeed,
       })
       const after = request.after
+      const named = ownerText(owner)
       const rows = yield* own(after === undefined
-        ? sql`SELECT header FROM ${sessions} WHERE ((header::jsonb) ->> 'owner') = ${owner}
-            ORDER BY (((header::jsonb) ->> 'createdAt')::float8), convert_to(id, 'UTF8') LIMIT ${limit + 1}`
-        : sql`SELECT header FROM ${sessions} WHERE ((header::jsonb) ->> 'owner') = ${owner}
-            AND ((((header::jsonb) ->> 'createdAt')::float8), convert_to(id, 'UTF8')) > (${after.createdAt}::float8, convert_to(${after.id}::text, 'UTF8'))
-            ORDER BY (((header::jsonb) ->> 'createdAt')::float8), convert_to(id, 'UTF8') LIMIT ${limit + 1}`,
+        ? sql`SELECT header FROM ${sessions} WHERE ${ownerOf} = ${named}
+            ORDER BY ${createdOf}, convert_to(id, 'UTF8') LIMIT ${limit + 1}`
+        : sql`SELECT header FROM ${sessions} WHERE ${ownerOf} = ${named}
+            AND (${createdOf}, convert_to(id, 'UTF8')) > (${after.createdAt}::float8, convert_to(${after.id}::text, 'UTF8'))
+            ORDER BY ${createdOf}, convert_to(id, 'UTF8') LIMIT ${limit + 1}`,
       ).pipe(Effect.catchTag("SqlError", (error) => Effect.fail(storageErrorOf(`the sessions of ${owner} could not be listed`, error))))
       const headers = yield* Effect.fromResult(Result.mapError(
         Result.all(rows.map((row) => Result.flatMap(decodeSessionRow(row), (read) => decodeHeader(read.header)))),

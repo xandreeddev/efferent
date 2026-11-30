@@ -22,8 +22,9 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   the `SessionCursor` the next page starts after. `erasableInProcessJournal`
   and, on the Node entry, `erasablePostgresJournal` provide it beside what
   they provided; the Postgres one reads an expression index of the header's
-  owner and creation time, made as the layer is built when the schema has
-  none (no layout change). `ownedPageOf` pages a list of headers for a
+  owner and creation time, read from the header's text with no `json` or
+  `jsonb` cast (an owner may hold an escaped NUL, which both refuse), made
+  as the layer is built when the schema has none (no layout change). `ownedPageOf` pages a list of headers for a
   host's own store, `codePointOrder` is the order of ids, and
   `sessionIndexConformance` (`alone`, `order`, `paged`, `ties`, `limit`, `default`) is the kit, run in
   the packed consumer over both stores.

@@ -67,7 +67,9 @@ had to reach past the contracts, or could not do what it needed at all:
   before it on none. `erasableInProcessJournal` and `erasablePostgresJournal` give it, the stores a host of many
   owners keeps (ADR 0046); `ownedPageOf` is the page over a list of headers, for a store of a host's own with no
   index. In Postgres it reads the `sessions` table by an expression index of the header's owner and creation time,
-  made when the schema has none as the layer is built, under the journal's advisory lock: an index changes no row
+  each read from the header's text by a regular expression and the owner compared JSON-escaped, never through `json`
+  or `jsonb`, which refuse an escaped NUL (`\u0000`) an owner may hold: one such row would stop the layer opening.
+  It is made when the schema has none as the layer is built, under the journal's advisory lock: an index changes no row
   and no answer, so the journal's layout is the same, and a schema an earlier release made gets it as it opens. Its
   kit, `sessionIndexConformance` (`alone`, `order`, `paged`, `ties`, `limit`, `default`).
 - **`curate` takes a host's screen, run before anything is journaled** (`CurateOptions.screen`, a `SourceScreen`):
