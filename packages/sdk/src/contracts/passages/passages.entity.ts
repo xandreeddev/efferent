@@ -28,20 +28,30 @@ export const PassageSource = Schema.String.check(Schema.isMinLength(1), Schema.i
 export type PassageSource = typeof PassageSource.Type
 
 /**
- * Where a passage's text starts in its source's text (ADR 0049), in UTF-16 code units, as JavaScript counts a string's
- * length: a whole number of 0 or more.
+ * The most an offset or a length of a passage may be (ADR 0049): 2,147,483,647, the most a store's 32-bit integer
+ * column holds (Postgres's `integer`), so every store takes and refuses the same places. A source of more UTF-16 code
+ * units than that is cut before it is indexed.
  *
  * @public
  */
-export const PassageOffset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const PASSAGE_PLACE_LIMIT = 2_147_483_647
 
 /**
- * How long a passage's text is in its source's text, in UTF-16 code units: a whole number of 1 or more. A source's
- * `text.slice(offset, offset + length)` is the passage's text, when `passagesOf` cut it.
+ * Where a passage's text starts in its source's text (ADR 0049), in UTF-16 code units, as JavaScript counts a string's
+ * length: a whole number of 0 to `PASSAGE_PLACE_LIMIT`.
  *
  * @public
  */
-export const PassageLength = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+export const PassageOffset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(PASSAGE_PLACE_LIMIT))
+
+/**
+ * How long a passage's text is in its source's text, in UTF-16 code units: a whole number of 1 to
+ * `PASSAGE_PLACE_LIMIT`. A source's `text.slice(offset, offset + length)` is the passage's text, when `passagesOf` cut
+ * it.
+ *
+ * @public
+ */
+export const PassageLength = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(PASSAGE_PLACE_LIMIT))
 
 /**
  * A piece of a text `passagesOf` cut (ADR 0049): its text, and where it sits in the text it was cut from (`offset`

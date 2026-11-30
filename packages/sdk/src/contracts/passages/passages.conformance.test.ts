@@ -103,10 +103,21 @@ describe("the passage store kit", () => {
         nearest: (owner, model, vector, search) => Effect.map(stock.nearest(owner, model, vector, search), (found) => found.map((one) => ({ ...one, offset: 0 }))),
         matching: (owner, words, search) => Effect.map(stock.matching(owner, words, search), (found) => found.map((one) => ({ ...one, offset: 0 }))),
       })))),
+      // Gives each passage's length as its text's, not as it was put.
+      measuring: await failedChecks(passageStoreConformance(careless((stock) => ({
+        nearest: (owner, model, vector, search) => Effect.map(stock.nearest(owner, model, vector, search), (found) => found.map((one) => ({ ...one, length: one.text.length }))),
+        matching: (owner, words, search) => Effect.map(stock.matching(owner, words, search), (found) => found.map((one) => ({ ...one, length: one.text.length }))),
+      })))),
+      // Takes an offset or a length past what a store's integer column holds.
+      overflowing: await failedChecks(passageStoreConformance(careless((stock) => ({
+        put: (owner, source, model, entries, at) => stock.put(owner, source, model, entries.map((one) => (one.offset > 2_000_000_000 || one.length > 2_000_000_000 ? { ...one, offset: 0, length: 1 } : one)), at),
+      })))),
     }
     // A store that takes a text that is no passage takes one that sits nowhere too.
     expect(failed).toEqual({
       placeless: ["places"],
+      measuring: ["places"],
+      overflowing: ["places"],
       keeping: ["replace"],
       halving: ["nearest"],
       cased: ["words"],

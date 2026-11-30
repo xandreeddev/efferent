@@ -5,7 +5,7 @@ import { expect, refuses, show, unexpected } from "../conformance.entity.functio
 import type { Vector } from "../embedder/embedder.entity.js"
 import { cosine } from "../embedder/embedder.entity.functions.js"
 import { OwnerId } from "../erasure/erasure.entity.js"
-import { PASSAGE_LIMIT, PassageSource, PassageText } from "./passages.entity.js"
+import { PASSAGE_LIMIT, PASSAGE_PLACE_LIMIT, PassageSource, PassageText } from "./passages.entity.js"
 import type { FoundPassage, PassageEntry, PassagesRefusedBecause } from "./passages.entity.js"
 import type { PassageStore } from "./passages.port.js"
 
@@ -164,13 +164,16 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
     yield* expect("generation", after === next + 1, `after the owner's erasure the generation is ${show(after)}, not ${next + 1}`)
   }).pipe(unexpected("generation"))],
   ["places", "a found passage says where it sits in its source's text, as it was put, by meaning and by words; a passage that sits nowhere is refused", (store) => Effect.gen(function* () {
-    yield* putNow(store, ana, source("doc"), MODEL, [passage("the first lines", [1, 0, 0], 0), passage("the lines after", [0, 1, 0], 14)])
+    // The second passage's length is its place in the source, not its text's: its source held white space it was
+    // put without, so a store gives back the length it was given and never counts the text.
+    yield* putNow(store, ana, source("doc"), MODEL, [passage("the first lines", [1, 0, 0], 0), { ...passage("the lines after", [0, 1, 0], 14), length: 19 }])
     const placed = (found: ReadonlyArray<FoundPassage>) => found.map((one) => `${one.source}#${one.place}@${one.offset}+${one.length}`)
     const words = yield* store.matching(ana, "lines", { limit: 10 })
     const near = yield* store.nearest(ana, MODEL, [0, 1, 0], { limit: 10 })
-    yield* expect("places", show(Arr.sort(placed(words), Order.String)) === show(["doc#0@0+15", "doc#1@14+15"]) && show(placed(near)) === show(["doc#1@14+15", "doc#0@0+15"]),
+    yield* expect("places", show(Arr.sort(placed(words), Order.String)) === show(["doc#0@0+15", "doc#1@14+19"]) && show(placed(near)) === show(["doc#1@14+19", "doc#0@0+15"]),
       `the passages were found by words at ${show(placed(words))} and by meaning at ${show(placed(near))}`)
-    for (const [offset, length] of [[-1, 4], [0, 0], [1.5, 4]] as const) {
+    // Past `PASSAGE_PLACE_LIMIT` no store's integer column holds an offset or a length.
+    for (const [offset, length] of [[-1, 4], [0, 0], [1.5, 4], [PASSAGE_PLACE_LIMIT + 1, 4], [0, PASSAGE_PLACE_LIMIT + 1]] as const) {
       yield* refuses("places", `a put of a passage at ${offset} of length ${length}`, putNow(store, ana, source("doc"), MODEL, [{ ...passage("sits nowhere"), offset, length }]), isRefused("text"))
     }
     const kept = yield* store.matching(ana, "lines", { limit: 10 })
@@ -191,8 +194,9 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
  * passage, numbers that are no vector and a model with no name are refused, the source keeping what it had
  * (`refused`); an erasure counts one more generation of its owner, a put at the one before refused as `erased` and
  * keeping nothing (`generation`); a found passage says where it sits in its source's text, its offset and length as it
- * was put, by meaning and by words, and a passage that sits nowhere (a negative or fractional offset, a length of 0) is
- * refused (`places`, ADR 0049). The words are ASCII letters, and no check pins a words' score beyond its order of more
+ * was put (a length given back as it was put, never counted from the text), by meaning and by words, and a passage
+ * that sits nowhere (a negative or fractional offset, a length of 0, either past `PASSAGE_PLACE_LIMIT`) is refused
+ * (`places`, ADR 0049). The words are ASCII letters, and no check pins a words' score beyond its order of more
  * and fewer.
  *
  * @public

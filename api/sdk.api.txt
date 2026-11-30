@@ -158,6 +158,7 @@ const OWNED_KNOWLEDGE_PREFIX
 const OWNER_LIMIT
 const OwnerId
 const PASSAGE_LIMIT
+const PASSAGE_PLACE_LIMIT
 const PATH_LIMIT
 const PATTERN_LIMIT
 const PassageEntry

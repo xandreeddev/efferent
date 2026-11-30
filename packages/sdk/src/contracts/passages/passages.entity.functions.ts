@@ -1,7 +1,7 @@
 import { Array as Arr, Option, Order, Result, Schema } from "effect"
 import type { Vector } from "../embedder/embedder.entity.js"
 import { notAVector, quoted } from "../embedder/embedder.entity.functions.js"
-import { PASSAGE_LIMIT, PassageLength, PassageOffset, PassagesRefused, PassageText } from "./passages.entity.js"
+import { PASSAGE_LIMIT, PASSAGE_PLACE_LIMIT, PassageLength, PassageOffset, PassagesRefused, PassageText } from "./passages.entity.js"
 import type { FindPassagesOptions, FoundPassage, FusedPassage, PassageEntry, PassagePiece, PassageSearch, PassageSource, PassageSplit } from "./passages.entity.js"
 
 const isPassageText = Schema.is(PassageText)
@@ -21,7 +21,7 @@ export const refusedPassagePut = (model: string, dimension: Option.Option<number
       return Option.some(new PassagesRefused({ reason: "text", message: `The passage at ${place} is no passage: a passage is 1 to ${PASSAGE_LIMIT} characters. ${KEPT_NONE}` }))
     }
     if (!isOffset(offset) || !isLength(units)) {
-      return Option.some(new PassagesRefused({ reason: "text", message: `The passage at ${place} sits nowhere in its source: its offset ${String(offset)} is no whole number of 0 or more, or its length ${String(units)} none of 1 or more. ${KEPT_NONE}` }))
+      return Option.some(new PassagesRefused({ reason: "text", message: `The passage at ${place} sits nowhere in its source: its offset ${String(offset)} is no whole number of 0 to ${PASSAGE_PLACE_LIMIT}, or its length ${String(units)} none of 1 to ${PASSAGE_PLACE_LIMIT}. ${KEPT_NONE}` }))
     }
     const problem = notAVector(vector)
     if (Option.isSome(problem)) return Option.some(new PassagesRefused({ reason: "vector", message: `The vector of the passage at ${place} is no vector: ${problem.value}. ${KEPT_NONE}` }))

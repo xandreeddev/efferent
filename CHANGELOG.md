@@ -77,9 +77,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `offset`, `length`, in UTF-16 code units: `text.slice(offset, offset +
   length)` is the piece) where it gave texts; `PassageEntry` takes `offset`
   and `length` (`PassageOffset`, `PassageLength`), a store refusing a
-  negative or fractional offset or a length under 1 as `text`;
-  `FoundPassage` and `FusedPassage` give them back; the passages kit checks
-  it (`places`). `@xandreed/sdk/node`: `postgresPassages` keeps them in two
+  negative or fractional offset, a length under 1, or either past
+  `PASSAGE_PLACE_LIMIT` (2,147,483,647, what Postgres's `integer` holds) as
+  `text`; `FoundPassage` and `FusedPassage` give them back, the length as
+  it was put; the passages kit checks it (`places`). `@xandreed/sdk/node`: `postgresPassages` keeps them in two
   columns at the passages' own layout, `POSTGRES_PASSAGES_LAYOUT` 4; the
   vectors' schema stays at `POSTGRES_INDEX_LAYOUT` 3. **Migration**: read
   `passagesOf(...)`'s pieces' `text`; give `offset` and `length` with a
