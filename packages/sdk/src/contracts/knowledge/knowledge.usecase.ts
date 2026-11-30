@@ -398,7 +398,21 @@ const curateStored = (session: SessionId, id: SourceId, attempt: number, options
   const knowledge = knowledgeOf((yield* sessions.read(session)).events)
   const known = knowledge.sources.find((one) => one.source.id === id)
   if (known === undefined) return Option.none<CurationOutcome>()
-  const source: SourceData = known.source
+  // A source taken up again is screened as `curate` screens a new one (ADR 0049): what the screen keeps of what was
+  // said is what the curator is shown and the quotes are checked against, and one it keeps nothing of is not asked for.
+  // Its id, its conversation and its time stay the stored source's, and a context it no longer holds is never put
+  // back. The journal keeps the source as it was stored; a host erases it to take it out.
+  const screened = options.screen === undefined
+    ? Option.some(known.source)
+    : Option.map(yield* options.screen(sourceFieldsOf(known.source, known.source.context)), (kept): SourceData => {
+      const { context: _stored, ...rest } = known.source
+      const context = known.source.context === undefined ? undefined : kept.context
+      return { ...rest, said: kept.said, ...(context === undefined ? {} : { context }) }
+    })
+  if (Option.isNone(screened)) {
+    return Option.some<CurationOutcome>({ _tag: "Failed", source: known.source, attempt, calls: { prompts: [], replies: [] }, reason: NOT_CURATED.screened })
+  }
+  const source: SourceData = screened.value
   const from = source.from
   const generation = knowledge.erasures.generation
   /** A call to the curator, its prompt and its reply kept; a failed call is its reason. */
@@ -527,8 +541,10 @@ export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId
     const refused: CurationOutcome = { _tag: "Failed", source: { ...sourceFieldsOf(given, given.context), id }, attempt: 1, calls: { prompts: [], replies: [] }, reason: NOT_CURATED.screened }
     return refused
   }
-  const source = screened.value
-  const from = source.from
+  // What the screen gives back is what is said and kept; whose it is stays the host's source's (ADR 0049): a screen
+  // that leaves `from` out decides nothing of the owner, the tombstones or the context, and the stored source keeps it.
+  const from = given.from
+  const source: NewSource = { ...screened.value, ...(from === undefined ? {} : { from }) }
   // The source's id is decided on the journal at the place it is stored (ADR 0040): another writer's source between
   // the read and the write has it decided again. An owner's knowledge keeps only its owner's turns (ADR 0048), told
   // in the turn that stores the source.
@@ -549,7 +565,9 @@ export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId
     const refused: CurationOutcome = { _tag: "Failed", source: made.data, attempt: 1, calls: { prompts: [], replies: [] }, reason: made.refusal.value }
     return refused
   }
-  return yield* Effect.flatMap(curateStored(session, made.data.id, 1, options), Option.match({
+  // Screened already: the source stored is the screen's.
+  const { screen: _screened, ...unscreened } = options
+  return yield* Effect.flatMap(curateStored(session, made.data.id, 1, unscreened), Option.match({
     onSome: Effect.succeed,
     onNone: () => Effect.succeed<CurationOutcome>({ _tag: "Failed", source: made.data, attempt: 1, calls: { prompts: [], replies: [] }, reason: NOT_CURATED.erased }),
   }))

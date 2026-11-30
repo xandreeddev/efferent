@@ -1648,6 +1648,9 @@ the source it gives back is the one stored and sent to the curator, and
 none stores nothing at all and answers `Failed` with
 `NOT_CURATED.screened`
 ([ADR 0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)).
+Whose the source is (`from`) stays what the host gave, whatever the screen
+gives back; `curateAgain(session, id, { screen })` screens the stored
+source it takes up the same way before its curator is asked.
 Before its curator is asked, `curate` (and `curateAgain`) waits while a
 source stored before its own is not curated yet and was stored less than
 `inFlight` ago (`CURATION_IN_FLIGHT`, two minutes, by the store's clock,

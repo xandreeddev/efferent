@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Result, Schedule } from "effect"
+import { Array as Arr, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Result, Schedule } from "effect"
 import type { Prompt } from "effect/ai"
 import { assistantMessage, Core, dataOf, JournalStorage, JournalStorageError, kernel, Owner, SessionId, SessionRefused, Sessions, stopOf, TurnNumber, userMessage } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
@@ -10,7 +10,7 @@ import {
   ownedKnowledgeJournal, ownedKnowledgeSession, OwnerId, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorSpaces, visibleRecords, withOwnedKnowledge,
   withOwnedKnowledgeByMeaning,
 } from "./index.js"
-import type { CurationJob, CurationOutcome } from "./index.js"
+import type { CurationJob, CurationOutcome, SourceScreen } from "./index.js"
 
 /*
  * Knowledge kept per owner (ADR 0046), as a host that serves many people from one store keeps it: each person's
@@ -809,6 +809,52 @@ describe("an erased turn stays erased (ADR 0048)", () => {
     }).pipe(Effect.provide(Layer.mergeAll(scripted()).pipe(Layer.provideMerge(store()))), Effect.orDie))
     expect([other, unnamed]).toEqual([NOT_CURATED.otherOwner, "Curated"])
     expect(journal).not.toContain("Porto")
+  })
+
+  test("a host's screen that gives back the source without its conversation decides nothing of whose it is (ADR 0049): another's turn, an erased turn and a kept source are judged and stored by the conversation they came from", async () => {
+    // A screen that keeps the words and the time alone, as a host that rebuilds what it screens might.
+    const screen: SourceScreen = (source) => Effect.succeed(Option.some({ said: source.said, at: source.at }))
+    const { other, erased, kept } = await Effect.runPromise(Effect.gen(function* () {
+      const bs = yield* talk(ownerB, "My friend Person A lives in Porto.")
+      const as = yield* talk(ownerA, "Person A has a parrot called Pip.", "My friend Person A lives in Porto.")
+      const all = yield* Sessions
+      const source = (conversation: SessionId, turn: number) => Effect.map(all.read(conversation), (journal) => {
+        const said = Option.getOrThrow(turnSource(turnsOf(journal.events), TurnNumber.make(turn)))
+        return { said: said.said, at: NOON, from: { session: conversation, turn: TurnNumber.make(turn) } }
+      })
+      const session = yield* ownedKnowledgeSession(ownerA)
+      const other = reason(Option.some(yield* curate(session, yield* source(bs, 1), { screen })))
+      yield* eraseOwnedConversation(ownerA, as)
+      const erased = reason(Option.some(yield* curate(session, yield* source(as, 2), { screen })))
+      const cs = yield* talk(ownerA, "Person A has a parrot called Pip.")
+      const done = yield* curate(session, yield* source(cs, 1), { screen })
+      return { other, erased, kept: done._tag === "Curated" ? Option.fromNullishOr(done.source.from) : Option.none() }
+    }).pipe(Effect.provide(Layer.mergeAll(scripted(), inMemoryVectorSpaces()).pipe(Layer.provideMerge(store()))), Effect.orDie))
+    expect(other).toEqual(Option.some(NOT_CURATED.otherOwner))
+    expect(erased).toEqual(Option.some(NOT_CURATED.tombstoned))
+    expect(Option.map(kept, (from) => from.turn)).toEqual(Option.some(TurnNumber.make(1)))
+  })
+
+  test("curateAgain screens the source it takes up (ADR 0049): what the screen keeps is what the curator is shown, and a source it keeps nothing of is not asked for", async () => {
+    const { prompts, masked, refused } = await Effect.runPromise(Effect.gen(function* () {
+      const seen = yield* Ref.make<ReadonlyArray<string>>([])
+      // A curator that is down: the source stays for the next try.
+      const curator = Layer.succeed(Curator, Curator.of({ curate: ({ prompt }) => Effect.andThen(Ref.update(seen, (all) => [...all, prompt]), Effect.fail(new CurationFailed({ message: "the model is down" }))) }))
+      return yield* Effect.gen(function* () {
+        const session = yield* ownedKnowledgeSession(ownerA)
+        // Curated before the host screened anything, its curator down: it waits for a try again.
+        yield* curate(session, { said: [{ by: "host", text: "The user's card is 4111 1111 1111 1111." }], at: NOON }, { review: false })
+        const mask: SourceScreen = (source) => Effect.succeed(Option.some({ ...source, said: Arr.map(source.said, (part) => ({ ...part, text: part.text.replace(/[0-9][0-9 ]{11,}[0-9]/, "[a card]") })) }))
+        const masked = yield* curateAgain(session, SourceId.make("s1"), { screen: mask, review: false })
+        const refused = yield* curateAgain(session, SourceId.make("s1"), { screen: () => Effect.succeed(Option.none()), review: false })
+        return { prompts: (yield* Ref.get(seen)).slice(1), masked: Option.map(masked, (one) => one._tag), refused: reason(refused) }
+      }).pipe(Effect.provide(curator.pipe(Layer.provideMerge(store()))))
+    }).pipe(Effect.orDie))
+    expect(masked).toEqual(Option.some("Failed"))
+    expect(prompts.length).toBe(1)
+    expect(prompts[0]).toContain("[a card]")
+    expect(prompts[0]).not.toContain("4111")
+    expect(refused).toEqual(Option.some(NOT_CURATED.screened))
   })
 
   test("a waiting listener of an erasure's tombstone that fails with the erased words: no turn's end keeps them, and finishErasures carries the erasure out", async () => {

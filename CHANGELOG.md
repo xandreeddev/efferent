@@ -33,7 +33,12 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   Effect<Option<NewSource>>`, no requirements, no failure), run before
   anything is journaled. The source it gives is the one stored and sent to
   the curator; none stores nothing, opens no turn, asks no curator, and
-  answers `Failed` with the new `NOT_CURATED.screened`.
+  answers `Failed` with the new `NOT_CURATED.screened`. The source's `from`
+  stays the host's whatever the screen gives back, so the owner and the
+  tombstones are judged by the conversation it came from. `curateAgain`
+  runs the screen over the stored source it takes up: the curator is shown
+  what it keeps, and none asks no curator (the journal keeps the source as
+  stored).
 - **Breaking** `@xandreed/sdk`: a correction can no longer stand beside
   what it corrected (ADR 0049). A memory that replaces others holds them in
   its own record, `plugin.knowledge.memory`'s new optional `replaces`

@@ -831,8 +831,12 @@ export type NewSource = Omit<SourceData, "id">
  * knowledge session: given the source as the host handed it, it gives the source to keep, the same or with what it
  * must not keep taken out (a secret, a card's number, words of a person who asked not to be remembered), or none to
  * keep nothing, and the step then answers `Failed` with `NOT_CURATED.screened`, storing nothing and asking no curator.
- * It needs nothing and fails with nothing: a host whose own check fails keeps nothing (none). A value a host passes to
- * one call, as an `Admit` is, never a hook registered anywhere.
+ * What it gives back decides what is said and kept, never whose it is: the source's `from` is the host's, whatever the
+ * screen gives, so the owner, the tombstones and the context are judged by the conversation the source came from.
+ * `curateAgain` runs it over the stored source it takes up: what it keeps of what was said is what the curator is
+ * shown, none asks no curator, and the journal keeps the source as it was stored. It needs nothing and fails with
+ * nothing: a host whose own check fails keeps nothing (none). A value a host passes to one call, as an `Admit` is,
+ * never a hook registered anywhere.
  *
  * @public
  */
@@ -851,8 +855,9 @@ export const CURATION_IN_FLIGHT: Duration.Input = "2 minutes"
 /**
  * The options of the curation step (`curate`, `curateAgain`): whether a second call reviews the first one's reply
  * (`review`, on unless `false`: measured on 40 scripted turns, 39 of 40 right with it against 36 without, ADR 0022),
- * and the prompt's own options (`prompt`: the kinds of entity it offers, a line of the host's own); and, for `curate`,
- * the host's `screen` of the source (ADR 0049), run before anything is journaled.
+ * and the prompt's own options (`prompt`: the kinds of entity it offers, a line of the host's own); and the host's
+ * `screen` of the source (ADR 0049), which `curate` runs before anything is journaled and `curateAgain` before its
+ * curator is asked.
  *
  * @public
  */

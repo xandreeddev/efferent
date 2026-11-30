@@ -523,7 +523,9 @@ imports `node:path` and must be caught.
   program calls after a turn, `curate(session, source, { screen?, review?, prompt? })`
   (a host's `SourceScreen` run before anything is journaled, ADR 0049: the
   source it gives stored and curated, none storing nothing, no turn opened
-  and `NOT_CURATED.screened` answered; and, before its curator is asked,
+  and `NOT_CURATED.screened` answered, the source's `from` the host's
+  whatever the screen gives, and `curateAgain` screening the stored source
+  it takes up before its curator is asked; and, before its curator is asked,
   a wait, by curation and `curateAgain` alike, while a source stored before
   its own is `Pending`, stored after the last tombstone and less than
   `inFlight` ago, `CURATION_IN_FLIGHT` two minutes, by `JournalStorage.now`,

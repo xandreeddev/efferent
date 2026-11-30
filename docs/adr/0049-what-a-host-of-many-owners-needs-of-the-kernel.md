@@ -80,8 +80,13 @@ had to reach past the contracts, or could not do what it needed at all:
   what the screen took out. A screen needs nothing and fails with nothing, as an `Admit` needs nothing (ADR 0045): a
   host whose own check fails keeps nothing. It is a value the host passes to one call, as `Admit` is to `sessions`,
   never a hook registered anywhere or run for a step the host did not call: the list of what not to add (no hooks, no
-  registries) is about a mechanism that runs code the caller cannot see, which this is not. `curateAgain` takes no
-  screen: its source was screened when it was stored.
+  registries) is about a mechanism that runs code the caller cannot see, which this is not. What the screen gives
+  back decides what is said, never whose it is: the source's `from` is the host's, so a screen that leaves it out
+  (one that rebuilds `{ said, at }`) neither stores another person's turn in an owner's knowledge nor lets an erased
+  turn back in. `curateAgain` runs the same screen over the stored source it takes up (one stored before the host
+  screened, or by a host that did not): what it keeps of what was said is what the curator is shown and the quotes are
+  checked against, a context the source no longer holds is never put back, and none asks no curator and answers
+  `NOT_CURATED.screened`; the journal keeps the source as it was stored, which a host erases to take out.
 - **A source the screen let through is still stored before its curator is asked, whatever the curator keeps of it.**
   Storing it only with what was kept (one turn after the curator answered) was weighed and not taken: the stored
   source is what `curateAgain` takes up after a crash, an interruption or a failed call (a source held only in the
