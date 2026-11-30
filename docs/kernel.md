@@ -1909,7 +1909,8 @@ const memory3 = withKnowledgeByMeaning({ limit: 3, walk: 0, ...english })(flatMe
   (`meaningTexts`), an ended one taking its place for what replaced it.
 - **Vectors are an index of the journal.** Each text is kept under
   `meaningKey(model, text)`, the embedder's model, a line feed and the
-  text, never an id; what the store lacks is embedded as passages, 32 a
+  text's SHA-256, never an id and never the text (ADR 0049: a listing of
+  the keys holds no sentence); what the store lacks is embedded as passages, 32 a
   call, and put, so a later request embeds only its message, and a store
   that was lost is filled again from the journal. A host that ships
   vectors made ahead puts them under the same keys.

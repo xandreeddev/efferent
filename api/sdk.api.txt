@@ -316,6 +316,7 @@ const flatMemory
 const flatMemoryWith
 const folded
 const forgottenEvent
+const forgottenTexts
 const framed
 const grantsOf
 const hostNote

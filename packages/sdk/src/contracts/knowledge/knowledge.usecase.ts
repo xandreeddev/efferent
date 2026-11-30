@@ -684,7 +684,7 @@ export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* 
 /**
  * An erasure of an owner's knowledge, then the owner's space of `VectorSpaces` dropped whatever came of it (ADR 0048):
  * an erasure stopped or failed after its tombstone (a cancel of its turn, a redaction the store refused) still decides
- * for every reader, while a vector is kept under its sentence's text (`meaningKey`), which only the drop takes out. The
+ * for every reader, while a vector is kept under its sentence's digest (`meaningKey`), which only the drop takes out. The
  * erasure's own failure is given after the drop; a drop that fails is the failure.
  */
 const droppingSpace = <A, E, R>(owner: OwnerId, erase: Effect.Effect<A, E, R>) => Effect.gen(function* () {
@@ -719,7 +719,7 @@ const dropOwed = (owner: OwnerId, always: boolean) => Effect.gen(function* () {
 /**
  * Erase sources from an owner's knowledge and its vectors (ADRs 0046 and 0047), for a host that recalls by meaning:
  * `eraseSources` over the owner's knowledge session, then the owner's space dropped, its generation one more, since a
- * vector is keyed by its sentence and an erased one would stay. Vectors are an index of the journal: the next request
+ * vector is keyed by its sentence's digest and an erased one would stay. Vectors are an index of the journal: the next request
  * embeds what stands again (a call for each 32 of the owner's memories).
  *
  * @public

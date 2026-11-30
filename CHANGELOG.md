@@ -10,6 +10,16 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
+- **Breaking** `@xandreed/sdk`: a vector's key holds no sentence (ADR
+  0049). `meaningKey(model, text)` is the model, a line feed and the
+  SHA-256 of the text in hexadecimal, where it was the text, so
+  `VectorSpaces.keys` lists no sentence a person said.
+  `withOwnedKnowledgeByMeaning` drops the owner's space at the next request
+  when it still holds the vector of a memory the person asked to forget
+  (`forgottenTexts`), and embeds what stands again. **Migration**: every
+  vector is embedded again once under its new key; a store an earlier
+  build filled keeps its plaintext keys, never found, until a host drops
+  it (`VectorSpaces.drop` for each owner's space, or a new `VectorStore`).
 - Docs: ADR 0049 says what an erasure does not reach, a memory recalled
   into another conversation and kept there (a tool's result, an answer),
   why the kernel keeps no record of where recalled text went, and what a

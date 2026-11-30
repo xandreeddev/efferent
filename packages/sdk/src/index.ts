@@ -137,7 +137,7 @@ export {
   ASKED_SHOWN, BEFORE_SHOWN, KNOWLEDGE_BY_MEANING, KNOWLEDGE_RECALL, KNOWLEDGE_SHOWN, KnowledgeRecalledData, knowledgeRecalledEvent, MEANING_MODEL_LIMIT, RecalledWhy, SeedWay, SKIPPED_SHOWN, WORDS_WEIGHTS,
 } from "./contracts/knowledge/knowledge-recall.entity.js"
 export {
-  askedOf, checkedKnowledgeOptions, checkedMeaningOptions, keywordScores, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge, seedsOf,
+  askedOf, checkedKnowledgeOptions, checkedMeaningOptions, forgottenTexts, keywordScores, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge, seedsOf,
 } from "./contracts/knowledge/knowledge-recall.entity.functions.js"
 export { withKnowledge, withKnowledgeByMeaning, withOwnedKnowledge, withOwnedKnowledgeByMeaning } from "./plugins/knowledge/knowledge.adapter.js"
 export { turnSource } from "./contracts/knowledge/knowledge-source.entity.functions.js"

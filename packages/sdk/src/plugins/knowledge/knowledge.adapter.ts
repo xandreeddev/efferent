@@ -10,7 +10,7 @@ import { mediaHashOf } from "../../contracts/media/media.entity.functions.js"
 import { knowledgeTombstoneEvent } from "../../contracts/knowledge/knowledge.entity.js"
 import { knowledgeOf, ownedKnowledgeId } from "../../contracts/knowledge/knowledge.entity.functions.js"
 import {
-  askedOf, checkedKnowledgeOptions, checkedMeaningOptions, checkedModel, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge,
+  askedOf, checkedKnowledgeOptions, checkedMeaningOptions, checkedModel, forgottenTexts, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge,
 } from "../../contracts/knowledge/knowledge-recall.entity.functions.js"
 import { knowledgeRecalledEvent } from "../../contracts/knowledge/knowledge-recall.entity.js"
 import type { FoundText, KnowledgeOptions, MeaningOptions, MeaningRecallOptions } from "../../contracts/knowledge/knowledge-recall.entity.js"
@@ -123,7 +123,7 @@ const reasonOf = (failed: EmbedFailed): string => {
  * tombstones), and how to read it again (`epochNow`): what the layer keeps for a request is kept for that epoch, and
  * only while it is still the store's; a request whose epoch moved while it embedded reads again (ADR 0048).
  */
-type MeaningRead = (sessions: SessionsShape, session: OpenSession) => Effect.Effect<{
+type MeaningRead = (sessions: SessionsShape, session: OpenSession, model: string) => Effect.Effect<{
   readonly events: ReadonlyArray<StoredEvent>
   readonly store: StoreShape
   readonly epoch: string
@@ -200,7 +200,7 @@ const meaningContext = (
    * it embedded (ADR 0048: the epoch moved, so what it read may hold what was erased), or nothing to recall.
    */
   const recallOnce = Effect.fnUntraced(function* (session: OpenSession) {
-    const { events, store, epoch, epochNow } = yield* read(sessions, session)
+    const { events, store, epoch, epochNow } = yield* read(sessions, session, model)
     const knowledge = knowledgeOf(events)
     const asked = askedOf(yield* session.journal)
     const texts = meaningTexts(knowledge)
@@ -243,7 +243,8 @@ const meaningContext = (
  *
  * For each request, when the list by meaning has a weight above 0, the last message is not empty and something can be
  * ranked: the texts of the memories recall can rank (`meaningTexts`: those that stand, and those ended as `changed`
- * into one that stands) are keyed by the embedder's model and the text (`meaningKey`, never an id); those the store
+ * into one that stands) are keyed by the embedder's model and the text's SHA-256 (`meaningKey`, never an id or the
+ * text, ADR 0049); those the store
  * lacks are embedded as passages, 32 a call, and put; the last message alone is embedded as a query, and the store is
  * searched among those keys for `pool` of them. Vectors are an index of the journal (ADR 0021): lost, they are made
  * again from it the same way, and a host may put vectors made ahead under the same keys. What was found goes to
@@ -288,7 +289,10 @@ export const withKnowledgeByMeaning = (options: MeaningOptions = {}) => {
  * is the conversation's owner's (`conversationOwner`, then `ownedKnowledgeJournal`), and its vectors are kept in the
  * owner's space of `VectorSpaces`, named `ownedKnowledgeId(owner)`, never another's. It needs `VectorSpaces` where
  * `withKnowledgeByMeaning` needs a `VectorStore`; the options, the lists, the note, the event and what an embedder's
- * failure costs are its.
+ * failure costs are its. A memory the person asked to forget (ended `asked`) keeps its vector until the space is
+ * dropped (ADR 0049): a request that finds the owner's space still holding one (`forgottenTexts`) drops the space
+ * before it reads, and embeds what stands again. So a forgotten sentence's vector lasts until the owner's next request
+ * by meaning; a plain `VectorStore` (`withKnowledgeByMeaning`) has no drop, and keeps it.
  *
  * @public
  */
@@ -299,7 +303,7 @@ export const withOwnedKnowledgeByMeaning = (options: MeaningOptions = {}) => {
       const spaces = yield* VectorSpaces
       // The space's generation is read before the owner's knowledge, so a put made from knowledge an erasure took out
       // meanwhile is refused (ADR 0046): the erasure redacts the journal, then drops the space.
-      return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder, (sessions, session) => Effect.flatMap(ownerOf(sessions, session), Option.match({
+      return yield* meaningContext(checked, yield* Memory, yield* Sessions, yield* Embedder, (sessions, session, model) => Effect.flatMap(ownerOf(sessions, session), Option.match({
         onNone: () => Effect.succeed({ events: [], store: spaces.space(SpaceName.make(NO_OWNER), Generation.make(0)), epoch: NO_OWNER, epochNow: Effect.succeed(NO_OWNER) }),
         onSome: (owner) => Effect.gen(function* () {
           const name = SpaceName.make(ownedKnowledgeId(owner))
@@ -309,8 +313,16 @@ export const withOwnedKnowledgeByMeaning = (options: MeaningOptions = {}) => {
             const at = yield* Effect.orDie(spaces.generation(name))
             return `${name} ${at} ${tombstonesIn(yield* journal)}`
           })
-          const at = yield* Effect.orDie(spaces.generation(name))
-          const events = yield* journal
+          const read = Effect.gen(function* () {
+            const at = yield* Effect.orDie(spaces.generation(name))
+            return { at, events: yield* journal }
+          })
+          const first = yield* read
+          // A memory a person asked to forget keeps its vector until the space is dropped (ADR 0049): the space holding
+          // one is dropped here, at the request after the forgetting, and what stands is embedded again.
+          const keys = yield* Effect.orDie(Effect.fromResult(Result.all(forgottenTexts(knowledgeOf(first.events)).map((text) => meaningKey(model, text)))))
+          const kept = keys.length === 0 ? [] : yield* spaces.space(name, first.at).has(keys).pipe(Effect.orDie)
+          const { at, events } = kept.length === 0 ? first : yield* Effect.andThen(spaces.drop(name).pipe(Effect.orDie), read)
           return { events, store: spaces.space(name, at), epoch: `${name} ${at} ${tombstonesIn(events)}`, epochNow: epochOf }
         }),
       })))

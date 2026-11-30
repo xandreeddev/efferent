@@ -594,8 +594,12 @@ imports `node:path` and must be caught.
   fused by their weights (`RecallWeights`; `WORDS_WEIGHTS`, 1, 0.5 and 0,
   without it), a list of weight 0 not made, the walk still from the memories
   about a seed; `meaningTexts` (the candidates' texts, each once),
-  `meaningKey(model, text)` (the model, a line feed and the text, never an
-  id; a model's name of 1 to `MEANING_MODEL_LIMIT`, 99, characters) and
+  `meaningKey(model, text)` (the model, a line feed and the SHA-256 of the
+  text in hexadecimal, never an id or the text, ADR 0049; a model's name of
+  1 to `MEANING_MODEL_LIMIT`, 99, characters), `forgottenTexts` (the texts
+  of memories ended `asked` that no candidate holds: the owned wrapper by
+  meaning drops the owner's space at the next request when it still holds
+  one) and
   `checkedMeaningOptions` (`withKnowledge`'s, `pool` 1 to 100, 50, `weights`
   each 0 to 10, 1, 0.5 and 1.5, at least one above 0, `floor` 0 to 1 or
   none, a text under it left out of the list; `MeaningOptions`,

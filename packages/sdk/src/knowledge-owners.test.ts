@@ -961,6 +961,32 @@ describe("knowledge kept per owner, found by meaning", () => {
     expect<unknown>(result.after).toEqual([key("Person B has a cat.")])
   })
 
+  test("a memory forgotten: its vector goes with the owner's space at the next request, and no key of the space holds a sentence (ADR 0049)", async () => {
+    const forgetting = Layer.effect(Curator, Effect.map(Curator, (inner) => Curator.of({
+      curate: (input) => turnOf(input.prompt).includes("Forget the parrot of Person A")
+        ? Effect.succeed(JSON.stringify({ entities: [], aliases: [], memories: [], restates: [], forget: ["m1"] }))
+        : inner.curate(input),
+    }))).pipe(Layer.provide(scripted()))
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      yield* keepTurn(yield* talk(ownerA, "Person A has a parrot called Pip."), 1)
+      yield* keepTurn(yield* talk(ownerA, "Person B has a cat."), 1)
+      yield* ask(ownerA, "Who keeps a bird?")
+      const spaces = yield* VectorSpaces
+      const name = SpaceName.make(owned(ownerA))
+      const listed = (yield* spaces.keys(name, { limit: 10 })).keys
+      yield* keepTurn(yield* talk(ownerA, "Forget the parrot of Person A."), 1)
+      const forgotten = standing(knowledgeOf(yield* ownedKnowledgeJournal(ownerA))).map((one) => one.text)
+      const asked = yield* ask(ownerA, "Who keeps a bird?")
+      return { listed, forgotten, asked, after: (yield* spaces.keys(name, { limit: 10 })).keys }
+    }).pipe(Effect.provide(Layer.mergeAll(meaning, forgetting).pipe(Layer.provideMerge(Layer.mergeAll(recorded, inMemoryVectorSpaces())), Layer.provideMerge(store()))), Effect.orDie))
+    // A key is the model and the sentence's SHA-256: no sentence is read from a listing.
+    expect(result.listed.length).toBe(2)
+    expect(result.listed.some((one) => one.includes("parrot") || one.includes("cat"))).toBe(false)
+    expect(result.forgotten).toEqual(["Person B has a cat."])
+    expect(notes(result.asked)).not.toContain("parrot")
+    expect<unknown>(result.after).toEqual([key("Person B has a cat.")])
+  })
+
   test("an owner erased while a request embeds their memories: the vectors it made are not put back, and it recalls nothing", async () => {
     const result = await Effect.runPromise(Effect.gen(function* () {
       const embedding = yield* Deferred.make<void>()

@@ -6,7 +6,8 @@
   `SESSION_PAGE_LIMIT`, `ownedPageOf`, `codePointOrder`, `sessionIndexConformance`, `SessionIndexSubject`; changed:
   `erasableInProcessJournal`; `VectorSpaces.keys`, `KeysRequest`, `KeyPage`, `KEYS_PAGE_LIMIT`, the spaces kit's
   `keys`; `CurateOptions.screen`, `SourceScreen`, `NOT_CURATED.screened`; `MemoryData.replaces`, `MemoryReplaces`,
-  `CurateOptions.inFlight`, `CURATION_IN_FLIGHT`; changed: `draftsOf`, `knowledgeOf`, `keptFrom`, `erasureOf`,
+  `CurateOptions.inFlight`, `CURATION_IN_FLIGHT`, `curationRetriedEvent`, `CurationRetriedData`, `curationsUnderWay`,
+  `forgottenTexts`, `PASSAGE_PLACE_LIMIT`; changed: `meaningKey`, `VectorKey`, `withOwnedKnowledgeByMeaning`, `draftsOf`, `knowledgeOf`, `keptFrom`, `erasureOf`,
   `curate` and `curateAgain` (they need `JournalStorage`); `KnowledgeTombstoneData.drop`, `KnowledgeTombstoneData.dropped`, `owedDrop`, `paidBy`, `finishOwnedErasures`, `FinishedErasures`; changed: the owned
   erasures; `PassagePiece`, `PassageOffset`, `PassageLength`, the passages kit's `places`; changed:
   `inMemoryVectorSpaces`, `passagesOf`, `PassageEntry`, `FoundPassage`, `FusedPassage`, `inMemoryPassages`),
@@ -15,7 +16,7 @@
 - **Amends:** ADR 0045 (an admission is told the owner, and refuses with `NotAdmitted`), ADR 0046 (a store of many
   owners lists one owner's sessions), ADR 0022 (a replacement holds what it ends), ADR 0047 (a space lists its keys; a passage keeps its place in its text, at a
   layout of the passages' own), ADR 0048 (an owned erasure's tombstone records the drop it owes), ADR 0023 (`curate`
-  runs a host's screen first)
+  runs a host's screen first), ADR 0025 (a vector's key is the text's digest, never the text)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
 
 ## Context
@@ -148,6 +149,16 @@ had to reach past the contracts, or could not do what it needed at all:
   the space's keys by their UTF-8 bytes (`convert_to`), never a collation (ADR 0047). The spaces kit checks it
   (`keys`), with careless spaces that order by code units or take any limit. `VectorStore` does not change: a key
   listing belongs to a space a host can name.
+- **A vector's key holds no sentence, and a forgotten memory's vector goes.** `meaningKey(model, text)` is the
+  embedder's model, a line feed and the SHA-256 of the text's UTF-8 bytes in hexadecimal, where it was the text: a
+  listing of a space's keys (`keys`, above) held every sentence a person said, the forgotten ones among them. The same
+  text keys the same vector in every journal still, so vectors made ahead are found. A memory forgotten (ended
+  `asked`, by a curation the person asked) is no candidate of recall, but its vector stayed: `withOwnedKnowledgeByMeaning`
+  reads the texts of forgotten memories no candidate holds (`forgottenTexts`) and, when the owner's space still has the
+  key of one (`has`), drops the space before it reads, and embeds what stands again. The curation step that forgets
+  needs no `VectorSpaces` (every host would provide them): the vector lasts until the owner's next request by meaning.
+  A plain `VectorStore` (`withKnowledgeByMeaning`) has no drop, and keeps a forgotten sentence's vector under its
+  digest. A store a release before this one filled keeps its plaintext keys, never found again, until it is dropped.
 - **A passage says where it sits in its source's text.** `passagesOf` gives each piece with its `offset` and
   `length` in UTF-16 code units (`PassagePiece`), so `text.slice(offset, offset + length)` is the piece, trimmed of
   white space as it was; `PassageEntry` takes both, `PassageStore.put` keeps them (a negative or fractional offset, or
