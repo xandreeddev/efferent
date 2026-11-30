@@ -26,6 +26,9 @@ export const REQUIRED: ReadonlyArray<Required> = [
   { name: "an expired turn (core.session.turn.ended, Abandoned, expired)", is: (event) => event.name === "core.session.turn.ended" && JSON.stringify(event.data).includes('"expired":true') },
   named("plugin.queue.queued"),
   { name: "a queued input taken (conversation.user.message with queued)", is: (event) => event.name === "conversation.user.message" && JSON.stringify(event.data).includes('"queued":') },
+  // ADR 0049: a try again of a curation, and an owned erasure's tombstone recording the drop it owes, marked paid.
+  named("plugin.knowledge.retried"),
+  { name: "an owed drop (plugin.knowledge.tombstone with drop)", is: (event) => event.name === "plugin.knowledge.tombstone" && JSON.stringify(event.data).includes('"drop":') },
   named("plugin.knowledge.curated"),
 ]
 

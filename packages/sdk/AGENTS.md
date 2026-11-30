@@ -1876,7 +1876,10 @@ the package roots.
   `--unreleased`, the one fixture `--force` may replace): each fixture of
   today's `JOURNAL_FORMAT` decodes record by record with today's
   definitions, holds a tool call, an approval for good, a remembered fact, a
-  summary and curated knowledge, each read back by its fold, and is read back
+  summary and curated knowledge, each read back by its fold (the development
+  fixture also an owner's knowledge over an erasable store: a curation tried
+  again, `plugin.knowledge.retried`, and an owned erasure's tombstone with
+  the drop it owed marked paid, ADR 0049), and is read back
   as it is from a directory journal it is written into, a new turn opening on
   each session and the summary memory building from the stored summary
   without asking for a new one; the development fixture's cancelled end

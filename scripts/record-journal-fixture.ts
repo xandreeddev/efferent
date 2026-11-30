@@ -3,10 +3,11 @@ import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
-import { Core, JOURNAL_FORMAT, Journal, JournalStorage, kernel, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
+import { assistantMessage, Core, JOURNAL_FORMAT, Journal, JournalStorage, kernel, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
 import {
-  Approval, approve, callTool, curate, Curator, CurrentTurn, enqueue, factHandlers, factTools, knowledgeSession, Memory, modelAnswer, QueueId, scriptedModel,
-  sessions, Summarizer, summaryMemory, takeNext, turnSource, turnsOf, withFacts,
+  Approval, approve, callTool, curate, curateAgain, CurationFailed, Curator, CurrentTurn, enqueue, erasableInProcessJournal, eraseOwnedSources, factHandlers, factTools,
+  inMemoryVectorSpaces, knowledgeSession, Memory, modelAnswer, ownedKnowledgeSession, OwnerId, QueueId, scriptedModel, sessions, SourceId, Summarizer, summaryMemory,
+  takeNext, turnSource, turnsOf, withFacts,
 } from "@xandreed/sdk"
 import type { ModelScript } from "@xandreed/sdk"
 import { directoryJournal } from "@xandreed/sdk/node"
@@ -211,9 +212,44 @@ const record = (directory: string) => Effect.gen(function* () {
     }))
     const storage = yield* JournalStorage
     const headers = yield* storage.list
-    return yield* Effect.forEach(headers, (header) => storage.read(header.id), { concurrency: 1 })
+    const durable = yield* Effect.forEach(headers, (header) => storage.read(header.id), { concurrency: 1 })
+    return [...durable, ...(yield* ownedRecording(mintId))]
   }).pipe(Effect.provide(Layer.mergeAll(memory, toolsLive, model, approval, curator).pipe(Layer.provideMerge(store))))
 }).pipe(Effect.scoped, Effect.provideService(Clock.Clock, fixedClock))
+
+/** The owner whose knowledge the recording keeps and erases (ADRs 0046 and 0049). */
+const FIXTURE_OWNER = OwnerId.make("fixture-owner")
+const ownedReply = `{"entities":[{"key":"a","name":"Lisbon","kind":"place"}],"aliases":[],"memories":[{"kind":"fact","text":"The user's sister lives in Lisbon.","about":["n1","a"],"quote":"My sister lives in Lisbon","by":"user","on":null,"ends":[],"why":null}],"restates":[],"forget":[]}`
+
+/**
+ * An owner's knowledge kept and erased with its vectors, over a store that can erase (the directory journal cannot):
+ * a turn curated into the owner's knowledge, its curator down for the first try, taken up again
+ * (`plugin.knowledge.retried`, ADR 0049) and kept; then its source erased with the owner's space, the tombstone
+ * recording the drop it owes and marked paid after it (`drop`, `dropped`). Every session that store holds.
+ */
+const ownedRecording = (mintId: Effect.Effect<SessionId>) => Effect.gen(function* () {
+  const tries = yield* Ref.make(0)
+  const flaky = Layer.succeed(Curator, Curator.of({
+    curate: ({ job }) => Effect.flatMap(Ref.getAndUpdate(tries, (n) => n + 1), (n) => (n === 0 && job.purpose === "extract" ? Effect.fail(new CurationFailed({ message: "the model is down" })) : Effect.succeed(ownedReply))),
+  }))
+  const erasable = sessions({ mintId }).pipe(Layer.provideMerge(erasableInProcessJournal()), Layer.provideMerge(kernel()))
+  return yield* Effect.gen(function* () {
+    const all = yield* Sessions
+    const conversation = yield* all.create({ owner: FIXTURE_OWNER })
+    const said = ["My sister lives in Lisbon.", "Forget what I said a minute ago about my car."]
+    for (const text of said) yield* all.turn(conversation, (session) => Effect.andThen(session.append(userMessage(text)), session.append(assistantMessage("Noted."))))
+    const knowledge = yield* ownedKnowledgeSession(FIXTURE_OWNER)
+    const keep = (turn: number) => curate(knowledge, { said: [{ by: "user", text: said[turn - 1] ?? "" }], at: epoch, from: { session: conversation, turn: TurnNumber.make(turn) } })
+    // The first try fails; the try again is kept, with its mark.
+    yield* keep(1)
+    yield* curateAgain(knowledge, SourceId.make("s1"))
+    // The second turn is kept, then erased with the owner's space: its tombstone owes the drop, then marks it paid.
+    yield* keep(2)
+    yield* eraseOwnedSources(FIXTURE_OWNER, [SourceId.make("s2")])
+    const storage = yield* JournalStorage
+    return yield* Effect.forEach(yield* storage.list, (header) => storage.read(header.id), { concurrency: 1 })
+  }).pipe(Effect.provide(Layer.mergeAll(flaky, inMemoryVectorSpaces()).pipe(Layer.provideMerge(erasable))))
+})
 
 const scratchRoot = join(root, ".artifacts")
 await mkdir(scratchRoot, { recursive: true })

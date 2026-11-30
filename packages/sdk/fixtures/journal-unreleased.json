@@ -1532,6 +1532,539 @@
           ]
         }
       ]
+    },
+    {
+      "header": {
+        "id": "00000000-0000-4000-8000-000000000007",
+        "owner": "fixture-owner",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "My sister lives in Lisbon."
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "conversation.assistant.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "Assistant",
+            "text": "Noted.",
+            "toolCalls": []
+          }
+        },
+        {
+          "seq": 4,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 5,
+          "at": 1767225600000,
+          "turn": 2,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 2
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 6,
+          "at": 1767225600000,
+          "turn": 2,
+          "name": "conversation.user.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "User",
+            "text": "Forget what I said a minute ago about my car."
+          }
+        },
+        {
+          "seq": 7,
+          "at": 1767225600000,
+          "turn": 2,
+          "name": "conversation.assistant.message",
+          "data": {},
+          "skippable": false,
+          "tags": [
+            "conversation"
+          ],
+          "message": {
+            "_tag": "Assistant",
+            "text": "Noted.",
+            "toolCalls": []
+          }
+        },
+        {
+          "seq": 8,
+          "at": 1767225600000,
+          "turn": 2,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 2,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
+    },
+    {
+      "header": {
+        "id": "plugin.knowledge/f6950244a3a83f6942ee19da138ab6ee5795d91793304663c72a800ca5f48463",
+        "owner": "plugin.knowledge",
+        "createdAt": 1767225600000,
+        "format": 2
+      },
+      "events": [
+        {
+          "seq": 1,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 1
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 2,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "plugin.knowledge.source",
+          "data": {
+            "said": [
+              {
+                "by": "user",
+                "text": "My sister lives in Lisbon."
+              }
+            ],
+            "at": 1767225600000,
+            "from": {
+              "session": "00000000-0000-4000-8000-000000000007",
+              "turn": 1
+            },
+            "id": "s1"
+          },
+          "skippable": false,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 3,
+          "at": 1767225600000,
+          "turn": 1,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 1,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 4,
+          "at": 1767225600000,
+          "turn": 2,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 2
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 5,
+          "at": 1767225600000,
+          "turn": 2,
+          "name": "plugin.knowledge.failed",
+          "data": {
+            "source": "s1",
+            "attempt": 1,
+            "reason": "The curator's call failed."
+          },
+          "skippable": false,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 6,
+          "at": 1767225600000,
+          "turn": 2,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 2,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 7,
+          "at": 1767225600000,
+          "turn": 3,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 3
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 8,
+          "at": 1767225600000,
+          "turn": 3,
+          "name": "plugin.knowledge.retried",
+          "data": {
+            "source": "s1",
+            "attempt": 2
+          },
+          "skippable": true,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 9,
+          "at": 1767225600000,
+          "turn": 3,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 3,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 10,
+          "at": 1767225600000,
+          "turn": 4,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 4
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 11,
+          "at": 1767225600000,
+          "turn": 4,
+          "name": "plugin.knowledge.entity",
+          "data": {
+            "id": "n2",
+            "name": "Lisbon",
+            "kind": "place",
+            "source": "s1"
+          },
+          "skippable": false,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 12,
+          "at": 1767225600000,
+          "turn": 4,
+          "name": "plugin.knowledge.memory",
+          "data": {
+            "id": "m1",
+            "kind": "fact",
+            "text": "The user's sister lives in Lisbon.",
+            "about": [
+              "n1",
+              "n2"
+            ],
+            "quote": "My sister lives in Lisbon",
+            "by": "user",
+            "source": "s1"
+          },
+          "skippable": false,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 13,
+          "at": 1767225600000,
+          "turn": 4,
+          "name": "plugin.knowledge.curated",
+          "data": {
+            "source": "s1",
+            "calls": 2,
+            "kept": 2,
+            "dropped": []
+          },
+          "skippable": false,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 14,
+          "at": 1767225600000,
+          "turn": 4,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 4,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 15,
+          "at": 1767225600000,
+          "turn": 5,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 5
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 16,
+          "at": 1767225600000,
+          "turn": 5,
+          "name": "plugin.knowledge.erased",
+          "data": {
+            "sources": [
+              "s2"
+            ]
+          },
+          "skippable": true,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 17,
+          "at": 1767225600000,
+          "turn": 5,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 5,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 18,
+          "at": 1767225600000,
+          "turn": 6,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 6
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 19,
+          "at": 1767225600000,
+          "turn": 6,
+          "name": "plugin.knowledge.erased",
+          "data": {
+            "sources": []
+          },
+          "skippable": true,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 20,
+          "at": 1767225600000,
+          "turn": 6,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 6,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 21,
+          "at": 1767225600000,
+          "turn": 7,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 7
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 22,
+          "at": 1767225600000,
+          "turn": 7,
+          "name": "plugin.knowledge.tombstone",
+          "data": {
+            "turns": [
+              {
+                "conversation": "67c63c9ed25bb3ad0dee6bfd7da77305435e4d875c82bf719fde5ac923158c6a",
+                "turn": 2
+              }
+            ],
+            "conversations": [],
+            "sources": [
+              "s2"
+            ],
+            "reset": [],
+            "whole": false,
+            "drop": 0,
+            "dropped": true
+          },
+          "skippable": true,
+          "tags": [
+            "memory"
+          ]
+        },
+        {
+          "seq": 23,
+          "at": 1767225600000,
+          "turn": 7,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 7,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 24,
+          "at": 1767225600000,
+          "turn": 8,
+          "name": "core.session.turn.started",
+          "data": {
+            "turn": 8
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        },
+        {
+          "seq": 25,
+          "at": 1767225600000,
+          "turn": 8,
+          "name": "core.session.turn.ended",
+          "data": {
+            "turn": 8,
+            "outcome": {
+              "_tag": "Completed"
+            }
+          },
+          "skippable": false,
+          "tags": [
+            "turn"
+          ]
+        }
+      ]
     }
   ]
 }
