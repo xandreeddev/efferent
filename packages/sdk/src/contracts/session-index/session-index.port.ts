@@ -12,7 +12,9 @@ import type { SessionPage, SessionPageRequest } from "./session-index.entity.js"
  *   left out; a whole number of 1 to `SESSION_PAGE_LIMIT`, 500, any other a defect of the call), and the cursor the
  *   next page starts after, none when no session of the owner follows. A page is bounded: no call reads every session
  *   of the store into the process. An owner's is the header's own (`SessionHeader.owner`), never a root's: a helper's
- *   session made under another owner is that owner's.
+ *   session made under another owner is that owner's, and a task's (`plugin.tasks`) no person's, so neither is listed
+ *   with the person's conversations. A host finds those from the parents' journals, which name each one (a
+ *   `startTask` result's `session`, a report's `from`, ADR 0049).
  *
  * A store that fails is `JournalStorageError`, as its reads are. The in-process journals and `postgresJournal` give it.
  * `sessionIndexConformance` is the contract as runnable checks.

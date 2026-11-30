@@ -267,8 +267,17 @@ What a host can do, in the order of what it costs:
   the memories sent first) writes the host's own table, and an erasure looks the memory's conversations up there.
 - Erase those conversations' knowledge too (`eraseOwnedConversation`), so no source curated from them keeps the text,
   and rewrite or erase their journals with `JournalErasure` (`redact`, `erase`), the host deciding what a record becomes.
-- Erase the owner whole (`eraseOwnedKnowledge` and the owner's sessions, listed by `SessionIndex`), the one erasure that
-  reaches every copy by construction.
+- Erase the owner whole, the one erasure that reaches every copy by construction, in four steps:
+  - their knowledge and its vectors (`eraseOwnedKnowledge`; `finishOwnedErasures` after one that failed);
+  - their documents' passages (`PassageStore.erase(owner)`, which no knowledge erasure touches, ADR 0047);
+  - their conversations (`JournalErasure.erase` of each session `SessionIndex.owned(owner)` lists, page by page);
+  - and the sessions under them that are no person's: `owned` lists the sessions whose header names the owner, and a
+    task's session is owned by `plugin.tasks` (a helper's by whoever the host's tool made it under), so it is listed
+    by no owner. A host finds them from their parents before it erases those: each `startTask` result stored in a
+    conversation names the task's session (`StartedTask`: `task`, `session`), as does a task's report (the user
+    message's `from`), and a helper's tool names the child it made; read each owned session's journal, take every
+    session it names, and do the same for those, then erase them all. A host that keeps its own list of the
+    sessions it made for an owner erases from that list instead.
 
 ## What would reopen this
 
