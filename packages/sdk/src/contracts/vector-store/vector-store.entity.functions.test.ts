@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { Brand, Option } from "effect"
+import { Brand, Option, Schema } from "effect"
 import { VectorKey } from "./vector-store.entity.js"
 import type { Vector } from "../embedder/embedder.entity.js"
-import { ranked, refusedPut, refusedSearch } from "./vector-store.entity.functions.js"
+import { ranked, refusedKeys, refusedPut, refusedSearch } from "./vector-store.entity.functions.js"
 
 const key = (text: string) => VectorKey.make(text)
 const reasonAndWords = (refused: ReturnType<typeof refusedPut>) => Option.map(refused, (error) => [error.reason, error.message])
@@ -22,9 +22,20 @@ describe("what a store refuses", () => {
     expect(refusedPut(Option.none(), [{ key: key("a"), vector: [3.4e38, -3.4e38] }])).toEqual(Option.none())
     const long = Brand.nominal<VectorKey>()("k".repeat(401))
     expect(reasonAndWords(refusedPut(Option.none(), [{ key: long, vector: [1] }])))
-      .toEqual(Option.some(["key", `${JSON.stringify("k".repeat(80))} [… 321 characters clipped] is no key: a key is 1 to 400 characters. Nothing of this put was kept.`]))
+      .toEqual(Option.some(["key", `${JSON.stringify("k".repeat(80))} [… 321 characters clipped] is no key: a key is 1 to 400 characters of well-formed Unicode. Nothing of this put was kept.`]))
     expect(refusedPut(Option.some(2), [{ key: key("a"), vector: [0, 0] }, { key: key("a"), vector: [1, 1] }])).toEqual(Option.none())
     expect(refusedPut(Option.some(2), [])).toEqual(Option.none())
+  })
+
+  test("a key with a surrogate alone is no key (ADR 0049): a put and a page after it are refused, a whole pair taken", () => {
+    // A store in another language could keep it as U+FFFD and order it where the store in memory does not.
+    const lone = Brand.nominal<VectorKey>()("a\uD800b")
+    expect(Schema.is(VectorKey)("a\uD800b")).toBe(false)
+    expect(Schema.is(VectorKey)("a\uDC00")).toBe(false)
+    expect(Schema.is(VectorKey)("a\u{10000}")).toBe(true)
+    expect(Option.map(refusedPut(Option.none(), [{ key: lone, vector: [1] }]), (error) => error.reason)).toEqual(Option.some("key"))
+    expect(Option.map(refusedKeys({ after: lone, limit: 10 }), (error) => error.reason)).toEqual(Option.some("key"))
+    expect(refusedKeys({ after: key("a\u{10000}"), limit: 10 })).toEqual(Option.none())
   })
 
   test("a search is refused, in words, for a limit that is none, numbers that are no vector, or a vector of another length", () => {

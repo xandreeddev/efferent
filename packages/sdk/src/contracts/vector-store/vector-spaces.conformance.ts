@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect"
+import { Brand, Effect, Option } from "effect"
 import type { Context, Scope } from "effect"
 import type { ConformanceCheck, ConformanceFailure } from "@xandreed/core"
 import { expect, show, unexpected } from "../conformance.entity.functions.js"
@@ -110,6 +110,9 @@ const checks: ReadonlyArray<readonly [string, string, (spaces: SpacesShape) => E
       const refused = yield* Effect.result(spaces.keys(name, { limit }))
       yield* expect("keys", refused._tag === "Failure" && refused.failure._tag === "VectorsRefused" && refused.failure.reason === "limit", `a page of the limit ${limit} gave ${show(refused)}, not a refusal of its limit`)
     }
+    // A key with a surrogate alone is no key to start after: two stores could order it apart.
+    const lone = yield* Effect.result(spaces.keys(name, { limit: 2, after: Brand.nominal<VectorKey>()("\uD800") }))
+    yield* expect("keys", lone._tag === "Failure" && lone.failure._tag === "VectorsRefused" && lone.failure.reason === "key", `a page after a surrogate alone gave ${show(lone)}, not a refusal of its key`)
     yield* spaces.drop(name)
     const dropped = yield* spaces.keys(name, { limit: 5 })
     yield* expect("keys", dropped.keys.length === 0, `a dropped space listed ${show(dropped.keys)}`)
@@ -124,7 +127,8 @@ const checks: ReadonlyArray<readonly [string, string, (spaces: SpacesShape) => E
  * again, the others as they were (`drop`); and a drop counts one more generation, a put at the one before it refused
  * as `erased` and keeping nothing (`generation`); and a space's keys are listed alone, a page at a time in code points
  * (U+E000 before U+10000), each page after the key the one before ended at, the last saying none follows, a limit
- * that is no whole number of 1 to 1,000 refused (`limit`), and a dropped space listing none (`keys`, ADR 0049).
+ * that is no whole number of 1 to 1,000 refused (`limit`), a page after a key with a surrogate alone refused (`key`),
+ * and a dropped space listing none (`keys`, ADR 0049).
  *
  * @public
  */

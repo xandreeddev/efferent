@@ -68,6 +68,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `inMemoryVectorSpaces` and `postgresVectors` give it (Postgres orders by
   the keys' UTF-8 bytes, never a collation); the spaces kit checks it
   (`keys`). **Migration**: a `VectorSpaces` of a host's own adds `keys`.
+  A `VectorKey` is well-formed Unicode: a key with a surrogate alone is
+  refused by a put (`refusedPut`) and as the key a page starts after
+  (`refusedKeys`, `VectorsRefused` `key`), which Postgres could otherwise
+  order where the store in memory does not.
 - **Breaking** `@xandreed/sdk`: a passage says where it sits in its
   document's text (ADR 0049). `passagesOf` gives `PassagePiece`s (`text`,
   `offset`, `length`, in UTF-16 code units: `text.slice(offset, offset +

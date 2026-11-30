@@ -15,11 +15,16 @@ export const KEY_LIMIT = 400
  * own. A caller that keeps an index of the journal makes it from the embedder's model and the text it embedded,
  * never from an id: ids belong to one journal (the same sentence is `e10` in one and `e1` in another), so a key made
  * from one would miss a vector made ahead, or find another sentence's. Vectors of two models are never found as one
- * another's.
+ * another's. Well-formed Unicode (ADR 0049): no surrogate alone, which a store in another language could keep as
+ * U+FFFD and so order where the store in memory does not.
  *
  * @public
  */
-export const VectorKey = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(KEY_LIMIT)).pipe(Schema.brand("VectorKey"))
+export const VectorKey = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(KEY_LIMIT),
+  Schema.isPattern(/^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/),
+).pipe(Schema.brand("VectorKey"))
 export type VectorKey = typeof VectorKey.Type
 
 /**
