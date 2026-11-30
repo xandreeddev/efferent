@@ -114,7 +114,7 @@ export type {
   ReadCuration, ShownKnowledge, ShownLimits, Staged, TurnSource, TurnSourceOptions,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
-  AliasedData, aliasedEvent, CONTEXT_LIMIT, ConversationKey, TombstonedTurn, CuratedData, curatedEvent, Curation, CurationFailedData, curationFailedEvent, CurationRef, Dropped, DROPPED_SHOWN, EndedWhy,
+  AliasedData, aliasedEvent, CONTEXT_LIMIT, ConversationKey, TombstonedTurn, CuratedData, curatedEvent, Curation, CurationFailedData, curationFailedEvent, CurationRef, CurationRetriedData, curationRetriedEvent, Dropped, DROPPED_SHOWN, EndedWhy,
   ENTITY_KINDS, ENTITY_NAME_LIMIT, EntityData, entityEvent, EntityId, EntityKind, EntityName, KNOWLEDGE_CHECKS, KNOWLEDGE_OWNER, KNOWLEDGE_PROMPT, KNOWLEDGE_SESSION,
   KNOWLEDGE_VOCABULARY, KnowledgeErasedData, knowledgeErasedEvent, KnowledgeTombstoneData, knowledgeTombstoneEvent, MEMORY_LIMIT, MemoryData, MemoryDay, MemoryEndedData, memoryEndedEvent, memoryEvent, MemoryId, MemoryKind,
   CURATION_IN_FLIGHT, MemoryReplaces, MemoryRestatedData, memoryRestatedEvent, MemoryText, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, Quote, QUOTE_LIMIT, SaidBy, SHOWN_LIMITS,
@@ -122,7 +122,7 @@ export {
   USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
-  conversationKeyOf, conversationTombstoneOf, endedBy, erasureOf, folded, keptFrom, knowledgeOf, nextIds, owedDrop, ownedKnowledgeId, sourceText, standing, tombstoneOf, visibleRecords,
+  conversationKeyOf, conversationTombstoneOf, curationsUnderWay, endedBy, erasureOf, folded, keptFrom, knowledgeOf, nextIds, owedDrop, ownedKnowledgeId, paidBy, sourceText, standing, tombstoneOf, visibleRecords,
   wholeTombstoneOf,
 } from "./contracts/knowledge/knowledge.entity.functions.js"
 export {

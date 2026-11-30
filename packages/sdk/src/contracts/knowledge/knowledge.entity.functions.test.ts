@@ -6,13 +6,13 @@ import { OwnerId } from "../erasure/erasure.entity.js"
 import type { Redaction } from "../erasure/erasure.entity.js"
 import { ownerIdOf, redactedEvent } from "../erasure/erasure.entity.functions.js"
 import {
-  curatedEvent, EntityKind, EntityName, knowledgeErasedEvent, knowledgeTombstoneEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, memoryEvent, MemoryId, MemoryText, Quote, SourceData,
+  curatedEvent, curationRetriedEvent, EntityKind, EntityName, knowledgeErasedEvent, knowledgeTombstoneEvent, KNOWLEDGE_VOCABULARY, MemoryData, MemoryDay, memoryEvent, MemoryId, MemoryText, Quote, SourceData,
   sourceEvent,
   SourceId, USER_ENTITY,
 } from "./knowledge.entity.js"
 import type { KnowledgeTombstoneData } from "./knowledge.entity.js"
 import {
-  contextHeld, conversationKeyOf, conversationTombstoneOf, dayOf, endedBy, erasureOf, evidenceOf, folded, holdsRun, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId,
+  contextHeld, conversationKeyOf, conversationTombstoneOf, curationsUnderWay, dayOf, endedBy, erasureOf, evidenceOf, folded, holdsRun, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId,
   quoted, sourceText, standing, tombstoned, tombstoneOf, visibleRecords, wholeTombstoneOf,
 } from "./knowledge.entity.functions.js"
 import { aliased, called, curated, ended, entity, failed, journalOf, memory, noon, parts, restated, source } from "./knowledge.testing.js"
@@ -128,19 +128,32 @@ describe("the schemas of what is stored", () => {
       .toEqual([true, true, false, false, true, false])
   })
 
-  test("the vocabulary knows the ten records, passes over a skippable one it does not know and refuses any other", () => {
+  test("the vocabulary knows the eleven records, passes over a skippable one it does not know and refuses any other", () => {
     expect<unknown>(KNOWLEDGE_VOCABULARY.knows.filter((name) => name.startsWith("plugin.knowledge."))).toEqual([
       "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.aliased", "plugin.knowledge.memory", "plugin.knowledge.restated", "plugin.knowledge.ended",
-      "plugin.knowledge.curated", "plugin.knowledge.failed", "plugin.knowledge.erased", "plugin.knowledge.tombstone",
+      "plugin.knowledge.curated", "plugin.knowledge.failed", "plugin.knowledge.retried", "plugin.knowledge.erased", "plugin.knowledge.tombstone",
     ])
     expect(knowledgeErasedEvent.skippable).toBe(true)
     expect(knowledgeTombstoneEvent.skippable).toBe(true)
+    expect(curationRetriedEvent.skippable).toBe(true)
     const later = (skippable: boolean) => stored(storedEvent("knowledge", "weighed", { data: Schema.Json, skippable, tags: ["memory"] }), {})
     const read = readJournal(KNOWLEDGE_VOCABULARY)
     expect<unknown>(Result.map(read(journalOf(source("s1"), later(true), entity("n2", "Ana Silva"))), (known) => known.map((event) => event.name)))
       .toEqual(Result.succeed(["plugin.knowledge.source", "plugin.knowledge.entity"]))
     expect(Result.isFailure(read(journalOf(source("s1"), later(false))))).toBe(true)
     expect(sourceEvent.skippable).toBe(false)
+  })
+
+  test("a curation is under way from its source's record or a try again until its curated or failed record (ADR 0049); the fold reads a try again as nothing", () => {
+    const retried = (from: string, attempt: number) => stored(curationRetriedEvent, { source: SourceId.make(from), attempt })
+    const journal = journalOf(
+      noon("2026-11-12"), source("s1"), source("s2"), curated("s2"), source("s3"), failed("s3", 1, "down"),
+      noon("2026-11-13"), retried("s3", 2), source("s4"), failed("s4", 1, "down"),
+    )
+    expect<unknown>(curationsUnderWay(journal).map((one) => [one.source, one.since, one.place])).toEqual([
+      ["s1", noon("2026-11-12"), 1], ["s3", noon("2026-11-13"), 6],
+    ])
+    expect(knowledgeOf(journal).sources.map((one) => `${one.source.id} ${one.state._tag}`)).toEqual(["s1 Pending", "s2 Curated", "s3 Failed", "s4 Failed"])
   })
 })
 

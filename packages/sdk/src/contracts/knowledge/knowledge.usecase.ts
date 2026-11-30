@@ -10,12 +10,12 @@ import type { VectorsUnavailable } from "../vector-store/vector-store.entity.js"
 import { VectorSpaces } from "../vector-store/vector-spaces.port.js"
 import { Curator } from "./curator.port.js"
 import {
-  curatedEvent, CURATION_IN_FLIGHT, curationFailedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeTombstoneEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, sourceEvent,
+  curatedEvent, CURATION_IN_FLIGHT, curationFailedEvent, curationRetriedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeTombstoneEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, sourceEvent,
   SourceState,
 } from "./knowledge.entity.js"
 import type { CurateOptions, CurationOutcome, ErasedSources, FinishedErasures, Knowledge, KnowledgeTombstoneData, NewSource, SourceData, SourceFrom, SourceId } from "./knowledge.entity.js"
 import {
-  contextHeld, conversationKeyOf, conversationTombstoneOf, erasureOf, keptFrom, knowledgeOf, nextIds, ownedKnowledgeId, paidBy, tombstoned, tombstoneOf, wholeTombstoneOf,
+  contextHeld, conversationKeyOf, conversationTombstoneOf, erasureOf, keptFrom, curationsUnderWay, knowledgeOf, nextIds, ownedKnowledgeId, paidBy, tombstoned, tombstoneOf, wholeTombstoneOf,
 } from "./knowledge.entity.functions.js"
 import { curationOf, draftsOf, staged } from "./knowledge-curation.entity.functions.js"
 import { curationPrompt, reviewPrompt } from "./knowledge-prompt.entity.functions.js"
@@ -358,14 +358,15 @@ const behind = (session: SessionId, id: SourceId, inFlight: Duration.Input) => E
     const sources = knowledgeOf(events).sources
     const at = sources.findIndex((one) => one.source.id === id)
     if (at < 0) return
-    // An erasure after a source settles it for this: it reset the source to wait for `curateAgain`, or made the
+    // An erasure after a start settles it for this: it reset the source to wait for `curateAgain`, or made the
     // curation under way store nothing (ADR 0048).
     const erasedAt = events.reduce((last, event) => (event.name === knowledgeTombstoneEvent.name ? event.seq : last), 0)
-    const placed = new Map(events.flatMap((event) => Option.toArray(Option.map(dataOf(sourceEvent, event), (data) => [data.id, event.seq] as const))))
+    const earlier = new Set(sources.slice(0, at).map((one) => one.source.id))
     const now = yield* storage.now
-    const until = sources.slice(0, at)
-      .filter((one) => one.state._tag === "Pending" && (placed.get(one.source.id) ?? 0) > erasedAt && one.stored + lease > now)
-      .map((one) => one.stored + lease - now)
+    // A source just stored, or taken up again by `curateAgain` (its `retried` mark), is a curation under way.
+    const until = curationsUnderWay(events)
+      .filter((one) => earlier.has(one.source) && one.place > erasedAt && one.since + lease > now)
+      .map((one) => one.since + lease - now)
     if (until.length === 0) return
     yield* Effect.sleep(Duration.millis(Math.max(1, Math.min(pause, ...until))))
     pause = Math.min(pause * 2, 1000)
@@ -386,7 +387,7 @@ const behind = (session: SessionId, id: SourceId, inFlight: Duration.Input) => E
  * each record is stored, stores nothing (`NOT_CURATED.otherOwner`). A failure is stored in the kernel's fixed words
  * (`NOT_CURATED.call`, `.reply`, `.review`), never the curator's.
  */
-const curateStored = (session: SessionId, id: SourceId, attempt: number, options: CurateOptions) => Effect.gen(function* () {
+const curateStored = (session: SessionId, id: SourceId, attempt: number, options: CurateOptions, retried: boolean) => Effect.gen(function* () {
   const sessions = yield* Sessions
   const curator = yield* Curator
   // A curation under way of a source stored before this one is waited for: what it keeps is in view of this one, and a
@@ -441,6 +442,9 @@ const curateStored = (session: SessionId, id: SourceId, attempt: number, options
   // A turn an erasure took out, or another person's, is never curated, whatever source id it came under (ADR 0048).
   const before = standingIn(knowledge, yield* ownersOwn(session, from))
   if (before !== "current") return Option.some(refused(before))
+  // A try again says it is under way before its curator is asked (ADR 0049): a later curation of the knowledge, in any
+  // process, waits for it as for a source just stored. Its `curated` or `failed` settles it.
+  if (retried) yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => open.append(stored(curationRetriedEvent, { source: source.id, attempt })))))
   /** The try's failure stored in the kernel's words (`stored`), answered with its own (`said`, the curator's for a call). */
   const failed = (code: string, said: string) => Effect.map(
     whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.flatMap(ownersOwn(session, from), (owners) => open.transact((events) => {
@@ -567,7 +571,7 @@ export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId
   }
   // Screened already: the source stored is the screen's.
   const { screen: _screened, ...unscreened } = options
-  return yield* Effect.flatMap(curateStored(session, made.data.id, 1, unscreened), Option.match({
+  return yield* Effect.flatMap(curateStored(session, made.data.id, 1, unscreened, false), Option.match({
     onSome: Effect.succeed,
     onNone: () => Effect.succeed<CurationOutcome>({ _tag: "Failed", source: made.data, attempt: 1, calls: { prompts: [], replies: [] }, reason: NOT_CURATED.erased }),
   }))
@@ -589,7 +593,7 @@ export const curateAgain = Effect.fn("knowledge.curate_again")(function* (sessio
     Failed: ({ attempts }) => Option.some(attempts + 1),
   }))
   if (known === undefined || Option.isNone(attempt)) return Option.none<CurationOutcome>()
-  return yield* curateStored(session, known.source.id, attempt.value, options)
+  return yield* curateStored(session, known.source.id, attempt.value, options, true)
 })
 
 /**

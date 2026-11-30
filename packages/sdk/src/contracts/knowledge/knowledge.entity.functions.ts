@@ -5,7 +5,7 @@ import type { Generation, OwnerId, Redaction } from "../erasure/erasure.entity.j
 import { ownerKeyOf, redactedEvent } from "../erasure/erasure.entity.functions.js"
 import { mediaHashOf } from "../media/media.entity.functions.js"
 import {
-  aliasedEvent, ConversationKey, curatedEvent, curationFailedEvent, EntityId, entityEvent, knowledgeErasedEvent, knowledgeTombstoneEvent, memoryEndedEvent, memoryEvent,
+  aliasedEvent, ConversationKey, curatedEvent, curationFailedEvent, curationRetriedEvent, EntityId, entityEvent, knowledgeErasedEvent, knowledgeTombstoneEvent, memoryEndedEvent, memoryEvent,
   MemoryId, memoryRestatedEvent, OWNED_KNOWLEDGE_PREFIX, SourceId, sourceEvent, SourceState, USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./knowledge.entity.js"
 import type {
@@ -364,6 +364,25 @@ export const wholeTombstoneOf = (knowledge: SessionId, journal: ReadonlyArray<St
 }
 
 /**
+ * The curations of a knowledge journal still under way (ADR 0049): each source whose latest start, its own record or
+ * a try again of it (`plugin.knowledge.retried`), nothing settled since (no `curated`, no `failed` after it), with when
+ * that start was stored, by the store's clock, and its place. A curation that died leaves its start unsettled; its
+ * reader bounds how long that counts. Pure.
+ *
+ * @public
+ */
+export const curationsUnderWay = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<{ readonly source: SourceId; readonly since: number; readonly place: number }> => {
+  const started = new Map<SourceId, { readonly source: SourceId; readonly since: number; readonly place: number }>()
+  for (const event of journal) {
+    Option.map(dataOf(sourceEvent, event), ({ id }) => started.set(id, { source: id, since: event.at, place: event.seq }))
+    Option.map(dataOf(curationRetriedEvent, event), ({ source }) => started.set(source, { source, since: event.at, place: event.seq }))
+    Option.map(dataOf(curatedEvent, event), ({ source }) => started.delete(source))
+    Option.map(dataOf(curationFailedEvent, event), ({ source }) => started.delete(source))
+  }
+  return [...started.values()]
+}
+
+/**
  * Whether an owner's space of `VectorSpaces` still owes a drop to an erasure of their knowledge (ADR 0049): a tombstone
  * of the journal owes one (`drop`) and no drop since it was stored was recorded in it (`dropped`). Decided from the
  * journal alone: no generation of the space can tell a drop made after the tombstone from another erasure's made
@@ -445,6 +464,7 @@ const decidedOf = (journal: ReadonlyArray<StoredEvent>): Decided => {
     || Option.exists(dataOf(memoryEndedEvent, event), (data) => named(data.source, event.seq) || goneMemories.has(data.id) || (data.by !== undefined && goneMemories.has(data.by)))
     || Option.exists(dataOf(curatedEvent, event), (data) => named(data.source, event.seq))
     || Option.exists(dataOf(curationFailedEvent, event), (data) => named(data.source, event.seq))
+    || Option.exists(dataOf(curationRetriedEvent, event), (data) => named(data.source, event.seq))
   const hidden = new Set(journal.filter(holds).map((event) => event.seq))
   return { hidden, contextless: new Set(resetBefore.keys()), erased, goneMemories }
 }

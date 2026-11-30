@@ -962,6 +962,7 @@ when its writer has them.
 | `plugin.knowledge.ended` | the same: a memory that no longer stands, why, and what replaced it (a forgetting; a replacement holds its ends in its own record) | stored | `memory` |
 | `plugin.knowledge.curated` | the curation step, after a source was read and what passed was stored | stored | `memory` |
 | `plugin.knowledge.failed` | the same, after a try that failed | stored | `memory` |
+| `plugin.knowledge.retried` | `curateAgain`, as it takes a source up again: a curation under way (ADR 0049) | stored; may be skipped | `memory` |
 | `plugin.knowledge.recalled` | the knowledge's memory wrapper, for every model call, with what its recall did | live only | `trace` |
 | `plugin.inbox.queued` | the inbox, as it queues a message, with its ticket | live only; about the session, no turn | `ui` |
 | `core.listener.failed` | core, when a listener fails where nothing can fail for it | live only | `trace` |
@@ -1710,16 +1711,17 @@ none stores nothing at all and answers `Failed` with
 Whose the source is (`from`) stays what the host gave, whatever the screen
 gives back; `curateAgain(session, id, { screen })` screens the stored
 source it takes up the same way before its curator is asked.
-Before its curator is asked, `curate` (and `curateAgain`) waits while a
-source stored before its own is not curated yet and was stored less than
-`inFlight` ago (`CURATION_IN_FLIGHT`, two minutes, by the store's clock,
-so the step needs `JournalStorage`), in this process or another. So a
-correction ("she moved to Braga") curated soon after the turn before it is
-curated with what that turn kept in view, and ends it. The order holds
-only within `inFlight` of an earlier source being stored: a source older
-than that (taken up again with `curateAgain`, or the far end of a backlog)
-holds nothing back. A memory that replaces others holds them in its own
-record (`replaces`), so no crash leaves both standing.
+Before its curator is asked, `curate` (and `curateAgain`) waits while the
+curation of a source stored before its own is under way: started (the
+source stored, or taken up again by `curateAgain`, which stores
+`plugin.knowledge.retried` first) less than `inFlight` ago
+(`CURATION_IN_FLIGHT`, two minutes, by the store's clock, so the step needs
+`JournalStorage`) and not settled since, in this process or another. So a
+correction ("she moved to Braga") is curated with what the curation of the
+turn before it kept in view, and ends it. The order holds only within
+`inFlight` of an earlier start: the far end of a backlog holds nothing
+back. A memory that replaces others holds them in its own record
+(`replaces`), so no crash leaves both standing.
 Review is on by default: on ADR 0022's 40
 scripted turns, 39 were right with it and 36 without. The parts it is made
 of are the contract's, and a host may put them together itself:

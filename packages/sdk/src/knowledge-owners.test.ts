@@ -1078,6 +1078,39 @@ describe("a correction curated while the extraction before it is under way (ADR 
     }).pipe(Effect.timeout("10 seconds"), Effect.orDie))
     expect(result).toEqual({ later: "Curated", again: Option.some("Curated"), standing: ["Person A has parrot Pip.", "Person A lives in Porto."] })
   })
+
+  test("a correction waits for a try again under way of a source before it, as for one just stored: the try's memory ends, never stands beside its replacement", async () => {
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      // The first extraction fails; the try again is held at its curator until released; every other call answers.
+      const asked = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const calls = yield* Ref.make(0)
+      const curator = scripted((job) => job.purpose !== "extract"
+        ? Effect.void
+        : Effect.flatMap(Ref.getAndUpdate(calls, (n) => n + 1), (n) => n === 0
+          ? Effect.die("unreachable")
+          : n === 1 ? Effect.andThen(Deferred.succeed(asked, undefined), Deferred.await(release)) : Effect.void))
+      const failing = Layer.effect(Curator, Effect.map(Curator, (inner) => Curator.of({
+        curate: (input) => Effect.flatMap(Ref.get(calls), (n) => n === 0 && input.job.purpose === "extract"
+          ? Effect.andThen(Ref.set(calls, 1), Effect.fail(new CurationFailed({ message: "the model is down" })))
+          : inner.curate(input)),
+      }))).pipe(Layer.provide(curator))
+      return yield* Effect.gen(function* () {
+        const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "And she moved to Braga last month.")
+        yield* keepTurn(as, 1)
+        const session = yield* ownedKnowledgeSession(ownerA)
+        const retry = yield* Effect.forkChild(curateAgain(session, SourceId.make("s1")))
+        yield* Deferred.await(asked)
+        const correction = yield* Effect.forkChild(keepTurn(as, 2))
+        yield* storedTurn(2)
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(retry)
+        yield* Fiber.join(correction)
+        return yield* held
+      }).pipe(Effect.provide(failing.pipe(Layer.provideMerge(store()))))
+    }).pipe(Effect.timeout("10 seconds"), Effect.orDie))
+    expect(result).toEqual(["m1 Person A lives in Porto. ended by m2", "m2 Person A lives in Braga. stands"])
+  })
 })
 
 describe("a drop an erasure owes the owner's space (ADR 0049)", () => {

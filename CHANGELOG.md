@@ -46,14 +46,17 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   append; `draftsOf` writes no `plugin.knowledge.ended` for a replacement
   (it still does for a forgetting), and `knowledgeOf`, `endedBy`, `keptFrom`
   (`ended`) and `erasureOf` read it (no format change). `curate` and
-  `curateAgain` wait, before their curator is asked, while a source stored
-  before theirs is pending, stored after the last tombstone and less than
+  `curateAgain` wait, before their curator is asked, while a curation of a
+  source stored before theirs is under way: its source's record, or a try
+  again of it (`plugin.knowledge.retried`, a new skippable record
+  `curateAgain` stores before it asks its curator, `CurationRetriedData`,
+  `curationRetriedEvent`), stored after the last tombstone and less than
   `CurateOptions.inFlight` ago (`CURATION_IN_FLIGHT`, two minutes, by the
-  store's clock), so a correction curated soon after the turn it corrects
-  is curated with what that turn's extraction kept, in this process or
-  another. The order holds only within `inFlight` of the earlier source
-  being stored: an old source taken up again with `curateAgain`, or the far
-  end of a backlog, holds nothing back. **Migration**: both now need
+  store's clock), and not settled since (`curationsUnderWay`), so a
+  correction is curated with what the curation before it kept, in this
+  process or another. The order holds only within `inFlight` of the
+  earlier start: the far end of a backlog holds nothing back.
+  **Migration**: both now need
   `JournalStorage`; a host that read `plugin.knowledge.ended` to find
   replacements reads `replaces` too, or the fold; a host whose program
   died inside a curation takes the source up with `curateAgain` before it

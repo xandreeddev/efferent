@@ -337,7 +337,7 @@ imports `node:path` and must be caught.
   The knowledge session is the one at `KNOWLEDGE_SESSION` (`plugin.knowledge`,
   ADR 0048), owned by `KNOWLEDGE_OWNER` (`plugin.knowledge`, a reserved
   owner, so it is never branched or fed), read and created under that id and
-  never looked for in a list; its ten records, all
+  never looked for in a list; its eleven records, all
   tagged `memory`, are `sourceEvent` (`plugin.knowledge.source`:
   `SourceData`, a `SourceId` `s<n>`, one or more `SourcePart`s said by the
   `user`, a `tool`, the `assistant` or the `host`, each 1 to `SOURCE_LIMIT`
@@ -355,7 +355,11 @@ imports `node:path` and must be caught.
   because the graph's `restatedEvent`, since removed, was exported beside it),
   `memoryEndedEvent` (`EndedWhy`: `changed`, `wrong` or `asked`, and what
   replaced it), `curatedEvent` and `curationFailedEvent`
-  (`plugin.knowledge.failed`), which the curation step writes, and
+  (`plugin.knowledge.failed`), which the curation step writes,
+  `curationRetriedEvent` (`plugin.knowledge.retried`, skippable, ADR 0049:
+  `curateAgain` taking a source up, stored before it waits and asks its
+  curator, so a later curation sees it under way, `CurationRetriedData`,
+  `curationsUnderWay`), and
   `knowledgeErasedEvent` (`plugin.knowledge.erased`, skippable, ADR 0046:
   what stands at the place of a record an erasure took out, naming the
   source erased at that source's own record, `KnowledgeErasedData`), and
@@ -530,13 +534,14 @@ imports `node:path` and must be caught.
   and `NOT_CURATED.screened` answered, the source's `from` the host's
   whatever the screen gives, and `curateAgain` screening the stored source
   it takes up before its curator is asked; and, before its curator is asked,
-  a wait, by curation and `curateAgain` alike, while a source stored before
-  its own is `Pending`, stored after the last tombstone and less than
-  `inFlight` ago, `CURATION_IN_FLIGHT` two minutes, by `JournalStorage.now`,
-  so a correction curated soon after the turn it corrects is curated with
-  what that turn kept, in any process, an order that holds only within
-  `inFlight` of the earlier source's record, never for an old source taken
-  up again or the far end of a backlog; a replacement holds what it ends in its own record,
+  a wait, by curation and `curateAgain` alike, while the curation of a
+  source stored before its own is under way (`curationsUnderWay`: its
+  record or a `retried` mark, unsettled, stored after the last tombstone
+  and less than `inFlight` ago, `CURATION_IN_FLIGHT` two minutes, by
+  `JournalStorage.now`), so a correction is curated with what the curation
+  before it kept, in any process, an order that holds only within
+  `inFlight` of the earlier start, never for the far end of a backlog;
+  `curateAgain` stores its `retried` mark before it asks; a replacement holds what it ends in its own record,
   `MemoryData.replaces`, `MemoryReplaces`, one append, read by the fold,
   `endedBy`, `keptFrom` and `erasureOf`, which rewrites it without an erased
   memory)

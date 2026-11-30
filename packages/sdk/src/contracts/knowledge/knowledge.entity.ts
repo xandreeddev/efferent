@@ -411,6 +411,26 @@ export type CurationFailedData = typeof CurationFailedData.Type
 export const curationFailedEvent = storedEvent("knowledge", "failed", { data: CurationFailedData, skippable: false, tags: ["memory"] })
 
 /**
+ * The data of `plugin.knowledge.retried`: a curation of a source no curation kept was taken up again (ADR 0049), its
+ * try.
+ *
+ * @public
+ */
+export const CurationRetriedData = Schema.Struct({ source: SourceId, attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)) })
+export type CurationRetriedData = typeof CurationRetriedData.Type
+
+/**
+ * `plugin.knowledge.retried`: `curateAgain` took a source up (ADR 0049), stored before it waits and asks its curator,
+ * so a later curation of the same knowledge, in any process, sees the try under way and waits for it as it waits for
+ * a source just stored: a correction is curated with what the try keeps. Settled by the try's `curated` or `failed`.
+ * Tagged `memory`, skippable: it decides no state of the source, and a kernel that does not know it reads the same
+ * knowledge.
+ *
+ * @public
+ */
+export const curationRetriedEvent = storedEvent("knowledge", "retried", { data: CurationRetriedData, skippable: true, tags: ["memory"] })
+
+/**
  * The data of `plugin.knowledge.erased`: at an erased source's own record, that source (`sources`); at every other
  * record an erasure took out, none. No words of what was erased.
  *
@@ -532,8 +552,8 @@ export class OwnerRefused extends Schema.TaggedError<OwnerRefused>()("OwnerRefus
  * @public
  */
 export const KNOWLEDGE_VOCABULARY: Vocabulary = vocabularyOf("knowledge", [
-  sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent, curationFailedEvent, knowledgeErasedEvent,
-  knowledgeTombstoneEvent,
+  sourceEvent, entityEvent, aliasedEvent, memoryEvent, memoryRestatedEvent, memoryEndedEvent, curatedEvent, curationFailedEvent, curationRetriedEvent,
+  knowledgeErasedEvent, knowledgeTombstoneEvent,
 ])
 
 /**

@@ -69,6 +69,7 @@ const Curation
 const CurationFailedData
 const CurationJob
 const CurationRef
+const CurationRetriedData
 const DEFAULT_RUNNING
 const DETAIL_LIMIT
 const DROPPED_SHOWN
@@ -276,6 +277,8 @@ const curatedEvent
 const curationFailedEvent
 const curationOf
 const curationPrompt
+const curationRetriedEvent
+const curationsUnderWay
 const curatorConformance
 const decidedEvent
 const defineSkill
@@ -361,6 +364,7 @@ const ownedKnowledgeSession
 const ownedPageOf
 const ownerIdOf
 const ownerKeyOf
+const paidBy
 const paired
 const passageOrder
 const passageStoreConformance
@@ -542,6 +546,7 @@ type CurationFailedData
 type CurationJob
 type CurationOutcome
 type CurationRef
+type CurationRetriedData
 type DecidedData
 type Decision
 type Delivery

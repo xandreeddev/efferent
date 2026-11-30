@@ -8,7 +8,7 @@ import { Option, Predicate } from "effect"
 import { dataOf, messageOf, SessionId, turnEndedEvent, TurnNumber, turnStartedEvent } from "@xandreed/core"
 import type { Message, StoredEvent } from "@xandreed/core"
 import {
-  aliasedEvent, curatedEvent, curationFailedEvent, entityEvent, estimateTokens, FACTS_OWNER, forgottenEvent, KNOWLEDGE_OWNER, knowledgeOf, learnedEvent, memoryEndedEvent,
+  aliasedEvent, curatedEvent, curationFailedEvent, curationRetriedEvent, entityEvent, estimateTokens, FACTS_OWNER, forgottenEvent, KNOWLEDGE_OWNER, knowledgeOf, learnedEvent, memoryEndedEvent,
   memoryEvent, memoryRestatedEvent, resultText, sourceEvent, TASKS_OWNER, turnsOf,
 } from "@xandreed/sdk"
 import type { ClosedRead, TurnRead } from "@xandreed/sdk"
@@ -192,6 +192,8 @@ export const summaryOf = (record: Pick<StoredEvent, "name" | "data" | "tags" | "
       if (Option.isSome(curated)) return `${curated.value.source} curated: ${curated.value.calls} model call${curated.value.calls === 1 ? "" : "s"}, ${curated.value.kept} kept, ${curated.value.dropped.length} dropped`
       const failed = dataOf(curationFailedEvent, record)
       if (Option.isSome(failed)) return clip(`${failed.value.source}: try ${failed.value.attempt} failed: ${failed.value.reason}`)
+      const retried = dataOf(curationRetriedEvent, record)
+      if (Option.isSome(retried)) return `${retried.value.source}: try ${retried.value.attempt} taken up again`
       if (record.name === turnStartedEvent.name && typeof data === "object" && data !== null && "turn" in data) return `turn ${String(data.turn)} opened`
       if (record.name === turnEndedEvent.name && typeof data === "object" && data !== null && "outcome" in data) {
         const outcome = data.outcome

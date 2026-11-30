@@ -106,21 +106,24 @@ had to reach past the contracts, or could not do what it needed at all:
   cancelled end as interrupted (ADR 0041): it reads the replaced memory as standing beside its replacement, both
   recalled, until a later curation ends it.
 - **A curation waits for the one under way before it, in this process or another.** Before its curator is asked,
-  `curate` and `curateAgain` read the knowledge session, and wait while a source stored before theirs is `Pending`,
-  was stored after the session's last tombstone, and less than `CurateOptions.inFlight` ago (`CURATION_IN_FLIGHT`, two
-  minutes) by the store's clock (`JournalStorage.now`, ADR 0043, so the step needs `JournalStorage`): its curation is
-  taken to be under way. They read again after a pause that doubles from 25 milliseconds to a second, never past the
-  moment the earliest such source stops counting. So a correction curated soon after the turn it corrects is curated
-  with what that turn's extraction kept in view, and ends it: the stored source is the record of the curation under
-  way, which every process reads (above). The order is the order the host stored its sources in, which is the order
-  it called `curate`, and it holds only within `inFlight` of an earlier source being stored: the lease is counted
-  from the source's record, not from when its curation began, so it cannot tell a source queued from one with its
-  curator. A source older than that holds nothing back: one taken up again with `curateAgain` long after it was
-  stored races a correction curated at the same time, as before this record, and so does the third of three sources
-  stored at once whose two curations before it take longer than `inFlight` together. A curation that died, or a
-  source an erasure left waiting (a tombstone after it reset it, or made its curation store nothing), holds a later
-  one back `inFlight` at most from when it was stored; a host that knows it dead takes it up with `curateAgain`,
-  which waits for nothing before it.
+  `curate` and `curateAgain` read the knowledge session, and wait while a curation of a source stored before theirs
+  is under way: its latest start, the source's record or a try again of it, was stored after the session's last
+  tombstone and less than `CurateOptions.inFlight` ago (`CURATION_IN_FLIGHT`, two minutes) by the store's clock
+  (`JournalStorage.now`, ADR 0043, so the step needs `JournalStorage`), and no `curated` or `failed` came after it
+  (`curationsUnderWay`). A try again is a start of its own: `curateAgain` stores `plugin.knowledge.retried`
+  (`CurationRetriedData`: the source, the try; skippable, so a kernel that does not know it reads the same knowledge)
+  before it asks its curator, once its source is still to be curated and screened, so a source failed or pending
+  long ago and taken up again holds a later curation back as one just stored does. They read again after a pause
+  that doubles from 25 milliseconds to a second, never past the moment the earliest such start stops counting. So a
+  correction curated while the curation of the turn it corrects is under way is curated with what that curation kept
+  in view, and ends it: the stored start is the record of the curation under way, which every process reads (above).
+  The order is the order the host stored its sources in, which is the order it called `curate`, and it holds only
+  within `inFlight` of an earlier start: the lease is counted from the start's record, not from when its curator was
+  asked, so it cannot tell a source queued from one with its curator, and the third of three sources stored at once
+  whose two curations before it take longer than `inFlight` together does not wait for the second. A curation that
+  died, or a source an erasure left waiting (a tombstone after it reset it, or made its curation store nothing),
+  holds a later one back `inFlight` at most from its start; a host that knows it dead takes it up with
+  `curateAgain`.
 - **A tombstone records the drop it owes, and `finishOwnedErasures` makes it.** An owned erasure
   (`eraseOwnedKnowledge`, `eraseOwnedSources`, `eraseOwnedConversation`) reads the owner's space's generation in its
   turn, just before its tombstone, and records there that it owes a drop (`KnowledgeTombstoneData.drop`, with that
