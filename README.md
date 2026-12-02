@@ -2,16 +2,38 @@
 
 **Compose the agent. Own the harness.**
 
-An Effect-native agent framework for Node 24 and Bun. A small kernel holds
-what every agent has (a journal, sessions and events), and every other part
-is a plain Effect layer you can replace: memory, tools, approvals, skills,
-background tasks, a workspace with a shell and a search, knowledge kept by a
-curator and recalled by words and by meaning, model providers that charge a
-spend ledger, media and telemetry. There is no loop to configure: your
-program is the loop, written over two functions that each store what they
-produce, `modelAnswer` and `callTool`.
+An Effect-native agent framework for Browser, Node 24, and Bun. Inspired by
+modal editors like Neovim, a small kernel (`@xandreed/core`) owns only what
+every agent has — **sessions, an append-only journal, events, and a spend
+ledger** — while every workflow capability (`@xandreed/sdk` and
+`@xandreed/sdk/node`) is a plain Effect `Layer` you can replace or wrap. There
+is no black-box step engine: **your program is the loop**, written over two
+functions that each store what they produce, `modelAnswer` and `callTool`.
 
-**[Documentation](https://xandreeddev.github.io/efferent/docs/)** · [Learn](https://xandreeddev.github.io/efferent/learn/) · [The guide](docs/kernel.md) · [The decisions](docs/adr/) · [Changelog](CHANGELOG.md)
+**[Documentation](https://xandreeddev.github.io/efferent/docs/)** · **[Learn (20 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[The decisions](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Changelog](CHANGELOG.md)**
+
+---
+
+## Why Efferent?
+
+- **Your program is the loop.** Write plain `Effect.gen` control flow over
+  `memory.context(session)`, `modelAnswer(stream, session)`, and
+  `callTool(toolkit, call, session)`. Steering, step limits, human approvals,
+  and structured retries stay visible in your code instead of hidden behind 30
+  lifecycle callbacks.
+- **Four ways plugins compose — and no fifth ([ADR 0001](docs/adr/0001-kernel-plugin-composition.md)).**
+  1. **Replace** a contract's `Layer` (`flatMemory` ↔ `summaryMemory`, `directoryJournal` ↔ `sqliteJournal` ↔ `postgresJournal`, `scriptedModel` ↔ `anthropicModel`).
+  2. **Wrap** a contract with a higher-order `Layer` (`withFacts`, `withKnowledge`, `withOwnedKnowledgeByMeaning`, `autoApprove`).
+  3. **Observe** events with `Core.on` (Neovim `autocmd`-style scoped listeners, background or `{ wait: true }`).
+  4. **Record** typed `storedEvent` entries in the journal (`mayBeSkipped`, folded purely by `turnsOf`, `viewsOf`, `loadedOf`, `grantsOf`, `knowledgeOf`).
+- **Prompt-cache stable by construction.** Transient per-request notes append at
+  the tail without being stored (`memoryWrapperConformance`), long tool results
+  clip statelessly via `pointed` + `ReadResult`, and `summaryMemory` folds old
+  turns in batches instead of sliding one turn per message.
+- **Compile-time tool dependencies & runnable conformance kits.** `callTool`
+  lifts every tool's Effect `dependencies` into the compiler (`ToolNeeds<Tools>`,
+  refusing `Tool.Any` erasure via `OwnTools<Tools>`), while stateful ports ship
+  conformance kits proven against careless stubs.
 
 ## Install
 
@@ -19,12 +41,17 @@ produce, `modelAnswer` and `callTool`.
 npm install effect @xandreed/core @xandreed/sdk
 ```
 
-`effect` (4.x) and `@xandreed/core` are peer dependencies: your code and the
-packages share one copy of each. The browser-safe kernel is `@xandreed/core`
-and `@xandreed/sdk`; the parts that need Node or Bun (journals on a disk,
-model providers, a disk workspace and a shell, a media folder, OTLP export)
-are on `@xandreed/sdk/node`.
-Workspace packages share version `0.24.0`.
+| Entry | Runtime | What it provides |
+| --- | --- | --- |
+| `@xandreed/core` | Browser, Node 24, Bun | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions`, `Core` (`publish`, `on`, `events`), `ModelSpend`, and core conformance kits |
+| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, `modelAnswer` & `callTool`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` & `PassageStore`, `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
+| `@xandreed/sdk/node` | Node ≥ 24, Bun ≥ 1.3 | `directoryJournal`, `sqliteJournal`, multi-writer `postgresJournal` & `erasablePostgresJournal`, `postgresVectors` & `postgresPassages`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, and `otlpTelemetry` / `otlpTelemetryFromEnv` |
+
+`effect` (`4.0.7` or later `4.x`) and `@xandreed/core` are peer dependencies so
+your application and every package share a single copy of each. Workspace
+packages currently share version `0.24.0`.
+
+---
 
 ## A first program
 
@@ -96,54 +123,235 @@ const agent = (directory: string) => Layer.mergeAll(flatMemory, toolsLive, model
 )
 ```
 
-Run it with the model's key in the environment, on Node 24 or Bun, from a
-file of your own that ends with:
+Run it with `OPENAI_API_KEY` set on Node 24 or Bun:
 
 ```ts
 const reply = await Effect.runPromise(program(process.argv[2] ?? "What is 2 + 3?").pipe(Effect.provide(agent(".agent"))))
 console.log(reply)
 ```
 
-Each run takes the folder (one writer at a time), closes a turn a killed
-run left open, and goes on with the same conversation: ask "And times 4?"
-next and the model reads the first turn back. Every part is a layer you swap:
-`sqliteJournal` for the folder, `anthropicModel` for the endpoint,
-`summaryMemory` for the flat memory, which keeps the whole conversation:
-the summary memory keeps to a budget by folding old turns into a summary in
-one batch, so the prefix a provider cached holds between folds. A test runs
-the same program over `scriptedModel`, which calls no provider.
+Each run takes the folder (one writer at a time), closes any turn a crashed run
+left open (`recoverTurns`), and continues the conversation across runs.
 
-## Learn more
+---
 
-- [Learn](https://xandreeddev.github.io/efferent/learn/): build an agent on the kernel, lesson by lesson, in your browser
-- [The guide](docs/kernel.md): how a host writes its turn, every contract and stock plugin, and why each is shaped as it is
-- [The decisions](docs/adr/): one record per architectural decision
-- [Evaluations](docs/composable-evaluations.md): tasks, trials, graders and suites, with a CLI and exporters
+## Setup recipes
+
+Every capability swaps or stacks as an Effect `Layer`. Build your base
+(`kernel()`, `JournalStorage`, `Sessions`, `ModelSpend`) once per process so
+all parts share one event bus and ledger.
+
+### 1. Models, local endpoints, retries & spend caps
+
+Use `anthropicModel` (Messages wire with top-level prompt caching),
+`openAiCompatibleModel` (OpenAI, Gemini's compatible endpoint, Ollama, vLLM, or
+an AI gateway), and `planned(plan)` to retry or fall back before the first token
+streams:
+
+```ts
+import { Config, Effect, ExecutionPlan, Layer, Schedule } from "effect"
+import { anthropicModel, openAiCompatibleEmbedder, openAiCompatibleModel } from "@xandreed/sdk/node"
+import { planned, retryable } from "@xandreed/sdk"
+
+// Anthropic Messages with prompt caching and worst-case spend reservation in ModelSpend.
+const claude = Layer.unwrap(Effect.map(Config.Redacted("ANTHROPIC_API_KEY"), (apiKey) =>
+  anthropicModel({
+    model: "claude-sonnet-4-5",
+    apiKey,
+    maxTokens: 4096,
+    spend: {
+      prices: { "claude-sonnet-4-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
+      caps: { total: 1.0 },
+    },
+  })))
+
+// Local Ollama / vLLM endpoint (no API key needed; omit `spend` when calls are unpriced).
+const localLlama = openAiCompatibleModel({
+  model: "llama3.2",
+  baseUrl: "http://127.0.0.1:11434/v1",
+  maxOutputTokens: 2048,
+})
+
+// Remote embeddings charging the same ModelSpend ledger.
+const embedder = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey) =>
+  openAiCompatibleEmbedder({
+    model: "text-embedding-3-small",
+    baseUrl: "https://api.openai.com/v1",
+    apiKey,
+    spend: { prices: { "text-embedding-3-small": { input: 0.02, output: 0 } }, caps: { total: 0.5 } },
+  })))
+
+// Wrap any LanguageModel.streamText(...) with `planned(plan)` before passing it to `modelAnswer`:
+const plan = ExecutionPlan.make(
+  { provide: claude, attempts: 2, schedule: Schedule.exponential("250 millis"), while: retryable },
+  { provide: localLlama },
+)
+void [embedder, planned(plan)]
+```
+
+### 2. Journals, multi-writer Postgres & SSE feeds
+
+Pick `inProcessJournal` / `erasableInProcessJournal` for tests,
+`webStorageJournal` in browsers, `directoryJournal` / `erasableDirectoryJournal`
+or `sqliteJournal` / `erasableSqliteJournal` for single-process Node/Bun apps,
+or `postgresJournal` / `erasablePostgresJournal` (or standalone
+`postgresSessionIndex` and `postgresJournalErasure`) + `feed` for multi-server
+deployments with expiring turn claims and `Last-Event-ID` SSE streaming:
+
+```ts
+import { Duration, Layer } from "effect"
+import { kernel } from "@xandreed/core"
+import { feed, sessions } from "@xandreed/sdk"
+import { erasablePostgresJournal, erasableSqliteJournal, postgresPassages, postgresVectors } from "@xandreed/sdk/node"
+
+// Single-writer SQLite file with JournalErasure and SessionIndex (Node 24 node:sqlite and Bun bun:sqlite); run `recoverTurns` once on startup.
+const localStore = erasableSqliteJournal({ path: ".agent/journal.sqlite" })
+
+// Multi-writer Postgres over your Effect `SqlClient` (`@effect/sql-pg`): sequence primary keys fence races,
+// `holdFor` expires abandoned turn claims by Postgres `clock_timestamp()`, and `feed()` streams SSE frames.
+const multiTenantBase = Layer.merge(
+  sessions({ claim: { holdFor: Duration.minutes(2) } }),
+  feed(),
+).pipe(
+  Layer.provideMerge(erasablePostgresJournal({ schema: "efferent" })),
+  Layer.provideMerge(Layer.merge(postgresVectors({ schema: "efferent_vectors" }), postgresPassages({ schema: "efferent_passages" }))),
+  Layer.provideMerge(kernel()),
+)
+void [localStore, multiTenantBase]
+```
+
+### 3. Memory, stateless pointers & curated knowledge
+
+Keep full context with `flatMemoryWith({ pointers })` + `ReadResult`, fold to a
+token budget with `summaryMemory`, or wrap memory with cross-session facts
+(`withFacts`) and post-turn entity/BM25/vector recall (`withOwnedKnowledgeByMeaning`):
+
+```ts
+import { Toolkit } from "effect/ai"
+import {
+  factHandlers, factTools, flatMemoryWith, ReadResult, readResult,
+  summaryMemory, withFacts, withOwnedKnowledgeByMeaning,
+} from "@xandreed/sdk"
+
+// Clip tool results above 400 estimated tokens to a 120-token preview + pointer; let the model page via ReadResult.
+const pointerMemory = withFacts({ limit: 20 })(
+  flatMemoryWith({ pointers: { overTokens: 400, previewTokens: 120 } }),
+)
+const memoryTools = Toolkit.merge(Toolkit.make(ReadResult), factTools)
+const memoryHandlers = { ...factHandlers, readResult }
+
+// Or bound total conversation tokens with batch summaries + per-owner hybrid knowledge recall:
+const boundedKnowledgeMemory = withOwnedKnowledgeByMeaning({
+  speaker: ["i", "me", "my"],
+  stopWords: ["the", "and", "for", "with"],
+  limit: 8,
+  walk: 4,
+})(summaryMemory({ budgetTokens: 32_000 }))
+void [pointerMemory, memoryTools, memoryHandlers, boundedKnowledgeMemory]
+```
+
+### 4. Workspace, human approvals, progressive skills & telemetry
+
+Confine disk files and child processes on `@xandreed/sdk/node`, load skills on
+demand with `skills(base, ...skills)` (folded from the journal via `offered`),
+and export traces and metrics over OTLP with content kept private by default:
+
+```ts
+import { Layer } from "effect"
+import { Toolkit } from "effect/ai"
+import {
+  autoApprove, defineSkill, fileHandlers, fileTools, filesSearch,
+  searchHandlers, searchTools, shellHandlers, shellTools, skills,
+} from "@xandreed/sdk"
+import { diskFiles, otlpTelemetryFromEnv, processShell } from "@xandreed/sdk/node"
+
+const shellSkill = defineSkill({
+  name: "shell",
+  summary: "Run project checks in a child process.",
+  instructions: "Run short, bounded commands and inspect exit codes.",
+  tools: shellTools,
+})
+
+// Base workspace tools are always offered; `shellTools` unlock only after the model calls `loadSkill({ skill: "shell" })`.
+const codingKit = skills(Toolkit.merge(fileTools, searchTools), shellSkill)
+const workspaceLive = filesSearch().pipe(
+  Layer.provideMerge(diskFiles({ root: "./workspace" })),
+  Layer.provideMerge(processShell({ cwd: "./workspace", env: { PATH: "/usr/bin:/bin" } })),
+)
+
+// Wrap your program with `otlpTelemetryFromEnv()` (`OTEL_EXPORTER_OTLP_ENDPOINT`); prompts/params stay local unless `content: true`.
+const telemetryLive = otlpTelemetryFromEnv()
+void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
+```
+
+---
+
+## Learn by building (20 interactive browser lessons)
+
+Every lesson on **[/learn/](https://xandreeddev.github.io/efferent/learn/)**
+runs real `@xandreed/core` and `@xandreed/sdk` code in your browser — on instant
+deterministic **Echo** rules, local **WebGPU / CPU** models, **Chrome's Prompt
+API**, or **AI Gateway**:
+
+| Arc | Lessons | What you build & break |
+| --- | --- | --- |
+| **I · Foundations** | [1. Your first agent](https://xandreeddev.github.io/efferent/learn/your-first-agent) · [2. Tools](https://xandreeddev.github.io/efferent/learn/tools) · [3. A plugin of your own](https://xandreeddev.github.io/efferent/learn/your-own-plugin) · [4. Sub-agents](https://xandreeddev.github.io/efferent/learn/sub-agents) | Sessions, `modelAnswer` & `callTool`, `Core.on` meters, `Memory` wrappers, child-session helpers |
+| **II · Context, UI & Stores** | [5. Compaction](https://xandreeddev.github.io/efferent/learn/compaction) · [6. Render](https://xandreeddev.github.io/efferent/learn/render) · [7. Keep the conversation](https://xandreeddev.github.io/efferent/learn/keep-the-conversation) · [8. Pointers](https://xandreeddev.github.io/efferent/learn/pointers) | Batch `summaryMemory`, `ui`-tagged views, custom `JournalStorage` + conformance kits, `pointed` + `ReadResult` |
+| **III · Safety, Skills & Facts** | [9. Approvals](https://xandreeddev.github.io/efferent/learn/approvals) · [10. Skills](https://xandreeddev.github.io/efferent/learn/skills) · [11. Remember](https://xandreeddev.github.io/efferent/learn/remember) | `Approval` & journal-folded grants, `defineSkill` & `offered(journal)`, cross-session `withFacts` |
+| **IV · Tests, Evals & Retries** | [12. Test your agent](https://xandreeddev.github.io/efferent/learn/test-your-agent) · [13. Evals](https://xandreeddev.github.io/efferent/learn/evals) · [14. Model failures](https://xandreeddev.github.io/efferent/learn/model-failures) | `scriptedModel` & `turnsOf`, `@xandreed/evals` suites & Wilson intervals, `ExecutionPlan` & `AnswerCut` |
+| **V · Branches, Files & Tasks** | [15. Branches](https://xandreeddev.github.io/efferent/learn/branches) · [16. Workspace](https://xandreeddev.github.io/efferent/learn/workspace) · [17. Background tasks](https://xandreeddev.github.io/efferent/learn/background-tasks) | `Sessions.fork`, confined `Files` & app-owned permissions, async `tasks` & single-queue reports |
+| **VI · Curated Knowledge** | [18. Connected memory](https://xandreeddev.github.io/efferent/learn/connected-memory) · [19. Grade the grader](https://xandreeddev.github.io/efferent/learn/grade-the-grader) · [20. Recall by meaning](https://xandreeddev.github.io/efferent/learn/recall-by-meaning) | Post-turn `Curator` & quote checks, `defineGraderCalibration`, hybrid entity + BM25 + vector rank fusion |
+
+---
+
+## Resources & documentation
+
+- **[Getting started](https://xandreeddev.github.io/efferent/docs/getting-started/)** — install, first program, and how each layer fits.
+- **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** — the modal-editor kernel split, Effect 4 file roles, the 4 composition rules, and composition pitfalls to avoid.
+- **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** — nine design takeaways from ADRs 0001–0050.
+- **[The kernel guide](docs/kernel.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/guide/)) — complete reference for every contract, event, fold, and stock plugin, with test-pinned snippets.
+- **[Architecture decision records](docs/adr/)** ([on the site](https://xandreeddev.github.io/efferent/docs/decisions/)) — one immutable ADR per kernel decision, context, and trade-off.
+- **[Foundry — the factory](https://xandreeddev.github.io/efferent/docs/concepts/foundry/)** — zero-baseline AST/type-checker gates, boundary layers, and the forge loop.
+- **[Composable evaluations](docs/composable-evaluations.md)** & **[Evaluation domain](docs/evaluation-domain.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/concepts/evals/)) — tasks, trials, Wilson gates, grader calibrations, CLI, and exporters.
+- **[The pull request reviewer](https://xandreeddev.github.io/efferent/review/)** — case study of `@xandreed/review`, a multi-turn PR reviewer with bubblewrap sandboxes built on the kernel.
+- **[Upgrading from 0.22.0](https://xandreeddev.github.io/efferent/docs/no-longer-published/)** & **[Changelog](CHANGELOG.md)** — what replaced `Agent.define` and the retired `@xandreed/plugin-*` packages.
 
 ## Packages
 
-| Package | What it is |
-| --- | --- |
-| `@xandreed/core` | The kernel's core: ids, messages, events, the journal and sessions contracts, and the spend ledger, with their conformance kits |
-| `@xandreed/sdk` | The workflow contracts and their stock plugins, each an Effect layer; `@xandreed/sdk/node` holds the parts that need Node or Bun |
-| `@xandreed/evals` | Evaluations: tasks, trials, graders, gates and suites over one spend ledger |
-| `@xandreed/evals-cli` | `efferent-eval`, the command that runs and reports them |
-| `@xandreed/evals-langfuse`, `@xandreed/evals-langsmith` | Exporters of a run to Langfuse and LangSmith |
+Workspace packages share version `0.24.0` on npm under `latest`:
 
-The engine of releases up to 0.22.0 (`Agent.define`, `@xandreed/runtime`,
-`@xandreed/process-host` and the `@xandreed/plugin-*` packages) is no longer
-published. Those packages stay on npm at 0.22.0;
-[the changelog](CHANGELOG.md) and the docs site's
-[list](https://xandreeddev.github.io/efferent/docs/no-longer-published/) say
-what replaces each.
+| Package | Published | What it is |
+| --- | --- | --- |
+| `@xandreed/core` | npm | Kernel core: ids, messages, events, `JournalStorage`, `Sessions`, `Core`, and `ModelSpend`, with conformance kits |
+| `@xandreed/sdk` | npm | Workflow contracts, kits, and browser-safe `Layer` plugins; `@xandreed/sdk/node` holds Node 24, Bun, and Postgres adapters |
+| `@xandreed/evals` | npm | Evaluations: tasks, journeys, trials, graders, calibrations, and suites over one shared `ModelSpend` ledger |
+| `@xandreed/evals-cli` | npm | `efferent-eval` Node 24 CLI for running, grading, comparing, and calibrating suites |
+| `@xandreed/evals-langfuse`, `@xandreed/evals-langsmith` | npm | Optional evaluation run exporters for Langfuse and LangSmith |
+| `@xandreed/review` | repo-private | `efferent-review`: multi-turn PR reviewer on the kernel with bubblewrap sandboxes and its own eval suite |
+| `@xandreed/foundry` | repo-private | Static Effect/architecture/boundary gate runner and forge loop |
+| `@xandreed/website` | repo-private | Astro documentation site, `/review` case study, and `/learn` interactive workbench |
 
-## Contributing
+## Local development & contributing
+
+Requires **Bun ≥ 1.3** and **Node ≥ 24.5** on Linux or macOS. Run tests with
+`HTTP_PROXY` and `HTTPS_PROXY` unset so local loopback fixtures connect
+directly:
 
 ```sh
+git clone https://github.com/xandreeddev/efferent && cd efferent
 bun install
-bun run verify
+env -u HTTP_PROXY -u HTTPS_PROXY bun run verify
+bun run docs:generate
 ```
 
-See [contributing](CONTRIBUTING.md) for the full checks and how releases work.
+Working in a secondary branch? Create a git worktree under `.worktrees/` (git-ignored) and install inside it first:
+
+```sh
+git worktree add .worktrees/my-feature -b my-feature --no-track origin/main
+cd .worktrees/my-feature && bun install --frozen-lockfile
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for gate rules,
+conformance kits, model-text pins, and release workflows.
 
 MIT · Xand Reed

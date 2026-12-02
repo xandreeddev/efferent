@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect, Layer, Metric, Option, Redacted, Schema, Stream } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { kernel, ModelSpend, modelSpendMemory, Sessions, userMessage } from "@xandreed/core"
+import { JournalStorage, kernel, ModelSpend, modelSpendMemory, Sessions, userMessage } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import { callTool, curate, CurationFailed, Curator, flatMemory, inProcessJournal, knowledgeSession, Memory, modelAnswer, sessions } from "../index.js"
 import { flushTelemetry, openAiCompatibleModel, otlpTelemetry, otlpTelemetryFromEnv } from "./index.js"
@@ -338,7 +338,7 @@ const NOTHING_KEPT = "{\"entities\":[],\"aliases\":[],\"memories\":[],\"restates
 describe("a curation, which runs in no turn", () => {
   test("is a trace of its own, the curator's model calls under knowledge.curate, its root or under the host's span; its calls are counted with their tokens and cost", async () => {
     const kept = sse([{ choices: [{ delta: { content: NOTHING_KEPT }, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 300, completion_tokens: 20 } }])
-    const curated = (program: Effect.Effect<unknown, unknown, Sessions | Curator>) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const curated = (program: Effect.Effect<unknown, unknown, Sessions | Curator | JournalStorage>) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const { url, posts } = yield* collector
       const model = yield* modelServer([kept])
       const provider = openAiCompatibleModel({ model: MODEL, baseUrl: model.url, maxOutputTokens: 100, spend: { prices: { [MODEL]: PRICE } } })

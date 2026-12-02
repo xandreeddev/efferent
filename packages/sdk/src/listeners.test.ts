@@ -133,40 +133,41 @@ describe("a listener on the turn's end", () => {
     expect(result.names).toEqual([...FOUR, ...FOUR])
   })
 
-  test("that never returns is cut short after closeWait and reported: the caller gets its reply and the session takes the next turn", async () => {
+  test("that does not return in closeWait is cut there: the caller gets its reply, the session takes the next turn, the listener is called afresh for it, and each call cut is reported once", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-      const stuck = Layer.effectDiscard(Effect.flatMap(Core, (core) => core.on(turnEndedEvent, () => Effect.never, { wait: true, name: "stuck" })))
+      const calls = yield* Ref.make(0)
+      const cut = yield* Ref.make(0)
+      const stuck = Layer.effectDiscard(Effect.flatMap(Core, (core) => core.on(turnEndedEvent, () =>
+        Effect.andThen(Ref.update(calls, (count) => count + 1), Effect.onInterrupt(Effect.never, () => Ref.update(cut, (count) => count + 1))), { wait: true, name: "stuck" })))
       const kernel = yield* agentWith(stuck, { closeWait: "20 millis" })
       const reply = yield* kernel.send(kernel.session, "Hello")
       const state = (yield* kernel.inspect(kernel.session)).state
       const again = yield* kernel.send(kernel.session, "Again")
-      return { reply, state, again, reports: [yield* kernel.report, yield* kernel.report], names: yield* kernel.names }
-    })))
+      const reports = [yield* kernel.report, yield* kernel.report]
+      return { reply, state, again, reports, calls: yield* Ref.get(calls), cut: yield* Ref.get(cut), names: yield* kernel.names }
+    })).pipe(Effect.timeout("2 seconds")))
     expect(result.reply).toEqual("Hi.")
     expect(result.state).toEqual({ _tag: "Free", turns: 1 })
     expect(result.again).toEqual("Hi.")
+    expect({ calls: result.calls, cut: result.cut }).toEqual({ calls: 2, cut: 2 })
     expect(result.reports).toEqual([
-      { listener: "stuck", event: "core.session.turn.ended", reason: "interrupted before it finished" },
-      { listener: "stuck", event: "core.session.turn.ended", reason: "interrupted before it finished" },
+      { listener: "stuck", event: "core.session.turn.ended", reason: "interrupted: it ran longer than its publisher waits for a listener" },
+      { listener: "stuck", event: "core.session.turn.ended", reason: "interrupted: it ran longer than its publisher waits for a listener" },
     ])
     expect(result.names).toEqual([...FOUR, ...FOUR])
   })
 
-  test("that cannot be interrupted is cut short after closeWait all the same: send returns, the session takes the next turn, and it is reported", async () => {
+  test("that cannot be interrupted is cut at closeWait all the same, waited for by nobody: send returns, and the session takes the next turn", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const deaf = Layer.effectDiscard(Effect.flatMap(Core, (core) => core.on(turnEndedEvent, () => Effect.uninterruptible(Effect.never), { wait: true, name: "deaf" })))
       const kernel = yield* agentWith(deaf, { closeWait: "20 millis" })
       const reply = yield* kernel.send(kernel.session, "Hello")
       const again = yield* kernel.send(kernel.session, "Again")
-      return { reply, again, reports: [yield* kernel.report, yield* kernel.report], names: yield* kernel.names }
+      return { reply, again, names: yield* kernel.names }
       // Two seconds for the whole of it: code that waits on the listener fails here, and does not hang the run.
     })).pipe(Effect.timeout("2 seconds")))
     expect(result.reply).toEqual("Hi.")
     expect(result.again).toEqual("Hi.")
-    expect(result.reports).toEqual([
-      { listener: "deaf", event: "core.session.turn.ended", reason: "interrupted before it finished" },
-      { listener: "deaf", event: "core.session.turn.ended", reason: "interrupted before it finished" },
-    ])
     expect(result.names).toEqual([...FOUR, ...FOUR])
   })
 

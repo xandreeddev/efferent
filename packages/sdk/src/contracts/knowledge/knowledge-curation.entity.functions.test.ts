@@ -388,13 +388,12 @@ describe("the records of a staged curation", () => {
     forget: ["m4"],
   })
 
-  test("the drafts are the entities, the aliases, each memory followed by what it ends, the restatements, then what is forgotten, with ids that go on from the knowledge's", () => {
+  test("the drafts are the entities, the aliases, each memory holding what it ends (ADR 0049), the restatements, then what is forgotten, with ids that go on from the knowledge's", () => {
     expect<unknown>(records(draftsOf(whole, knowledge, s2))).toEqual([
       ["entity", { id: "n8", name: "Braga", kind: "place", source: "s2" }],
       ["entity", { id: "n9", name: "Kiwi", kind: "pet", source: "s2" }],
       ["aliased", { id: "n3", alias: "Oporto", source: "s2" }],
-      ["memory", { id: "m6", kind: "fact", text: "Ana Silva lives in Braga since 2026-10.", about: ["n2", "n8"], quote: "she moved to Braga last month", by: "user", source: "s2", on: "2026-10" }],
-      ["ended", { id: "m1", why: "wrong", by: "m6", source: "s2" }],
+      ["memory", { id: "m6", kind: "fact", text: "Ana Silva lives in Braga since 2026-10.", about: ["n2", "n8"], quote: "she moved to Braga last month", by: "user", source: "s2", on: "2026-10", replaces: { ids: ["m1"], why: "wrong" } }],
       ["memory", { id: "m7", kind: "fact", text: "Ana Silva has a second parrot called Kiwi.", about: ["n2", "n9"], quote: "a second parrot, called Kiwi", by: "user", source: "s2" }],
       ["restated", { id: "m2", source: "s2", quote: "a second parrot" }],
       ["ended", { id: "m4", why: "asked", source: "s2" }],
@@ -426,8 +425,8 @@ describe("the records of a staged curation", () => {
     expect<unknown>(records(draftsOf(whole, meanwhile, s2)).slice(0, 3)).toEqual([
       ["entity", { id: "n9", name: "Kiwi", kind: "pet", source: "s2" }],
       // Braga is n8 now: no record is made for it, and the memory names n8. The alias Oporto is borne already, and left out.
-      ["memory", { id: "m5", kind: "fact", text: "Ana Silva lives in Braga since 2026-10.", about: ["n2", "n8"], quote: "she moved to Braga last month", by: "user", source: "s2", on: "2026-10" }],
-      ["ended", { id: "m1", why: "wrong", by: "m5", source: "s2" }],
+      ["memory", { id: "m5", kind: "fact", text: "Ana Silva lives in Braga since 2026-10.", about: ["n2", "n8"], quote: "she moved to Braga last month", by: "user", source: "s2", on: "2026-10", replaces: { ids: ["m1"], why: "wrong" } }],
+      ["memory", { id: "m6", kind: "fact", text: "Ana Silva has a second parrot called Kiwi.", about: ["n2", "n9"], quote: "a second parrot, called Kiwi", by: "user", source: "s2" }],
     ])
   })
 
@@ -455,8 +454,20 @@ describe("the records of a staged curation", () => {
       forget: [m2, m4, m4].flatMap((id) => Option.toArray(Option.fromNullishOr(id))),
       dropped: [],
     }
-    expect<unknown>(records(draftsOf(twice, knowledge, s2)).map(([name, data]) => `${name} ${idOf(data)}`)).toEqual([
-      "memory m6", "ended m1", "memory m7", "ended m2", "restated m3", "ended m4",
+    const replacing = (data: Schema.Json): string => (Predicate.hasProperty(data, "replaces") && Predicate.hasProperty(data.replaces, "ids") ? ` replacing ${String(data.replaces.ids)}` : "")
+    expect<unknown>(records(draftsOf(twice, knowledge, s2)).map(([name, data]) => `${name} ${idOf(data)}${replacing(data)}`)).toEqual([
+      "memory m6 replacing m1", "memory m7 replacing m2", "restated m3", "ended m4",
     ])
+  })
+
+  test("a replacement and the end of what it replaces are one record: no journal holds one without the other (ADR 0049)", () => {
+    const drafts = draftsOf(whole, knowledge, s2)
+    // However the journal is cut between two of the drafts, the replaced memory stands exactly while its replacement is not stored.
+    for (let cut = 0; cut <= drafts.length; cut++) {
+      const after = knowledgeOf([...journal, ...journalOf(noon("2026-11-13"), source("s2"), ...drafts.slice(0, cut))])
+      const m1 = after.memories.find((one) => one.id === "m1")
+      const m6 = after.memories.find((one) => one.id === "m6")
+      expect([m6 === undefined, m1 !== undefined && Option.isNone(m1.ended)]).toEqual(m6 === undefined ? [true, true] : [false, false])
+    }
   })
 })

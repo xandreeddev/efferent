@@ -16,35 +16,55 @@ const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]
 const isRuntimeModule = (specifier: string) =>
   specifier.startsWith("node:") || specifier.startsWith("bun:") || specifier === "bun" || builtins.has(specifier) || builtins.has(specifier.split("/")[0] ?? specifier)
 
-/** Where the kernel's Node entry and its ports are (`./node`, ADR 0024): no module of the browser entry's graph is there. */
-const NODE_ENTRY = "/src/node/"
-
 /**
- * Build an entry for a browser; what failed, how much came out, the runtime modules its graph asked for, with who
- * asked, and the modules of the Node entry it reached (every module that imports anything is an importer).
+ * Build an entry for a browser in a clean Bun subprocess (Bun 1.3.0's in-process `Bun.build` inside `bun test` fails
+ * reading `.ts`/`.js` files under test-runner hooks); what failed, how much came out, the runtime modules its graph
+ * asked for, with who asked, and the modules of the Node entry (`./node`, ADR 0024) it reached.
  */
-const bundle = async (entry: string) => {
-  const asked: Array<string> = []
-  const reached: Array<string> = []
-  const built = await Bun.build({
-    entrypoints: [entry],
-    target: "browser",
-    format: "esm",
-    throw: false,
-    plugins: [{
-      name: "record-specifiers",
-      setup: (build) => {
-        build.onResolve({ filter: /.*/ }, (args) => {
-          if (isRuntimeModule(args.path)) asked.push(`${args.path} <- ${args.importer.split("/").slice(-3).join("/")}`)
-          const importer = String(args.importer ?? "")
-          if (importer.includes(NODE_ENTRY)) reached.push(importer.slice(importer.indexOf(NODE_ENTRY) + NODE_ENTRY.length))
-          return undefined
-        })
-      },
-    }],
-  })
-  const sizes = await Promise.all(built.outputs.map((output) => output.text().then((text) => text.length)))
-  return { built: built.success, size: sizes.reduce((sum, size) => sum + size, 0), asked: Arr.sort(Arr.dedupe(asked), Order.String), reached: Arr.sort(Arr.dedupe(reached), Order.String) }
+const bundle = async (entry: string): Promise<{
+  readonly built: boolean
+  readonly size: number
+  readonly asked: ReadonlyArray<string>
+  readonly reached: ReadonlyArray<string>
+}> => {
+  const script = `
+    import { builtinModules } from "node:module"
+    const builtins = new Set(builtinModules.flatMap((name) => [name, "node:" + name]))
+    const isRuntimeModule = (specifier) =>
+      specifier.startsWith("node:") || specifier.startsWith("bun:") || specifier === "bun" || builtins.has(specifier) || builtins.has(specifier.split("/")[0] ?? specifier)
+    const NODE_ENTRY = "/src/node/"
+    const asked = []
+    const reached = []
+    const built = await Bun.build({
+      entrypoints: [${JSON.stringify(entry)}],
+      target: "browser",
+      format: "esm",
+      throw: false,
+      plugins: [{
+        name: "record-specifiers",
+        setup: (build) => {
+          build.onResolve({ filter: /.*/ }, (args) => {
+            if (isRuntimeModule(args.path)) asked.push(args.path + " <- " + args.importer.split("/").slice(-3).join("/"))
+            const importer = String(args.importer ?? "")
+            if (importer.includes(NODE_ENTRY)) reached.push(importer.slice(importer.indexOf(NODE_ENTRY) + NODE_ENTRY.length))
+            return undefined
+          })
+        },
+      }],
+    })
+    const sizes = await Promise.all(built.outputs.map((output) => output.text().then((text) => text.length)))
+    console.log(JSON.stringify({ built: built.success, size: sizes.reduce((sum, size) => sum + size, 0), asked, reached }))
+  `
+  const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "inherit" })
+  const text = await new Response(child.stdout).text()
+  expect(await child.exited).toBe(0)
+  const parsed = JSON.parse(text) as { built: boolean; size: number; asked: Array<string>; reached: Array<string> }
+  return {
+    built: parsed.built,
+    size: parsed.size,
+    asked: Arr.sort(Arr.dedupe(parsed.asked), Order.String),
+    reached: Arr.sort(Arr.dedupe(parsed.reached), Order.String),
+  }
 }
 
 /** The browser entry's bundle, built once and read by both checks of it. */

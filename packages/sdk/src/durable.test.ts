@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Layer, Option, Result } from "effect"
 import { currentFormat, dataOf, kernel, Sessions, turnEndedEvent, userMessage } from "@xandreed/core"
 import { sessions, webStorageJournal } from "./index.js"
-import type { KeyValueStore } from "./index.js"
+import type { KeyValueStore, SessionsOptions } from "./index.js"
 
 /*
  * A store that outlives the process that wrote to it: the web storage
@@ -41,8 +41,8 @@ const viewOf = (storage: KeyValueStore) => {
 }
 
 /** One process: the kernel, the session plugin and a journal in the storage it was given. */
-const processOver = (storage: KeyValueStore) =>
-  sessions().pipe(Layer.provideMerge(webStorageJournal(storage, { prefix: "agent:" })), Layer.provideMerge(kernel()))
+const processOver = (storage: KeyValueStore, options: SessionsOptions = {}) =>
+  sessions(options).pipe(Layer.provideMerge(webStorageJournal(storage, { prefix: "agent:" })), Layer.provideMerge(kernel()))
 
 // #region resume
 /**
@@ -77,7 +77,8 @@ describe("a conversation in a store that outlives its process", () => {
           Effect.andThen(session.append(userMessage("What is my name?")), Effect.andThen(Deferred.succeed(inside, undefined), Effect.never))))
         yield* Deferred.await(inside)
         return conversation
-      }).pipe(Effect.provide(processOver(first.view)))
+        // The page goes with its turn still open: the plugin's close gives that turn closeWait, and it never closes.
+      }).pipe(Effect.provide(processOver(first.view, { closeWait: "10 millis" })))
       first.close()
 
       // The next page, over the same storage.

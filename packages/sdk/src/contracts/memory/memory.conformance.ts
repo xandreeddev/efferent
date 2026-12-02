@@ -113,7 +113,14 @@ const kitSession = (core: CoreShape) => Effect.gen(function* () {
       turn,
       journal: Ref.get(journal),
       append,
+      // The kit's turn is its only writer: what is decided is appended where the journal ends.
+      transact: (decide) => Effect.flatMap(Ref.get(journal), (events) => Effect.flatMap(decide(events), (decided) => Option.match(decided.draft, {
+        onNone: () => Effect.succeed({ result: decided.result, stored: Option.none<StoredEvent>() }),
+        onSome: (draft) => Effect.map(append(draft), (kept) => ({ result: decided.result, stored: Option.some(kept) })),
+      }))),
       publish: (definition, data) => core.publish(live(definition, { id: sessionId, turn }, data)),
+      // No one but the kit closes its turn.
+      closed: Effect.never,
     }
     return session
   })

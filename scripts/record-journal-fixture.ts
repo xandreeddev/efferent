@@ -1,12 +1,13 @@
-import { Clock, Effect, Layer, Option, Ref, Schema } from "effect"
+import { Clock, Context, Effect, Layer, Option, Ref, Schema } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
-import { JOURNAL_FORMAT, Journal, JournalStorage, kernel, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
+import { assistantMessage, Core, JOURNAL_FORMAT, Journal, JournalStorage, kernel, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
 import {
-  Approval, approve, callTool, curate, Curator, CurrentTurn, factHandlers, factTools, knowledgeSession, Memory, modelAnswer, scriptedModel, sessions,
-  Summarizer, summaryMemory, turnSource, turnsOf, withFacts,
+  Approval, approve, callTool, curate, curateAgain, CurationFailed, Curator, CurrentTurn, enqueue, erasableInProcessJournal, eraseOwnedSources, factHandlers, factTools,
+  inMemoryVectorSpaces, knowledgeSession, Memory, modelAnswer, ownedKnowledgeSession, OwnerId, QueueId, scriptedModel, sessions, SourceId, Summarizer, summaryMemory,
+  takeNext, turnSource, turnsOf, withFacts,
 } from "@xandreed/sdk"
 import type { ModelScript } from "@xandreed/sdk"
 import { directoryJournal } from "@xandreed/sdk/node"
@@ -40,7 +41,14 @@ import { missingRecords, SUMMARY_BUDGET, SUMMARY_PRESSURE, summaryPressure } fro
  * budget, the earlier turns folded into a summary
  * (`plugin.summary.summarized`). Each turn is then kept by the curation step
  * (`curate`) in the knowledge session: a source curated into entities and
- * memories, one memory ending another.
+ * memories, one memory ending another. A second conversation holds a turn
+ * cancelled while it ran (`Sessions.cancel`, ADR 0041): its end interrupted
+ * and marked `cancelled`. A third holds an input queued while it was free
+ * (`plugin.queue.queued`, ADR 0042) and taken as its next turn's message, a
+ * `conversation.user.message` naming it in `queued`. A fourth holds a turn
+ * run under a claim (ADR 0044): its start records the hold, `holdFor`. A
+ * fifth holds a turn held past its claim, closed by the next turn as
+ * abandoned and marked `expired` (ADR 0041's stop of a turn).
  *
  * The recorder refuses to write a recording that misses any kind of record
  * of `REQUIRED` (scripts/journal-fixture-coverage.ts), naming each, or whose
@@ -67,15 +75,19 @@ if (existsSync(target) && !(unreleased && force)) {
 
 const epoch = 1_767_225_600_000
 const realClock = Clock.Clock.defaultValue()
-const fixedClock: Clock.Clock = {
-  currentTimeMillisUnsafe: () => epoch,
-  currentTimeMillis: Effect.succeed(epoch),
-  currentTimeNanosUnsafe: () => BigInt(epoch) * 1_000_000n,
-  currentTimeNanos: Effect.succeed(BigInt(epoch) * 1_000_000n),
-  monotonicTimeNanosUnsafe: () => BigInt(epoch) * 1_000_000n,
-  monotonicTimeNanos: Effect.succeed(BigInt(epoch) * 1_000_000n),
+/** A clock that stands at `at`, its sleeps the real clock's. */
+const standingAt = (at: number): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => at,
+  currentTimeMillis: Effect.succeed(at),
+  currentTimeNanosUnsafe: () => BigInt(at) * 1_000_000n,
+  currentTimeNanos: Effect.succeed(BigInt(at) * 1_000_000n),
+  monotonicTimeNanosUnsafe: () => BigInt(at) * 1_000_000n,
+  monotonicTimeNanos: Effect.succeed(BigInt(at) * 1_000_000n),
   sleep: (duration) => realClock.sleep(duration),
-}
+})
+const fixedClock = standingAt(epoch)
+/** Eleven minutes after `epoch`: past the claim of ten minutes the recording's claimed turns are held under. */
+const laterClock = standingAt(epoch + 11 * 60_000)
 
 /* ── the host's tools ── */
 
@@ -175,11 +187,69 @@ const record = (directory: string) => Effect.gen(function* () {
     const all = yield* Sessions
     const conversation = yield* all.create({ owner: "fixture" })
     yield* Effect.forEach(messages, (message, index) => Effect.andThen(turn(conversation, message), keep(conversation, TurnNumber.make(index + 1))), { concurrency: 1, discard: true })
+    // A turn cancelled while it runs (ADR 0041), in a conversation of its own: its end is interrupted and marked cancelled.
+    const stopped = yield* all.create({ owner: "fixture-cancelled" })
+    yield* Effect.scoped(Effect.gen(function* () {
+      const session = yield* all.open(stopped)
+      yield* session.append(userMessage("Read me the whole archive, every note."))
+      yield* all.cancel(stopped, session.turn)
+    }))
+    // An input queued for a conversation of its own while it is free (ADR 0042), then taken as its next turn's message.
+    const waiting = yield* all.create({ owner: "fixture-queued" })
+    yield* enqueue(waiting, QueueId.make("command-1"), { text: "Is the archive open on Sunday?", delivery: "next" })
+    yield* all.turn(waiting, takeNext)
+    // A turn run under a claim of ten minutes (ADR 0044), in a conversation of its own: its start records the hold.
+    const claimed = Context.get(yield* Layer.build(sessions({ mintId, claim: { holdFor: "10 minutes" } }).pipe(Layer.provide(Layer.succeedContext(yield* Effect.context<Core | JournalStorage>())))), Sessions)
+    const held = yield* claimed.create({ owner: "fixture-claimed" })
+    yield* claimed.turn(held, (session) => session.append(userMessage("Keep this turn to ten minutes.")))
+    // A turn held past its claim (ADR 0044), in a conversation of its own: the next turn, eleven minutes on, closes it
+    // as abandoned and marked `expired`, then runs.
+    const lapsed = yield* claimed.create({ owner: "fixture-expired" })
+    yield* Effect.scoped(Effect.gen(function* () {
+      const session = yield* claimed.open(lapsed)
+      yield* session.append(userMessage("Hold this turn and never end it."))
+      yield* Effect.provideService(claimed.turn(lapsed, (next) => next.append(userMessage("The turn before ran out."))), Clock.Clock, laterClock)
+    }))
     const storage = yield* JournalStorage
     const headers = yield* storage.list
-    return yield* Effect.forEach(headers, (header) => storage.read(header.id), { concurrency: 1 })
+    const durable = yield* Effect.forEach(headers, (header) => storage.read(header.id), { concurrency: 1 })
+    return [...durable, ...(yield* ownedRecording(mintId))]
   }).pipe(Effect.provide(Layer.mergeAll(memory, toolsLive, model, approval, curator).pipe(Layer.provideMerge(store))))
 }).pipe(Effect.scoped, Effect.provideService(Clock.Clock, fixedClock))
+
+/** The owner whose knowledge the recording keeps and erases (ADRs 0046 and 0049). */
+const FIXTURE_OWNER = OwnerId.make("fixture-owner")
+const ownedReply = `{"entities":[{"key":"a","name":"Lisbon","kind":"place"}],"aliases":[],"memories":[{"kind":"fact","text":"The user's sister lives in Lisbon.","about":["n1","a"],"quote":"My sister lives in Lisbon","by":"user","on":null,"ends":[],"why":null}],"restates":[],"forget":[]}`
+
+/**
+ * An owner's knowledge kept and erased with its vectors, over a store that can erase (the directory journal cannot):
+ * a turn curated into the owner's knowledge, its curator down for the first try, taken up again
+ * (`plugin.knowledge.retried`, ADR 0049) and kept; then its source erased with the owner's space, the tombstone
+ * recording the drop it owes and marked paid after it (`drop`, `dropped`). Every session that store holds.
+ */
+const ownedRecording = (mintId: Effect.Effect<SessionId>) => Effect.gen(function* () {
+  const tries = yield* Ref.make(0)
+  const flaky = Layer.succeed(Curator, Curator.of({
+    curate: ({ job }) => Effect.flatMap(Ref.getAndUpdate(tries, (n) => n + 1), (n) => (n === 0 && job.purpose === "extract" ? Effect.fail(new CurationFailed({ message: "the model is down" })) : Effect.succeed(ownedReply))),
+  }))
+  const erasable = sessions({ mintId }).pipe(Layer.provideMerge(erasableInProcessJournal()), Layer.provideMerge(kernel()))
+  return yield* Effect.gen(function* () {
+    const all = yield* Sessions
+    const conversation = yield* all.create({ owner: FIXTURE_OWNER })
+    const said = ["My sister lives in Lisbon.", "Forget what I said a minute ago about my car."]
+    for (const text of said) yield* all.turn(conversation, (session) => Effect.andThen(session.append(userMessage(text)), session.append(assistantMessage("Noted."))))
+    const knowledge = yield* ownedKnowledgeSession(FIXTURE_OWNER)
+    const keep = (turn: number) => curate(knowledge, { said: [{ by: "user", text: said[turn - 1] ?? "" }], at: epoch, from: { session: conversation, turn: TurnNumber.make(turn) } })
+    // The first try fails; the try again is kept, with its mark.
+    yield* keep(1)
+    yield* curateAgain(knowledge, SourceId.make("s1"))
+    // The second turn is kept, then erased with the owner's space: its tombstone owes the drop, then marks it paid.
+    yield* keep(2)
+    yield* eraseOwnedSources(FIXTURE_OWNER, [SourceId.make("s2")])
+    const storage = yield* JournalStorage
+    return yield* Effect.forEach(yield* storage.list, (header) => storage.read(header.id), { concurrency: 1 })
+  }).pipe(Effect.provide(Layer.mergeAll(flaky, inMemoryVectorSpaces()).pipe(Layer.provideMerge(erasable))))
+})
 
 const scratchRoot = join(root, ".artifacts")
 await mkdir(scratchRoot, { recursive: true })

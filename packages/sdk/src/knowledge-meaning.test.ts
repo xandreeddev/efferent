@@ -257,9 +257,11 @@ describe("vectors are an index of the journal", () => {
     expect<unknown>(listen.heard[0]?.sent).toEqual(["m3"])
   })
 
-  test("the key is the embedder's model, a line feed and the text, never an id; a model's name of more than 99 characters makes none", () => {
+  test("the key is the embedder's model, a line feed and the SHA-256 of the text, never an id or the text (ADR 0049); a model's name of more than 99 characters makes none", () => {
     expect(meaningKey("Xenova/e5-small-v2", "Ana Silva has parrot Pip.")).toEqual(meaningKey("Xenova/e5-small-v2", "Ana Silva has parrot Pip."))
-    expect<string>(keyOf("e5", "Acme is in Lisbon.")).toBe("e5\nAcme is in Lisbon.")
+    // The SHA-256 of the text's UTF-8 bytes, as `sha256sum` gives it.
+    expect<string>(keyOf("e5", "Acme is in Lisbon.")).toBe("e5\nd0d54c3f4b9c8489e3a9124741eb9095edbb7b26ef0ae92c55220d4d126812ca")
+    expect(keyOf("e5", "Acme is in Lisbon.")).not.toContain("Acme")
     expect(Result.isFailure(meaningKey("m".repeat(100), "Acme is in Lisbon."))).toBe(true)
     expect(Result.isSuccess(meaningKey("m".repeat(99), "x".repeat(300)))).toBe(true)
   })

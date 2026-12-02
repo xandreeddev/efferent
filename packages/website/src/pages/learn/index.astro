@@ -6,30 +6,180 @@ import { href } from "../../lib/nav"
 
 const lessons = (await getCollection("lessons")).sort((a, b) => a.id.localeCompare(b.id))
 const slugOf = (id: string) => id.replace(/^\d+-/, "")
+
+interface Arc {
+  readonly code: string
+  readonly title: string
+  readonly summary: string
+  readonly from: number
+  readonly to: number
+}
+
+const arcs: ReadonlyArray<Arc> = [
+  {
+    code: "ARC I · LESSONS 1–4",
+    title: "Kernel foundations & Neovim-style plugins",
+    summary: "Sessions, the journal, modelAnswer and callTool, Core.on event plugins, higher-order Memory wrappers, and child-session sub-agents.",
+    from: 0,
+    to: 4,
+  },
+  {
+    code: "ARC II · LESSONS 5–8",
+    title: "Context budgets, UI views & durable storage",
+    summary: "Cache-stable summary compaction, ui-tagged views kept out of prompts, custom JournalStorage kits with crash recovery, and stateless result pointers.",
+    from: 4,
+    to: 8,
+  },
+  {
+    code: "ARC III · LESSONS 9–11",
+    title: "Approvals, on-demand skills & cross-session facts",
+    summary: "Human-in-the-loop Approval contracts folded from the journal, progressive loadSkill toolkits, and remembered facts in a dedicated session.",
+    from: 8,
+    to: 11,
+  },
+  {
+    code: "ARC IV · LESSONS 12–14",
+    title: "Testing, statistical evals & resilient streams",
+    summary: "Deterministic scriptedModel checks with turnsOf, multi-candidate @xandreed/evals suites with Wilson intervals, and ExecutionPlan stream retries.",
+    from: 11,
+    to: 14,
+  },
+  {
+    code: "ARC V · LESSONS 15–17",
+    title: "Branches, workspaces & background tasks",
+    summary: "Atomic session forks at closed turns, confined Files tools with app-owned permission layers, and non-blocking background helper sessions.",
+    from: 14,
+    to: 17,
+  },
+  {
+    code: "ARC VI · LESSONS 18–20",
+    title: "Curated knowledge, grader calibration & recall by meaning",
+    summary: "Post-turn entity curation with quote verification, semantic judge calibration against human labels, and hybrid BM25 + vector cosine rank fusion.",
+    from: 17,
+    to: 20,
+  },
+]
+
+const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 0)
 ---
 
-<BaseLayout title="Learn" description="Build an agent step by step in your browser, with a model that runs on your own machine.">
+<BaseLayout title="Learn" description="Build an agent step by step in your browser across 20 interactive lessons, running real @xandreed/core and @xandreed/sdk code.">
   <main class="learn-index">
-    <h1>Learn Efferent by building</h1>
-    <p>
-      Short, hands-on lessons. Each one gives you a working agent in the page, shows the code behind it,
-      and lets you change it and see what happens. Models run on your own machine.
-    </p>
-    <ol class="learn-list">
+    <header class="learn-hero">
+      <p class="learn-eyebrow">INTERACTIVE WORKBENCH · {lessons.length} LESSONS · ~{Math.round(totalMinutes / 60)} HOURS</p>
+      <h1>Learn Efferent by building</h1>
+      <p class="learn-lead">
+        Every lesson runs real <code>@xandreed/core</code> and <code>@xandreed/sdk</code> code inside your browser.
+        Edit the agent, inspect the exact journal records and prompt prefix, run conformance kits, and break invariants
+        to see what catches them.
+      </p>
+      <div class="learn-runners" aria-label="Supported in-browser model runners">
+        <div><strong>Echo</strong><span>Instant deterministic rules — zero download, works anywhere</span></div>
+        <div><strong>WebGPU / CPU</strong><span>Local Qwen &amp; SmolLM models on your own machine</span></div>
+        <div><strong>Chrome Prompt API</strong><span>Built-in local browser model when available</span></div>
+        <div><strong>AI Gateway</strong><span>Bring a session key to watch live provider prompt-cache hits</span></div>
+      </div>
+    </header>
+
+    <div class="learn-arcs">
       {
-        lessons.map((lesson, i) => (
-          <li>
-            <a href={href(`/learn/${slugOf(lesson.id)}`)}>
-              <strong>{i + 1}. {lesson.data.title}</strong>
-              <span>{lesson.data.description} About {lesson.data.minutes} minutes.</span>
-            </a>
-          </li>
+        arcs.map((arc) => (
+          <section class="learn-arc">
+            <header class="arc-head">
+              <p class="arc-code">{arc.code}</p>
+              <h2>{arc.title}</h2>
+              <p>{arc.summary}</p>
+            </header>
+            <ol class="learn-list" start={arc.from + 1}>
+              {
+                lessons.slice(arc.from, arc.to).map((lesson, idx) => {
+                  const num = arc.from + idx + 1
+                  return (
+                    <li>
+                      <a href={href(`/learn/${slugOf(lesson.id)}`)}>
+                        <strong>{num}. {lesson.data.title}</strong>
+                        <span>{lesson.data.description} · ~{lesson.data.minutes} min</span>
+                      </a>
+                    </li>
+                  )
+                })
+              }
+            </ol>
+          </section>
         ))
       }
-    </ol>
+    </div>
+
     <p class="learn-note">
-      More lessons will follow. The full reference is in the
-      <a href={href("/docs/getting-started")}>docs</a>.
+      Want the architectural synthesis behind these 20 lessons? Read
+      <a href={href("/docs/concepts/philosophy")}>Philosophy &amp; extensibility</a>,
+      <a href={href("/docs/concepts/lessons")}>Lessons learned</a>, and
+      <a href={href("/docs/guide")}>the kernel guide</a>.
     </p>
   </main>
 </BaseLayout>
+
+<style>
+  .learn-hero {
+    margin-bottom: 2.5rem;
+  }
+  .learn-eyebrow,
+  .arc-code {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.14em;
+    color: var(--accent-2);
+    margin: 0 0 0.55rem;
+  }
+  .learn-lead {
+    color: var(--text-dim);
+    line-height: 1.65;
+    margin-top: 0.75rem;
+  }
+  .learn-runners {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 0.75rem;
+    margin-top: 1.4rem;
+  }
+  .learn-runners > div {
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .learn-runners strong {
+    font-size: 0.86rem;
+    color: var(--text);
+  }
+  .learn-runners span {
+    font-size: 0.78rem;
+    color: var(--text-faint);
+    line-height: 1.45;
+  }
+  .learn-arcs {
+    display: grid;
+    gap: 2.2rem;
+  }
+  .learn-arc {
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--hairline);
+  }
+  .arc-head {
+    margin-bottom: 1rem;
+  }
+  .arc-head h2 {
+    font-size: 1.3rem;
+    letter-spacing: -0.02em;
+    margin: 0 0 0.35rem;
+  }
+  .arc-head > p:last-child {
+    margin: 0;
+    color: var(--text-dim);
+    font-size: 0.9rem;
+    line-height: 1.55;
+  }
+</style>

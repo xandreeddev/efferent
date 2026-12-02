@@ -4,7 +4,7 @@ import { Tool, Toolkit } from "effect/ai"
 import { assistantMessage, kernel, Sessions, stored, storedEvent, userMessage } from "@xandreed/core"
 import { inProcessJournal, sessions } from "../../index.js"
 import { paired } from "../memory/memory.entity.functions.js"
-import { callTool } from "./tool-call.entity.functions.js"
+import { aroundTools, callTool } from "./tool-call.entity.functions.js"
 import { CurrentTurn } from "./current-turn.port.js"
 import { SentWhole } from "./sent-whole.port.js"
 import { turnsOf } from "./turns.entity.functions.js"
@@ -19,7 +19,7 @@ const noted = storedEvent("notes", "noted", { tags: ["trace"], data: Schema.Stru
 const Manual = Tool.make("manual", { parameters: Schema.Struct({ page: Schema.Number }), success: Schema.String, failure: Schema.String, failureMode: "return" }).annotate(SentWhole, true)
 const tools = Toolkit.make(Echo, Dies, Plain, Where, Sloppy, Manual)
 const handlers = tools.toLayer({
-  echo: ({ text }) => (text === "fail" ? Effect.fail("it failed") : Effect.succeed(text)),
+  echo: ({ text }, context) => (text === "fail" ? Effect.fail("it failed") : text === "id?" ? Effect.succeed(context.toolCallId ?? "none") : Effect.succeed(text)),
   dies: () => Effect.die(new Error("the handler broke")),
   plain: () => Effect.fail(404),
   where: () => Effect.map(CurrentTurn, (session) => `turn ${session.turn}`),
@@ -118,8 +118,43 @@ describe("callTool", () => {
     ])
   })
 
-  test("runs the call in the turn it is given: a handler reads it as CurrentTurn", async () => {
-    expect(await results([{ name: "where", params: {} }])).toEqual([{ _tag: "ToolResult", id: "call-0", name: "where", result: "turn 1", isFailure: false }])
+  test("runs the call in the turn it is given: a handler reads it as CurrentTurn, and sees the call's id on its context", async () => {
+    expect(await results([{ name: "where", params: {} }, { name: "echo", params: { text: "id?" } }])).toEqual([
+      { _tag: "ToolResult", id: "call-0", name: "where", result: "turn 1", isFailure: false },
+      { _tag: "ToolResult", id: "call-1", name: "echo", result: "call-1", isFailure: false },
+    ])
+  })
+
+  test("aroundTools wraps every known call outside-in around decoding and execution, sees CurrentTurn, and passes unknown names through", async () => {
+    const trace: Array<string> = []
+    const ran = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const all = yield* Sessions
+      const session = yield* all.open(yield* all.create({ owner: "test" }))
+      yield* session.append(userMessage("go"))
+      const outer = aroundTools<typeof tools.tools>((run, call) => Effect.gen(function* () {
+        const turn = yield* Effect.serviceOption(CurrentTurn)
+        trace.push(`outer:before:${call.name}:${Option.getOrElse(call.id, () => "none")}:turn=${Option.map(turn, (t) => t.turn).pipe(Option.getOrElse(() => 0))}`)
+        const out = yield* run
+        trace.push(`outer:after:${call.name}`)
+        return out
+      }))
+      const inner = aroundTools<typeof tools.tools>((run, call) => Effect.ensuring(
+        Effect.andThen(Effect.sync(() => { trace.push(`inner:before:${call.name}`) }), run),
+        Effect.sync(() => { trace.push(`inner:after:${call.name}`) }),
+      ))
+      const wrapped = outer(inner(yield* tools))
+      const ok = yield* callTool(wrapped, { id: "c-1", name: "echo", params: { text: "wrapped" } }, session)
+      const unknown = yield* callTool(wrapped, { id: "c-2", name: "missing", params: {} }, session)
+      return [ok.message, unknown.message]
+    })).pipe(Effect.provide(Layer.mergeAll(handlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))))))
+    expect<unknown>(ran[0]).toEqual({ _tag: "ToolResult", id: "c-1", name: "echo", result: "wrapped", isFailure: false })
+    expect(ran[1]).toMatchObject({ _tag: "ToolResult", name: "missing", isFailure: true })
+    expect(trace).toEqual([
+      "outer:before:echo:c-1:turn=1",
+      "inner:before:echo",
+      "inner:after:echo",
+      "outer:after:echo",
+    ])
   })
 
   test("a write that fails inside a handler is a failed result whose text is the refusal's message alone", async () => {

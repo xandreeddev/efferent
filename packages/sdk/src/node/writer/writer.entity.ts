@@ -17,10 +17,11 @@ export type Holder = typeof Holder.Type
 
 /**
  * Why a durable journal did not open: another process holds the store
- * (`Held`), what is at the path is no store of this release's (`Format`: a
- * layout or schema it does not read, or files and data that are not a
- * journal store's), or the medium could not be reached or written
- * (`Unavailable`).
+ * (`Held`, a directory or a SQLite file; a Postgres journal has many writers
+ * and is never held), what is at the path or in the schema is no store of
+ * this release's (`Format`: a layout or schema it does not read, or files,
+ * data or tables that are not a journal store's), or the medium could not be
+ * reached or written (`Unavailable`).
  *
  * @public
  */
@@ -28,9 +29,10 @@ export const OpenRefusal = Schema.Literals(["Held", "Format", "Unavailable"])
 export type OpenRefusal = typeof OpenRefusal.Type
 
 /**
- * A durable journal that did not open, and why: the layer of `directoryJournal`
- * or `sqliteJournal` fails with it, so nothing is built over a store this
- * process may not write. `store` is the path the host gave.
+ * A durable journal that did not open, and why: the layer of `directoryJournal`,
+ * `sqliteJournal` or `postgresJournal` fails with it, so nothing is built over
+ * a store this process may not write. `store` is the path the host gave, or
+ * the Postgres schema.
  *
  * @public
  */

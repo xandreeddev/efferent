@@ -33,6 +33,7 @@ const headerJson = Schema.fromJsonString(SessionHeader)
 const eventJson = Schema.fromJsonString(StoredEvent)
 
 const missing = (id: SessionId) => new JournalStorageError({ reason: "SessionMissing", message: `no session ${id}` })
+const pastDeadline = (at: number, before: number) => new JournalStorageError({ reason: "PastDeadline", message: `an append at ${at} was to be stored before ${before}` })
 const unreadable = (key: string) => new JournalStorageError({ reason: "Unreadable", message: `the value stored under ${key} is not a journal's: it was written by something else, or by another format` })
 
 /**
@@ -88,12 +89,14 @@ export const webStorageJournal = (storage: KeyValueStore, options: WebStorageJou
       storage.setItem(headerKey(created.id), value)
       return Effect.void
     }))),
-    append: Effect.fnUntraced(function* (id, expectedSeq, turn, event) {
+    append: Effect.fnUntraced(function* (id, expectedSeq, turn, event, options) {
       const at = yield* Clock.currentTimeMillis
       const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
       const value = yield* Schema.encodeUnknownEffect(eventJson)(stored).pipe(Effect.orDie)
+      // The stamp and the store are one synchronous step: refused there when the stamp is at or past its deadline (ADR 0044).
       return yield* Effect.flatten(step(() => {
         if (storage.getItem(headerKey(id)) === null) return Effect.fail(missing(id))
+        if (options?.before !== undefined && at >= options.before) return Effect.fail(pastDeadline(at, options.before))
         const behind = expectedSeq > 0 && storage.getItem(eventKey(id, expectedSeq)) === null
         const ahead = storage.getItem(eventKey(id, expectedSeq + 1)) !== null
         if (behind || ahead) {
@@ -143,5 +146,7 @@ export const webStorageJournal = (storage: KeyValueStore, options: WebStorageJou
       Effect.forEach(found, ([key, value]) => Effect.map(decoded(decodeHeader, key, value), (one) => key === headerKey(one.id) ? [one] : []), { concurrency: 1 }),
       (headers) => Arr.sort(headers.flat(), byCreation),
     )),
+    // The clock its appends are stamped with: Effect's, the one tab's that holds the store (ADR 0043).
+    now: Clock.currentTimeMillis,
   }))
 }

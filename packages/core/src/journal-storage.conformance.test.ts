@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Effect, Ref } from "effect"
+import { Array as Arr, Clock, Effect, Ref } from "effect"
 import type { StoredEvent } from "./event.entity.js"
 import { Owner, Seq, TurnNumber } from "./ids.entity.js"
 import type { SessionId } from "./ids.entity.js"
@@ -29,13 +29,15 @@ const handleOn = (journals: Ref.Ref<Journals>) => JournalStorage.of({
     create: (header) => Ref.modify(journals, (all): Decided<void> => all.has(header.id)
       ? [Effect.fail(new JournalStorageError({ reason: "SessionExists", message: `session ${header.id} exists` })), all]
       : [Effect.void, new Map([...all, [header.id, { header, events: [] }]])]).pipe(Effect.flatten),
-    append: (id, expectedSeq, turn, event) => Ref.modify(journals, (all): Decided<StoredEvent> => {
+    append: (id, expectedSeq, turn, event, options) => Effect.flatMap(Clock.currentTimeMillis, (at) => Ref.modify(journals, (all): Decided<StoredEvent> => {
       const journal = all.get(id)
       if (journal === undefined) return [Effect.fail(missing(id)), all]
+      if (options?.before !== undefined && at >= options.before) return [Effect.fail(new JournalStorageError({ reason: "PastDeadline", message: `${at} is not before ${options.before}` })), all]
       if (journal.events.length !== expectedSeq) return [Effect.fail(new JournalStorageError({ reason: "SeqConflict", message: `the journal is at ${journal.events.length}, not ${expectedSeq}` })), all]
-      const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at: 1_767_225_600_000, turn, ...event }
+      const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
       return [Effect.succeed(stored), new Map([...all, [id, { header: journal.header, events: [...journal.events, stored] }]])]
-    }).pipe(Effect.flatten),
+    })).pipe(Effect.flatten),
+    now: Clock.currentTimeMillis,
     read: (id, from) => Effect.flatMap(Ref.get(journals), (all) => {
       const journal = all.get(id)
       return journal === undefined ? Effect.fail(missing(id))
@@ -65,6 +67,7 @@ const forgetful: JournalStorageSubject = {
     read: (id) => Effect.fail(missing(id)),
     list: Effect.succeed([]),
     fork: () => Effect.void,
+    now: Effect.succeed(0),
   })),
 }
 
@@ -80,6 +83,23 @@ const trusting: JournalStorageSubject = {
     read: (id) => Effect.map(Ref.get(journals), (all) => all.get(id) ?? { header: { id, owner: Owner.make("nobody"), createdAt: 0, format: JOURNAL_FORMAT }, events: [] }),
     list: Effect.map(Ref.get(journals), (all) => Arr.sort(Array.from(all.values(), (journal) => journal.header), byCreation)),
     fork: (header) => Ref.update(journals, (all) => new Map([...all, [header.id, { header, events: (all.get(header.branch.of)?.events ?? []).slice(0, header.branch.through) }]])),
+    now: Effect.succeed(0),
+  })),
+}
+
+/** A store that stores an append whatever time it is asked to be stored before. */
+const lateAppending: JournalStorageSubject = {
+  open: Effect.map(honest.open, (storage) => JournalStorage.of({
+    ...storage,
+    append: (id, expectedSeq, turn, event) => storage.append(id, expectedSeq, turn, event),
+  })),
+}
+
+/** A store whose now is another clock than the one its appends are stamped with: an hour ahead of them. */
+const otherClock: JournalStorageSubject = {
+  open: Effect.map(honest.open, (storage) => JournalStorage.of({
+    ...storage,
+    now: Effect.map(Clock.currentTimeMillis, (millis) => millis + 3_600_000),
   })),
 }
 
@@ -124,7 +144,7 @@ const halfBranch: JournalStorageSubject = {
 const unturned: JournalStorageSubject = {
   open: Effect.map(honest.open, (storage) => JournalStorage.of({
     ...storage,
-    append: (id, expectedSeq, _turn, event) => storage.append(id, expectedSeq, TurnNumber.make(1), event),
+    append: (id, expectedSeq, _turn, event, options) => storage.append(id, expectedSeq, TurnNumber.make(1), event, options),
   })),
 }
 
@@ -132,7 +152,7 @@ const unturned: JournalStorageSubject = {
 const unnumbering: JournalStorageSubject = {
   open: Effect.map(honest.open, (storage) => JournalStorage.of({
     ...storage,
-    append: (id, expectedSeq, turn, event) => Effect.map(storage.append(id, expectedSeq, turn, event), (stored) => ({ ...stored, seq: Seq.make(1) })),
+    append: (id, expectedSeq, turn, event, options) => Effect.map(storage.append(id, expectedSeq, turn, event, options), (stored) => ({ ...stored, seq: Seq.make(1) })),
   })),
 }
 
@@ -195,9 +215,9 @@ const forgetsOnReopen: JournalStorageSubject = {
         ...mine,
         create: (header) => Effect.andThen(handleOn(shared).create(header), Effect.ignore(mine.create(header), { log: "Debug", message: "created through the other handle" })),
         read: (id, from) => Effect.catchTag(mine.read(id, from), "JournalStorageError", () => handleOn(shared).read(id, from)),
-        append: (id, expectedSeq, turn, event) => Effect.flatMap(
+        append: (id, expectedSeq, turn, event, options) => Effect.flatMap(
           Effect.ignore(Effect.flatMap(handleOn(shared).read(id), (journal) => mine.create(journal.header)), { log: "Debug", message: "known to this handle already" }),
-          () => mine.append(id, expectedSeq, turn, event),
+          () => mine.append(id, expectedSeq, turn, event, options),
         ),
         list: handleOn(shared).list,
       })
@@ -210,13 +230,21 @@ const forgetsOnReopen: JournalStorageSubject = {
 const failedChecks = (subject: JournalStorageSubject) => Effect.runPromise(Effect.forEach(journalStorageConformance(subject), (check) =>
   Effect.result(check.run).pipe(Effect.map((result) => result._tag === "Failure" ? [result.failure.check === check.id ? check.id : `${check.id} reported as ${result.failure.check}`] : [])))).then((failed) => failed.flat().toSorted())
 
-const everyCheck = ["append", "conflict", "create", "fork", "list", "missing", "read-from"]
+const everyCheck = ["append", "clock", "conflict", "create", "deadline", "fork", "list", "missing", "read-from"]
 
 describe("the storage kit", () => {
   test("its checks have the ids its doc comment lists, in that order", () => {
-    expect(journalStorageConformance(honest).map((check) => check.id)).toEqual(["create", "append", "conflict", "read-from", "missing", "list", "fork", "reopens"])
+    expect(journalStorageConformance(honest).map((check) => check.id)).toEqual(["create", "append", "conflict", "read-from", "missing", "list", "fork", "clock", "deadline", "reopens"])
     // A store with no medium beside its handle gives no pair, and is not asked what a second handle reads.
-    expect(journalStorageConformance({ open: honest.open }).map((check) => check.id)).toEqual(["create", "append", "conflict", "read-from", "missing", "list", "fork"])
+    expect(journalStorageConformance({ open: honest.open }).map((check) => check.id)).toEqual(["create", "append", "conflict", "read-from", "missing", "list", "fork", "clock", "deadline"])
+  })
+
+  test("a store that stores an append past the time it was asked to be stored before fails the check of a deadline", async () => {
+    expect(await failedChecks(lateAppending)).toEqual(["deadline"])
+  })
+
+  test("a store whose now is another clock than its appends' fails the check of the clock, and of a deadline read by it", async () => {
+    expect(await failedChecks(otherClock)).toEqual(["clock", "deadline"])
   })
 
   test("a store that keeps its promises passes every check", async () => {
@@ -228,7 +256,7 @@ describe("the storage kit", () => {
   })
 
   test("a store that never refuses fails every check of a refusal or a place, a branch's among them", async () => {
-    expect(await failedChecks(trusting)).toEqual(["conflict", "create", "fork", "list", "missing", "read-from"])
+    expect(await failedChecks(trusting)).toEqual(["conflict", "create", "deadline", "fork", "list", "missing", "read-from"])
   })
 
   test("a store that loses a header's parent, or rewrites its format, fails the checks of a creation and of a branch", async () => {

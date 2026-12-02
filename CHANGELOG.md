@@ -8,6 +8,616 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `@xandreed/core`: `kernel()` memoizes its default `Layer<Core>` blueprint when
+  `capacity` is omitted (ADR 0050), so two branches of one `Layer` build that
+  each provide `kernel()` share a single `Core` event bus while separate
+  `Effect.provide` scopes still build independent buses.
+- `@xandreed/sdk`: `aroundTools(wrapper)(toolkit)` (`ToolWrapper`,
+  `WrappedToolCall`, ADR 0050) wraps every known tool call of a
+  `Toolkit.WithHandler` outside-in around parameter decoding and handler
+  execution while keeping `OwnTools` and `ToolNeeds` unchanged, and `callTool`
+  forwards `call.id` to `Toolkit.handle` so handlers receive
+  `context.toolCallId`.
+- `@xandreed/sdk`: `OwnerId` is trimmed and branded as core's `Owner` too
+  (`OwnerId extends Owner`, ADR 0050), refusing untrimmed strings (such as
+  `" plugin.knowledge"`) and letting a validated `OwnerId` pass directly to
+  `Sessions.create`, `SessionIndex.owned` and `Feed.frames` without re-wrapping.
+- `@xandreed/sdk/node`: `postgresSessionIndex` and `postgresJournalErasure` are
+  exported individually beside `erasablePostgresJournal`, `erasableDirectoryJournal`
+  and `erasableSqliteJournal` add `JournalErasure` and `SessionIndex` over the
+  single-writer directory and SQLite stores at their existing layouts (ADR
+  0050), and `sqliteJournal` loads its runtime SQLite driver through a
+  non-literal specifier so `@xandreed/sdk/node` loads on Bun 1.3.0 without
+  eagerly resolving `node:sqlite`.
+
+- **Breaking** `@xandreed/sdk`: a vector's key holds no sentence (ADR
+  0049). `meaningKey(model, text)` is the model, a line feed and the
+  SHA-256 of the text in hexadecimal, where it was the text, so
+  `VectorSpaces.keys` lists no sentence a person said.
+  `withOwnedKnowledgeByMeaning` drops the owner's space at the next request
+  when it still holds the vector of a memory the person asked to forget
+  (`forgottenTexts`), and embeds what stands again. **Migration**: every
+  vector is embedded again once under its new key; a store an earlier
+  build filled keeps its plaintext keys, never found, until a host drops
+  it (`VectorSpaces.drop` for each owner's space, or a new `VectorStore`).
+- Docs: ADR 0049 says what an erasure does not reach, a memory recalled
+  into another conversation and kept there (a tool's result, an answer),
+  why the kernel keeps no record of where recalled text went, and what a
+  host can do: recall through the note alone, keep its own record of
+  `plugin.knowledge.recalled`, erase those conversations, or the owner
+  whole: their knowledge and vectors, their passages
+  (`PassageStore.erase(owner)`), their sessions (`SessionIndex.owned`),
+  and the task and helper sessions under them, which no owner lists and a
+  host finds from the `startTask` results (`StartedTask.session`) and
+  reports their parents' journals hold.
+- `@xandreed/sdk`: `SessionIndex` (ADR 0049), one owner's sessions a page at
+  a time: `owned(owner, { after?, limit? })` gives the sessions whose header
+  names the owner, by creation time then id (code points), at most `limit`
+  (100 by default, 500 at most, `SESSION_PAGE`, `SESSION_PAGE_LIMIT`), and
+  the `SessionCursor` the next page starts after. `erasableInProcessJournal`
+  and, on the Node entry, `erasablePostgresJournal` provide it beside what
+  they provided; the Postgres one reads an expression index of the header's
+  owner and creation time, read from the header's text with no `json` or
+  `jsonb` cast (an owner may hold an escaped NUL, which both refuse), made
+  as the layer is built when the schema has none (no layout change). `ownedPageOf` pages a list of headers for a
+  host's own store, `codePointOrder` is the order of ids, and
+  `sessionIndexConformance` (`alone`, `order`, `paged`, `ties`, `limit`, `default`) is the kit, run in
+  the packed consumer over both stores.
+- `@xandreed/sdk`: `curate` takes a host's screen (ADR 0049):
+  `CurateOptions.screen`, a `SourceScreen` (`(source) =>
+  Effect<Option<NewSource>>`, no requirements, no failure), run before
+  anything is journaled. The source it gives is the one stored and sent to
+  the curator; none stores nothing, opens no turn, asks no curator, and
+  answers `Failed` with the new `NOT_CURATED.screened`. The source's `from`
+  stays the host's whatever the screen gives back, so the owner and the
+  tombstones are judged by the conversation it came from. `curateAgain`
+  runs the screen over the stored source it takes up: the curator is shown
+  what it keeps, and none asks no curator (the journal keeps the source as
+  stored).
+- **Breaking** `@xandreed/sdk`: a correction can no longer stand beside
+  what it corrected (ADR 0049). A memory that replaces others holds them in
+  its own record, `plugin.knowledge.memory`'s new optional `replaces`
+  (`MemoryReplaces`: `ids`, `why`), so the replacement and the end are one
+  append; `draftsOf` writes no `plugin.knowledge.ended` for a replacement
+  (it still does for a forgetting), and `knowledgeOf`, `endedBy`, `keptFrom`
+  (`ended`) and `erasureOf` read it (no format change). `curate` and
+  `curateAgain` wait, before their curator is asked, while a curation of a
+  source stored before theirs is under way: its source's record, or a try
+  again of it (`plugin.knowledge.retried`, a new skippable record
+  `curateAgain` stores before it asks its curator, `CurationRetriedData`,
+  `curationRetriedEvent`), stored after the last tombstone and less than
+  `CurateOptions.inFlight` ago (`CURATION_IN_FLIGHT`, two minutes, by the
+  store's clock), and not settled since (`curationsUnderWay`), so a
+  correction is curated with what the curation before it kept, in this
+  process or another. The order holds only within `inFlight` of the
+  earlier start: the far end of a backlog holds nothing back.
+  **Migration**: both now need
+  `JournalStorage`; a host that read `plugin.knowledge.ended` to find
+  replacements reads `replaces` too, or the fold; a host whose program
+  died inside a curation takes the source up with `curateAgain` before it
+  curates the next, or the next waits out the source's time in flight.
+- `@xandreed/sdk`: an owned erasure's tombstone records the drop it owes
+  (ADR 0049): `eraseOwnedKnowledge`, `eraseOwnedSources` and
+  `eraseOwnedConversation` read the owner's space's generation in their
+  turn and keep it in `plugin.knowledge.tombstone`'s new optional `drop`
+  (no format change). A drop pays only the tombstones stored before it
+  began (`paidBy`), each then marked in its own record (`dropped`), so
+  another erasure's drop between this one's read and its tombstone pays
+  nothing this one owes; `owedDrop(journal)` says whether a drop is still
+  owed, and `finishOwnedErasures(owner)` finishes the redaction
+  (`finishErasures`), makes the drop and marks it, answering
+  `FinishedErasures` (`records`, `dropped`). `finishErasures` still needs
+  no `VectorSpaces`.
+- **Breaking for a hand-written `VectorSpaces`** `@xandreed/sdk`:
+  `VectorSpaces.keys(name, { after?, limit })` (ADR 0049) lists a space's
+  keys a page at a time, in code points, at most `limit` (1 to
+  `KEYS_PAGE_LIMIT`, 1,000, any other `VectorsRefused` `limit`), with the
+  key the next page starts after (`KeyPage`, `KeysRequest`).
+  `inMemoryVectorSpaces` and `postgresVectors` give it (Postgres orders by
+  the keys' UTF-8 bytes, never a collation); the spaces kit checks it
+  (`keys`). **Migration**: a `VectorSpaces` of a host's own adds `keys`.
+  A `VectorKey` is well-formed Unicode: a key with a surrogate alone is
+  refused by a put (`refusedPut`) and as the key a page starts after
+  (`refusedKeys`, `VectorsRefused` `key`), which Postgres could otherwise
+  order where the store in memory does not.
+- **Breaking** `@xandreed/sdk`: a passage says where it sits in its
+  document's text (ADR 0049). `passagesOf` gives `PassagePiece`s (`text`,
+  `offset`, `length`, in UTF-16 code units: `text.slice(offset, offset +
+  length)` is the piece) where it gave texts; `PassageEntry` takes `offset`
+  and `length` (`PassageOffset`, `PassageLength`), a store refusing a
+  negative or fractional offset, a length under 1, or either past
+  `PASSAGE_PLACE_LIMIT` (2,147,483,647, what Postgres's `integer` holds) as
+  `text`; `FoundPassage` and `FusedPassage` give them back, the length as
+  it was put; the passages kit checks it (`places`). `@xandreed/sdk/node`: `postgresPassages` keeps them in two
+  columns at the passages' own layout, `POSTGRES_PASSAGES_LAYOUT` 4; the
+  vectors' schema stays at `POSTGRES_INDEX_LAYOUT` 3. **Migration**: read
+  `passagesOf(...)`'s pieces' `text`; give `offset` and `length` with a
+  passage put by hand; a passages schema of an earlier release is refused
+  (`IndexOpenFailed`, `Format`): drop it and index the documents again.
+
+- `@xandreed/sdk/node`: `postgresJournal({ schema? })` (`PostgresJournalOptions`,
+  `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), a `JournalStorage` in a
+  Postgres schema (`efferent` by default) over the `SqlClient` the host
+  provides, on Node and Bun (ADR 0038). Three tables, `store`, `sessions` and
+  `events`, a header and an event each a row of JSON text; an append and a
+  branch are each one transaction. It has many writers and takes no process
+  lock: the events' primary key refuses the second of two appends at one place
+  (`SeqConflict`, nothing written), so of two processes that race to open a
+  turn of one session, one gets `SessionBusy` (with a client that names the
+  constraint a unique violation broke, as `@effect/sql-pg` does). Its own
+  transactions run at READ COMMITTED whatever the database's default; inside
+  a transaction the host opened on the same client, a call commits or rolls
+  back with it. The schema and its tables are
+  made under an advisory lock as the layer is built, so layers built at once
+  make them once; a schema of another layout or store, or one holding other
+  tables, is refused (`JournalOpenFailed`, `Format`) and left as it was. A turn
+  whose writer died stays open until the host closes it with
+  `Sessions.recover`; `recoverTurns` at start-up is the directory's and
+  SQLite's step, not this one's. It passes the storage kit (with `reopens`)
+  and the sessions kit, in the sdk's tests and in the packed consumer on Node
+  and Bun; `@effect/sql-pg` is a dev dependency of the sdk for them, never a
+  dependency. CI runs a Postgres service again for these tests
+  (`EFFERENT_TEST_POSTGRES_URL`), which skip on a workstation without one and
+  fail in CI without one; `verify:packages` runs the packed kits when it is
+  set.
+  `JournalOpenFailed`'s `store` names the schema for this journal.
+
+- `@xandreed/sdk`: a feed of a session's records for a browser (ADR 0039).
+  `Feed.frames(session, owner, after, project, { names?, live? })` holds
+  the journal's header to `owner` before any frame (`FeedRefused`,
+  `Missing` or `NotOwner`), then sends every record after the `Seq`
+  cursor once, in order, through the host's projection (an Effect given
+  the whole `StoredEvent`) as a `FeedRecord` whose `seq` is the SSE id,
+  one `FeedReady`, the records stored after, heartbeats, and the host's
+  `FeedLive` frames after ready with no id. `encodeSse`, `ssePreamble`,
+  `payloadOf`, `afterOf` (a `Last-Event-ID` as a cursor), `ownedJournal`
+  (the feed's check as a read, for a host's own snapshot or history) and
+  `serveSse`, which always ends its response: a feed that fails before
+  its first frame is answered with a status alone (`statusOf`: 403 for a
+  refusal, 503 for a store out of reach, 500 otherwise); the kit
+  `feedConformance` (`resume`, `order`, `names`, `live`, `owner`,
+  `heartbeat`, `later`); and the stock plugin `feed(options)`
+  (`FeedOptions`, `FEED_TIMING`) over `JournalStorage.read` and `Core`'s
+  announcements, followed before its first read, polling between them for
+  a record another process stored, a heartbeat due `heartbeatMs` after
+  the last frame of any kind (a `maxPollMs` over `heartbeatMs` refused),
+  a long catch-up sent `FEED_PAGE` (500) records at a time, and the
+  host's live stream followed only once the owner check passed.
+  `@xandreed/sdk/node`: `sseNodePeer(response, { headers?, writeTimeout?,
+  acceptEncoding? })`, the peer over a `node:http` response, its headers
+  written with the first chunk (`refuse(status)` for a response nothing
+  was written to), Brotli or gzip by `Accept-Encoding`
+  (`sseContentEncodingOf`), each frame flushed, a client that left told
+  on Node and on Bun, a pipelined response waiting for its socket, and no
+  listener left on a socket kept alive. This returns the old render plugin's SSE feed
+  in the kernel; its snapshot fold and its WebSocket transport do not
+  return.
+
+- `@xandreed/sdk/node`: `openAiCompatibleModel` serves every model role
+  through Effect AI's `LanguageModel`. `generateObject` asks for a
+  structured answer by its schema, sent as `response_format: { type:
+  "json_schema", json_schema: { name, strict: true, schema } }` and decoded
+  by Effect AI's `OpenAiStructuredOutput` rules (the layer's
+  `codecTransformer`); a schema those rules cannot make strict is refused
+  with `UnsupportedSchemaError` before anything is sent. A user's image
+  (`image/*`, bytes or an address) is sent as an `image_url` part and a
+  PDF's bytes as a `file` part, each file at most
+  `OPENAI_COMPATIBLE_FILE_LIMIT` (20 MiB); another file type, a PDF by
+  address and a file over the bound are refused in words. A call's own
+  body fields come from `OpenAiCompatibleRequest`
+  (`OpenAiCompatibleRequestOptions`: `{ body }`), provided around that call
+  and merged over the layer's `extra` one level deep, a field a request is
+  made of refused in either. `streamText` hands each call's parameters on
+  as they come (`tool-params-start`, `tool-params-delta`,
+  `tool-params-end`, under the id the call then comes with whole).
+- `@xandreed/sdk`: `modelAnswer(stream, session, { onToolParams })` hands
+  each piece of a call's parameters to the host as it streams
+  (`ToolParamsPiece`: the call's id, the tool's name, the piece); what it
+  stores is unchanged.
+
+- `@xandreed/sdk`: a stored queue of input for a session, durable across
+  processes (ADR 0042, `contracts/queue`). `enqueue(session, id, { text,
+  delivery, from? })` notes `plugin.queue.queued` (tagged `ui`, so it is
+  taken beside an open turn) under a host's `QueueId`: a retry of the same
+  input stores nothing, other content under the id is `QueueConflict`, a
+  session with `capacity` inputs waiting (64) refuses with `QueueFull`, and a
+  text that is blank or over `INPUT_LIMIT` (24,000 characters) is
+  `QueueRefused`, in words.
+  `takeSteers(session)` takes every waiting steer between a turn's steps,
+  none while a tool call waits for its result; `takeNext(session)` takes the
+  oldest waiting input as a turn's message. A turn takes an input by storing
+  the person's message as a `conversation.user.message` naming it, so every
+  memory and reader sends and reads it as the person's; `waitingOf`,
+  `enqueued`, `takenDraft` and `steerable` are the pure rules. Only an open
+  turn takes, so an input is taken once. A task's report can be queued as
+  `next` with `from`. The development journal fixture holds a queued input.
+- `@xandreed/core`: `conversation.user.message`'s data takes the optional
+  key `queued`, the id of the stored input the message took (ADR 0042). No
+  journal format change: a reader of 0.24.0 reads the message as before.
+- `@xandreed/core`: a turn is cancelled through its journal, whoever holds
+  it (ADR 0041). `Sessions.cancel(id, turn)` stores the turn's end as
+  `Interrupted` marked `cancelled: true`, announces it and gives true; a
+  free session, another turn's number or a turn closed by then gives false
+  and stores nothing. Unlike `recover` it does not refuse a turn the plugin
+  holds. `OpenSession.closed` completes with the outcome once someone other
+  than the turn's scope closed it: at once for a cancel of the same plugin,
+  at the holder's next write for another writer's end; that write is
+  refused (`NoOpenTurn`) and the turn's close stores nothing. `TurnOutcome`'s
+  `Interrupted` member takes the optional key `cancelled`, written only when
+  true: no journal format change, since a reader of 0.24.0 reads the end as
+  an interrupted turn. A cancel returns once the session is free, so the
+  host's next turn opens; only one a waiting listener of one of the
+  session's events asks with `{ fromListener: true }` (`CancelOptions`, a
+  third argument of `Sessions.cancel`) returns once the end is stored,
+  without waiting for its announcement. A session's events (its turns'
+  starts, records, live events and ends) are announced in one line, in the
+  order stored or said: none is lost or announced twice, whoever is
+  interrupted, so a turn's end is heard after its start and its records and
+  before the next turn's start. A turn cancelled before its body runs never
+  runs it (`NoOpenTurn`); one while a `transact` of the turn decides is
+  `SessionBusy`. A live event a `transact`'s `decide` publishes is
+  announced before the decision's record, once the turn's write lock is let
+  go, so its listener may write to the turn. The session plugin's
+  `closeWait` now bounds a turn's whole close, counted on the monotonic
+  clock from the end's store, and a new `listenWait` (`closeWait` when left
+  out) bounds each announcement: past either, the announcement stops
+  waiting, cuts a listener still running (interrupted, waited for by
+  nobody, reported once as `core.listener.failed`) and goes on; every later
+  event calls that listener afresh. A waiting listener's own fiber, and the fiber running
+  a `decide`, write to the session without waiting for their own
+  announcement; a fiber either forks writes as any other. A waiting
+  listener a publisher stopped waiting for (`PublishOptions.stopWaiting`)
+  is interrupted, waited for by nobody, and reported once as
+  `core.listener.failed`; nothing of the call is kept, and every later event
+  calls the listener afresh. Every listener call runs among `Core`'s own,
+  so `Core`'s close interrupts them all. A publish on a `Core` whose scope
+  closed, before it or while its listeners ran, is a defect whatever its
+  listeners did, never a success and never `ListenerFailed`, so a publish
+  waiting for a listener that never returns ends with it when `Core`
+  closes; the session plugin closes before `Core`, the order a stack
+  composed over `kernel()` closes in. A store bounds
+  its own calls, and its error means the write did not happen
+  (`JournalStorage`): the session plugin waits for its store's answer and
+  never gives up on a call that may still commit. A cancel marks the turn
+  closed in the step that stores its end, so a body that had not begun
+  never runs after it, and interrupts a body `turn` runs: `turn` then
+  fails with `NoOpenTurn` where it returned the body's value before (a
+  body under `open` is not interrupted, and learns of it from `closed` or
+  its next write); a body that returned first is never interrupted, nor
+  what it started. As the plugin's scope closes it begins nothing new (a
+  turn, a note, a recovery, a create, a fork), then refuses every write
+  before the store is asked (`JournalStorageError`, `Unavailable`; a
+  publish, `NoOpenTurn`), so a turn whose scope outlives its plugin stays
+  open in the journal until a recovery, and it announces every event
+  already in line before it goes. Notes are announced beside the line and
+  may be handed over out of the journal's order.
+  The sessions kit has `cancel`, `cancel-closed`, `cancel-interrupts`,
+  `cancel-ordered`, `closed-pending` and `cancel-other-turn`.
+- `@xandreed/core`: a listener whose handler throws as it is called, before
+  it gives an effect, fails as that listener (`ListenerFailed`, or a
+  `core.listener.failed` report in the background), rather than as a defect
+  of its publisher that ends a background listener's loop.
+- `@xandreed/core`: `PublishOptions.stopWaiting`, a publisher's signal to
+  stop waiting for its waiting listeners without cutting them short: they
+  run on, a failure of one is reported when it ends, and the event is
+  handed over. `waitingDelivery` gives the event a waiting listener's own
+  fiber is handling, and none on any other fiber, one it forks included.
+- `@xandreed/sdk`: the session plugin implements both; `RunningTurn` has
+  `closed`, and `turnsOf`'s `ClosedRead` carries the mark. The development
+  journal fixture holds a cancelled turn.
+- `@xandreed/core`: a session takes notes beside its turns (ADR 0040).
+  `Sessions.note(id, decide)` is a check-then-append outside any turn,
+  allowed whether a turn is open or not and opening none: it reads the
+  journal, calls `decide` (`Decide`, giving `Decided`: a draft or none, and
+  a result), stores the draft at the place it read, announces it as an
+  append is announced, and gives `Noted` (the result, and the record as
+  stored). A note names the open turn, or on a free session the next one
+  (`noteTurn`). When another writer took the place, `decide` is called
+  again on the journal as it stands then, eight times at most, then the
+  note is refused with the new reason `SessionRefused` `Contended`, which
+  always means that the write stored nothing. It
+  refuses a `core.` name, a value `stored` did not make and a journal of
+  another format. `OpenSession.transact(decide)` is the same inside a turn,
+  under the turn's write lock. A note on a free session is announced
+  stamped with the next turn, which may never open, and possibly before the
+  previous turn's end reaches the background listeners. The sessions kit
+  has new checks, `note-beside`, `note-free`, `note-redecide`,
+  `note-reserved`, `transact-in-turn`, and `claim-note`, `end-note` and
+  `recover-note` (a turn's claim and its end stored after a note taken at
+  that moment, a recovery after notes), and its `format` check refuses a
+  note too. A note of
+  a record of the conversation (tagged `conversation`) is refused while a
+  turn is open, with the new reason `SessionRefused` `ConversationInTurn`
+  and nothing stored, so it never lands between a tool call and its
+  result; on a free session it is taken. The kit checks it
+  (`note-conversation`). `recover` takes a record stored while the turn is
+  open for a note: it is the host's word that the writer is gone, and
+  cannot tell a live writer's appends from notes.
+- `@xandreed/sdk`: the session plugin implements both, and its open turn
+  makes room for other writers: a write of the turn, its end and
+  `recover`'s end whose place a note took are stored after it while the
+  journal still holds the turn open, and a `begin` whose claim a note took
+  claims the turn after it instead of answering `SessionBusy`; each tries
+  eight times, then `Contended`, but the end, which tries until it is
+  stored, since the body's records are. `RunningTurn` (what `CurrentTurn` gives) has
+  `transact`, `decide`'s failure kept and a refused write a defect. No
+  journal format change: a note is an ordinary record, and every stock
+  memory sends what it sent without it. `turnsOf` leaves out records that
+  name a turn no record opened or closed (notes taken after the last
+  turn) until that turn opens, so its last turn is the one that ran. The
+  facts tools and the knowledge step decide the ids they store
+  (`nextFactId`, the fact to forget, a source's id, what a curation kept)
+  with `transact`, so another writer's record between their read and their
+  write has them decided again, and treat `Contended` as busy (the facts
+  tools say `MEMORY_BUSY`; the knowledge step asks for its turn again).
+  Another writer's knowledge, of any name, stored between two of a
+  curation's records is a defect, and nothing more of the curation is
+  stored.
+- `@xandreed/core`: `JournalStorage.now`, the store's clock, the one its
+  appends stamp `at` with (ADR 0043), and the storage kit's `clock` check:
+  an append's `at` lies between `now` read before it and after it. The
+  in-process, web storage, directory and SQLite stores read Effect's
+  `Clock`; `postgresJournal` reads the database's `clock_timestamp()`, and
+  stamps an append's `at` with it inside the append's transaction, so every
+  writer of a schema stamps by one clock where each stamped by its own.
+- `@xandreed/core` and `@xandreed/sdk`: a host admits a turn around its
+  start (ADR 0045). `sessions({ admit })` takes an `Admit`, given the
+  append of a turn's start and its `Admission` (the session and the turn),
+  and runs it around that append alone, each time one is tried: a host over
+  Postgres runs the start in its own transaction beside its own count, so an
+  allowance is spent if and only if the turn opened. A refusal is
+  `SessionRefused` with the new reason `NotAdmitted` in the host's words,
+  storing, announcing and holding nothing. An admission that refuses or
+  breaks after a store outside its transaction kept the start has that
+  start closed as `Abandoned`, both announced, so the session is free. The
+  sessions kit checks it (`admit-refused`) for a subject that `admits`.
+- `@xandreed/core` and `@xandreed/sdk`: a turn's claim expires (ADR 0044).
+  `sessions({ claim: { holdFor } })` (`SessionClaim`) holds each turn's
+  session for `holdFor`, counted from its start's `at` by the store's
+  clock, and records it in the start (`core.session.turn.started`'s new
+  optional key `holdFor`; no format change): every instance judges a turn
+  by the hold its start records, and a start with none never expires. Past
+  it, the next `open`, `turn` or `note` of the session, on any instance
+  built with a claim, closes the turn as `Abandoned`, marked `expired`
+  (stored and announced as any end), and goes on, and the holder's next
+  write is refused (`NoOpenTurn`) while its `closed` completes with
+  `expired`; a body that returns past it ends `Abandoned`, `expired`. Each write of the turn is asked of the
+  store `before` the deadline (`AppendOptions`), which every stock store
+  decides in the step that stores it, so nothing of a turn but its end is
+  stored past its claim. A turn of a plugin that another writer closed is
+  taken back at the plugin's next `open`, `turn` or `note` of the session,
+  which frees it. A turn's writes do not renew it. A `holdFor` that is not a
+  finite time above zero dies where the layer is built. The storage kit
+  checks the deadline (`deadline`), and the sessions kit the claim
+  (`expiry-held`, `expiry`, `expiry-write`) for a subject that `claims`,
+  passing time through the store it hands the plugin (`around`). Over
+  Postgres, two instances of a host are held to one turn at a time, a cancel
+  by one reaching the other's turn, a claim run out by the database's clock
+  letting the other take the session as the holder's write races it, and a
+  feed on one following what the other writes, by its poll.
+- `@xandreed/core` and `@xandreed/sdk`: a stopped turn says why (ADR 0041,
+  amended). `TurnStop` is `cancelled`, `expired`, `recovered` or `closing`;
+  a refusal of a stopped turn is `NoOpenTurn` with the new optional fields
+  `stop` and, for `turn`'s caller, `began` (whether its body ran); `stopOf(error)`
+  reads both off any failure (`Stopped`), and `stopOfOutcome` the cause an
+  end says. A held turn is told `closing` as its plugin begins to close, its
+  writes refused saying so once the plugin is gone. An expiry's end is
+  `Abandoned` with the new optional key `expired` (no format change; a reader
+  that does not know it reads an abandoned turn). The sessions kit checks
+  each cause (`stop-cancelled`, `stop-recovered`, `stop-expired` for a
+  subject that `claims`, `stop-closing` for one that `closes`, the new
+  `SessionsSubject.closes`).
+- `@xandreed/sdk/node`: `postgresJournal({ timeouts: { statement, lock } })`
+  (`PostgresTimeouts`, 30 and 10 seconds by default): each of the journal's
+  own transactions sets `statement_timeout` and `lock_timeout` for itself,
+  so a call held past either fails as `Unavailable` having committed
+  nothing; inside the host's transaction it sets none. And
+  `postgresJournal({ clock: "effect" })`: stamps, `now` and an append's
+  `before` by Effect's `Clock` instead of the database's (the default,
+  `"database"`).
+- `@xandreed/sdk`: knowledge kept per owner (ADR 0046). An owner's knowledge
+  is a session of its own, read by its id (`ownedKnowledgeId`,
+  `OWNED_KNOWLEDGE_PREFIX`; `ownedKnowledgeSession` creates it,
+  `ownedKnowledgeJournal` reads it and creates none), never looked for in a
+  list; `knowledgeSession` never finds one. A conversation's owner is its
+  root's (`conversationOwner`), and `withOwnedKnowledge` and
+  `withOwnedKnowledgeByMeaning` recall from that owner's knowledge alone,
+  the second among the owner's vectors in `VectorSpaces`.
+- `@xandreed/sdk`: erasure (ADR 0046). `JournalErasure` beside
+  `JournalStorage`: `erase(id)` removes a session, `redact(id, changes)`
+  replaces events at their places with a draft each (`Redaction`), whole or
+  nothing, with `journalErasureConformance`, `redactedEvent` and
+  `erasableInProcessJournal`. `eraseKnowledgeOf(owner)` erases an owner's
+  knowledge, leaving their session as stubs; `eraseSources` redacts every record that holds what sources
+  said or what was made of it as `plugin.knowledge.erased`
+  (`knowledgeErasedEvent`, skippable) and rewrites later sources without
+  their context (`erasureOf`), a memory a source ended standing again and
+  an entity a kept memory is about kept; `eraseOwnedKnowledge` and
+  `eraseOwnedSources` also drop the owner's vectors. A curation of a source
+  erased while its curator was asked stores nothing, not even its failure,
+  and answers `Failed` with the reason `NOT_CURATED.erased`.
+- `@xandreed/sdk`: `VectorSpaces` (ADR 0047), stores of vectors kept apart by
+  name and dropped whole (`SpaceName`, `vectorSpacesConformance`,
+  `inMemoryVectorSpaces`); and passages of documents (`contracts/passages`):
+  `PassageStore`, found by meaning and by words, per owner, listed and
+  erased by source or owner, with `passagesOf`, `indexPassages`,
+  `findPassages`, `passageStoreConformance` and `inMemoryPassages`.
+- `@xandreed/sdk/node`: `postgresVectors({ schema?, space? })` and
+  `postgresPassages({ schema? })` (ADR 0047), `VectorSpaces` with a
+  `VectorStore`, and `PassageStore`, in Postgres schemas of their own with
+  pgvector, exact searches, words by Postgres's `simple` text search
+  (`IndexOpenFailed`, `POSTGRES_VECTORS_STORE`, `POSTGRES_PASSAGES_STORE`,
+  `POSTGRES_INDEX_LAYOUT`); and `erasablePostgresJournal`, the Postgres
+  journal with its `JournalErasure`. CI's Postgres service is pgvector's
+  image, Postgres 17.
+- `@xandreed/core`: a plugin's sessions (ADR 0048). Every owner under
+  `RESERVED_OWNER_PREFIX` (`plugin.`) is a plugin's (`isReservedOwner`), and
+  `Sessions.fork` refuses its session with `SessionRefused`'s new reason
+  `Unbranchable` (`branchable`).
+- `@xandreed/sdk`: erasure by identity, generation and lock (ADR 0048).
+  `OwnerId` (`OWNER_LIMIT`, `ownerIdOf`, `ownerKeyOf`) is what every owned
+  knowledge function and every `PassageStore` call takes, and what is kept
+  per owner is keyed by its SHA-256; `conversationOwner` refuses a chain
+  holding another person (`OwnerRefused`), which then recalls nothing.
+  An erasure has three units: the owner (`eraseKnowledgeOf`, which leaves
+  the session as stubs), the conversation (`eraseConversation`,
+  `eraseOwnedConversation`) and the source (`eraseSources`); a branch is a
+  conversation of its own, which an erasure in the one it was cut from does
+  not reach. Erasing a source resets every later source of its conversation
+  (`ErasedSources.reset`): what their curations made goes, and `curateAgain`
+  curates them again without it. Every erasure appends
+  `plugin.knowledge.tombstone` (`knowledgeTombstoneEvent`,
+  `KnowledgeTombstoneData`, `TombstonedTurn`, skippable), its turns and
+  conversations each by a key (`ConversationKey`, `conversationKeyOf`,
+  `tombstoneOf`, `conversationTombstoneOf`, `wholeTombstoneOf`); it decides
+  at once: every reader goes through it (`visibleRecords`, `knowledgeOf`,
+  `keptFrom`, `Knowledge.withheld`), and the next erasure or
+  `finishErasures` redacts what one left (`erasureOf`), every failed turn's
+  reason left as `erased`; its count is the knowledge's generation
+  (`Knowledge.erasures`, `Erasures`). Recall by meaning reads the knowledge
+  again when an erasure came while it embedded. A redaction is
+  a compare and set: `Redaction.was` names the record a change was made
+  from, and `JournalErasure.redact` refuses the whole once one changed
+  (`SeqConflict`; the erasure kit's `redact-changed`). A failed curation
+  stores the kernel's words (`NOT_CURATED.call`, `.reply`, `.review`). A
+  curation that overlaps
+  an erasure stores nothing (`NOT_CURATED.stale`), an erased turn is never
+  curated again under any id (`NOT_CURATED.tombstoned`) nor kept as a later
+  turn's context (`SourceFrom`), and `curate` refuses
+  another person's conversation into an owner's knowledge
+  (`NOT_CURATED.otherOwner`). `Generation`, which `VectorSpaces.generation`
+  and `PassageStore.generation` read and a put carries, refused as `erased`
+  once an erasure moved it. `unitVector`. A feed never serves a plugin's
+  session. `ErasureRefused`: a store that cannot erase where it is asked
+  refuses with nothing changed; `JournalErasure`'s `erase` and `redact`,
+  `VectorSpaces.drop` and `PassageStore.erase` may fail with it. An erasure
+  or a curation whose turn is stopped (a cancel, an expiry, the plugin
+  closing) fails with the stop, which `stopOf` reads, never a defect or a
+  success; a stopped erasure's tombstone still decides, and
+  `finishErasures` carries it out. The owned erasures drop the owner's
+  space whatever came of the erasure.
+- `@xandreed/sdk/node`: `postgresVectors` and `postgresPassages` keep a
+  `generations` table, with the vectors' lengths, at index layout 3; a put
+  locks its name's generation row and checks the generation and the length
+  there, so a drop or another length since a host's REPEATABLE READ
+  transaction began refuses the put; locks are in the index's own
+  namespace; passages are keyed by the owner's hash, and vectors kept at
+  length 1. A drop, an erasure of passages and `erasablePostgresJournal`'s
+  erase and redaction inside a host's transaction above READ COMMITTED are
+  refused (`ErasureRefused`, `isolation`); the erase and redaction run under
+  the journal's `timeouts`, as its own calls do; a redaction reads its places
+  10,000 at a time, so one of any size runs in one transaction; a model's
+  length is released once its last passage goes, by a put that replaced it
+  too.
+
+### Changed
+
+- **Breaking** `@xandreed/core`: `OpenSession.closed` (and the sdk's
+  `RunningTurn.closed`) completes with a `TurnStop` instead of the end's
+  `TurnOutcome`. **Migration**: read the cause (`"cancelled"`, `"expired"`,
+  `"recovered"`, `"closing"`) instead of the outcome's tag; a host that
+  matched `NoOpenTurn` by its message reads `stopOf(error)` instead.
+- `@xandreed/sdk`: once a session plugin is gone, a turn's append,
+  `transact` and end are refused as `NoOpenTurn` with `stop: closing`
+  (before: `JournalStorageError` `Unavailable`); a publish was and stays
+  `NoOpenTurn`. A cancel, a note, a recovery, a create and a fork stay
+  `Unavailable`.
+- `@xandreed/sdk`: an expiry of a turn of this plugin stops a body `turn`
+  runs, as a cancel does, through the cancel's one step; a note asked from
+  outside the session that expires a turn returns once its end was heard.
+- `@xandreed/sdk`: `Knowledge` has three fields, `erased` (the ids of the
+  sources an erasure took out), `erasures` (what the tombstones left) and
+  `withheld`, and `NOT_CURATED` five reasons, `call`, `erased`, `stale`,
+  `tombstoned` and `otherOwner`; `KNOWLEDGE_VOCABULARY` knows
+  `plugin.knowledge.erased` and `plugin.knowledge.tombstone`. A `Knowledge`
+  built by hand adds `erased: []`, `erasures: { generation: 0, turns: [],
+  conversations: [] }` and `withheld: { entities: [], memories: [] }`.
+  `eraseSources` answers among `sources` every other source of an erased
+  turn it took with them, and the sources it reset (`reset`).
+  `plugin.knowledge.failed` stores the kernel's words, no longer the
+  curator's; `CurationOutcome` still answers with them. `erasureOf(journal)`
+  gives what the journal's tombstones decided and its records do not show
+  yet.
+- `@xandreed/sdk`: `Redaction` has a field, `was`, the record a change was
+  made from; a store's `redact` refuses a change whose record changed.
+- `@xandreed/sdk`: an owner's passages of a model keep their length until
+  none of that model is left; a source put again with another length of
+  the same model is refused (`dimension`).
+- `@xandreed/sdk`: `PassageStore`, `indexPassages` and `findPassages` take
+  an `OwnerId`, no longer core's `Owner`.
+- `@xandreed/sdk`: `cosine` divides each vector by its largest number
+  before it squares, so it is finite for every vector.
+- `@xandreed/sdk`: the knowledge session is the one at `KNOWLEDGE_SESSION`
+  (ADR 0048), no longer the first session of `KNOWLEDGE_OWNER`, and
+  `knowledgeSession` needs `JournalStorage`, not `Sessions`. Knowledge an
+  earlier release kept in a session under a minted id is no longer found;
+  a host carries its records over itself.
+- `@xandreed/sdk`: a vector holding a number past a 32-bit float is no
+  vector, refused by every store and embedder.
+- `@xandreed/sdk/node`: `openAiCompatibleModel`'s `generateText` sends one
+  request with no `stream` and reads the `chat.completion` whole, where it
+  collected the stream before; its usage settles the charge as the
+  stream's did. It waits `timeouts.whole` (`OpenAiCompatibleTimeouts`, five
+  minutes by default) for all of it; `response` and `idle` stay the
+  stream's. An answer asked for whole and cut at its output cap fails as an
+  `UnknownError`, not worth another try, whatever it holds; a refusal
+  (`refusal`) or a content filter fails as a `ContentPolicyError` on either
+  path. `n` and `best_of` are refused as fields a request is made of, a
+  body value that is no JSON is refused in words where it was sent as `{}`,
+  an `image/*` image is labelled by its own type, a `data:` URL that is not
+  base64 is refused, and an id made for a call never repeats another's.
+- **Breaking for a hand-written `Sessions`, `OpenSession` or `RunningTurn`:**
+  a `Sessions` of a host's own must add `note`, an `OpenSession` or a
+  `RunningTurn` built by hand must add `transact`. A caller that matched
+  every `SessionRefused` reason exhaustively must handle `Contended`, which
+  a turn's write, its claim, a recovery and a note can now fail
+  with, and `ConversationInTurn`, which a note can. A sessions kit subject's
+  `open` takes a second argument, `around`, and builds its plugin over
+  `around(store)`. A `Sessions` of a host's own must add `cancel`, and an
+  `OpenSession` or a `RunningTurn` built by hand `closed` (ADR 0041).
+- **Breaking for a hand-written `JournalStorage`:** a store of a host's own
+  must add `now`, the clock its appends stamp `at` with (over Effect's
+  clock, `Clock.currentTimeMillis`), and honour `append`'s fifth argument,
+  `AppendOptions`: an append asked `before` a time is refused with the new
+  reason `PastDeadline`, storing nothing, when the time it would be stamped
+  with is at or past it, decided in the step that stores (the storage kit's
+  `deadline`). A store that wraps another passes it on. A caller that
+  matched every `JournalStorageError` reason must handle `PastDeadline`.
+- **Breaking for a sessions kit subject and an exhaustive match of
+  `SessionRefused`:** a subject's `open` is handed a third argument, the
+  kit's options (`SessionsSubjectOptions`: `admit`, and `claim` for the
+  checks of a claim), and a subject that sets `admits` or `claims` builds
+  its plugin with them; a caller that matched every reason must handle
+  `NotAdmitted`.
+- **Breaking** `@xandreed/core`: a host's admission (ADR 0049) is told the
+  session's owner (`Admission.owner`, the header's) and refuses with the new
+  `NotAdmitted({ message })`, which the session plugin gives the caller as
+  `SessionRefused` `NotAdmitted` in those words. `Admit` is
+  `<A>(start: Effect<A, JournalStorageError>, admission: Admission) =>
+  Effect<A, JournalStorageError | NotAdmitted>`, no longer generic in the
+  start's error. **Migration**: an `Admit` that failed with
+  `new SessionRefused({ reason: "NotAdmitted", message })` fails with
+  `new NotAdmitted({ message })`; any other failure of its own is a
+  `JournalStorageError`.
+
+### Repository
+
+- Docs: the site adds **Philosophy & extensibility** (`concepts/philosophy`:
+  the modal-editor split across `@xandreed/core`, `@xandreed/sdk` and
+  `@xandreed/sdk/node`, the Effect 4 file roles, the four ways plugins extend
+  each other, `OwnTools` and `ToolNeeds`, and the composition pitfalls around
+  base vs upper scopes, single-contract wrappers, toolkit handlers and
+  single-writer vs multi-writer journals) and **Lessons learned**
+  (`concepts/lessons`: nine takeaways from ADRs 0001–0050, `@xandreed/foundry`,
+  `@xandreed/evals` and `@xandreed/review`, linked to the interactive browser
+  lessons). `/learn/` groups its twenty browser lessons into six progressive
+  arcs and documents the four in-browser model runners; the home page,
+  `getting-started.md` and `README.md` showcase the philosophy, setup recipes
+  across models, journals, memory, knowledge, workspaces, approvals, skills and
+  OTLP telemetry, the twenty lessons, and the repository's guides and ADRs.
+
 ## 0.24.0 — 2026-11-24
 
 ### Added

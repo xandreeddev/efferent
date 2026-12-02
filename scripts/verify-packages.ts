@@ -13,6 +13,10 @@ import { BuildStamp } from "./publish-plan.js"
 const root = join(import.meta.dir, "..")
 /** The consumer installs the Effect the packages were built against, and the repo's TypeScript. */
 const rootManifest = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { readonly dependencies: { readonly effect: string }, readonly devDependencies: { readonly typescript: string } }
+/** The Postgres client the sdk's tests run its Postgres journal over: the consumer runs the journal's kits over it too. */
+const sdkManifest = JSON.parse(await readFile(join(root, "packages/sdk/package.json"), "utf8")) as { readonly devDependencies: { readonly "@effect/sql-pg": string } }
+/** The database CI's Postgres service gives: with it, the packed Postgres journal must pass its kits on Node and on Bun; without it they are skipped. */
+const postgresUrl = process.env["EFFERENT_TEST_POSTGRES_URL"] ?? ""
 const packages = join(root, ".artifacts/packages")
 /**
  * Only the build of HEAD is checked, so a build left over from other sources cannot pass:
@@ -105,7 +109,7 @@ const registry: Bun.Server<undefined> = Bun.serve({ hostname: "127.0.0.1", port:
   return Response.json({ name: manifest.name, "dist-tags": { latest: manifest.version }, versions: { [manifest.version]: { ...manifest, dist: { shasum: artifact.shasum, tarball: `http://127.0.0.1:${registry.port}/${manifest.name}/artifact.tgz` } } } })
 } })
 await writeFile(join(consumer, "bunfig.toml"), `[install.scopes]\n"@xandreed" = { url = "http://127.0.0.1:${registry.port}" }\n`)
-await writeFile(join(consumer, "package.json"), JSON.stringify({ private: true, type: "module", dependencies: { ...Object.fromEntries(artifacts.map(({manifest}) => [manifest.name,manifest.version])), effect: rootManifest.dependencies.effect, typescript: rootManifest.devDependencies.typescript, "@types/bun": "1.3.14" } }))
+await writeFile(join(consumer, "package.json"), JSON.stringify({ private: true, type: "module", dependencies: { ...Object.fromEntries(artifacts.map(({manifest}) => [manifest.name,manifest.version])), effect: rootManifest.dependencies.effect, "@effect/sql-pg": sdkManifest.devDependencies["@effect/sql-pg"], typescript: rootManifest.devDependencies.typescript, "@types/bun": "1.3.14" } }))
 console.log(`Installing from temporary local registry into ${consumer}`)
 const install = Bun.spawn(["bun", "install", "--ignore-scripts", "--no-cache", "--cache-dir", join(consumer, ".install-cache")], { cwd: consumer, stdout: "inherit", stderr: "inherit" })
 if (await install.exited !== 0) process.exit(1)
@@ -183,8 +187,8 @@ console.log("core refuses a deep import on Node")
   if (await nodeImports.exited !== 0) process.exit(1)
 } else console.log("node not on PATH: skipped the Node import check")
 const protocolFixtures: ReadonlyArray<PackedFixture> = [
-  // The kernel's three entries: the three contracts' kits on the stock plugins (the memory kit on both memories), the files, search and shell kits over the Node entry's workspace ports (a folder of the disk and a process shell), one turn of a host's own over a stack of layers on the scripted model, two messages queued with the inbox running that turn, a host's turn with tools (Effect AI's Toolkit, each call stored with its result), the storage and sessions kits over the Node entry's two durable journals (SQLite over this runtime's driver), a process killed inside a turn on each, recovered by the next, a consumer's own contract composed as a layer, and a host's turn with a tool call exported over OTLP to a local collector.
-  { file: "kernel-consumer.fixture.mjs", marker: "kernel", required: ["storageKit", "sessionsKit", "memoryKit", "hostTurn", "inboxQueued", "toolTurn", "storeOutlives", "durableKits", "crashRecovered", "layersComposed", "workspaceKits", "remoteEmbedder", "exportedTurn"] },
+  // The kernel's three entries: the three contracts' kits on the stock plugins (the memory kit on both memories), the files, search and shell kits over the Node entry's workspace ports (a folder of the disk and a process shell), one turn of a host's own over a stack of layers on the scripted model, two messages queued with the inbox running that turn, a host's turn with tools (Effect AI's Toolkit, each call stored with its result), the storage and sessions kits over the Node entry's two durable journals (SQLite over this runtime's driver), a process killed inside a turn on each, recovered by the next, the same kits over the Postgres journal when `EFFERENT_TEST_POSTGRES_URL` names a database (CI's service), a consumer's own contract composed as a layer, a host's turn with a tool call exported over OTLP to a local collector, and the feed's kit with a session's records served over SSE from a `node:http` server.
+  { file: "kernel-consumer.fixture.mjs", marker: "kernel", required: ["storageKit", "sessionsKit", "memoryKit", "hostTurn", "inboxQueued", "toolTurn", "storeOutlives", "durableKits", "crashRecovered", "layersComposed", "workspaceKits", "remoteEmbedder", "exportedTurn", "feedServed", ...(postgresUrl === "" ? [] : ["postgresKits"])] },
 ]
 for (const fixture of protocolFixtures) await runPackedFixture(fixture)
 // The evaluation packages through the packed public API on Node.

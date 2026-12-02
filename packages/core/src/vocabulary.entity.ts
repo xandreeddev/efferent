@@ -12,28 +12,37 @@ import type { Vocabulary } from "./journal.entity.js"
  */
 
 /**
- * The data of `core.session.turn.started`: the turn that opened.
+ * The data of `core.session.turn.started`: the turn that opened, and, for a turn opened under a claim (ADR 0044), how
+ * long in milliseconds the claim holds its session from this record's `at`, by the store's clock (`holdFor`). An
+ * optional key, written only under a claim: a start without it never expires, and a reader that does not know it reads
+ * the start as any other.
  *
  * @public
  */
-export const TurnStartedData = Schema.Struct({ turn: TurnNumber })
+export const TurnStartedData = Schema.Struct({ turn: TurnNumber, holdFor: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))) })
 export type TurnStartedData = typeof TurnStartedData.Type
 
 /** `core.session.turn.started`: a turn opened on the session. Stored. */
 export const turnStartedEvent: StoredDefinition<TurnStartedData> = coreStoredEvent("core.session.turn.started", { data: TurnStartedData, skippable: false, tags: ["turn"] })
 
 /**
- * How a turn ended: completed, failed with the reason, interrupted, or
- * abandoned: closed by `Sessions.recover`, not by the writer that opened
- * it, which was gone. The reply is not here: a turn's workflow records it.
+ * How a turn ended: completed, failed with the reason, interrupted (by its
+ * own scope, or, marked `cancelled`, by `Sessions.cancel`, whoever held
+ * it: ADR 0041), or abandoned: closed by `Sessions.recover`, not by the
+ * writer that opened it, which was gone. The reply is not here: a turn's
+ * workflow records it. `cancelled` is an optional key, written only when
+ * true: a reader that does not know it reads an interrupted turn. So is
+ * `expired` on `Abandoned`, written by a turn closed because its claim ran
+ * out (ADR 0044), never by a recovery: a reader that does not know it reads
+ * an abandoned turn.
  *
  * @public
  */
 export const TurnOutcome = Schema.Union([
   Schema.TaggedStruct("Completed", {}),
   Schema.TaggedStruct("Failed", { reason: Schema.String }),
-  Schema.TaggedStruct("Interrupted", {}),
-  Schema.TaggedStruct("Abandoned", {}),
+  Schema.TaggedStruct("Interrupted", { cancelled: Schema.optionalKey(Schema.Literal(true)) }),
+  Schema.TaggedStruct("Abandoned", { expired: Schema.optionalKey(Schema.Literal(true)) }),
 ])
 export type TurnOutcome = typeof TurnOutcome.Type
 

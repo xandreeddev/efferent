@@ -49,6 +49,41 @@ describe("modelAnswer", () => {
     }])
   })
 
+  test("hands each piece of a call's parameters to onToolParams with the call's id and the tool's name, and stores the call whole as before", async () => {
+    const heard: Array<unknown> = []
+    const previewed = [
+      Response.makePart("tool-params-start", { id: "call-1", name: "add", providerExecuted: false }),
+      Response.makePart("tool-params-delta", { id: "call-1", delta: "{\"a\":2," }),
+      Response.makePart("tool-params-start", { id: "call-2", name: "mul", providerExecuted: false }),
+      Response.makePart("tool-params-delta", { id: "call-2", delta: "{\"a\":4}" }),
+      Response.makePart("tool-params-delta", { id: "call-1", delta: "\"b\":3}" }),
+      Response.makePart("tool-params-end", { id: "call-1" }),
+      asks("call-1", "add", { a: 2, b: 3 }),
+      Response.makePart("tool-params-end", { id: "call-2" }),
+      asks("call-2", "mul", { a: 4 }),
+      finish,
+    ]
+    const { result, stored } = await inTurn((session) => modelAnswer(Stream.fromIterable<Response.AnyPart>(previewed), session, {
+      onToolParams: (piece) => Effect.sync(() => { heard.push(piece) }),
+    }))
+    expect(heard).toEqual([
+      { id: "call-1", name: "add", delta: "{\"a\":2," },
+      { id: "call-2", name: "mul", delta: "{\"a\":4}" },
+      { id: "call-1", name: "add", delta: "\"b\":3}" },
+    ])
+    expect(result).toEqual(Exit.succeed({
+      text: "",
+      toolCalls: [{ id: "call-1", name: "add", params: { a: 2, b: 3 } }, { id: "call-2", name: "mul", params: { a: 4 } }],
+      usage: Option.some({ inputTokens: 40, outputTokens: 7, cachedInputTokens: 30 }),
+      model: Option.none(),
+    }))
+    expect<unknown>(stored).toEqual([{
+      name: "conversation.assistant.message",
+      data: { usage: { inputTokens: 40, outputTokens: 7, cachedInputTokens: 30 } },
+      message: { _tag: "Assistant", text: "", toolCalls: [{ id: "call-1", name: "add", input: { a: 2, b: 3 } }, { id: "call-2", name: "mul", input: { a: 4 } }] },
+    }])
+  })
+
   test("an answer whose provider reported neither a cost nor a model is stored without them", async () => {
     const { result, stored } = await inTurn((session) => modelAnswer(Stream.fromIterable<Response.AnyPart>([piece("Hi.")]), session))
     expect(result).toEqual(Exit.succeed({ text: "Hi.", toolCalls: [], usage: Option.none(), model: Option.none() }))

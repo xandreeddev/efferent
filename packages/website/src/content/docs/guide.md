@@ -155,7 +155,9 @@ const turn = (conversation: SessionId, message: string) =>
 
 - **A turn is a scope.** `sessions.open(id)` opens the session's next turn
   and closes it when the scope ends, however it ends: completed, failed or
-  interrupted. Only a turn writes: `append` exists on the open session alone.
+  interrupted. A turn writes the conversation: `append` exists on the open
+  session alone. What a host records about a session outside its turns is a
+  note (`sessions.note`, see "Inside a session").
 - **The journal holds the conversation, and only that.** The turn stores the
   user's message and the model's answer. The system text is code: the program
   sends it first in every prompt and never stores it, so changing it changes
@@ -298,17 +300,24 @@ const turn = (conversation: SessionId, message: string) =>
   "deferred"` a call the model got wrong (a tool that does not exist,
   parameters that do not decode) comes through as it is; the default would
   fail the stream, and with it the turn.
-- **`modelAnswer(stream, session, { onText })` reads one call's answer**
+- **`modelAnswer(stream, session, { onText, onToolParams })` reads one call's answer**
   from the model's stream, in the turn it belongs to, and stores it: the
   text, each piece handed to `onText` as it arrives, the calls the model
   made, and what the provider reported it cost and which model answered, as
-  one `conversation.assistant.message`. The stream is the host's: it calls
+  one `conversation.assistant.message`. A call's parameters that stream
+  before the call (`tool-params-start`, `tool-params-delta`) are handed to
+  `onToolParams` piece by piece, with the call's id and the tool's name, so
+  a host can show a call while it is written; only the call whole is
+  stored. The stream is the host's: it calls
   the model with its own prompt, tools and options. A stream that reports
   an error fails with `ModelAnswerFailed`, and nothing is stored.
 - **`callTool(toolkit, call, session)` runs one call** in the turn it
-  belongs to, through the toolkit's handlers, and stores its result. A
-  result that is not stored answers nothing, so the function stores it, and
-  gives back the stored record.
+  belongs to, through the toolkit's handlers (passing `call.id` as
+  `context.toolCallId`), and stores its result. Cross-cutting execution steps
+  around every known tool of a toolkit compose outside-in with
+  `aroundTools(wrapper)(toolkit)` ([ADR 0050](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0050-composition-and-erasure-parity-across-the-kernel.md)),
+  keeping `OwnTools` and `ToolNeeds` intact. A result that is not stored answers
+  nothing, so `callTool` stores it, and gives back the stored record.
 - **Both are functions, not services** (ADR 0004): every host's loop wrote
   the same two blocks, so the kernel holds each once, and the loop stays the
   host's. Lesson 2 writes both out by hand, to show what they do.
@@ -788,6 +797,93 @@ result, no message of the next prompt holds the table (the call and "shown
 as squares" do), and the same table returned as the tool's result instead
 is sent in every later request.
 
+## A feed for a browser
+
+A page that draws a conversation as it goes on reads the session's records,
+not the model's stream, so a reload, a second tab or a dropped connection
+draws the same thing (ADR 0039). `Feed.frames(session, owner, after,
+project, options?)` is a stream of frames over Server-Sent Events:
+
+- The journal's header must name `owner`. The first read checks it: a
+  session that is another owner's (`NotOwner`) or that does not exist
+  (`Missing`) is `FeedRefused`, the stream's failure before any frame.
+- Every record after `after`, a `Seq` (0 for the whole journal), comes in
+  the journal's order, once and with no gap, each through the host's
+  `project` as a `FeedRecord` whose `seq` is the record's and is the SSE
+  `id`. A browser that reconnects sends it back as `Last-Event-ID`, and
+  `afterOf` reads it. The projection is an Effect given the whole record,
+  its message included, so a host renders HTML in it; `none` sends nothing,
+  and the cursor passes the record all the same. `names` limits the records
+  it is given.
+- One `FeedReady` follows the records the journal held when the feed first
+  read it, sent `FEED_PAGE` (500) at a time; then each record stored after,
+  as it is stored; a `FeedHeartbeat` when the feed has sent nothing, no
+  record and no live frame, for `heartbeatMs`. The stream ends after
+  `maxDurationMs`, and the browser reconnects from its cursor.
+- `live`, a stream of the host's own `FeedLive` frames (a reply as it
+  streams), is followed once the owner check passed and sent after the
+  ready frame, with no `id`: a live frame never moves a client's cursor, and
+  a client that reconnects gets only what the journal kept.
+
+The stock plugin, `feed(options)`, reads with `JournalStorage.read(id,
+from)` from the cursor on, and wakes on `Core`'s announcement of a record of
+the session, which it follows before its first read, so a record stored
+while it reads is not missed. Between announcements it polls (`pollMs`,
+backing off to `maxPollMs`, which may not be more than `heartbeatMs`), so a
+record another process stored arrives too, within a poll: a host on several
+instances over one Postgres schema follows a session on any of them, whoever
+writes it (a test holds it), at the cost of that wait. It wakes when a
+heartbeat comes due. It reads and never writes. `encodeSse` writes a frame as one
+block and `serveSse(frames, peer)` serves a stream to one client and always
+ends its response: nothing is written before the first frame, so a feed
+that fails before it is answered with a status alone (`statusOf`: 403 for a
+refusal, 503 for a store that cannot be reached, 500 otherwise) rather than
+a stream a browser would reconnect to, and a client that leaves stops it. On
+the Node entry, `sseNodePeer` is that
+peer over a `node:http` response, compressed when the request's
+`Accept-Encoding` takes Brotli or gzip, each frame flushed as it is written:
+
+```ts
+import type { IncomingMessage, ServerResponse } from "node:http"
+import { Effect, Option, Schema } from "effect"
+import { messageOf, Owner, Seq } from "@xandreed/core"
+import { afterOf, messageText, payloadOf, serveSse } from "@xandreed/sdk"
+import type { FeedPayloadInvalid, FeedProjection } from "@xandreed/sdk"
+import { sseNodePeer } from "@xandreed/sdk/node"
+
+// What the client draws: each message's text, under its record's name; any other record passes.
+const text = payloadOf(Schema.Struct({ text: Schema.String }))
+const project: FeedProjection<FeedPayloadInvalid> = (record) => Option.match(messageOf(record), {
+  onNone: () => Effect.succeedNone,
+  onSome: (message) => Effect.map(text(record.name, { text: messageText(message) }), Option.some),
+})
+
+/** One request: the conversation's feed for the person the host signed in, from where their browser was. */
+const serve = (request: IncomingMessage, response: ServerResponse) => {
+  // Where the client was: the last record it got, which a browser sends back as Last-Event-ID when it reconnects.
+  const after = Option.getOrElse(afterOf(request.headers["last-event-id"]), () => Seq.make(0))
+  const owner = Owner.make(String(request.headers["x-user"]))      // the host's own sign-in: the feed checks the owner it is given
+  return Effect.gen(function* () {
+    const peer = yield* sseNodePeer(response, { acceptEncoding: request.headers["accept-encoding"] ?? "" })
+    // The response is ended however the feed ends: refused before its first frame with a 403, failed with a 500.
+    yield* serveSse(feed.frames(session, owner, after, project), peer).pipe(
+      Effect.catch((failure) => Effect.logWarning("the feed ended", failure)),
+    )
+  })
+}
+```
+
+`sse-node-peer.adapter.test.ts` runs it in a `node:http` server: a client
+that names record 2 gets record 3 and ready, another person gets a 403 with
+nothing of the feed written, a projection that fails while the client
+catches up ends the response with a 500, gzip and Brotli carry each frame as
+it is written, and a client that leaves stops the serving. What a page starts
+from, the kernel leaves to the host: one that draws a fold of the journal
+instead of replaying it reads the journal with `ownedJournal(session,
+owner)`, the feed's own check, folds it, sends the fold as a record frame
+at the journal's last `seq`, and follows the feed from there. There is no
+WebSocket transport.
+
 ## Records and tags
 
 A stored event is an envelope: its place in the journal (`seq`), when it was
@@ -837,11 +933,12 @@ when its writer has them.
 | `plugin.knowledge.source` | the curation step (`curate`), before a curator is asked: what was said, in parts | stored, in the knowledge session | `memory` |
 | `plugin.knowledge.entity` | the same, from a checked reply: a named thing | stored | `memory` |
 | `plugin.knowledge.aliased` | the same: another name an entity bears | stored; may be skipped | `memory` |
-| `plugin.knowledge.memory` | the same: a sentence about entities, with the quote it rests on | stored | `memory` |
+| `plugin.knowledge.memory` | the same: a sentence about entities, with the quote it rests on, and what it replaces (`replaces`, ADR 0049) | stored | `memory` |
 | `plugin.knowledge.restated` | the same: a standing memory said again | stored; may be skipped | `memory` |
-| `plugin.knowledge.ended` | the same: a memory that no longer stands, why, and what replaced it | stored | `memory` |
+| `plugin.knowledge.ended` | the same: a memory that no longer stands, why, and what replaced it (a forgetting; a replacement holds its ends in its own record) | stored | `memory` |
 | `plugin.knowledge.curated` | the curation step, after a source was read and what passed was stored | stored | `memory` |
 | `plugin.knowledge.failed` | the same, after a try that failed | stored | `memory` |
+| `plugin.knowledge.retried` | `curateAgain`, as it takes a source up again: a curation under way (ADR 0049) | stored; may be skipped | `memory` |
 | `plugin.knowledge.recalled` | the knowledge's memory wrapper, for every model call, with what its recall did | live only | `trace` |
 | `plugin.inbox.queued` | the inbox, as it queues a message, with its ticket | live only; about the session, no turn | `ui` |
 | `core.listener.failed` | core, when a listener fails where nothing can fail for it | live only | `trace` |
@@ -893,17 +990,49 @@ event only once it was handed over, on fibers of their own, after the
 waiting listeners and the publisher's own step.
 
 The end of a turn is announced that way, and so is a message the inbox
-queues. The session plugin stores `core.session.turn.ended`, announces
-it, and frees the session once the listeners the announcement waits for are
-done or cut short after `closeWait` (5 seconds when left out), just before
-the end is handed to the background and the stream. A turn interrupted as
-it opened, its start stored but its body never begun, has its start
-announced there first, so no listener hears an end without its start; that
-announcement has a `closeWait` of its own, so a listener that holds it
-cannot keep the end from being announced. So the events of one
-session, appended one after another, arrive in journal order, and whoever
-hears of the end in the background finds the session free. Until then the session is busy, and a
-turn asked for it is refused with `SessionBusy`.
+queues. The session plugin announces a session's events in one line, in
+the order it stored or said them: a turn's start, its records, its live
+events, its end, and the next turn's start. Each is put in line in the
+step that stored it, with no interrupt between the store's answer and its
+place in line, and each announcement, on a fiber of the plugin, begins once
+the one before it ended; nothing else publishes them. So no stored event is
+lost or announced twice, whoever is interrupted, and none is heard out of
+the order stored. The session is freed once the listeners the end's
+announcement waits for are done or cut, just before the end is
+handed to the background and the stream, and the next turn's start is in
+line after that end. Each announcement waits for its listeners
+`listenWait` at most (`closeWait` when left out), and an end sets one
+deadline, `closeWait` (5 seconds when left out) on the monotonic clock
+from its store, for every announcement in line up to it, its own
+included: past either, the announcement stops waiting and goes on (core's
+`stopWaiting`): the listener still running is interrupted, waited for by
+nobody (one inside an uninterruptible step ends when it leaves it), and
+reported once as `core.listener.failed`, and the session is held at most
+`closeWait`. Every later event calls the listener afresh.
+So whoever hears of the end in the background finds the session free.
+Until then the session is busy, and a turn asked for it is refused with
+`SessionBusy`. The plugin waits for its store's answer and never gives up
+on a call that may still commit: a store bounds its own calls, and its
+error means the write did not happen (`JournalStorage`). A cancel of the
+plugin interrupts the body `turn` runs, which then fails with
+`NoOpenTurn`, unless the body returned first: the two are one step, so a
+cancel never cuts the fibers of a body that returned; a holder under `open`
+learns of it from `closed` or its next write. As the plugin's own scope closes it begins nothing more (a
+turn, a note, a recovery, a create, a fork) and gives the turns it holds
+`closeWait` to close (a plugin over it, closing at the same time, may be
+closing them), telling each it is closing (`closed` gives `closing`); then
+it lets no write in: a turn's write, its end and its publish are refused
+before the store is asked as stopped (`NoOpenTurn`, `stop: closing`), and
+a cancel, a note, a recovery, a create and a fork as `JournalStorageError`
+`Unavailable`, so a turn whose scope outlives
+the plugin stays open in the journal until a recovery. Before it is
+gone it announces every event already in line, in order, each under its
+own bound, so a close can take one `listenWait` for each. It closes before
+`Core`, which is the order a stack composed over `kernel()` closes in, since
+`sessions()` needs `Core`: `Core` is built first and closed last. A `Core`
+closed under the plugin, which only a host that builds the two in scopes of
+its own can do, hands nothing over, and every announcement still under way
+is a defect of its waiter (`Core.publish`), whatever its listeners did.
 
 A host follows events by running the stream, which has no replay, so it
 starts reading before the turn it wants to see:
@@ -966,10 +1095,12 @@ is the truth. The session plugin begins every turn by reading the journal,
 folding it to the phase and appending `core.session.turn.started` at the
 next place. That append is its claim: the store refuses an append at a
 place that is taken, so of two writers that begin a turn of one session at
-once, one is refused with `SessionBusy`. A write whose store did not report
-success, because its caller was interrupted while the store had not
-answered or because the store failed after it had kept the event (an
-uncertain acknowledgement, as a remote store may give), leaves the turn's
+once, one is refused with `SessionBusy`; a place a note took (below) is no
+other turn, and the turn is claimed after it. A write is not interrupted
+while its store has not answered: its caller waits for the answer, so an
+event the store kept is put in line to be announced. A write whose store
+failed after it had kept the event (an uncertain acknowledgement, as a
+remote store may give) leaves the turn's
 place unknown: the next write, the end's included, reads the last place
 from the store before it stores. Such an event may be in the journal and
 never announced. So a turn stays open in the journal only when its end
@@ -979,10 +1110,11 @@ failure, or when its writer is gone; closing such a turn is `recover`
 in turn: two appends made at once are stored one after the other, and the
 end, once the body has returned, waits for an append still being stored
 and is stored after it. An append made after the end began is refused
-with `NoOpenTurn`. The lock holds the store, not the announcement: each
-event is announced after its own store, so the announcements of appends
-made at once can reach a listener that suspends in another order than the
-journal's. A stored fact is `session.append(...)`, which stores it through
+with `NoOpenTurn`. The lock holds the store and the event's place in the
+session's line of announcements, not the announcement: each append waits
+for its own, which follows those stored before it, so appends made at once
+reach every listener in the journal's order. A stored fact is
+`session.append(...)`, which stores it through
 `JournalStorage` and then publishes the stored event; a live fact is
 `Core.publish(...)`, which stores nothing. A part that holds the open
 session, a tool or a memory, publishes a live fact about its turn with
@@ -990,16 +1122,16 @@ session, a tool or a memory, publishes a live fact about its turn with
 
 ```ts
 const append = (open: Turn) => (event: StoredDraft) => Effect.gen(function* () {
-  // Only what `stored` made, from a definition `storedEvent` made, is a record: an object written by hand, or a definition
-  // written by hand, could carry a tag no part reads by, or another skip flag than its definition's.
-  if (!isStoredDraft(event)) return yield* Effect.fail(new SessionRefused({ reason: "NotADraft", message: "this value is not a record `stored(definition, data)` made from a definition `storedEvent` made: build a record with `stored`, or with `userMessage`, `assistantMessage` or `toolResult`, never by hand or as a copy" }))
-  if (reserved(event)) return yield* Effect.fail(new SessionRefused({ reason: "ReservedName", message: `${event.name} is core's to write, not a turn's body` }))
-  const stored = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
-    if (yield* Ref.get(open.closed)) return yield* Effect.fail(new SessionRefused({ reason: "NoOpenTurn", message: `turn ${open.turn} of session ${open.id} has closed` }))
-    return yield* store(open, event)                              // in the journal first
+  yield* checked(event, "a turn's body")                          // only what `stored` made, and never core's own
+  yield* goneFor(open)                                            // nothing more once the plugin is gone: stopped, closing
+  const inside = yield* insideOf(open.id)
+  const kept = yield* open.writes.withPermits(1)(Effect.gen(function* () {   // one write at a time, the end's included
+    if (yield* Ref.get(open.closed)) return yield* closedHere(open)
+    // In the journal, after any note before it, before the turn's claim runs out (ADR 0044), and in line to be announced.
+    return yield* withinClaim(open, store(open, event, false, told(!waits(inside)), open.deadline))
   }))
-  yield* core.publish(announced(open, stored))                    // then announced, same name
-  return stored
+  if (waits(inside)) yield* heardBy(kept.announcement)            // then announced, in the order stored, before the turn's end
+  return kept.stored
 })
 ```
 
@@ -1010,11 +1142,104 @@ under `open`, and the storage failure itself under `turn`; either way the
 turn stays open, as the journal says:
 
 ```ts
-open: (id) => Effect.flatMap(
+open: (id) => afterExpiry(id, Effect.flatMap(                   // a turn past its claim is closed first (ADR 0044)
   Effect.acquireRelease(begin(id), (open, exit) => Effect.orDie(end(open, exit))),   // Free → TurnOpen, or refused; the end stores core.session.turn.ended with the scope's outcome
   announceStart,
-),
+)),
 ```
+
+The open turn is not the journal's only writer (ADR 0040). A host records
+what is not a turn's (what a person did in its interface while the agent
+answered, a diagnostic, a rule a later turn must respect) as a note:
+`sessions.note(id, decide)` reads the journal, calls `decide` with it, and
+stores the record `decide` gives, if any, at the place it read, then
+announces it as an append is announced. It opens no turn and claims
+nothing, so it is taken whether a turn is open or not, by the session
+plugin that runs the turns or by a second one over the same store. When
+another writer took the place, `decide` is called again on the journal as
+it stands then, eight times at most, then the note is refused
+(`SessionRefused`, `Contended`, which always means nothing was stored). A
+note names the open turn, among whose records it sits, or on a free session
+the next turn, which then opens under that number (`noteTurn`): the turns
+records name never go down along a journal. A note on a free session after
+turn N is announced stamped N + 1, and may reach a listener before turn N's
+end reaches the background listeners; turn N + 1 may never open, so a
+client that groups what it hears by turn does not wait for a start after
+it. It is refused, as an append is, for a `core.` name
+(`ReservedName`) or a value `stored` did not make (`NotADraft`), and on a
+journal of another format (`FormatMismatch`). The conversation is the
+turn's to write while one is open: a note of a record tagged
+`conversation` is refused then (`ConversationInTurn`), since it could land
+between a tool call and its result, and taken on a free session:
+
+```ts
+// The host's own record about a conversation: no memory reads it, and it bears no message.
+const takenEvent = storedEvent("notes", "taken", { data: Schema.Struct({ where: Schema.String }), skippable: true, tags: ["trace"] })
+
+// A note, outside the turns, whether one is open or not: decided on the journal as it stands, taken once.
+const noteOnce = (writer: Context.Service.Shape<typeof Sessions>, conversation: SessionId, where: string) =>
+  writer.note(conversation, (events) => Effect.succeed({
+    draft: events.some((event) => Option.exists(dataOf(takenEvent, event), (data) => data.where === where))
+      ? Option.none()
+      : Option.some(stored(takenEvent, { where })),
+    result: where,
+  }))
+```
+
+The turn makes room for it: a write of the turn whose place a note took is
+stored after the note while the journal still holds the turn open, eight
+tries at most, then `Contended`; its end, once the body's records are
+stored, tries for as long as the journal holds the turn open, and is never
+`Contended`. `recover` stores its end after any record stored while the
+turn is open: it is the host's word that the turn's writer is gone, and it
+does not and cannot tell a live writer's appends from notes. A turn is
+stopped through its journal too, whoever holds it (ADR 0041):
+`sessions.cancel(id, turn)` stores its end as `Interrupted` marked
+`cancelled: true`, announces it and gives true, or false and stores
+nothing for a free session, another turn's number or a turn that closed
+by then. It does not refuse a turn this plugin holds. The turn's
+`session.closed` (also on `RunningTurn`) completes with why it was
+stopped, `TurnStop`: `cancelled`, `expired` (its claim ran out, below),
+`recovered` or `closing` (the session plugin holding it is closing): at
+once for a cancel or an expiry of the same plugin, and for another writer's
+end (a cancel, an expiry or a recovery of another process or another
+`Sessions`) at the turn's next write, which is refused (`NoOpenTurn`). A
+body `turn` runs is interrupted by a cancel or an expiry of its own plugin,
+and `turn` fails with `NoOpenTurn`; a holder under `open`, or a turn
+another writer closed, races its answer against `closed`; the turn's close
+stores nothing. Every refusal of a stopped turn carries the cause (`stop`)
+and, to `turn`'s caller, whether the body began (`began`); a host reads
+them with `stopOf(error)`, an `Option` of both, never by matching a tag or
+a message. A cancel returns
+once the end was handed over and the session is free, so a host that stops a
+turn and then sends the next message opens the next turn. A cancel's end
+is in the session's line of announcements after every event stored or said
+before it (`append` above), the turn's start and records among them. So a
+waiting listener of one of them may cancel its turn by saying so,
+`sessions.cancel(id, turn, { fromListener: true })`: its cancel returns
+once the end is stored, without waiting for the end's announcement, which
+comes after the one it is part of, and the end is heard after that event.
+It is the asker's word, never guessed from the fiber: a worker the listener
+started that cancels on its own leaves it out and waits for the session to
+be free; said from a host's own fiber, the host's next turn opened at once
+may be `SessionBusy`. A turn cancelled before its body runs, by a listener
+of its start say, never runs it: the opener is refused with `NoOpenTurn`.
+A cancel asked once the turn's own end is stored gives false and leaves
+`closed` pending. One while a `transact` of the turn decides is
+`SessionBusy`. Inside a turn, the same check-then-append
+is `session.transact(decide)`, under the turn's write lock, so no write of
+that turn comes between the read and the store; `decide` must not append to
+the turn itself. A live event `decide` publishes on the turn is put in line
+before the decision's record and announced once the lock is let go, so a
+waiting listener of it may write to the turn; its listeners' failures are
+reported rather than failing the decision. A record a note writes is read by every fold as any record
+of its name, in the turn it names: the memories send what they sent without
+it, `turnsOf` holds it among that turn's records (a note after the last turn
+is no turn until the next opens, so the last turn listed is the one that
+ran), and a branch cut at a turn carries the notes that name it. The
+kernel's own writers that decide an id from the journal, the facts tools
+and the knowledge step, store with `transact`, and wait on `Contended` as on
+`SessionBusy`. ADR 0040 goes through each reader.
 
 ## What the model is sent
 
@@ -1393,7 +1618,7 @@ model.
 
 The host's program calls the kernel's curation step after each turn's
 answer, `curate(session, source, options?)`, with the knowledge session
-(`knowledgeSession`, the first whose owner is `KNOWLEDGE_OWNER`, created when
+(`knowledgeSession`, the session at `KNOWLEDGE_SESSION`, created there when
 there is none) and the turn as a source:
 
 ```ts
@@ -1420,7 +1645,28 @@ curator was shown, the prompts and replies, what the checks dropped and
 what was stored (`KeptRecords`, which `keptFrom(journal, source)` also reads
 back from the journal), or `Failed`, with the reason. An interruption stores
 nothing after the source, which stays `Pending`; `curateAgain(session, id)`
-takes up a source no curation kept. Review is on by default: on ADR 0022's 40
+takes up a source no curation kept. A host that must keep something out
+of its knowledge (a card's number, a password) passes a screen,
+`curate(session, source, { screen })`, run before anything is journaled:
+the source it gives back is the one stored and sent to the curator, and
+none stores nothing at all and answers `Failed` with
+`NOT_CURATED.screened`
+([ADR 0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)).
+Whose the source is (`from`) stays what the host gave, whatever the screen
+gives back; `curateAgain(session, id, { screen })` screens the stored
+source it takes up the same way before its curator is asked.
+Before its curator is asked, `curate` (and `curateAgain`) waits while the
+curation of a source stored before its own is under way: started (the
+source stored, or taken up again by `curateAgain`, which stores
+`plugin.knowledge.retried` first) less than `inFlight` ago
+(`CURATION_IN_FLIGHT`, two minutes, by the store's clock, so the step needs
+`JournalStorage`) and not settled since, in this process or another. So a
+correction ("she moved to Braga") is curated with what the curation of the
+turn before it kept in view, and ends it. The order holds only within
+`inFlight` of an earlier start: the far end of a backlog holds nothing
+back. A memory that replaces others holds them in its own record
+(`replaces`), so no crash leaves both standing.
+Review is on by default: on ADR 0022's 40
 scripted turns, 39 were right with it and 36 without. The parts it is made
 of are the contract's, and a host may put them together itself:
 
@@ -1495,10 +1741,12 @@ expect<unknown>(knowledge.memories.map((memory) => [memory.about, memory.quote, 
   [["n2", "n4"], "she moved to Braga last month", "user", "2026-10"],
 ])
 // The journal is the whole of it: each source in a turn of its own, then what its curation kept and that it was curated.
+// A memory that replaces another holds what it replaced in its own record: the two never stand apart.
 expect(journal.events.map((event) => String(event.name)).filter((name) => name.startsWith("plugin."))).toEqual([
   "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.memory", "plugin.knowledge.curated",
-  "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.ended", "plugin.knowledge.curated",
+  "plugin.knowledge.source", "plugin.knowledge.entity", "plugin.knowledge.memory", "plugin.knowledge.curated",
 ])
+expect<unknown>(journal.events.flatMap((event) => Option.toArray(Option.flatMap(dataOf(memoryEvent, event), (data) => Option.fromNullishOr(data.replaces))))).toEqual([{ ids: ["m1"], why: "changed" }])
 ```
 
 `standing(knowledge)` is the memories that stand, `endedBy(knowledge, id)`
@@ -1597,7 +1845,8 @@ const memory3 = withKnowledgeByMeaning({ limit: 3, walk: 0, ...english })(flatMe
   (`meaningTexts`), an ended one taking its place for what replaced it.
 - **Vectors are an index of the journal.** Each text is kept under
   `meaningKey(model, text)`, the embedder's model, a line feed and the
-  text, never an id; what the store lacks is embedded as passages, 32 a
+  text's SHA-256, never an id and never the text (ADR 0049: a listing of
+  the keys holds no sentence); what the store lacks is embedded as passages, 32 a
   call, and put, so a later request embeds only its message, and a store
   that was lost is filled again from the journal. A host that ships
   vectors made ahead puts them under the same keys.
@@ -1648,6 +1897,98 @@ to what was shown; they cannot tell a true sentence from a false one. A
 name in a script written without spaces is not found as a run of whole
 words, and a memory about no entity is not shown to the curator again.
 ADR 0022 has the measurements and their limits.
+
+### Knowledge per owner, and erasing it
+
+A host that serves many people from one store keeps each person's knowledge
+in a session of its own, read by its id (`ownedKnowledgeId(owner)`: the
+prefix `plugin.knowledge/` and the SHA-256 of the owner), never looked for in
+a list (ADRs 0046, 0048 and 0050). An owner is an `OwnerId`: trimmed and not
+blank, at most 200 code units of well-formed Unicode, branded as core's `Owner`
+too, and never a plugin's owner (`plugin.`),
+whose sessions are not branched and no feed serves. A conversation's owner is
+its root's (`conversationOwner`: a task's session is its caller's person's,
+and a session of another person under the root is refused, so it recalls
+nothing). A plugin's session under a person's root is a trusted host's, never
+run on behalf of anyone else. The host curates each turn into that owner's
+session, which keeps no turn of another person's conversation
+(`NOT_CURATED.otherOwner`):
+
+```ts
+/** After a turn is answered: the turn as a source, curated into the knowledge of the conversation's owner. */
+const keepTurn = (conversation: SessionId, turn: number) => Effect.gen(function* () {
+  const all = yield* Sessions
+  const said = turnSource(turnsOf((yield* all.read(conversation)).events), TurnNumber.make(turn))
+  if (Option.isNone(said)) return Option.none<CurationOutcome>()
+  const session = yield* ownedKnowledgeSession(yield* conversationOwner(conversation))
+  return Option.some(yield* curate(session, { said: said.value.said, context: said.value.context, at: NOON, from: { session: conversation, turn: TurnNumber.make(turn) } }))
+})
+```
+
+`withOwnedKnowledge` and `withOwnedKnowledgeByMeaning` recall for each
+request from the conversation's owner's knowledge alone, the second among
+the owner's vectors, kept in the space of `VectorSpaces` named after the
+owner's session; no option names the owner, so recall cannot be pointed at
+another's. A store that can erase gives `JournalErasure` beside
+`JournalStorage` (`erasableInProcessJournal`, and on the Node entry
+`erasableDirectoryJournal`, `erasableSqliteJournal`, `erasablePostgresJournal`
+and `postgresJournalErasure`). An erasure has three units, and nothing else is traced:
+the owner, `eraseKnowledgeOf(owner)`, which replaces every record of the
+owner's session with `plugin.knowledge.erased`, leaving the session with no
+word of what it held, so a curation asked before finds its source gone; the
+conversation, `eraseConversation(session, conversation)`, every source of
+it and every turn of it, whenever it comes; and the source,
+`eraseSources(session, sources)`, which replaces, at their places, every
+record that holds what the sources said or what was made of it. A branch is
+a conversation of its own: erasing a turn in the conversation it was cut
+from does not reach its copy, and a host erases each conversation it wants
+gone. Erasing a source resets every later source of its conversation, since
+its curation was made with the erased turn in view: what it made goes, and
+it waits for `curateAgain`, which a host runs for each source the erasure
+answers in `reset`; a memory a source ended stands again. Each erasure
+first appends a tombstone (`plugin.knowledge.tombstone`) naming the turns
+and conversations it takes out, each conversation by a key, never its id,
+the sources it erases and those it resets. The tombstone decides at once:
+every reader goes through it (`visibleRecords`, which `knowledgeOf` and
+`keptFrom` read), so a redaction that fails after it exposes nothing, and
+the next erasure, or `finishErasures(session)`, carries it out. A
+redaction is a compare and set: it changes a record only while it is the
+one it was made from, so an erasure cut short never writes back what a
+later one took out. An erasure whose turn is stopped (a cancel, an expiry,
+the plugin closing) fails with the stop, which `stopOf` reads, and so does a
+curation: never a defect, never a success. A failure is stored in the kernel's words, never the
+curator's, and every erasure leaves each failed turn's reason as `erased`.
+The tombstones count the knowledge's generation: a curation that overlaps
+any erasure stores nothing and waits for `curateAgain`
+(`NOT_CURATED.stale`), since what its curator was shown may hold the erased
+words; an erased turn or conversation is never curated again, whatever
+source id it comes under (`NOT_CURATED.tombstoned`), and a later turn's
+new source is stored without the context the host gives. The owner's
+vectors are an index of the journal: a host that recalls by meaning erases
+with `eraseOwnedKnowledge`, `eraseOwnedConversation` and
+`eraseOwnedSources`, which also drop the owner's space. A drop counts one
+more generation of the space, and a request that read the knowledge before
+it has its put refused, so nothing erased is put back; a request reads the
+generations again after it embeds, and reads the knowledge again when one
+moved; the next request embeds what stands again. Such an erasure's
+tombstone records the drop it owes, paid only by a drop that began after
+the tombstone was stored, which then marks it paid (`dropped`): a drop
+that failed is owed, whatever other drops came, and
+`finishOwnedErasures(owner)` finishes the redaction and makes that drop
+(ADR 0049). Documents a person
+brought are a `PassageStore`'s, by an `OwnerId` and a source
+(`indexPassages`, `findPassages`), erased by source or by owner with a
+generation of their own (ADR 0047); a found passage says where it sits in
+its document's text, `offset` and `length` in UTF-16 code units, so the
+host shows it in place without searching for it
+([ADR 0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md));
+on the Node entry `postgresVectors` and
+`postgresPassages` keep both in Postgres with pgvector, an owner by their
+hash, and a put checks the generation and the vectors' length under its
+row's lock, so a drop, or another length, is seen even inside a host's
+REPEATABLE READ transaction; a drop or an erasure there is refused
+(`ErasureRefused`), since its delete could not see a row put since the
+snapshot.
 
 ## The inbox: queueing messages for a turn
 
@@ -1717,10 +2058,49 @@ places, or replies a caller waits for one by one. Its rules:
   fails with `SessionBusy`.
 - **In the process only.** Queued messages do not survive the process.
 
+### A stored queue: input that outlives the process
+
+When input must survive the process, or come from another one (a page that
+sends a message while the agent answers, a request served beside the one
+that runs the turn), it is stored in the session's journal instead (ADR
+0042). `enqueue(session, id, { text, delivery, from? })` takes a note
+(`Sessions.note`) of `plugin.queue.queued`, tagged `ui`, so it is stored
+whether a turn is open or not, by any `Sessions` over the store. `id` is
+the host's (`QueueId`: a command's id): the same input queued again under
+it stores nothing, so a caller that lost the answer, or got `Contended`,
+asks again; other content under it is `QueueConflict`, and a session with
+`capacity` inputs waiting (64 by default) refuses another (`QueueFull`). A
+text that is blank, or longer than `INPUT_LIMIT` (24,000 characters), is
+refused in words (`QueueRefused`), and nothing is stored.
+`delivery` says when a turn takes it: `steer`, between the open turn's
+steps (`takeSteers(session)`, which takes none while a tool call of the
+last answer waits for its result, so the message never lands between a
+call and its result), or `next`, as a turn's first record
+(`takeNext(session)`, the oldest waiting input of either delivery). A
+steer no turn took before its turn ended waits, and is the next turn's.
+
+A turn takes an input by storing the person's message: a
+`conversation.user.message`, as `userMessage(text)` makes it, whose
+`queued` names the input. That one record is the message every memory,
+`turnsOf`, `questionOf` and `askedOf` read, and the receipt `waitingOf`
+reads: an input waits while no user message names it. Only an open turn
+takes, so two processes draining one session cannot take one input twice:
+the second's turn is `SessionBusy`. A drainer reads `waitingOf` before it
+opens a turn, rather than opening one to look, which would store an empty
+turn each time. A background task's report (ADR 0018) is queued as `next`
+with `from`, the task's session: the message a turn takes is the one
+`taskReport` makes, which recall passes over.
+
+Use the inbox when the process that queues is the one that runs the turns
+and a lost message is acceptable; use the stored queue when input must
+outlive the process, come from another, or be retried without being taken
+twice.
+
 ## A store that outlives its process
 
-A store is a part like any other: `JournalStorage` is five calls
-(`create`, `append`, `read`, `list`, and `fork`, for a branch) and a kit. `inProcessJournal()` keeps
+A store is a part like any other: `JournalStorage` is six calls
+(`create`, `append`, `read`, `list`, `fork`, for a branch, and `now`, the
+clock its appends are stamped with, ADR 0043) and a kit. `inProcessJournal()` keeps
 journals in the process, and they are gone with it. `webStorageJournal`
 keeps them in a browser's `localStorage`: one key for a session's header,
 one for each of its events, so an append writes one key. It is handed the
@@ -1732,7 +2112,15 @@ does not decode is `Unreadable`, which trying again does not help.
 A host finds its sessions in the store. `Sessions.list` gives every header,
 ordered by `byCreation`: the time the session was created at, then its id.
 The order is a function of the headers alone, so a store keeps no index,
-and a host keeps none of its own.
+and a host keeps none of its own. A store of many people's conversations
+lists one person's a page at a time
+([ADR 0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)):
+`SessionIndex.owned(owner, { after?, limit? })`, which
+`erasableInProcessJournal`, `erasableDirectoryJournal`, `erasableSqliteJournal`,
+`erasablePostgresJournal` and `postgresSessionIndex` give, pages the
+sessions whose header names the owner by their creation time, then their id,
+each page ending with the cursor the next one starts after, so no request
+reads every header of the store.
 
 A process that dies inside a turn leaves it open in the journal, and
 nothing of the kernel will close it: the journal cannot say whether its
@@ -1768,14 +2156,17 @@ when the host was wrong: a writer whose turn was closed under it finds that
 out at its next write, which reads the journal and is refused
 (`NoOpenTurn`), and its close stores nothing, taking the end the journal
 holds for its own. A turn this process holds is never recovered by it
-(`SessionBusy`). The session a header names as its parent is not checked
+(`SessionBusy`). Nor can `recover` find out that the host was wrong: a
+record stored while the turn is open is taken for a note (ADR 0040), and
+the end is stored after it, whether a note or a live writer's own append
+wrote it. The session a header names as its parent is not checked
 to exist: the parent may be in another store.
 
-### On Node and Bun: a directory or a SQLite file
+### On Node and Bun: a directory, a SQLite file or a Postgres schema
 
 `@xandreed/sdk/node` holds the ports that need a runtime's modules,
 which Node 24 and Bun both provide ([ADR 0024](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0024-the-kernel-s-node-ports-live-on-an-entry-of-their-own.md)).
-The browser entry imports none of it. Two stores pass the storage and
+The browser entry imports none of it. Three stores pass the storage and
 sessions kits there:
 
 - `directoryJournal({ directory })`: one file per session, its header on the
@@ -1787,10 +2178,16 @@ sessions kits there:
 - `sqliteJournal({ path })`: one SQLite file in WAL mode with
   `synchronous = FULL`, an append one transaction. On Bun it opens the file
   with `bun:sqlite`, on Node with `node:sqlite`.
+- `postgresJournal({ schema? })`: three tables in a schema of a Postgres
+  database (`efferent` by default), over the `SqlClient` the host provides
+  ([ADR 0038](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0038-a-journal-can-be-kept-in-postgres.md)). An append is one
+  transaction, a header and an event each a row of JSON text. Many processes
+  may write one schema at once; it is described below.
 
-Each records its format (`store.json`, or the database's `user_version` and
-`application_id`) and refuses one it does not know, never migrating it. Each
-has one writer, a process: the layer takes the store as it is built, fails
+Each records its format (`store.json`, the database's `user_version` and
+`application_id`, or the row of the schema's `store` table) and refuses one it
+does not know, never migrating it. The first two have one writer, a process:
+the layer takes the store as it is built, fails
 with `JournalOpenFailed` (`Held`) while another live process holds it, takes
 it over from one whose process is gone, and lets it go when its scope
 closes. So a host that has built the layer knows what `Sessions.recover`
@@ -1834,8 +2231,98 @@ const goOn = (directory: string, conversation: SessionId) => Effect.gen(function
 
 Run it once, before any turn: a turn of this process that is open is
 refused (`SessionBusy`). Two layers of one process over one store share its
-hold. A store shared by several machines, or by processes that come and go,
-needs claims that expire, which a later cut brings.
+hold.
+
+A Postgres schema has many writers: a host on several processes, or on
+serverless instances that come and go, builds the layer in each, and no
+process takes the store. The schema and its tables are made the first time,
+under an advisory lock, so layers built at once make them once. Two writers
+never store two events at one place: an append checks the place and inserts
+in one transaction, and the events' primary key refuses the second of two
+that race (`SeqConflict`, nothing written). So the turn's claim holds across
+processes, as it does in one: of two that race to open a turn of one
+session, one opens it and the other is refused (`SessionBusy`). The
+journal's own transactions run at READ COMMITTED whatever the database's
+default is, and reading the key's refusal needs a client that names the
+constraint a unique violation broke, as `@effect/sql-pg` does. What a call
+returns is committed, unless it was called inside a transaction the host
+opened on the same client: then it commits or rolls back with that
+transaction, so a host can put a turn's claim beside its own writes. An
+event's `at` is the database's clock (`clock_timestamp()`, read in the
+append's transaction), the clock the store's `now` reads, so every writer
+stamps by one clock ([ADR 0043](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0043-a-store-tells-the-time-it-stamps-with.md)).
+
+```ts
+import { Layer } from "effect"
+import type { Redacted } from "effect"
+import { PgClient } from "@effect/sql-pg"
+import { kernel } from "@xandreed/core"
+import { sessions } from "@xandreed/sdk"
+import { postgresJournal } from "@xandreed/sdk/node"
+
+/**
+ * A host's stack over a Postgres schema, on a pool of its own. Several
+ * processes may build it over one database at once: the schema is made
+ * once, and of two that race to open a turn of one session, the second is
+ * refused (`SessionBusy`). No process holds the store, so a turn a writer
+ * that died left open is closed by the host (`Sessions.recover`) once it
+ * knows that writer is gone.
+ */
+const over = (url: Redacted.Redacted, schema: string) => sessions().pipe(
+  Layer.provideMerge(postgresJournal({ schema })),
+  Layer.provide(PgClient.layer({ url })),
+  Layer.provideMerge(kernel()),
+)
+```
+
+A host that rations turns (an allowance a month, a cap per conversation)
+gives the session plugin an admission, `sessions({ admit })`
+([ADR 0045](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0045-a-host-admits-a-turn-around-its-start.md)): an `Admit`
+run around the append of a turn's start and nothing else, each time one is
+tried. Over Postgres, the host runs the start inside its own transaction on
+the client its journal is given, beside its own count, so the allowance is
+spent if and only if the turn's start is stored; a start whose place another
+writer took fails inside it and rolls the count back, and the next try is
+admitted again. The admission is told the session's owner, as its header
+names it, so a host counts per person
+([ADR 0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)).
+It refuses by failing with `NotAdmitted` in its own words, and the turn is
+refused as `SessionRefused` with the reason `NotAdmitted` and those words:
+nothing is stored or announced, and the body never runs. An admission that refuses or breaks after a store outside its
+transaction kept the start (any store but the host's own Postgres
+transaction) has that start closed as `Abandoned`, both announced, so the
+session is free. A slow admission holds its transaction's locks as long as
+it runs: the host bounds it with its own timeout. `Admit` needs nothing, so
+the stack's type does not change: the host builds it where it holds its
+client.
+
+What no process holds, no process can say is abandoned. A turn whose writer
+died stays open, and the session is busy, until the host closes it with
+`Sessions.recover`; which writers are gone is the host's to know (a request
+that timed out, an instance it saw stop). `recoverTurns` at a process's
+start is wrong here: it would close the turns other live processes hold
+open, whose next write is then refused (`NoOpenTurn`).
+
+A host that cannot know which writers died gives its turns a claim that
+expires, `sessions({ claim: { holdFor } })`
+([ADR 0044](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0044-a-turn-s-claim-expires.md)): a turn holds its session
+for `holdFor`, counted from its start's `at` by the store's clock, the
+database's for Postgres. The start records the hold (`holdFor`, an optional
+key of `core.session.turn.started`), and every instance judges the turn by
+it, whatever claim it was built with; a start with no hold, written with no
+claim, never expires. Past it, the next `open`, `turn` or `note` of the
+session, on any instance built with a claim, closes the turn as
+`Abandoned` marked `expired`, announced as any end, and goes on, a body
+`turn` runs on this instance stopped as a cancel stops it. The holder
+learns it at its next write, which is refused (`NoOpenTurn`, `stop:
+expired`) while its `closed` completes with `expired`; a body that returns
+past it is ended `Abandoned`, `expired`, too. Each
+write of a turn asks the store to keep it only before the deadline
+(`JournalStorage.append`'s `before`), and the store decides in the step that
+would store it, by the clock it stamps with: a `transact` that decided for
+minutes, or a write that waited at the store, stores nothing past it. A
+turn's writes do not renew it: the journal cannot tell whose write would, so
+`holdFor` is the run's whole deadline, as long as the host's longest run.
 
 ## Branches
 
@@ -2448,6 +2935,27 @@ A failure is an `AiError` whose reason says whether another try is worth it
 error, and not a refused key). The providers send over `fetch`, on Node and
 on Bun; a test gives its own with `FetchHttpClient.Fetch`.
 
+`openAiCompatibleModel` serves each model role a host has through Effect AI's
+`LanguageModel` as it is. `streamText` streams the text, and each tool call's
+parameters as they are written (`tool-params-start`, `-delta`, `-end`, under
+the id the call then comes with whole), which `modelAnswer` hands to
+`onToolParams`. `generateText` sends one request that is not streamed and
+reads the answer whole, its usage settling the charge, within a wait of its
+own (`timeouts.whole`, five minutes by default; a stream's `response` and
+`idle` do not bound it); an answer cut at its output cap, or refused by the
+model or a content filter, fails, not worth another try. `generateObject` asks
+for a structured answer by its schema, sent as a strict JSON schema
+(`response_format` of type `json_schema`) and decoded by the same rules
+(Effect AI's `OpenAiStructuredOutput`), and refuses a schema those rules
+cannot make strict before anything is sent. A user's image, as bytes or by
+its address, and a PDF's bytes go in the message beside its text, each file
+at most `OPENAI_COMPATIBLE_FILE_LIMIT` (20 MiB); another type of file, or a
+PDF by its address, is refused in words before anything is sent. Body fields
+a host sets for one call (a `prompt_cache_key`, the gateway's routing order,
+a reasoning effort) need no new layer: provided as `OpenAiCompatibleRequest`
+around that call, they go over the layer's `extra`, and a field a request is
+made of is refused in either.
+
 ### An embedder that charges it
 
 The Node entry also has an `Embedder` over the network
@@ -2598,8 +3106,8 @@ fail on a careless plugin written for it.
 
 | Contract | Kit | Or why none |
 |---|---|---|
-| `JournalStorage` | `journalStorageConformance`; with the subject's `pair` (two handles on one medium) it also checks that a second handle reads what the first wrote, which a store kept in the process has no way to show | |
-| `Sessions` | `sessionsConformance`, over the plugin and the store it runs on | |
+| `JournalStorage` | `journalStorageConformance`; its `clock` check holds an append's `at` between the store's `now` read before and after it (ADR 0043), and its `deadline` check an append asked to be stored `before` a time to be refused, storing nothing, at or past it (ADR 0044); with the subject's `pair` (two handles on one medium) it also checks that a second handle reads what the first wrote, which a store kept in the process has no way to show | |
+| `Sessions` | `sessionsConformance`, over the plugin and the store it runs on, the plugin built over the store as the kit's `around` gives it back | |
 | `Memory` | `memoryConformance`; a wrapper of it, `memoryWrapperConformance` | |
 | `Summarizer` | `summarizerConformance` | |
 | `Curator` | `curatorConformance` | |
@@ -2617,6 +3125,7 @@ fail on a careless plugin written for it.
 | `Embedder` | `embedderConformance`, over texts the subject gives | |
 | `VectorStore` | `vectorStoreConformance` | |
 | `MediaStore` | `mediaStoreConformance`, at the store's own `maxBytes` | |
+| `Feed` | `feedConformance`, over a feed and the sessions that write to its store | |
 | `ModelSpend` | `modelSpendConformance` | |
 | `Tasks` | none | one plugin, `tasks(run)`, held by its own tests; a kit comes with a second |
 | `TaskReports` | none | the host's sink, one call that puts a report in its queue: the tests hold the plugin's side (a delivery that waits keeps its task's slot) |
@@ -2624,7 +3133,7 @@ fail on a careless plugin written for it.
 
 ## What the first cut leaves out, and the order it returns
 
-This cut keeps journals in the process, in a browser's storage, in a directory or in a SQLite file, and has one
+This cut keeps journals in the process, in a browser's storage, in a directory, in a SQLite file or in a Postgres schema, and has one
 session plugin and two memories, flat (with or without pointers) and summary. A host's turn runs tools itself, through Effect AI's `Toolkit`
 (see "Tools: the turn becomes a loop"). What follows returns in this order.
 
@@ -2632,10 +3141,12 @@ session plugin and two memories, flat (with or without pointers) and summary. A 
    and `Card`; a richer vocabulary, or one a host extends, returns when a
    client needs it. (What the UI shows has returned: a record tagged `ui`,
    `viewsOf`.)
-2. **Stores that several processes write**, with claims that expire.
-   (Stores on a disk and in a database have returned, with one writer each:
+2. **Claims that expire**, so a turn whose writer died can be told from
+   the journal alone on a store that several processes write. (Stores on a
+   disk and in a database have returned, with one writer each:
    `directoryJournal` and `sqliteJournal` on `@xandreed/sdk/node`, and
-   `recoverTurns`. So have a store that outlives its process and the close
+   `recoverTurns`; and a store that several processes write,
+   `postgresJournal`, whose dead writers' turns the host closes. So have a store that outlives its process and the close
    of a turn its writer left open, `webStorageJournal` and
    `Sessions.recover`; a summary of old turns, `summaryMemory`; and results
    sent as pointers with a tool that reads them back, `pointed` and

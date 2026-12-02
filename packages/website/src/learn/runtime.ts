@@ -32,7 +32,7 @@ import { AiError, LanguageModel, Prompt, Response } from "effect/ai"
 import { Core, dataOf, JournalStorage, JournalStorageError, kernel, SessionId, Sessions, turnEndedEvent, turnStartedEvent } from "@xandreed/core"
 import type { KernelEvent, SessionHeader, StoredEvent, TurnNumber } from "@xandreed/core"
 import {
-  Approval, curatedEvent, curationFailedEvent, Curator, CurrentTurn, Embedder, EmbedFailed, Files, inMemoryFiles, inMemoryVectors, inProcessJournal, knowledgeSession, Memory, sessions, sourceEvent,
+  Approval, curatedEvent, curationFailedEvent, Curator, CurrentTurn, Embedder, EmbedFailed, Files, inMemoryFiles, inMemoryVectors, inProcessJournal, KNOWLEDGE_SESSION, Memory, sessions, sourceEvent,
   Summarizer, TaskReports, VectorStore,
 } from "@xandreed/sdk"
 import type { Decision, KeyValueStore, TaskReport } from "@xandreed/sdk"
@@ -330,6 +330,38 @@ const textsOf = (inputs: ReadonlyArray<ChatInput>): ReadonlyArray<string> => inp
 const sessionOf = (event: { readonly session?: unknown; readonly id?: unknown }): string =>
   typeof event.session === "string" ? event.session : typeof event.id === "string" ? event.id : ""
 
+/** A session's header, as the page is told it. */
+export type SessionTrace = Extract<Trace, { readonly _tag: "Session" }>
+
+/**
+ * The page's naming of sessions: a turn opened in a session `skip` does not pass over and not named yet has its header
+ * read from the store and said (`emit`) once. The read runs on a fiber of the scope `sessionNames` runs in, never on the
+ * listener's: the listener, which the publisher waits for, only waits for the read, so in the usual case the header is
+ * said before the turn's start reaches the page as a record. A read slower than the publisher's wait cuts the listener
+ * and not the read, which says the header when it ends: a slow store loses no name. A header that cannot be read is
+ * not said, and the turn goes on: a listener the publisher waits for must not fail.
+ */
+export const sessionNames = (
+  core: Context.Service.Shape<typeof Core>,
+  sessionsOf: Context.Service.Shape<typeof Sessions>,
+  skip: (session: string) => boolean,
+  emit: (trace: SessionTrace) => void,
+): Effect.Effect<void, never, Scope.Scope> => Effect.gen(function* () {
+  const scope = yield* Effect.scope
+  const announced = new Set<string>()
+  // Whatever the read ends with, a failure or a defect of the store, is taken as no header.
+  const read = (session: string) => Effect.map(sessionsOf.list.pipe(Effect.catchCause(() => Effect.succeed([]))), (headers) => {
+    const header = headers.find((one) => one.id === session)
+    if (header !== undefined) emit({ _tag: "Session", session, owner: header.owner, ...(header.parent === undefined ? {} : { parent: header.parent }) })
+  })
+  yield* core.on(turnStartedEvent, (event) => Effect.suspend(() => {
+    const session = sessionOf(event)
+    if (skip(session) || announced.has(session)) return Effect.void
+    announced.add(session)
+    return Effect.flatMap(Effect.forkIn(read(session), scope, { startImmediately: true }), Fiber.join)
+  }), { name: "page-names", wait: true })
+})
+
 export class LessonRuntime {
   private model: Option.Option<LoadedModel> = Option.none()
   private program: Option.Option<{ readonly fiber: Fiber.Fiber<unknown, unknown>; readonly scope: Scope.Closeable }> = Option.none()
@@ -346,8 +378,6 @@ export class LessonRuntime {
    * `modelAnswer` names its own turn, and this is not looked at.
    */
   private asked: string | undefined
-  /** The sessions, other than the chat's, whose header the page was told of (`Session`). */
-  private readonly announced = new Set<string>()
   private last: Sources = {}
   private building: Promise<unknown> = Promise.resolve()
 
@@ -437,10 +467,11 @@ export class LessonRuntime {
       }))
     const delegating = JournalStorage.of({
       create: (header) => through((store) => store.create(header)),
-      append: (id, expectedSeq, turn, event) => through((store) => store.append(id, expectedSeq, turn, event)),
+      append: (id, expectedSeq, turn, event, options) => through((store) => store.append(id, expectedSeq, turn, event, options)),
       read: (id, from) => through((store) => store.read(id, from)),
       list: through((store) => store.list),
       fork: (header) => through((store) => store.fork(header)),
+      now: through((store) => store.now),
     })
     const Base = sessions().pipe(Layer.provideMerge(Layer.succeed(JournalStorage, delegating)), Layer.provideMerge(kernel()))
     const base = await Effect.runPromise(Layer.buildWithScope(Base, root))
@@ -517,24 +548,18 @@ export class LessonRuntime {
       this.openTurns.set(session, turn)
       if (session === this.session) this.lastTurn = turn
     }
-    // A turn opened in a session that is not the chat's and was not named yet: its header is read from the store and
-    // the page is told, before the turn's start reaches the page as a record. A header that cannot be read is not
-    // named, and the turn goes on: a listener the publisher waits for must not fail.
-    const named = (session: string): Effect.Effect<void> => Effect.suspend(() => {
-      if (session === this.session || this.announced.has(session)) return Effect.void
-      this.announced.add(session)
-      // Whatever the read ends with, a failure or a defect of the store, is taken as no header.
-      return Effect.map(sessionsOf.list.pipe(Effect.catchCause(() => Effect.succeed([]))), (headers) => {
-        const header = headers.find((one) => one.id === session)
-        if (header !== undefined) this.emit({ _tag: "Session", session, owner: header.owner, ...(header.parent === undefined ? {} : { parent: header.parent }) })
-      })
-    })
+    // A turn opened in a session that is not the chat's is named once (`sessionNames`): the chat's is read live, since
+    // a durable lesson's program names another one as it starts.
+    const naming = sessionNames(core, sessionsOf, (session) => session === this.session, (trace) => this.emit(trace))
     const ended = (session: string) => { this.openTurns.delete(session) }
     const heard = (event: KernelEvent) => this.emit({ _tag: "Event", event })
     const curating = this.curatingSources
     return Effect.gen(function* () {
-      // Waited for, so a prompt sent in a turn finds that turn here.
-      yield* core.on(turnStartedEvent, (event) => Effect.andThen(Effect.sync(() => started(sessionOf(event), event.data.turn)), named(sessionOf(event))), { name: "page-turns", wait: true })
+      // Waited for, so a prompt sent in a turn finds that turn here. Kept apart from the naming, which reads the store:
+      // a read slower than the publisher's wait cuts the naming listener, never the page's record of which turn is
+      // open, and the read goes on to say the name.
+      yield* core.on(turnStartedEvent, (event) => Effect.sync(() => started(sessionOf(event), event.data.turn)), { name: "page-turns", wait: true })
+      yield* naming
       yield* core.on(turnEndedEvent, (event) => Effect.sync(() => ended(sessionOf(event))), { name: "page-turns", wait: true })
       // Lesson 18: a source stored starts a curation, and the record that it was curated or failed ends it.
       yield* core.on(sourceEvent, (event) => Effect.sync(() => { curating.add(event.data.id) }), { name: "page-curations", wait: true })
@@ -568,9 +593,13 @@ export class LessonRuntime {
     return this.curatingSources.size > 0
   }
 
-  /** Why a run that takes turns with the chat cannot start now, if it cannot: a turn runs, the curator keeps one, or another such run is under way. */
+  /**
+   * Why a run that takes turns with the chat cannot start now, if it cannot: a turn runs, another such run is under
+   * way, or the curator keeps a turn. A run under way is said before the curator: Load the world stores sources and
+   * their curations itself, so how far it has gone when it is asked again does not change the answer.
+   */
   private notAlone(): Option.Option<string> {
-    return this.busy ? Option.some(TURN_RUNNING) : this.curating ? Option.some(CURATING) : this.checking ? Option.some("it is running already.") : Option.none()
+    return this.busy ? Option.some(TURN_RUNNING) : this.checking ? Option.some("it is running already.") : this.curating ? Option.some(CURATING) : Option.none()
   }
 
   /** Whether a program runs. */
@@ -672,7 +701,7 @@ export class LessonRuntime {
      * stored the source. A store that cannot be read files them under turn 0 of no session, and the call goes on.
      */
     const placeOfSource = (source: string): Effect.Effect<{ readonly session: string; readonly turn: number }> =>
-      Effect.provideService(knowledgeSession, Sessions, sessionsOf).pipe(
+      Effect.succeed(KNOWLEDGE_SESSION).pipe(
         Effect.flatMap((session) => Effect.map(sessionsOf.read(session), (journal) => ({
           session: String(session),
           turn: Number(journal.events.find((event) => Option.exists(dataOf(sourceEvent, event), (data) => data.id === source))?.turn ?? 0),
@@ -1041,7 +1070,10 @@ export class LessonRuntime {
     })
     this.kitAlone = true
     try {
-      const ran = await Effect.runPromise(Effect.exit(load.pipe(Effect.provideService(Sessions, Context.get(this.base, Sessions)))))
+      const ran = await Effect.runPromise(Effect.exit(load.pipe(
+        Effect.provideService(Sessions, Context.get(this.base, Sessions)),
+        Effect.provideService(JournalStorage, Context.get(this.base, JournalStorage)),
+      )))
       return Exit.isSuccess(ran) ? Result.succeed(ran.value) : Result.fail(Option.match(Cause.findErrorOption(ran.cause), { onNone: () => buildFailure(ran.cause), onSome: (words) => words }))
     } finally {
       this.kitAlone = false

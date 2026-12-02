@@ -70,8 +70,11 @@ imports `node:path` and must be caught.
   `dependencies` reads from its handler (ADR 0007, amended); and the two
   blocks every loop wrote, as functions that each store what they produce
   and give the work its turn (ADR 0004, amended):
-  `modelAnswer(stream, session, { onText })`, which folds the model's
-  stream into its text, calls, usage and model (`Answered`), stores them
+  `modelAnswer(stream, session, { onText, onToolParams })`, which folds the
+  model's stream into its text, calls, usage and model (`Answered`), hands
+  each piece of a call's parameters that streams before the call to
+  `onToolParams` (`ToolParamsPiece`: the call's id, the tool's name from its
+  `tool-params-start`, the piece), stores them
   as one `conversation.assistant.message` and fails with
   `ModelAnswerFailed` on an error part, storing nothing; and
   `callTool(toolkit, call, session)` (with `ModelToolCall`), which runs the
@@ -167,7 +170,9 @@ imports `node:path` and must be caught.
   kit, since nothing here is a contract a host implements; the plugin
   (`plugins/facts`) holds the two tools (`RememberFact`, `ForgetFact`,
   `factTools`), which declare `Sessions` and `CurrentTurn`, their handlers
-  (`factHandlers`: each call a turn on the memory session; a store that
+  (`factHandlers`: each call a turn on the memory session, the fact's id and
+  the fact to forget decided where the record is stored (`transact`, ADR
+  0040), `SessionBusy` and `Contended` both `MEMORY_BUSY`; a store that
   fails is a defect, as a tool's failed append is), `memorySession`, which
   passes over a session of another journal format,
   `rememberedFacts` (over the contract's `memoryJournal`,
@@ -250,11 +255,89 @@ imports `node:path` and must be caught.
   (`vectorStoreConformance`, `VectorStoreSubject`: `replace`, `order`,
   `ties`, `limit`, `among`, `has`, `dimension`, `empty`); vectors are an
   index of the journal, made again from it when lost, never read as truth;
+  `VectorSpaces` (`vector-spaces.port.ts`, ADR 0047: `generation(name)`, how
+  many times the space was dropped (`Generation`, ADR 0048); `space(name,
+  at)`, a `VectorStore` holding only its own vectors, its length its own first
+  vector's, its put refused (`VectorsRefused`, `erased`) and keeping nothing
+  once the space's generation is no longer `at`; `drop(name)`, the space
+  emptied and one more generation in one step, any length taken again, the
+  others as they were; `keys(name, { after?, limit })`, ADR 0049, a page of
+  the space's keys in code points, at most `KEYS_PAGE_LIMIT` (1,000), a limit
+  that is none `VectorsRefused` `limit`, with the key the next page starts
+  after, `KeyPage`, `KeysRequest`, `refusedKeys`, `keysPageOf`; `SpaceName`, one or more characters) with its kit
+  (`vectorSpacesConformance`, `VectorSpacesSubject`: every store check run in
+  a space of its own beside a neighbour holding a vector of another length
+  under one of its keys, then `apart`, `drop`, `generation` and `keys`); a number past
+  a 32-bit float is no vector (`notAVector`); `bestFirst`, the store's
+  order, which a store that ranks elsewhere sorts its rows with;
+  `contracts/erasure` holds erasing what a store keeps (ADR 0046):
+  `JournalErasure` (`erasure.port.ts`, key `@xandreed/sdk/JournalErasure`,
+  beside `JournalStorage`, which does not change: `erase(id)`, a session's
+  header and events removed, false for none; `redact(id, changes)`, the
+  event at each change's place replaced by its draft (`Redaction`, in
+  `erasure.entity.ts`) at its place, turn and time, whole or nothing, a place
+  not held `SeqConflict`, a session not there `SessionMissing`, the last
+  change of a place kept; nothing announced), `redactedEvent`,
+  `refusedPlaces`, `draftsByPlace`, and
+  its kit (`journalErasureConformance`, `JournalErasureSubject`: `erase`,
+  `erase-missing`, `erase-again`, `redact`, `redact-whole`,
+  `redact-changed`, `redact-missing`; a redaction is a compare and set, ADR
+  0048: each change names the record it was made from, `Redaction.was`, and a
+  store refuses the whole once one changed, `SeqConflict`, `refusedChanged`,
+  `sameRecord`; a store that cannot erase where it is asked refuses with
+  nothing changed, `ErasureRefused`, as `VectorSpaces.drop` and
+  `PassageStore.erase` may); `contracts/session-index` holds one owner's
+  sessions a page at a time (ADR 0049): `SessionIndex` (`session-index.port.ts`,
+  key `@xandreed/sdk/SessionIndex`, beside `JournalStorage` as `JournalErasure`
+  is: `owned(owner, { after?, limit? })`, the header's own owner, by
+  `createdAt` then id in code points (`codePointOrder`, the UTF-8 bytes'
+  order), at most `limit` (`SESSION_PAGE` 100, `SESSION_PAGE_LIMIT` 500, any
+  other a defect), and the `SessionCursor` the next page starts after),
+  `ownedPageOf` (the page over a list of headers), and its kit
+  (`sessionIndexConformance`, `SessionIndexSubject`: `alone`, `order`,
+  `paged`, `ties`, `limit`, `default`; careless ones in its test); `erasableInProcessJournal` and
+  `erasablePostgresJournal` give it; `contracts/passages` holds documents kept as passages
+  (ADR 0047): `PassageStore` (`passages.port.ts`, key
+  `@xandreed/sdk/PassageStore`: `generation(owner)`, how many times an
+  erasure took the owner's passages out (ADR 0048); `put(owner, source, model,
+  entries, at)`, a source's passages replaced in order, whole or nothing, the
+  model kept beside each vector and an owner's vectors of one model of one
+  length, refused (`erased`) once the owner's generation is no longer `at`;
+  `nearest(owner, model, vector, { limit, sources? })` by cosine, ties by
+  source then place; `matching(owner, words, …)`, the passages holding any
+  of the words without case, more of them first, none holding none;
+  `sources(owner)`; `erase(owner, source?)`, with one more generation in the
+  same step), `PassageText` (1 to
+  `PASSAGE_LIMIT`, 4,000), `PassageSource`, `PassageEntry`, `FoundPassage`
+  (each with where the passage sits in its source's text, `offset` and
+  `length` in UTF-16 code units, `PassageOffset`, `PassageLength`, ADR 0049;
+  `passagesOf` gives `PassagePiece`s, `text.slice(offset, offset + length)`
+  the piece; the kit's `places`; Postgres at `POSTGRES_PASSAGES_LAYOUT` 4),
+  `PassagesRefused` (`text`, `vector`, `dimension`, `model`, `limit`, `erased`),
+  `PassagesUnavailable` (a defect of the caller's call), the pure
+  `passagesOf(text, { size?, overlap? })` (pieces of at most 1,000
+  characters, 100 of overlap, from a word's start where one is in the
+  overlap, else where the one before was cut at white space, else by
+  characters, ending at the last white space of their second half, never
+  half a character; options that are none a `Result` failure in words),
+  `wordsOf`, `passageOrder`, `fusedPassages` (`1 / (10 + p)` each list),
+  `checkedFind`, the use cases (`passages.usecase.ts`: `indexPassages(owner,
+  source, text, split?)`, the owner's generation read first, embedded 32 a
+  call, then put in one step at that generation;
+  `findPassages(owner, query, { limit?, pool?, sources? })`, by meaning and
+  by words fused, an `EmbedFailed` skipping the list by meaning and saying
+  why, a blank query finding nothing) and its kit
+  (`passageStoreConformance`, `PassageStoreSubject`: `replace`, `nearest`,
+  `words`, `limit`, `sources`, `owners`, `models`, `dimension`, `erase`,
+  `refused`, `generation`, `places`; it pins no words' score past more before fewer, so Postgres's
+  `ts_rank` and the store in memory pass alike);
   `contracts/knowledge` holds memory kept by a curator
   (ADR 0022) and recalled from what a conversation names (ADR 0023):
   nothing in it is a `Layer`, a listener or a tool, and it calls no model.
-  The knowledge session is the first whose
-  owner is `KNOWLEDGE_OWNER` (`plugin.knowledge`); its eight records, all
+  The knowledge session is the one at `KNOWLEDGE_SESSION` (`plugin.knowledge`,
+  ADR 0048), owned by `KNOWLEDGE_OWNER` (`plugin.knowledge`, a reserved
+  owner, so it is never branched or fed), read and created under that id and
+  never looked for in a list; its eleven records, all
   tagged `memory`, are `sourceEvent` (`plugin.knowledge.source`:
   `SourceData`, a `SourceId` `s<n>`, one or more `SourcePart`s said by the
   `user`, a `tool`, the `assistant` or the `host`, each 1 to `SOURCE_LIMIT`
@@ -272,8 +355,122 @@ imports `node:path` and must be caught.
   because the graph's `restatedEvent`, since removed, was exported beside it),
   `memoryEndedEvent` (`EndedWhy`: `changed`, `wrong` or `asked`, and what
   replaced it), `curatedEvent` and `curationFailedEvent`
-  (`plugin.knowledge.failed`), which the curation step writes;
-  `KNOWLEDGE_VOCABULARY` reads them. `USER_ENTITY` (`n1`, "the user",
+  (`plugin.knowledge.failed`), which the curation step writes,
+  `curationRetriedEvent` (`plugin.knowledge.retried`, skippable, ADR 0049:
+  `curateAgain` taking a source up, stored before it waits and asks its
+  curator, so a later curation sees it under way, `CurationRetriedData`,
+  `curationsUnderWay`), and
+  `knowledgeErasedEvent` (`plugin.knowledge.erased`, skippable, ADR 0046:
+  what stands at the place of a record an erasure took out, naming the
+  source erased at that source's own record, `KnowledgeErasedData`), and
+  `knowledgeTombstoneEvent` (`plugin.knowledge.tombstone`, skippable, ADR
+  0048: one per erasure, appended before it redacts, naming the turns it
+  takes out and the conversations it takes out whole, each conversation by
+  its key (`TombstonedTurn`, `ConversationKey`, `conversationKeyOf`: the
+  SHA-256 of the knowledge session's id and the conversation's, never the
+  conversation's id), its sources, the later sources it resets (`reset`)
+  and whether it is `whole`, `KnowledgeTombstoneData`; it decides at once:
+  every reader reads `visibleRecords(journal)`, the records less what the
+  tombstones take out and each reset source without its context, whether
+  the redaction ran or not (`knowledgeOf` folds it, `keptFrom` reads it, the
+  fold of the journal as stored is not exported), and their count is the
+  knowledge's generation); `KNOWLEDGE_VOCABULARY` reads them.
+  An owner's knowledge (ADRs 0046 and 0048) is a session of its own, read by
+  its id (`ownedKnowledgeId(owner)`: `OWNED_KNOWLEDGE_PREFIX`,
+  `plugin.knowledge/`, then `ownerKeyOf(owner)`, the SHA-256 of the owner's
+  UTF-8 bytes in hexadecimal), never found in a list; an owner is an
+  `OwnerId` (`contracts/erasure`: not blank, at most `OWNER_LIMIT`, 200, code
+  units of well-formed Unicode, never a reserved owner; `ownerIdOf` says why
+  one is none): `ownedKnowledgeSession(owner)`
+  reads it or creates it through `JournalStorage.create` under that id (its
+  header's owner `KNOWLEDGE_OWNER`, a racer's `SessionExists` the session
+  found), `ownedKnowledgeJournal(owner)` reads it and creates none, every read
+  of a knowledge session checking the store gave the session asked for, of
+  `KNOWLEDGE_OWNER` (a defect otherwise); `conversationOwner(id)` is a
+  conversation's root's owner after each `parent` (a task's is its caller's
+  person's), a session of another person than the root's, no plugin's,
+  `OwnerRefused` (`Mixed`), a root that is no `OwnerId` `NotAnOwner`, a chain
+  that goes round or past 64 a defect. An erasure has three units and no
+  lineage (ADR 0048): the owner, the conversation, the source; a branch is a
+  conversation of its own, which an erasure in the one it was cut from does
+  not reach. `eraseKnowledgeOf(owner)` appends a whole tombstone of every
+  source and turn the session held (`wholeTombstoneOf(session, journal)`),
+  then redacts, in the same turn of the owner's session, every record before
+  it but core's own, stubs and tombstones into `plugin.knowledge.erased`,
+  each source named once, at its own record, the session left as stubs so a
+  curation asked before stores nothing and no id is given again (true when
+  there was a session); `eraseConversation(session, conversation)` appends
+  a tombstone of the conversation's key (`conversationTombstoneOf`), even
+  with none of its sources held, and erases every source of it;
+  `eraseSources(session, sources)` appends the tombstone of the sources
+  (`tombstoneOf(session, journal, sources)`, over what a reader sees),
+  taking in every other source of one of their turns, and resetting every
+  later source of the same conversations (a higher turn, wherever stored);
+  each, in a turn of the session waited for as the curation step's are (a
+  session the store does not hold erases nothing), then redacts what the
+  tombstones decided and the records do not show yet (`erasureOf(journal)`):
+  taken out as `plugin.knowledge.erased`, the sources, every record naming
+  them, restatements and ends of their memories, ends whose replacement is
+  one, names of entities taken out (an entity an erased or reset source
+  made, this erasure's or an earlier one's, stays while a memory of a kept
+  source is about it), and everything a reset source's curation made before
+  the tombstone (its memories, entities, names, restatements, ends, failures
+  and `curated`, so it is `Pending` again for `curateAgain`); rewritten,
+  each reset source without its `context`, and every failed turn's end with
+  the reason `erased` (`ErasedSources`: `sources`, `reset`, `records`). An
+  erasure's turn takes its body's exit inside the turn, which ends as on
+  success, and gives its failure after it, so no turn's end keeps a failing
+  listener's or store's words. Its caller's interruption never cuts it short
+  once begun; a stop of its turn (ADR 0041: a cancel, an expiry, the plugin
+  closing) does, the body interrupted by its own plugin or refused at its
+  next read of the turn (`openJournal`, a check-then-append that stores
+  nothing, before each redaction and once after the body), and the erasure
+  fails with the stop (`NoOpenTurn` with its `stop`, `stopOf`), never a
+  defect or a success: its tombstone already decides for every reader, and
+  `finishErasures` carries out what it did not. A stop of a curation's turn
+  fails `curate` and `curateAgain` the same way, a stop between two of its
+  records refusing the rest, the source left for `curateAgain`, which keeps
+  it over what was stored before. Each redaction is a compare and set, made
+  again over the journal as it stands, eight times at most, when another
+  writer changed a record it was made from. `finishErasures(session)`
+  redacts what a failed redaction left, opening no turn when nothing is
+  left. An owned erasure's tombstone records that it owes the owner's space
+  a drop (`drop`, with the generation it read, ADR 0049), paid only by a
+  drop that began after it was stored: after each drop the tombstones read
+  just before it (`paidBy`) are marked in their own record (`dropped`, a
+  compare and set in a turn of the session; a mark that fails leaves the
+  drop owed, logged), so another erasure's drop between this one's read and
+  its tombstone pays nothing; `owedDrop(journal)` is a tombstone with
+  `drop` and no `dropped`, and `finishOwnedErasures(owner)` finishes the
+  redaction, makes the drop and marks it (`FinishedErasures`: `records`,
+  `dropped`), needing `VectorSpaces` as the owned erasures do. `curate` stores no source of a turn or a conversation a tombstone
+  names (`NOT_CURATED.tombstoned`), none into an owner's knowledge whose
+  conversation is another person's or cannot be told, told in the turn that
+  stores, by `curateAgain` too (`NOT_CURATED.otherOwner`; a source with no
+  `from` is the host's to vouch for, erased alone and resetting nothing),
+  and a new source of a later turn of a conversation an erased turn of
+  which came before without its context; a failure is stored in the
+  kernel's words (`NOT_CURATED.call`, `.reply`, `.review`), the host
+  answered with the curator's;
+  `eraseOwnedKnowledge(owner)`, `eraseOwnedConversation(owner,
+  conversation)` (which makes the owner's session first, so the tombstone is
+  held before anything of the conversation was curated) and
+  `eraseOwnedSources(owner, sources)` do the same and drop the owner's space
+  of `VectorSpaces` after, for a host that recalls by meaning, whatever came
+  of the erasure (a stop, a refused redaction: a vector is kept under its
+  sentence's text), its failure given after the drop; the fold keeps
+  an entity whose source an erasure named, lists the erased sources' ids
+  (`Knowledge.erased`) and what the tombstones left (`Knowledge.erasures`,
+  `Erasures`: their count, the generation, the turns and the
+  conversations), and `nextIds` gives no erased source's id again, nor
+  the id of an entity or memory a tombstone leaves out that is still stored
+  (`Knowledge.withheld`). A
+  curation reads its source and the generation from the journal its prompt
+  is made from, and each store checks both again: a source erased while the
+  curator was asked stores nothing (neither its records nor `failed`) and
+  answers `Failed` with `NOT_CURATED.erased`; any other erasure meanwhile
+  stores nothing either and answers `NOT_CURATED.stale`, the source left
+  pending for `curateAgain`. `USER_ENTITY` (`n1`, "the user",
   also called "I" and "me": the prompt's English) is in every fold and in no
   record. `knowledgeOf(journal)` is pure and refuses no journal (`Knowledge`:
   `KnownEntity`s with their aliases, each once; every `KnownMemory` with its
@@ -331,7 +528,23 @@ imports `node:path` and must be caught.
   source, the try and the purpose, `extract` or `review`; `CurationFailed`)
   is the host's, with its kit (`curatorConformance`, `CuratorSubject`:
   `answers`); `knowledge.usecase.ts` holds the curation step a host's
-  program calls after a turn, `curate(session, source, { review?, prompt? })`
+  program calls after a turn, `curate(session, source, { screen?, review?, prompt? })`
+  (a host's `SourceScreen` run before anything is journaled, ADR 0049: the
+  source it gives stored and curated, none storing nothing, no turn opened
+  and `NOT_CURATED.screened` answered, the source's `from` the host's
+  whatever the screen gives, and `curateAgain` screening the stored source
+  it takes up before its curator is asked; and, before its curator is asked,
+  a wait, by curation and `curateAgain` alike, while the curation of a
+  source stored before its own is under way (`curationsUnderWay`: its
+  record or a `retried` mark, unsettled, stored after the last tombstone
+  and less than `inFlight` ago, `CURATION_IN_FLIGHT` two minutes, by
+  `JournalStorage.now`), so a correction is curated with what the curation
+  before it kept, in any process, an order that holds only within
+  `inFlight` of the earlier start, never for the far end of a backlog;
+  `curateAgain` stores its `retried` mark before it asks; a replacement holds what it ends in its own record,
+  `MemoryData.replaces`, `MemoryReplaces`, one append, read by the fold,
+  `endedBy`, `keptFrom` and `erasureOf`, which rewrites it without an erased
+  memory)
   (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`): the
   source stored in a turn of its own, the curator asked (`extract`, then
   `review` unless `review: false`) outside any turn, the reply read and
@@ -340,13 +553,16 @@ imports `node:path` and must be caught.
   `plugin.knowledge.failed` (`NOT_CURATED`) and nothing else; an
   interruption stores nothing after the source, which stays `Pending`, and
   the turns that store the records are uninterruptible, and each turn waits
-  while another holds the session (`SessionBusy`), every 25 ms for up to 10
-  seconds; the source's
+  while another holds the session (`SessionBusy`) or other writers kept
+  taking its place (`Contended`, ADR 0040), every 25 ms for up to 10
+  seconds; the source's id and what a curation kept are decided where they
+  are stored (`transact`, a record at a time, another writer's knowledge
+  between two of a curation's records a defect, whatever it names); the source's
   fields are stored by name;
   `curateAgain(session, id)` takes up a source no curation kept, its try
-  one more than those that failed; `knowledgeSession` (the first by
-  creation whose owner is `KNOWLEDGE_OWNER`, created when none) and
-  `knowledgeJournal` (none created); `keptFrom(journal, source)` reads back
+  one more than those that failed; `knowledgeSession` (the session at
+  `KNOWLEDGE_SESSION`, created there through `JournalStorage.create` when
+  none, so it needs `JournalStorage`) and `knowledgeJournal` (none created); `keptFrom(journal, source)` reads back
   what a curation stored (`KeptRecords`); recall, pure, no model and no
   embedder called (`knowledge-recall.entity.functions.ts`, ADRs 0023 and 0025): `askedOf`
   (the person's last message and the turn before, by the records' names),
@@ -378,8 +594,12 @@ imports `node:path` and must be caught.
   fused by their weights (`RecallWeights`; `WORDS_WEIGHTS`, 1, 0.5 and 0,
   without it), a list of weight 0 not made, the walk still from the memories
   about a seed; `meaningTexts` (the candidates' texts, each once),
-  `meaningKey(model, text)` (the model, a line feed and the text, never an
-  id; a model's name of 1 to `MEANING_MODEL_LIMIT`, 99, characters) and
+  `meaningKey(model, text)` (the model, a line feed and the SHA-256 of the
+  text in hexadecimal, never an id or the text, ADR 0049; a model's name of
+  1 to `MEANING_MODEL_LIMIT`, 99, characters), `forgottenTexts` (the texts
+  of memories ended `asked` that no candidate holds: the owned wrapper by
+  meaning drops the owner's space at the next request when it still holds
+  one) and
   `checkedMeaningOptions` (`withKnowledge`'s, `pool` 1 to 100, 50, `weights`
   each 0 to 10, 1, 0.5 and 1.5, at least one above 0, `floor` 0 to 1 or
   none, a text under it left out of the list; `MeaningOptions`,
@@ -398,9 +618,55 @@ imports `node:path` and must be caught.
   the draft a program stores (a user message whose `from` is the task's
   session: core's `conversation.user.message` takes an optional `from`),
   the report's words (`reportText`), the limits and refusals; no kit (one
-  plugin); `contracts/inbox` holds `Inbox`, its turn function
+  plugin); `contracts/queue` holds the stored queue of input (ADR 0042):
+  `QueueId` (the host's, 1 to 200 characters), `Delivery` (`steer` or
+  `next`), `QueueInput` (`text`, `delivery`, `from?`; text alone, as a user
+  message holds, not blank and at most `INPUT_LIMIT`, 24,000 characters),
+  `queuedEvent` (`plugin.queue.queued`, `QueuedData`, tagged
+  `ui`, not skippable), stored by a note; `enqueued(id, input, { capacity })`,
+  the note's `decide` (a text blank or over the limit `QueueRefused`, in
+  words, whatever the caller's type says; a retry of the same input under its id a no-op,
+  `fresh: false`; other content `QueueConflict`; `capacity` inputs waiting,
+  `QUEUE_CAPACITY` 64, `QueueFull`); `waitingOf(journal)`, the inputs no user
+  message names in its `queued` key, in the order queued; `takenDraft`, the
+  person's message as `userMessage` makes it, naming the input (and `from`):
+  message and receipt in one record, a real `conversation.user.message`, so
+  every reader of the person's messages reads it as one; `steerable`, no tool
+  call of the open turn's last answer waiting for its result; and the use
+  case (`queue.usecase.ts`): `enqueue(session, id, input, options?)` over
+  `Sessions.note`, `takeSteers(session)` (every waiting steer, a `transact`
+  each, while `steerable`) and `takeNext(session)` (the oldest waiting input
+  as the turn's message, none while a tool call waits for its result); no
+  layer and no service; `contracts/inbox` holds `Inbox`, its turn function
   (`InboxTurn`, failing with `InboxTurnFailure`), its ticket, refusals and
-  event. A contract imports core's kernel and other contracts, never a
+  event; `contracts/feed` holds a session's records for a browser (ADR
+  0039): `Feed` (`feed.port.ts`, key `@xandreed/sdk/Feed`:
+  `frames(session, owner, after, project, { names?, live? })`, a stream
+  that fails with `FeedRefused` (`Missing`, `NotOwner`) before any frame
+  when the journal's header does not name `owner`, then sends each record
+  after the `Seq` once, in order, through the host's `FeedProjection` (an
+  Effect given the whole `StoredEvent`, its error and needs the stream's)
+  as a `FeedRecord` (`seq`, the SSE id), one `FeedReady`, the records
+  stored later and `FeedHeartbeat`s, with the host's `FeedLive` frames
+  after ready, no id, at most `LIVE_HELD` held; `FeedFailure`; `SsePeer`,
+  write, closed and end), the frames' entities (`FeedEvent`, one line,
+  never `ready`; `FeedData`, a JSON object; `FeedPayload`;
+  `FeedPayloadInvalid`; `ssePreamble`), the pure `encodeSse`, `payloadOf`
+  (a host's schema to a payload, an `undefined` field left out),
+  `afterOf` (a `Last-Event-ID` as `Option<Seq>`), `ownedBy` (a reserved
+  owner, `plugin.`, never served, ADR 0048), `refusalOf`
+  and `nextPollMs`; `feed.usecase.ts`: `ownedJournal(session, owner,
+  from?)` (the check as a read, span `feed.owned_journal`) and
+  `serveSse(frames, peer)` (nothing written before the first frame, so a
+  feed that fails before it is answered with `peer.refuse(statusOf(…))`,
+  403 for a refusal, 503 for a store out of reach, 500 otherwise; the
+  response ended once after the frames or a later failure, never for a
+  client that left; span `feed.serve_sse`), with `statusOf`, `nextWaitMs`
+  (the poll's wait cut short by a heartbeat due or the end) and
+  `FEED_PAGE` (500, the records projected and sent at a time); and
+  its kit (`feedConformance`, `FeedSubject`: a feed and the sessions over
+  its store, `waitMs`; `resume`, `order`, `names`, `live`, `owner`,
+  `heartbeat`, `later`). A contract imports core's kernel and other contracts, never a
   plugin; a plugin imports contracts and core's kernel, never another
   plugin's folder: the boundaries gate refuses both. The memory kit builds
   its checks with `contracts/conformance.entity.functions.ts`, a copy of
@@ -416,7 +682,12 @@ imports `node:path` and must be caught.
   declare, no replacement API. A plugin's layer lives in an `.adapter.ts`;
   a `.usecase.ts` and an entity's functions hold no `Layer`.
 - A plugin is a folder under `plugins/`: `journal-in-process`
-  (`inProcessJournal`), `journal-web-storage` (`webStorageJournal`: a
+  (`inProcessJournal`, and `erasableInProcessJournal`, the same with its
+  `JournalErasure` over the same map, each erasure one change of it),
+  `passages-in-memory` (`inMemoryPassages()`, rows and each owner's
+  generation in one `Ref`, a put one `Ref.modify` that checks the
+  generation, an erasure one that counts it, words compared by `wordsOf` and scored by how many of the
+  query's a passage holds), `journal-web-storage` (`webStorageJournal`: a
   branch (`fork`) written events first and its header last, the events
   taken back when a write is refused; a
   browser's `localStorage` as a value with five members, `KeyValueStore`,
@@ -472,7 +743,22 @@ imports `node:path` and must be caught.
   cut at 80 characters with what was cut counted; vectors of two lengths,
   numbers that are no vector or a model with no name throw where written),
   `vectors-in-memory` (`inMemoryVectors()`, a map in a `Ref`, each put one
-  `Ref.modify`, whole or nothing), `knowledge` (`withKnowledge({ limit?, walk?,
+  `Ref.modify`, whole or nothing; `inMemoryVectorSpaces()`, a map of such
+  stores with their generations in one `Ref`, a put's generation checked in
+  the change that keeps it, a drop one change), `knowledge`
+  (`withOwnedKnowledge` and `withOwnedKnowledgeByMeaning`, ADRs 0046 and 0048:
+  `withKnowledge` and `withKnowledgeByMeaning` over the conversation's owner's
+  knowledge (`conversationOwner`, then `ownedKnowledgeJournal`; a chain
+  `OwnerRefused` recalls nothing and logs why), the second searching the
+  owner's space of `VectorSpaces`, named `ownedKnowledgeId(owner)`, where the
+  first needs a `VectorStore`, its generation read before the journal and its
+  puts at it, a put refused as `erased` recalling nothing for the request,
+  and the query vector kept for the turn and that epoch (the space's
+  generation and the knowledge's tombstones, read again after it embeds and
+  before it answers: moved, the request reads the knowledge again, four
+  times at most, then recalls nothing; `withKnowledgeByMeaning`'s epoch is
+  the knowledge's alone); no host value
+  names the owner, so recall cannot be pointed at another's; `withKnowledge({ limit?, walk?,
   speaker?, stopWords? })`, a memory wrapper needing `Sessions`: the
   knowledge session read, none created; `recallKnowledge` over the
   conversation's journal; `knowledgeNote` of what is sent added last;
@@ -511,7 +797,22 @@ imports `node:path` and must be caught.
   until one match past the limit, a file declined or gone passed over and
   counted, `FilesUnavailable` as `SearchUnavailable`; it imports no runtime
   module), `tool-search` (`SearchFiles`, `searchTools`, `searchHandlers`:
-  `searchFiles`, at most `SEARCH_LIMIT` (50) matches) and `inbox`. `summaryMemory` takes `pointers` and reads
+  `searchFiles`, at most `SEARCH_LIMIT` (50) matches), `feed`
+  (`feed(options)`, `FeedOptions`, `FEED_TIMING`: `Feed` over
+  `JournalStorage.read(id, after + 1)` and `Core.events`, a stored
+  announcement of the session waking it through a sliding queue of one,
+  followed before the first read so a record stored while it reads is
+  not missed; between announcements a poll of `pollMs` (250) doubling to
+  `maxPollMs` (2,000) while nothing comes, for a record another process
+  stored; the first read the owner check, its records sent `FEED_PAGE` at
+  a time, then ready; a heartbeat `heartbeatMs` (15,000) after the last
+  frame of any kind, live frames included (`lastSent`, a `Ref` both sides
+  set; each wait cut short when it comes due), the end after
+  `maxDurationMs` (300,000); the host's live stream followed once the
+  owner check passed; each projected payload and live frame decoded, one
+  no feed can send failing it with `FeedPayloadInvalid`; options that are
+  none, and a `maxPollMs` over `heartbeatMs`, die where the layer is
+  built) and `inbox`. `summaryMemory` takes `pointers` and reads
   each record through `pointed` before it counts or folds. No plugin calls a model or runs a tool:
   the host's turn does, through Effect AI's `LanguageModel` and `Toolkit`
   (ADR 0004: no tool service in the kernel).
@@ -573,13 +874,141 @@ imports `node:path` and must be caught.
   the document together.
 - The session plugin stores, then publishes, and the store is the truth.
   Every `begin` reads the journal for the phase and the last place, and the
-  append of `core.session.turn.started` there is the claim: a conflict is
-  `SessionBusy`, not a storage failure, and a turn that did not open
-  (failure or defect) holds nothing. A turn's start is announced inside the
-  turn; a turn interrupted as it opened, whose body never began, has its
-  start announced by the end, before the end and within a `closeWait` of
-  its own (`Opened.announcing`, set in the start's `beforeHandOver`), so
-  a listener that holds that start cannot keep the end from the stream. A body's append of a record named under
+  append of `core.session.turn.started` there is the claim: a conflict with
+  another writer's turn is `SessionBusy`, not a storage failure, one with a
+  note (ADR 0040) has the journal read again and the claim made after it,
+  and a turn that did not open (failure or defect) holds nothing. The open
+  turn is not the journal's only writer: `note` (a check-then-append outside
+  any turn, claiming nothing, its record naming `noteTurn`'s turn, `decide`
+  called again on a conflict) and `transact` (the same inside a turn, under
+  its lock) store beside it, and a write of the turn, its end's and
+  `recover`'s end included, whose place a note took is stored after it while
+  the journal still holds the turn open; each tries eight times, then
+  `Contended` (`RETRIES` after the first try), which stored nothing, but the
+  end, which tries with no bound, yielding between tries, since the body's
+  records are stored, while each conflict follows a record past the place it
+  tried (a conflict over a journal that holds nothing past it is the store's
+  failure, the turn left open). `SessionsOptions.admit` (ADR 0045) runs
+  around the store's own append of a turn's start (`admittedStart`), before
+  a conflict is read as none, so a start that lost its place fails inside it
+  and the next try is admitted again, told the session's owner from the
+  header it read (ADR 0049); a refusal (the host's `NotAdmitted`, given to
+  the caller as `SessionRefused` `NotAdmitted`) stores and holds nothing;
+  an admission that refuses, fails or is interrupted after a
+  store outside its transaction kept the start has that start, read back from
+  the journal, closed `Abandoned` and both announced (`unadmitted`), so the
+  session is free. `SessionsOptions.claim` (ADR 0044, `holdFor` a finite
+  duration above zero, any other a defect where the layer is built) records
+  `holdFor` in each turn's start and gives the turn a `deadline`, its start's
+  `at` plus it. `expireDue`, run before `open`, `turn` and `note` (whose
+  `SessionBusy` from it is passed over) in a plugin with a claim alone,
+  reads the journal; a turn of this plugin another writer closed while its
+  body runs is closed here with that end (`closeExpired`, whose `cancelHeld`
+  finds it closed), and a turn open past the hold its start records, by the
+  store's `now`, is closed through the cancel's route (`closeTurn`, span
+  `session.expire`, outcome `Abandoned` marked `expired`); `open` and `turn`
+  first wait for an end of the session's that a holder's own write announces
+  (`endAnnounced`), and so does a note asked from outside the session
+  (`insideOf`), never one a waiting listener asks. Every write of the turn
+  (`store` and `transact`, and the end) asks the store to keep it `before`
+  the deadline (`appendAt`); refused there (`PastDeadline`, `withinClaim`),
+  the holder stores the end itself (`expire`) and closes the turn as a cancel
+  of the plugin does, in the cancel's one uninterruptible step (`closeHeld`:
+  the end stored, the turn marked closed and its body stopped, `markedClosed`,
+  the end put in line), and is refused (`NoOpenTurn`, `stop: expired`); an
+  end refused so is stored `Abandoned`, `expired`. No renewal. A cancel or an
+  expiry of this plugin's turn that finds another writer closed it, while the
+  turn's own scope has not, closes it here with that end (`closeHeld`
+  adopting it), gives false and frees the session. A stop has one cause
+  (ADR 0041, amended; `TurnStop`), recorded once on the turn (`stopped`:
+  `Turn.stop` and `closedBy`): `cancelled` or `expired` as `markedClosed`
+  closes it here, the cause of another writer's end (`stopOfOutcome`) as a
+  write finds it (`stillOpen`), and `closing` as the plugin's close begins
+  (each held turn told in the step that sets `Draining`) and as a write
+  finds the plugin gone (`goneFor`); every refusal of the turn after it says
+  it (`closedHere`, `stop`, and `began` for `turn`'s caller: false from
+  `announceStart` and `runBody`'s check, true for a body stopped running).
+  `cancel` (ADR 0041) decides in one
+  `Ref.modify` of the held sessions (each a `Hold`: the claim's own token,
+  which alone releases it, and an `Option<Opened>`, none while a turn opens
+  or a recovery or cancel runs) whether the turn is this plugin's (busy
+  while its start's waiting listeners still hear it, so the start is
+  announced once): if so, under the turn's write lock and uninterruptibly, it
+  stores the end and puts it in line, marks the turn (`cancelledHere`,
+  `closed`) and completes its `closedBy`, in one uninterruptible step, so
+  the turn's later close does nothing but wait for that end's announcement;
+  if the session is free here, it claims it, stores the end and puts it in
+  line as `recover` does; while busy here it is `SessionBusy` for a turn the
+  journal holds open. A write that finds its turn closed by another writer completes
+  `closedBy` with the cause that writer's end says (`stillOpen`), unless the turn's own
+  scope closed it (`closed` set by its end), whose `closed` a late cancel
+  leaves pending. Every event of a session the plugin stores or says (a
+  start, an append, a `transact` record, a live event, an end, a recovery's
+  or a cancel's end; never a note) is put in line in the step its store
+  answered, with no interrupt between (`appendAndEnqueue`, `enqueue`): one
+  line per session (`announcers`), each announcement a fiber of the plugin
+  that awaits the one before it, publishes, and only then lets the next
+  begin (`announceOne`); nothing else publishes a session's events. A
+  writer waits for its announcement's outcome (`heardBy`), but one inside
+  the session (`insideOf`, by the running fiber's id: the fiber running a
+  `decide`, kept in `decisions` by `deciding` under its fiber and session, or a waiting listener's own
+  fiber, core's `waitingDelivery`, whose event is in `announcing`; never a
+  fiber either forks), whose event is announced in its place with failures
+  reported; a live event a `decide` says waits in line for the lock to be
+  let go and comes before the record. Each announcement waits for its
+  listeners `listenWait` at most (`closeWait` when left out), and an end
+  (`closing`) sets the deadline of its group, `closeWait` on the monotonic
+  clock from its store: past either, the publish stops waiting (core's
+  `stopWaiting`), cutting a listener still running (interrupted, waited
+  for by nobody, reported once), and the event is handed over;
+  an end gives the claim back just before its hand-over and on settle (the
+  token guard makes the second a no-op that frees no later claim), and its
+  caller only waits. The plugin calls its store as it is and waits for the
+  answer: a store bounds its own calls, and its error means the write did
+  not happen (`JournalStorage`); there is no store bound in the plugin. Its
+  life is one `Ref` (`Life`: the phase, `Open`, `Draining` or `Gone`, the
+  held sessions, and `work`, the steps let in to write and the
+  announcements under way). A claim is refused unless `Open`, in the step
+  that claims; the close's first finalizer sets `Draining` and takes the
+  holds in one `Ref.modify`, waits `closeWait` for them, sets `Gone`, then
+  waits for `work` to come to none (`idle`), so every event in line is
+  announced before the line's scope closes. Every step that stores and
+  puts in line runs through `admitted` (let in and counted in one
+  `Ref.modify`, refused before the store once `Gone`; a turn's write, end
+  and publish first as stopped, `NoOpenTurn` with `stop: closing`,
+  `goneFor`). `create`, `fork`, `note` and `recover` are refused once
+  not `Open` (`ending`). A waiter is told an event was heard only when its
+  publish handed it over (`notAnnounced`, a defect, otherwise). A
+  cancel marks the turn closed between its store and its place in line
+  (`appendAndEnqueue`'s `marked`) and interrupts the body there
+  (`Turn.body`, `interruptUnsafe`, waited for by nobody); `turn` runs the
+  body with `runBody`, which reads `closed` and forks the body in one step
+  under the turn's lock (a child of the caller's fiber, forked masked, then
+  as interruptible as its caller), waits for the body's own end, posted
+  as it ends (`RunningBody`), never for the fibers the body started, which
+  the body's fiber then waits for, interruptibly, so they live as long as
+  on the caller's fiber (interrupted, it interrupts the body and waits for
+  its end), and is `NoOpenTurn` for a body a cancel stopped, and only for
+  it (a body its caller interrupted reports the interruption); the body's
+  phase (`RunningBody.phase`) leaves `Running` once, in one `Ref.modify`,
+  for `Returned` (its own end) or `Stopped` (a cancel or the turn's close,
+  `stopBody`), and only the one that moved it to `Stopped` interrupts its
+  fiber, so a cancel never cuts the fibers of a body that returned; the
+  plugin closes before `Core`, the order a stack over `kernel()` closes in;
+  `open`'s holder is never interrupted. The waits of an end, a cancel and
+  a recovery for the end's announcement keep how it ended (`endHeard`).
+  `create`, `fork` and a note's store are let in only while `Open`
+  (`admitted(step, true)`). A cancel said to come from a
+  waiting listener (`fromListener`) does not wait for the end's
+  announcement; every other cancel does. The start is stored, the turn
+  registered and the start put in line in one step (`claimTurn`,
+  `opening`), the last two under the turn's lock, as a live event's check
+  and place in line are (but in a decision, which holds it); the opener waits for the start, then is `NoOpenTurn` if the
+  turn was closed by then, and the body never runs. A note is announced on
+  a fiber of the plugin forked in the step that stored it, beside the line.
+  A cancel while a `transact` decides is busy; the claims of `cancel` and
+  `recover` and their releases run under `uninterruptibleMask`, only the
+  reads and waits interruptible. A body's append of a record named under
   `core.` is refused (`ReservedName`) before anything is stored. Its
   writes take one lock per open turn (`Turn.writes`): the check
   that the turn is open, the read of the last place and the store are one
@@ -589,13 +1018,14 @@ imports `node:path` and must be caught.
   `NoOpenTurn`. The lock holds the store and not the announcement, so no
   listener holds the end; each event is announced after its own store.
   The place is unknown from the moment a store is asked until it reports
-  success: a write interrupted while its store had not answered, or one
-  whose store failed after it kept the event, leaves the next write, the
-  end's included, to read the last place from the store, so the end is
-  stored after it (such an event is in the journal and was never
-  announced). Its end is stored, then announced with
-  `listenerFailures: "report"` on a fiber of the plugin bounded
-  by `closeWait`, whatever its listeners do, and the session is freed in
+  success: a write is never interrupted while its store has not answered,
+  and one whose store broke the rule (it failed after it kept the event)
+  leaves the next write, the end's included, to
+  read the last place from the store, so the end is stored after it (such
+  an event is in the journal and was never announced). Its end is stored,
+  then announced with `listenerFailures: "report"` on a fiber of the
+  plugin bounded by `listenWait` and `closeWait`, whatever its listeners
+  do (a slower one cut), and the session is freed in
   the publish's own step before the hand-over (`beforeHandOver`): events
   appended one after another reach listeners in journal order, whoever
   hears of the end in the background finds the session free (held by a
@@ -623,7 +1053,8 @@ imports `node:path` and must be caught.
   model that fails part-way, a memory that fails, what the test turn and
   a memory with a budget refuse), `plugins` (a different turn over the same
   layers; a plugin's own event and a reaction to it), `listeners` (also a
-  listener that cannot be interrupted), `unknown-records` (also a second
+  listener cut at `closeWait`, called afresh for the next turn and reported
+  once per call, and one that cannot be interrupted), `unknown-records` (also a second
   session plugin over one store, a memory swapped over one base, and a
   journal holding the record of dropped turns a memory of 0.23.0 wrote
   (ADR 0037), which the flat and summary memories pass over as another
@@ -663,7 +1094,8 @@ imports `node:path` and must be caught.
   and a review with no JSON object; a curation cut short and taken up by
   `curateAgain`; the knowledge session made once; nothing kept or named; a
   failing listener; the wrapper kit; options refused; `type-level:`
-  `withKnowledge` needs `Sessions`, `curate` `Sessions` and `Curator`),
+  `withKnowledge` needs `Sessions`, `curate` `Sessions`, `Curator` and
+  `JournalStorage`),
   `knowledge-meaning` (recall by meaning over e5-small-v2's vectors recorded
   in `fixtures/knowledge-vectors.json` by
   `scripts/record-knowledge-vectors.mjs`, through `recordedEmbedder` and
@@ -681,7 +1113,65 @@ imports `node:path` and must be caught.
   with the list off, the context `withKnowledge`'s; the wrapper kit;
   options refused; a model's name too long refused where the layer is
   built; `type-level:` the needs are `Sessions`, `Embedder` and
-  `VectorStore`), `tasks` (a task started in a turn and reported in one of
+  `VectorStore`), `knowledge-owners` (ADR 0046, over the real `sessions` and
+  `erasableInProcessJournal`, a scripted curator: two owners' conversations
+  curated into their own sessions and each request sent its owner's alone, a
+  task's session its caller's person's, an owner with none sent nothing and
+  given no session, the shared session never an owner's; an owner's session
+  made once by two at once; the shared session the one at its id, a host's
+  session under the knowledge's owner never taken for it; an owner's session
+  refused a branch (`Unbranchable`); a conversation of another person under
+  an owner's recalling nothing; a feed refusing an owner's session to a host
+  naming the knowledge's owner; an owner erased, the session left with no
+  word of it, the other as it was; a source erased, the memory it ended
+  standing again and its words nowhere; the first of three turns erased, the
+  later two reset and curated again without it; a later turn's curation that
+  copied a name seen only in the erased turn into a name of the user, the
+  name gone and the turn curated again without it; turns curated out of order,
+  the first erased, the second's context and a later turn's stored without
+  it; an owner erased while a turn of their knowledge is open, the erasure
+  waiting for it and the next curation going on; a source erased while its
+  curator is asked, the curation storing nothing, not even its failure, and
+  answering `Failed` with `NOT_CURATED.erased`; an owner erased while one is
+  asked and spoken to again, the curation asked before storing nothing and
+  the new source curated alone under a new id; ADR 0048: a curation of turn 2
+  shown turn 1, which is erased meanwhile, storing nothing of its reply
+  (`NOT_CURATED.stale`) and curated again without it; an erased turn curated
+  again under a new id refused (`NOT_CURATED.tombstoned`), a copy stored
+  before erased with it; a branch a conversation of its own, its copy of a
+  turn erased in the other curated, then erased as a conversation
+  (`eraseConversation`), no turn of it curated again, and the owner's
+  erasure taking both; a conversation erased before anything of it was
+  curated (`eraseOwnedConversation`), the owner's session made to hold the
+  tombstone and a queued curation of it refused; another person's
+  conversation refused (`NOT_CURATED.otherOwner`) and a source with no
+  conversation kept; a waiting listener of the tombstone failing with the
+  erased words, no turn's end keeping them and `finishErasures` carrying the
+  erasure out; an owner's whole erasure leaving no failed turn's reason and
+  the session taking turns after; a redaction that fails after its
+  tombstone, recall and a later curation leaving out what it erases and
+  `finishErasures` carrying it out; a new curation taking no id still stored
+  meanwhile; an erasure whose turn is cancelled while it redacts failing with
+  the stop, nothing it erases read, `finishErasures` carrying it out and the
+  next curation kept; one whose turn another plugin cancels running on,
+  nothing a later erasure took out written back, and failing with the stop,
+  as one whose redaction the store then keeps does; a stop of each turn of
+  `curate`, `curateAgain`, the erasures and `finishErasures` failing the step
+  with it, asked for once, the owner's space dropped all the same; a curator's
+  failure stored in the kernel's words and gone with its turn's reset; a
+  source taken up again after its conversation was erased refused; by
+  meaning, each owner's vectors in their own space, searched for their
+  requests alone and dropped with them, a source erased with its vectors
+  (`eraseOwnedSources`), its sentence's key gone and only what stands
+  embedded again, an owner erased while a request embeds their memories,
+  the put refused and nothing recalled, and a source erased while a request
+  embeds its message, the request reading again and sending none of it;
+  `type-level:` what the owned wrappers and the erasures need,
+  and `knowledgeSession` `JournalStorage`), `passages` (ADR 0047: a document indexed and found by meaning and by
+  words; an embedder failing a query, words alone and why; one failing the
+  passages, the source as it was; a blank query; the owner's passages
+  erased while a document is embedded, its put refused as `erased`;
+  `type-level:` every call takes an `OwnerId`, never core's `Owner`), `tasks` (a task started in a turn and reported in one of
   its own, the program's loop and the helper quoted by `docs/kernel.md`;
   the report's words; reports in the order tasks end; a failed task's
   words; cancel; the running limit and the plugin's close; `type-level:`
@@ -692,7 +1182,28 @@ imports `node:path` and must be caught.
   person's `Approval`, each quoted), `branches` (a conversation branched after its first turn
   and asked again, quoted by `docs/kernel.md`; the two stock memories, a
   summary stored before the cut, an approval for good and `readResult`
-  reading a branch as the conversation at the cut),
+  reading a branch as the conversation at the cut), `notes` (ADR 0040: a
+  conversation with notes taken beside and between its turns, by the plugin
+  that runs them and by a second one over the store, the note quoted by
+  `docs/kernel.md`; each stock memory sending what it sends without them,
+  the place a pointer names aside; `turnsOf` reading the same turns, the
+  notes among their records and one after the last turn no turn, so the
+  last turn listed is the one that ran and its `turnSource` the one the
+  conversation without notes gives;
+  a branch carrying the notes of the turns it copies; `RunningTurn`'s
+  `transact`; the person's message noted on a free session, asked by
+  `askedOf`, kept out of the summary's fold, answered by the next turn and
+  carried by a branch with it), `queue` (ADR 0042: an input queued by a
+  second plugin over the store while a turn runs, taken by that turn as a
+  steer after its call's result and sent as the person's message, read by
+  `turnsOf`, `askedOf` and `questionOf`; a retry, a conflict and a full
+  queue; two plugins queueing under one id at once, under several scheduler
+  budgets, storing it once; a steer queued between turns taken as the next turn's message; two
+  plugins draining one session, the second's turn `SessionBusy` and the
+  input taken once; a task's report queued as `next` with `from`, taken as
+  the message `taskReport` makes and passed over by recall),
+  `contracts/queue/queue.entity.functions.test.ts` (`waitingOf`, `enqueued`,
+  `takenDraft` and `steerable` as tables),
   `model-plans` (a host's loop under a plan, quoted by
   `docs/kernel.md`: a retry that answers, a failure handed to the spare, an
   answer cut after a word, each call of a turn planned anew), `approvals` (a tool that asks, quoted by `docs/kernel.md`: approved,
@@ -719,8 +1230,99 @@ imports `node:path` and must be caught.
   time; an append whose store did not report success followed by the
   end; a body's append of a `core.` record; a turn interrupted as it
   opens, also with a listener that never lets its start go; every waiting listener of the end hearing it; the end's
-  hand-over to a background listener that opens the next turn; two
-  session plugins over one store; the ids), `plugins/memory-summary/summary.adapter`
+  hand-over to a background listener that opens the next turn; a place
+  another writer's note took: a write of the turn, its claim, its end and a
+  recovery's end stored after it, eight tries then `Contended`, an end
+  taken forty times still stored and the turn closed, an end a store refuses
+  as taken with nothing past its place left open, and a note decided
+  eight times; a cancelled turn: held by another plugin over the store,
+  learning of it at its next write, its close adopting the cancel's end;
+  cancelled by its own plugin, the next turn opening while its close stores,
+  announces and frees nothing; a turn a background listener of the end
+  opened, cancelled by its plugin wherever the end's publisher is preempted;
+  a publish after the cancel refused; a waiting listener of the start
+  refused its cancel, the start heard once; a cancel cut short while a
+  listener holds the end leaving no session held; a waiting listener of a
+  body's record cancelling its turn, the end handed over after the record;
+  the host's cancel while a listener holds a record returning only once the
+  session is free, the next turn opening at once, and so a worker a
+  listener started that cancels on its own; a turn whose scope another
+  fiber closes while a listener holds its start, the start heard once and
+  before the end; the close of a turn waiting for a record whose listener
+  holds it whatever the wall clock does, bounded by one `closeWait` under a
+  clock the test moves, and its end handed over however soon `closeWait`
+  runs out under several scheduler budgets;
+  a cancel cut short at many points under several scheduler budgets, never
+  leaving the session held and its end handed over once; a cancel while the
+  turn opens, its word holding (true: the end stored as cancelled; false:
+  the turn ran and ended), the start and the end heard and handed over once
+  each, in order; a cancel by a waiting listener of the start, the body
+  never running; one whose end the store refuses leaving the turn whole; a
+  live event a `decide` says, published after the lock and before the
+  record, its waiting listener transacting, appending, noting and
+  cancelling the turn; a `decide` cancelling its own turn refused as busy; a body
+  that returned on `closed` and the host's next turn on its fiber opening,
+  under several scheduler budgets; a recovery cut short at many points
+  never leaving the session held and its end handed over once; sweeps
+  interrupting a `transact`, closing a shared scope as a cancel races the
+  opening, a cancel given a far larger scheduler budget than the opener or
+  a live event's publisher, and interrupting a recovery after its store, each at every point
+  under several budgets, every stored event handed over once, in journal
+  order, and the session freed (`streamOf`); a detached fiber of a
+  decision saying a live event at once under every small budget of its own
+  while the turn runs on, handed over before the end or refused; a decision
+  of one session transacting on another on its fiber, still its own
+  session's; a listener waiting for a worker the body started, or one it
+  forks, that writes to the turn, a
+  start listener that never returns and a listener's write inside a
+  timeout, each cut at `listenWait` and the line moving on; a slow store waited for, its append
+  stored, announced and answered; a cancel a start listener starts
+  elsewhere, the body never running once the end is in the journal however
+  late the store answers; a body a cancel finds running interrupted, and
+  one that never returns, `turn` failing `NoOpenTurn`; a turn interrupted
+  at every point never leaving its body running past its end; a turn begun
+  as the scope closes, at every point, starting whole (stored and heard) or
+  refused before its store; a decision that never returns holding no
+  close past its bounds; a create, a fork and a note that reach their store
+  as the scope begins to close refused; fibers a body starts living on
+  after its turn returns, a masked one waiting for the caller holding
+  neither the value nor the end, and one that never ends interrupted with
+  the caller's fiber, each alive after its turn returned; an append, and a
+  turn's end, whose listener hears it as the Core closes not answered as
+  heard, the defect exact, and an append whose listener then fails getting
+  the same defect; in the stock order, the plugin over `kernel()`, an
+  announcement under way at the stack's close handed over; a cancel racing
+  a body that returns as the end is stored, under every cancel budget,
+  never cutting what a body that returned started; a plugin whose
+  scope closed refusing an end, an append, a check-then-append, a publish,
+  a note, a turn, a recovery, a cancel, a create and a fork before the
+  store is asked, nothing announced (`closable`); its close publishing, in
+  order, every event in line before it answers their waiters; closed while
+  an append is under way, at every point, answering it truly (stored and
+  announced, or refused and not stored); a cancel by the holding plugin of a turn
+  another plugin closed completing `closed` at once; read back by `turnsOf`;
+  two session plugins over one store; a host's admission run around each try
+  of a start, the try a note took failing inside it, a refusal storing
+  nothing, and a refusal or a defect after the store kept the start closing
+  it as abandoned, both heard; a turn's claim on a test clock: past it,
+  another plugin's turn closing it as abandoned, the holder's write refused
+  and its `closed` completed, a holder's own write past it freeing the session
+  for the same plugin's next turn, a body under `turn` stopped by its own
+  write past it and refused as `expired` having begun, a note from outside
+  the session that expires a turn returning once its end was heard, a millisecond
+  short of it still held, writes never renewing it, an append that reaches
+  the store past it and a `transact` whose decision takes it past it storing
+  nothing past it, the hold its start records judged by a plugin of a shorter
+  claim and by one beside a turn opened with none, a holder whose turn
+  another plugin took and ran on to its end opening its own next turn, a
+  holder's expiry losing the end's place to another writer and freeing its
+  session all the same, a turn that opened while a note of the same plugin
+  read the journal free never taken from it, a waiting listener of the end taking a note that
+  never waits for that end, a writer interrupted while the store keeps the
+  end still completing `closed`, and a claim of no time or of no end refused
+  where the layer is built; a held turn told `closing` as its plugin's close
+  begins, its writes once the plugin is gone refused saying so;
+  the ids), `plugins/memory-summary/summary.adapter`
   (nothing asked while the conversation fits; a compaction folding every
   closed turn but the latest, stored once; the exact turns that compact
   over twenty, each context starting with the one before between them,
@@ -758,9 +1360,34 @@ imports `node:path` and must be caught.
   `contracts/embedder/embedder.entity.functions.test.ts`: `cosine`;
   `contracts/vector-store/vector-store.entity.functions.test.ts`: the
   refusals' words and `ranked`;
+  `contracts/vector-store/vector-spaces.conformance.test.ts`,
+  `contracts/erasure/erasure.conformance.test.ts` and
+  `contracts/passages/passages.conformance.test.ts`: each kit's ids, its
+  stock plugin passing, and a careless one for each of its own checks
+  failing it alone; `contracts/passages/passages.entity.functions.test.ts`:
+  `passagesOf` (words, no white space, characters never cut, a short text,
+  white space alone, the refusals), `wordsOf` and the fusion;
   `contracts/knowledge/knowledge.entity.functions.test.ts`: `folded` in
   several scripts, the schemas' limits, the vocabulary, and the fold as a
-  table, every passed-over record among it;
+  table, every passed-over record among it; and `erasureOf` as a table (the
+  first turn of a conversation, its later turns reset; one that ended a
+  memory; the last, its entity going; a turn of another conversation and a
+  source the journal does not hold; a source with no conversation, erased
+  alone), each redacted journal's fold and that it holds none of the erased
+  words; an entity an earlier erasure kept going with the last memory about
+  it; a later turn reset by conversation and turn, whatever the places, the
+  tombstone, `contextHeld` and `tombstoned`, a conversation kept by its key;
+  a turn kept twice erased whole; a reset turn's curation going whole (a
+  name copied from the context, a memory, what its checks dropped, its
+  failure), and what it stores after the tombstone standing; a branch a
+  conversation of its own; a conversation erased whole
+  (`conversationTombstoneOf`); the generation counted from the tombstones; a
+  tombstone deciding before any redaction for every reader
+  (`visibleRecords`, `keptFrom`); every failed turn's reason left as
+  `erased`; an owner's whole knowledge erased before its tombstone's place
+  (`wholeTombstoneOf`); an
+  erasure of 300 sources naming each once; `ownedKnowledgeId` as a SHA-256
+  and `ownerIdOf`'s refusals;
   `contracts/knowledge/knowledge-source.entity.functions.test.ts`: a turn's
   parts, `leave`, each bound, long parameters, no user message;
   `contracts/knowledge/knowledge-shown.entity.functions.test.ts`: the
@@ -786,7 +1413,7 @@ imports `node:path` and must be caught.
   `send` returns the reply's text); `testing.port.ts` holds `Label`, a
   stand-in contract for `wrapping`, and `Helper`, the contract the
   `delegate` tool of `sub-agent` needs, quoted by `docs/kernel.md`. `scripts/kernel-consumer.fixture.mjs`
-  runs the storage, sessions, memory, files, embedder and vector store kits, one turn of a host's own over a stack of layers,
+  runs the storage, sessions, memory, files, embedder, vector store, vector spaces, passage store, erasure and feed kits (the vector store's, the spaces', the passages' and the erasure's over Postgres too when `EFFERENT_TEST_POSTGRES_URL` is set), one turn of a host's own over a stack of layers,
   two messages queued with the inbox, a host's turn with tools (`toolTurn`)
   and a consumer's own contract
   composed as a layer, from the packed packages, on Node and on Bun
@@ -802,7 +1429,7 @@ that does). Each folder is a layer of its own, before `sdk-kernel`:
 `sdk-kernel-node-writer` (`writer/`, the one-writer lock the stores share),
 `sdk-kernel-node-model-spend` (`model-spend/`, the charge the model
 providers share), one per port (`journal-directory/`, `journal-sqlite/`,
-`model-openai-compatible/`, `model-anthropic/`, `embedder-openai-compatible/`, `media-directory/`, and the workspace's
+`journal-postgres/`, `vectors-postgres/`, `model-openai-compatible/`, `model-anthropic/`, `embedder-openai-compatible/`, `media-directory/`, the feed's `feed-sse/`, and the workspace's
 `files-disk/` and `shell-process/`, which import the contract they implement
 from `sdk-kernel-contracts`), which imports core's kernel
 and the folder it shares and never another port's folder, and
@@ -838,6 +1465,121 @@ the package roots.
   `application_id` (`SQLITE_APPLICATION_ID`) are checked as it opens: another
   schema, another application's database and a file that is no database are
   `Format`, left as they were.
+- `postgresJournal({ schema? })` (`journal-postgres/`, ADR 0038): a
+  `Layer<JournalStorage, JournalOpenFailed, SqlClient>` over the host's
+  `SqlClient` (`effect/sql`, read without its name transforms); it names no
+  driver, and `@effect/sql-pg` is the sdk's dev dependency for the tests and
+  the packed consumer alone. Three tables in the schema (`efferent` by
+  default; 1 to 63 lower-case letters, digits and underscores, not `pg_` at
+  the start, any other name a defect where the layer is built,
+  `schemaProblem`): `store` (one
+  `PostgresMarker` row, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), `sessions` and
+  `events`, a header and an event each JSON text through the core schemas.
+  Made, or checked, as the layer is built in one transaction under
+  `pg_advisory_xact_lock` of the schema's name, so layers built at once make
+  it once; a schema of another layout or store, a `store` table of other
+  columns (read before its rows), one with other tables and no store row, and
+  a client that is no Postgres client are `Format`, left as they were. An
+  append is one transaction (the session there, the last place the one
+  expected, the insert); a branch one too, with the SQLite store's errors in
+  its order; each of the journal's transactions (`own`) begins with
+  `BEGIN ISOLATION LEVEL READ COMMITTED` (`SqlClient.BeginTransaction`),
+  whatever the database's default, and inside the host's own transaction on
+  the same client is a savepoint of it, committed or rolled back with it;
+  `list` sorts by `byCreation` in code; `now` is the database's
+  `clock_timestamp()` (`ClockRow`), which an append reads in its own
+  transaction to stamp `at`, so every writer stamps by one clock (ADR 0043), and refuses there an append asked
+  `before` a time the stamp is at or past (`PastDeadline`, ADR 0044); with
+  `clock: "effect"` all three are Effect's `Clock` instead (ADR 0043,
+  amended). Each of its own transactions begins with `SET LOCAL
+  statement_timeout` and `lock_timeout` (`timeouts: { statement, lock }`,
+  `PostgresTimeouts`, 30 and 10 seconds; a bound that is no finite duration
+  above zero dies where the layer is built), so a call past either fails as
+  `Unavailable` having committed nothing; inside the host's transaction it
+  sets none (ADR 0038, amended). `SeqConflict` and `SessionExists`
+  need a client that names the constraint a unique violation broke, as
+  `@effect/sql-pg` does. Every `SqlError`
+  becomes a `JournalStorageError` in `storageErrorOf`: a violation of
+  `journal_place` is `SeqConflict`, of `journal_session` `SessionExists`,
+  anything else `Unavailable` (`sqlMessageOf`, the server's words too). Many
+  writers and no lock: the place's key refuses the second of two racing
+  appends, so the turn's claim holds across processes; a dead writer's turn is
+  the host's to close (`Sessions.recover`), never `recoverTurns` at start-up.
+  `erasablePostgresJournal({ schema? })` (ADR 0046, `postgres-erasure.adapter.ts`,
+  which imports the erasure contract) is the journal with its
+  `JournalErasure` built after it over the same tables, checking the store
+  row (a schema with no journal of this layout `Format`): an erase holds the
+  session's row (`FOR UPDATE`, which an append's key check waits on), then
+  deletes the session's events and header, in one transaction; a redaction holds the
+  session's row (`FOR UPDATE`), checks the places, and writes each event again
+  as its draft at its place, turn and time, all at READ COMMITTED under the
+  journal's `timeouts` (`ownTransaction`, the journal's own: a lock held past
+  them fails the call as `Unavailable`, nothing changed) and a savepoint
+  under the host's bounds inside the host's transaction, every `SqlError` `storageErrorOf`;
+  inside a host's transaction above READ COMMITTED both are refused before
+  they change anything (`ErasureRefused`, `isolation`, ADR 0048), and a
+  redaction reads its places 10,000 at a time (`REDACT_CHUNK`), under the
+  limit of parameters of one statement, in its one transaction. It gives a
+  `SessionIndex` too (ADR 0049, `postgres-session-index.adapter.ts`, the
+  store row checked by `journalMarked`): an expression index of the header's
+  owner and creation time (`sessions_by_owner_text`), each read from the
+  header's text by a regular expression, the owner left JSON-escaped, never
+  cast to `json` or `jsonb` (both refuse an escaped NUL an owner may hold),
+  made when the schema has none under the journal's advisory lock (an
+  earlier build's `jsonb` index, `sessions_by_owner`, dropped), no layout
+  change; a page one
+  statement, ordered by creation time then `convert_to(id, 'UTF8')`, never a
+  collation, one more row than the limit read to know whether more follow.
+- Vectors and passages in Postgres (`vectors-postgres/`, ADR 0047), each a
+  layer over the host's `SqlClient` and pgvector, importing the contracts it
+  implements: `postgresVectors({ schema?, space? })`
+  (`PostgresVectorsOptions`, `Layer<VectorSpaces | VectorStore,
+  IndexOpenFailed, SqlClient>`, its `VectorStore` the space `space`,
+  `default` unless named; tables `store` and `vectors`, a row a key of a
+  space with its length) and `postgresPassages({ schema? })`
+  (`PostgresIndexOptions`, `Layer<PassageStore, IndexOpenFailed, SqlClient>`;
+  `passages`, a row a passage with its owner's hash (`ownerKeyOf`, never the
+  owner's name), model, length, vector and a `simple` `tsvector` of its text
+  kept beside it). Each opens its schema
+  (`efferent_vectors`, `efferent_passages`; `indexSchemaProblem`, the
+  journal's rule) in one transaction at READ COMMITTED (`openIndex`): under a
+  database-wide advisory lock `CREATE EXTENSION IF NOT EXISTS vector` and the
+  extension's schema read, every type, operator and function qualified with
+  it (`quotedIdentifier`); then under a lock of the schema's, the tables made
+  with a `store` row (`POSTGRES_VECTORS_STORE`, `POSTGRES_PASSAGES_STORE`,
+  `POSTGRES_INDEX_LAYOUT`, 3) or checked, anything else, layouts 1 and 2 included,
+  `IndexOpenFailed` (`Format`, left as it was, never migrated; `Unavailable`
+  with the server's words, a role that may not create the extension
+  included). Every advisory lock is the two-key form under
+  `INDEX_LOCK_NAMESPACE`. A vector is passed as text (`vectorText`) and cast,
+  stored at length 1 (`unitVector`), the vector searched too. A search is
+  exact: every candidate's cosine by the database (`1 - <=>`, 0 for a vector
+  of zeros), the rows at or above the `limit`-th score read and ordered in
+  code (`bestFirst`, `passageOrder`), never by a collation; words are one
+  `OR` of `plainto_tsquery('simple', …)` ranked by `ts_rank`. Each schema
+  keeps a `generations` table (a space's name or an owner's hash, its
+  count of erasures, and its vectors' length by model, `dims`, ADR 0048). A
+  put is one transaction (a savepoint of the host's, when it is in one)
+  under the advisory lock of its space or owner (`OpenedIndex.lock`) that
+  locks the name's generation row (`holdGeneration`: `FOR UPDATE`, or an
+  insert at 0 when there is none, never a write of it but the first put's
+  length, `claimLength`) and checks the generation it carries and its
+  vectors' length against it, as the database holds it now: at REPEATABLE
+  READ a drop, or another connection's first length, since the host's
+  snapshot fails the statement, refused `erased`; whole or nothing. An
+  owner's vectors of a model keep their length until none of that model is
+  left, by an erasure or by a put that replaced a source's (released at READ
+  COMMITTED; a put in a host's snapshot keeps it), as the store in memory
+  measures its rows. A drop and an erasure first read `transaction_isolation`
+  and refuse a host's transaction above READ COMMITTED (`ErasureRefused`,
+  `isolation`, `OpenedIndex.refuseSnapshot`), then take the same lock, count
+  one more generation (its row locked, its lengths forgotten; a source's
+  erasure keeps the lengths of the models still held), then delete, in one
+  transaction, so a put not yet committed is waited for and erased; a search takes the lock
+  shared and reads its length and its scores in one transaction. A
+  database's failure is
+  `VectorsUnavailable` or `PassagesUnavailable` (`isSqlError`,
+  `indexSqlMessageOf`).
 - One writer per store (`writer/`, `holdWriter`): the store's layer takes the
   store as it is built, in a folder of holder files (`<n>.json`: pid, host,
   token, time), the highest number the holder; the next number is published
@@ -859,8 +1601,8 @@ the package roots.
   `Unreadable` (logged and named, the sessions after it recovered all the
   same; any other storage failure fails the step; ADR 0024, amended).
 - `JournalOpenFailed` (`reason`: `Held`, `Format`, `Unavailable`; `store`, the
-  path given) is the error of each store's layer; `JournalStorageError` is
-  unchanged.
+  path given, or the Postgres schema) is the error of each store's layer;
+  `JournalStorageError` is unchanged.
 - The model providers (ADR 0026), each a `Layer<LanguageModel, never,
   ModelSpend>` over `fetch` (`FetchHttpClient`; a test gives its own with
   `FetchHttpClient.Fetch`) that charges the ledger in context when the layer
@@ -868,13 +1610,62 @@ the package roots.
   its own that imports the shared charge
   (`model-spend/`, `sdk-kernel-node-model-spend`) and never the other's
   folder: `openAiCompatibleModel` (`model-openai-compatible/`,
-  `OpenAiCompatibleOptions`): chat completions, streamed, on its own wire
+  `OpenAiCompatibleOptions`): chat completions on its own wire
   (`chat-wire.entity.ts` and its functions, written again from the learn
   track's gateway wire; `@effect/ai-openai` speaks the Responses API alone),
   one adapter for OpenAI, Gemini's OpenAI-compatible endpoint and the
-  gateway, a host's body fields given opaque (`extra`) and a field a request
-  is made of refused; a user's file part and a structured answer are refused
-  before they are sent. `anthropicModel` (`model-anthropic/`,
+  gateway. `streamText` streams: text as it comes, each call's parameters as
+  `tool-params-start`, `-delta` (each piece, an empty one passed over) and
+  `-end` under the id the call is then handed on with whole (its own, or
+  `call_<index>` fixed at its start), in the order the model asked;
+  `generateText` and `generateObject` (through it) send one request with no
+  `stream` and read the `chat.completion` whole (`WireCompletion`,
+  `wholeAnswer`): its usage reported to the charge and its finish to the
+  span first, a body that holds `{ error }`, is no completion or has no
+  choice failed (worth another try), an answer cut at its cap
+  (`finish_reason: "length"`), whatever it holds, failed as an
+  `UnknownError`, not worth another try; its headers come once the answer is
+  made, so `timeouts.whole` (`OpenAiCompatibleTimeouts`, five minutes by
+  default, `WHOLE_TIMEOUT`) bounds it from the request to the body read, on
+  a client with no header wait of its own, while `response` and `idle` stay
+  the stream's (a stream cut at its cap after some words ends with finish
+  `length`; one cut before any word fails, `streamRefusal`). The model's
+  refusal (`refusal`, in a message or a stream's deltas) and
+  `finish_reason: "content_filter"` fail as a `ContentPolicyError` with the
+  refusal's words, on both paths. A structured answer is asked for by its schema as
+  `response_format: { type: "json_schema", json_schema: { name, strict: true,
+  schema } }` (`responseFormatOf`; `name` the object's name in letters,
+  digits, `_` and `-`, at most 64), the schema and the answer's decoding both
+  by Effect AI's `OpenAiStructuredOutput.toCodecOpenAI` (the layer's
+  `codecTransformer`), and a schema it cannot make strict (a root that is no
+  object, a union at the root) refused with `UnsupportedSchemaError` before
+  anything is sent; the stream sends the same field when asked, though
+  Effect AI's `streamText` never asks it. A user's image (`image/*`) is an
+  `image_url` part, its address as it is or its bytes as a `data:` URL
+  labelled with the part's type (`image/*` by its own `data:` URL's type or
+  its first bytes: PNG, JPEG, GIF, WebP), and a
+  PDF's bytes a `file` part (`filename`, `file_data` as a `data:` URL: chat
+  completions take no PDF by address and no other file type), each file at
+  most `OPENAI_COMPATIBLE_FILE_LIMIT` bytes (20 MiB, bytes or base64 text); a
+  message of text alone is still sent as a string; any other file, a PDF by
+  address, a `data:` URL that is not base64, an `image/*` of no known type
+  and a file over the bound are refused in words before anything is sent.
+  Every value of the body is decoded as JSON first (`jsonOf`, `jsonText`): a
+  tool's schema, a call's parameters, a result or a host's field that is no
+  JSON is refused in words, never sent as a stand-in. A call the provider
+  named no id for is `call_<index>`, with `_<n>` when another call has that
+  id (`freshId`). Body fields
+  given opaque come from the layer's `extra` and, per call, from
+  `OpenAiCompatibleRequest` (`openai-compatible-request.port.ts`, key
+  `@xandreed/sdk/node/OpenAiCompatibleRequest`, a `Context.Reference` read as
+  each call is sent, `{ body? }`, `OpenAiCompatibleRequestOptions`), its
+  fields over `extra` one level deep: Effect AI's `ProviderOptions` carries
+  no option of a provider's per call, and its own Anthropic provider reads a
+  context service the same way. A field a request is made of
+  (`REQUEST_FIELDS`, with `n` and `best_of`, which would bill several answers
+  for one hold), in either, is refused (`requestBody`), and the hold is
+  the body's size, files included (an image by address is not counted: the
+  provider fetches it). `anthropicModel` (`model-anthropic/`,
   `AnthropicOptions`): Effect AI's Anthropic provider, the only layer here
   that names a provider package (`@effect/ai-anthropic`), its client's two
   sends wrapped by the charge, prompt caching by the API's top-level
@@ -941,6 +1732,30 @@ the package roots.
   each, unless the host gives its own.
   `scripts/kernel-consumer.fixture.mjs` runs the kit over a local server
   and a call the cap refuses, on Node and on Bun.
+- A feed's SSE peer (ADR 0039): `sseNodePeer(response, { headers?,
+  writeTimeout?, acceptEncoding? })` (`feed-sse/`, `SseNodePeerOptions`,
+  `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`), the
+  contract's `SsePeer` over a `node:http` response, importing the feed
+  contract alone: the status and headers written with the first chunk
+  (or the end), never before; `refuse(status)`, a response nothing was
+  written to answered with the status alone; the client gone on the
+  response's `close` (Node) or its socket's (Bun, which never closes a
+  response whose client left), a pipelined response with no socket yet
+  not gone and listening on the socket it is given (`socket`), every
+  listener off once the response finishes; a write not taken within
+  `writeTimeout` (2 seconds) drops the client; with `acceptEncoding`,
+  Brotli (text mode, quality 5) or gzip piped into the response, flushed
+  after every write, `content-encoding` and `vary: accept-encoding`.
+  Tests: `feed-sse/*.test.ts` (a `node:http` server serving `serveSse`
+  over it, the region `docs/kernel.md` quotes: a client that names record 2
+  gets record 3 and ready, no cursor the whole journal, another owner a
+  403 with nothing of the feed written, a projection failing during the
+  catch-up a 500, gzip and Brotli read as each frame comes, a client that
+  leaves stopping the serving; over a fake response that finishes without
+  closing, no listener left on its socket, a pipelined response not gone
+  until its socket closes, and `refuse`; the coding table), and
+  `scripts/kernel-consumer.fixture.mjs`
+  serves a feed the same way on Node and on Bun.
 - The media store in a folder (ADR 0034): `directoryMedia({ directory,
   maxBytes? })` (`media-directory/`, `DirectoryMediaOptions`), `MediaStore`
   over `node:fs`, importing the media contract alone: `media.json`
@@ -990,7 +1805,63 @@ the package roots.
   sessions kit; a reopen; a torn tail left out and cut; a damaged line; the
   directories refused; file names), `journal-sqlite/*.test.ts` (the kits; a
   process killed inside an uncommitted insert; the databases refused),
-  `writer/*.test.ts` (the verdict table; on each store, a second process
+  `journal-postgres/*.test.ts` (against `EFFERENT_TEST_POSTGRES_URL`, a
+  fresh schema per check, skipped on a workstation without it and failing in
+  CI without it: the kits, `reopens` over two pools; an append whose place
+  another connection's uncommitted insert holds, refused by the key as
+  `SeqConflict` once that commits; two stacks, each on its own pool, whose
+  reads are held until both read the journal free, racing to open a turn of
+  one session: one opens it, the other is `SessionBusy`, one start stored;
+  four layers built at once over a new schema; those three under the
+  database's default and under a default of REPEATABLE READ and of
+  SERIALIZABLE (each client's `default_transaction_isolation`, checked
+  first); an append inside the host's transaction on the same client,
+  unseen by another connection until the host commits, and gone when the
+  host rolls back; the schemas refused, left as they were; rows that do not decode; the region `docs/kernel.md` quotes;
+  an append stamped with the database's clock under a writer's clock pinned
+  at 0 (ADR 0043); several instances of a host, each a pool, a `Core` and a
+  session plugin of its own over one schema (`instance`): turns counted in
+  the host's own table in the transaction of each start, the last allowance
+  spent and the next turn `NotAdmitted`, and a host that refuses after the
+  start rolling the start back with its transaction (ADR 0045); one turn of
+  a session at a time across them, a cancel by the one that does not hold it
+  reaching the holder at its next write; a turn past its claim by the
+  database's clock, the other instance's turn and the holder's write racing:
+  one abandoned end, nothing of the turn stamped past its claim, the holder's
+  write refused and its `closed` completed, the other's turn opened (ADR
+  0044); a live feed on one instance
+  following what another writes, by its poll; and,
+  with no database, `storageErrorOf` as a table, the schema names and a
+  client that is no Postgres client refused with nothing sent;
+  `postgres-erasure.adapter.test.ts`: the erasure kit, a schema with no
+  journal refused, an owner's first source erased (its turn the second's
+  context) and then the owner, counted by the database: no row of the
+  knowledge session holds their words, and its session row stays with its
+  stubs; an erase while another connection's append is uncommitted waiting
+  for it and erasing it too; an erase and a redaction whose session's row
+  another connection holds past a lock bound of 200 milliseconds failing as
+  `Unavailable` with nothing changed), `vectors-postgres/*.test.ts` (the same database and
+  rules, helpers in `postgres.testing.ts`: the store's kit and the spaces'
+  kit; a vector of zeros scoring 0 and a dropped space leaving no row; a drop
+  while a host's transaction holds the store's own put into the space,
+  uncommitted, waiting for it and dropping what it put; a put in a host's
+  REPEATABLE READ transaction refused `erased` when another connection
+  dropped the space since it began, at the first drop and a later one, and
+  kept when another connection only put; numbers near a float's limit
+  scoring a finite cosine; a layout-1 schema refused; a second length
+  refused at REPEATABLE READ when another connection's first vector came
+  after the snapshot, for spaces and passages; a model's length kept while a
+  passage of it is held; the lock tests waiting for the drop's or erasure's
+  own advisory lock; four
+  layers built at once making the schema once; a journal's, a passages' and
+  another schema refused, left as they were; the passages' kit; a document
+  indexed and found by meaning and by Postgres's words, then erased by source
+  and by owner with no row left; an erasure while a host's transaction holds
+  a put of the owner waiting for it and erasing what it put; the REPEATABLE
+  READ put refused after an erasure; no row or generation holding an owner's
+  name; with no database, the schema names, a
+  vector's text and a client that is no Postgres client refused with nothing
+  sent), `writer/*.test.ts` (the verdict table; on each store, a second process
   refused and the store taken over once the first is killed, a process
   refused while this one holds it; two handles of one process; another
   machine's holder, a stale one with this process's id, a file that names
@@ -1005,10 +1876,17 @@ the package roots.
   `--unreleased`, the one fixture `--force` may replace): each fixture of
   today's `JOURNAL_FORMAT` decodes record by record with today's
   definitions, holds a tool call, an approval for good, a remembered fact, a
-  summary and curated knowledge, each read back by its fold, and is read back
+  summary and curated knowledge, each read back by its fold (the development
+  fixture also an owner's knowledge over an erasable store: a curation tried
+  again, `plugin.knowledge.retried`, and an owned erasure's tombstone with
+  the drop it owed marked paid, ADR 0049), and is read back
   as it is from a directory journal it is written into, a new turn opening on
   each session and the summary memory building from the stored summary
-  without asking for a new one; a journal of another format is refused where
+  without asking for a new one; the development fixture's cancelled end
+  (ADR 0041) is read by a copy of 0.24.0's schema as an interrupted turn,
+  and 0.24.0's interrupted end by today's, and its taken input's user
+  message (ADR 0042) by a copy of 0.24.0's as the person's message, and its claimed turn's start (ADR 0044, its
+  `holdFor`) by a copy of 0.24.0's as a start, 0.24.0's start read by today's as one that never expires; a journal of another format is refused where
   a turn would open (`FormatMismatch`), passed over by `recoverTurns`, and
   left byte for byte, never migrated. Keep released fixtures byte-identical
   to their release tags. The engine of earlier releases kept its own journals
@@ -1025,14 +1903,28 @@ the package roots.
   the cache's shares, each failure's reason, a stream cut, an interruption,
   a connection refused, the timeouts, the cap and a missing price refusing
   before anything is sent, an answer asked for whole, and a kernel host's
-  turn with `modelAnswer` and `callTool`), and `models.test.ts` (the region
+  turn with `modelAnswer` and `callTool`; the OpenAI-compatible one's also
+  an answer asked for whole in one request with no stream, its failures (no
+  choice, a cut at its cap as text and as an object, a refusal, a content
+  filter, its span told how it finished), its `whole` wait (headers past
+  `response` answered, headers and a body that do not come in time), a
+  connection refused and an interruption, a streamed refusal, filter and
+  cut after words, a structured answer's strict schema and its decoded value,
+  the same field on the stream's body, an image's and a PDF's parts (an
+  `image/*` labelled by its `data:` URL and by its bytes), each file and
+  every value that is no JSON refused in words, `n` refused, a call's own
+  body fields over `extra` and a reserved one refused, the tool-params
+  parts in order with the calls unchanged, two calls interleaved by index
+  and ids made that never repeat another's, and `onToolParams` in the host's
+  turn), and `models.test.ts` (the region
   `docs/kernel.md` quotes: the gateway's model under a ledger capped at
   five cents) and `first-program.test.ts` (the first program the README,
   getting started and the pending release notes quote, run twice over one
   folder on a fake `fetch`, the second run going on with the first's
   conversation; its copies pinned). `scripts/kernel-consumer.fixture.mjs` runs one call of each
   over a local HTTP server, one the cap refuses and one to a closed port,
-  released, on Node and on Bun. The workspace's: `files-disk/*.test.ts` (the
+  released, and one OpenAI-compatible call answered whole with its own body
+  field, on Node and on Bun. The workspace's: `files-disk/*.test.ts` (the
   files kit, the search kit over it, and each disk case: links out of the
   root, text that is not UTF-8 and a byte-order mark, the bound, what a
   listing passes over, a whole write that keeps its mode, a file the system
@@ -1089,9 +1981,10 @@ the package roots.
 - The kernel is the package's `src` (ADR 0036): its root entry is `@xandreed/sdk`, its Node entry
   `@xandreed/sdk/node`. `quality/exports-have-consumers` runs on both (`CURATED_ENTRIES`): each export is imported by another package, a script or a doc code block, or
   is tagged `@public` at its declaration.
-- `@xandreed/sdk` (`src/index.ts`): the workflow contracts (memory's: `Memory` (`MemoryFailure`), `memoryConformance` (`MemorySubject`), `memoryWrapperConformance` (`MemoryWrapperSubject`), `Tokens`, `estimateTokens`, `estimateContext`, `messageText`, `promptMessage`, `paired`, `hostNote`, `framed`, `clipTo`, `clippedMarker`, `questionOf`, `OverBudget`, `isOverBudget`, `InvalidBudget`, `pointed` (`PointerOptions`), `resultText`, `ResultPage`, `READ_RESULT`, `READ_RESULT_PAGE`; the tool call's: `CurrentTurn`, `callTool` (`ModelToolCall`, `ToolNeeds`, `OwnTools`), `SentWhole`, `planned`, `retryable`, `AnswerCut`, `attemptEvent` (`AttemptData`), `turnsOf` (`TurnRead`, `StepRead`, `CallRead`, `ResultRead`, `MessageRead`, `ClosedRead`), and the tool `ReadResult` with its handler `readResult`; asking before acting: `Approval`, `approve`, `approveIn`, `grantsOf`, `ApprovalRequest`, `Decision`, `DecidedData`, `decidedEvent`, `APPROVAL_REFUSED` (`ApprovalRefusal`, the type `approve` fails with), `DETAIL_LIMIT`, and the wrapper `autoApprove`; skills: `defineSkill` (`Skill`, `SkillOptions`), `SkillId`, `catalogue`, `loadedOf`, `LoadedSkill`, `LOAD_SKILL`, the tool `LoadSkill`, and `skills(base, ...skills)` (`SkillSet`, `SkillTools`, `Offered`, `OwnSkills`), the one value over a host's tools and skills; the facts': `Fact`, `FactId`, `FactText`, `FACT_LIMIT`, `FACTS_OWNER`, `learnedEvent` (`LearnedData`), `forgottenEvent` (`ForgottenData`), `factsOf`, `relevant`, `factsNote`, `REMEMBER_FACT`, `FORGET_FACT`, `RememberedFact`, `FactsOptions`, and from the plugin the tools `RememberFact` and `ForgetFact`, `factTools`, `factHandlers`, `memorySession`, `rememberedFacts` and `withFacts`; the summary's: `Summarizer`, `SummaryFailed`, `summarizerConformance` (`SummarizerSubject`); what the UI shows: `View`, `TextView`, `ListView`, `TableView`, `CardView`, `ViewId`, `ViewData`, `viewEvent`, `showView`, `ProgressData`, `progressEvent`, `viewsOf` (`Shown`); the inbox's: `Inbox`, the types `InboxTurn`, `InboxTurnFailure` and `Queued`, `Ticket`, `InboxRefused`, `InboxClosed`, `inboxQueuedEvent` and its data), and the stock plugins, each a layer, with what a host needs beside them: `inProcessJournal`, `sessions` (`SessionsOptions`), `flatMemory`, `flatMemoryWith` (`FlatOptions`), `summaryMemory` (`SummaryOptions`, `summarizedEvent` and its data `SummarizedData`), `scriptedModel` (`ModelScript`, `ScriptedAnswer` with its `Calls` answer and its `Fails`, worth another try or not, before anything or after some pieces, `ScriptedCalls`), the model that follows a script, for kits and tests, the inbox: `inbox`, `inboxOf` (`InboxOptions`), and the workspace: `Files`, `FilePath`, `workspacePath`, `Expected`, `FileNotFound`, `FileChanged`, `FilesRefused`, `FilesUnavailable`, `FilePage`, `FileList`, `FileWritten`, `WrittenData`, `writtenEvent`, `FILE_PAGE`, `WRITE_LIMIT`, `LIST_LIMIT`, `PATH_LIMIT`, `READ_FILE`, `LIST_FILES`, `WRITE_FILE`, `EDIT_FILE`, `filesConformance` (`FilesSubject`), `inMemoryFiles`, and the tools `ReadFile`, `ListFiles`, `WriteFile`, `EditFile` with `fileTools` and `fileHandlers`, a shell: `Shell`, `RunRequest`, `Ran`, `RunEnded`, `ShellRefused`, `ShellUnavailable`, `CommandRun`, `RUN_COMMAND`, `COMMAND_TIMEOUT_LIMIT`, `shellConformance` (`ShellSubject`), `scriptedShell` (`ScriptedRun`), and the tool `RunCommand` with `shellTools` and `shellHandlers`, search: `Search`, `SearchQuery`, `SearchMatch`, `Found`, `PatternInvalid`, `PatternProblem`, `SearchUnavailable`, `LINE_SHOWN`, `LINE_BEFORE`, `PATTERN_LIMIT`, `SEARCH_LIMIT`, `SEARCH_FILES`, `searchConformance` (`SearchSubject`), `filesSearch` (`FilesSearchOptions`), and the tool `SearchFiles` with `searchTools` and `searchHandlers`, ranking by meaning: `Embedder`, `EmbedAs`, `EmbedFailed`, `Vector`, `cosine`, `embedderConformance` (`EmbedderSubject`), `recordedEmbedder` (`RecordedOptions`, `RecordedVectors`), `VectorStore`, `VectorKey`, `VectorEntry`, `Scored`, `SearchOptions`, `RefusedBecause`, `VectorsRefused`, `VectorsUnavailable`, `KEY_LIMIT`, `vectorStoreConformance` (`VectorStoreSubject`) and `inMemoryVectors`, knowledge kept by a curator: `Curator`, `CurationJob`, `CurationFailed`, `curatorConformance` (`CuratorSubject`), the ids and texts `SourceId`, `EntityId`, `MemoryId`, `USER_ENTITY`, `USER_NAME`, `USER_ALIASES`, `EntityName`, `EntityKind`, `ENTITY_KINDS`, `ENTITY_NAME_LIMIT`, `MemoryText`, `MemoryKind`, `MemoryDay`, `MEMORY_LIMIT`, `Quote`, `QUOTE_LIMIT`, `SourceText`, `SOURCE_LIMIT`, `SourceContext`, `CONTEXT_LIMIT`, `SaidBy`, `SourcePart`, `SourceCall`, the records `sourceEvent` (`SourceData`), `entityEvent` (`EntityData`), `aliasedEvent` (`AliasedData`), `memoryEvent` (`MemoryData`), `memoryRestatedEvent` (`MemoryRestatedData`), `memoryEndedEvent` (`MemoryEndedData`, `EndedWhy`), `curatedEvent` (`CuratedData`, `Dropped`, `DROPPED_SHOWN`), `curationFailedEvent` (`CurationFailedData`), `KNOWLEDGE_OWNER`, `KNOWLEDGE_VOCABULARY`, `KNOWLEDGE_PROMPT`, `KNOWLEDGE_CHECKS`, the fold `knowledgeOf` (`Knowledge`, `KnownEntity`, `KnownMemory`, `Ended`, `KnownSource`, `SourceState`), `standing`, `endedBy`, `nextIds` (`NextIds`), `folded`, `sourceText`, `turnSource` (`TurnSource`, `TurnSourceOptions`, `TURN_MESSAGE_SHOWN`, `TURN_RESULT_SHOWN`), `shownFor` (`ShownKnowledge`, `ShownLimits`, `SHOWN_LIMITS`), `curationPrompt` (`CurationOptions`), `reviewPrompt`, `curationOf` (`ReadCuration`, `Curation`, `CurationRef`), `staged` (`Staged`, `About`), `draftsOf`, the curation step `curate` and `curateAgain` (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`, `NOT_CURATED`), `knowledgeSession`, `knowledgeJournal`, `keptFrom` (`KeptRecords`), recall from the knowledge: `askedOf` (`Asked`), `seedsOf` (`Seed`, `SeedWay`), `keywordScores` (`ScoredMemory`), `recallKnowledge` (`KnowledgeRecall`, `FusedMemory`, `ListPlace`, `WalkedMemory`, `Bridge`, `SentMemory`), `knowledgeNote`, `knowledgeRecalledOf`, `knowledgeRecalledEvent` (`KnowledgeRecalledData`, `RecalledWhy`), `checkedKnowledgeOptions` (`KnowledgeOptions`, `KnowledgeRecallOptions`, `KNOWLEDGE_RECALL`), `KNOWLEDGE_SHOWN`, `ASKED_SHOWN`, `BEFORE_SHOWN`, and the wrapper `withKnowledge`; found by meaning too: `RecallWeights`, `WORDS_WEIGHTS`, `ByMeaning`, `FoundText`, `MeaningPlace`, `meaningTexts`, `meaningKey`, `MEANING_MODEL_LIMIT`, `SKIPPED_SHOWN`, `checkedMeaningOptions` (`MeaningOptions`, `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`) and the wrapper `withKnowledgeByMeaning`, and background tasks: `Tasks`, `TaskReports`, `TaskId`, `TaskReport`, `TaskOutcome`, `StartedTask`, `TaskRefused`, `TasksOptions`, `taskReport`, `TASKS_OWNER`, `TASK_LIMIT`, `REPORT_LIMIT`, `DEFAULT_RUNNING`, `START_TASK`, `CANCEL_TASK`, `tasks` (`TaskRun`), and the tools `StartTask`, `CancelTask` with `taskTools` and `taskHandlers`. No loop and no tool service: the host writes its turn over these, core's conversation records and Effect AI's `Toolkit` (ADRs 0003 and 0004). A first cut: it changes as the parts it leaves out return.
-- `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`) and `JournalOpenFailed` (`OpenRefusal`); the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.
+- `@xandreed/sdk` (`src/index.ts`): the workflow contracts (memory's: `Memory` (`MemoryFailure`), `memoryConformance` (`MemorySubject`), `memoryWrapperConformance` (`MemoryWrapperSubject`), `Tokens`, `estimateTokens`, `estimateContext`, `messageText`, `promptMessage`, `paired`, `hostNote`, `framed`, `clipTo`, `clippedMarker`, `questionOf`, `OverBudget`, `isOverBudget`, `InvalidBudget`, `pointed` (`PointerOptions`), `resultText`, `ResultPage`, `READ_RESULT`, `READ_RESULT_PAGE`; the tool call's: `CurrentTurn`, `callTool` (`ModelToolCall`, `ToolNeeds`, `OwnTools`), `aroundTools` (`ToolWrapper`, `WrappedToolCall`), `SentWhole`, `planned`, `retryable`, `AnswerCut`, `attemptEvent` (`AttemptData`), `turnsOf` (`TurnRead`, `StepRead`, `CallRead`, `ResultRead`, `MessageRead`, `ClosedRead`), and the tool `ReadResult` with its handler `readResult`; asking before acting: `Approval`, `approve`, `approveIn`, `grantsOf`, `ApprovalRequest`, `Decision`, `DecidedData`, `decidedEvent`, `APPROVAL_REFUSED` (`ApprovalRefusal`, the type `approve` fails with), `DETAIL_LIMIT`, and the wrapper `autoApprove`; skills: `defineSkill` (`Skill`, `SkillOptions`), `SkillId`, `catalogue`, `loadedOf`, `LoadedSkill`, `LOAD_SKILL`, the tool `LoadSkill`, and `skills(base, ...skills)` (`SkillSet`, `SkillTools`, `Offered`, `OwnSkills`), the one value over a host's tools and skills; the facts': `Fact`, `FactId`, `FactText`, `FACT_LIMIT`, `FACTS_OWNER`, `learnedEvent` (`LearnedData`), `forgottenEvent` (`ForgottenData`), `factsOf`, `relevant`, `factsNote`, `REMEMBER_FACT`, `FORGET_FACT`, `RememberedFact`, `FactsOptions`, and from the plugin the tools `RememberFact` and `ForgetFact`, `factTools`, `factHandlers`, `memorySession`, `rememberedFacts` and `withFacts`; the summary's: `Summarizer`, `SummaryFailed`, `summarizerConformance` (`SummarizerSubject`); what the UI shows: `View`, `TextView`, `ListView`, `TableView`, `CardView`, `ViewId`, `ViewData`, `viewEvent`, `showView`, `ProgressData`, `progressEvent`, `viewsOf` (`Shown`); the inbox's: `Inbox`, the types `InboxTurn`, `InboxTurnFailure` and `Queued`, `Ticket`, `InboxRefused`, `InboxClosed`, `inboxQueuedEvent` and its data), and the stock plugins, each a layer, with what a host needs beside them: `inProcessJournal`, `sessions` (`SessionsOptions`: `closeWait`, `mintId`, a host's `admit` of a turn around its start and a `claim` that expires, ADRs 0044 and 0045), `flatMemory`, `flatMemoryWith` (`FlatOptions`), `summaryMemory` (`SummaryOptions`, `summarizedEvent` and its data `SummarizedData`), `scriptedModel` (`ModelScript`, `ScriptedAnswer` with its `Calls` answer and its `Fails`, worth another try or not, before anything or after some pieces, `ScriptedCalls`), the model that follows a script, for kits and tests, the inbox: `inbox`, `inboxOf` (`InboxOptions`), and the workspace: `Files`, `FilePath`, `workspacePath`, `Expected`, `FileNotFound`, `FileChanged`, `FilesRefused`, `FilesUnavailable`, `FilePage`, `FileList`, `FileWritten`, `WrittenData`, `writtenEvent`, `FILE_PAGE`, `WRITE_LIMIT`, `LIST_LIMIT`, `PATH_LIMIT`, `READ_FILE`, `LIST_FILES`, `WRITE_FILE`, `EDIT_FILE`, `filesConformance` (`FilesSubject`), `inMemoryFiles`, and the tools `ReadFile`, `ListFiles`, `WriteFile`, `EditFile` with `fileTools` and `fileHandlers`, a shell: `Shell`, `RunRequest`, `Ran`, `RunEnded`, `ShellRefused`, `ShellUnavailable`, `CommandRun`, `RUN_COMMAND`, `COMMAND_TIMEOUT_LIMIT`, `shellConformance` (`ShellSubject`), `scriptedShell` (`ScriptedRun`), and the tool `RunCommand` with `shellTools` and `shellHandlers`, search: `Search`, `SearchQuery`, `SearchMatch`, `Found`, `PatternInvalid`, `PatternProblem`, `SearchUnavailable`, `LINE_SHOWN`, `LINE_BEFORE`, `PATTERN_LIMIT`, `SEARCH_LIMIT`, `SEARCH_FILES`, `searchConformance` (`SearchSubject`), `filesSearch` (`FilesSearchOptions`), and the tool `SearchFiles` with `searchTools` and `searchHandlers`, ranking by meaning: `Embedder`, `EmbedAs`, `EmbedFailed`, `Vector`, `cosine`, `unitVector`, `embedderConformance` (`EmbedderSubject`), `recordedEmbedder` (`RecordedOptions`, `RecordedVectors`), `VectorStore`, `VectorKey`, `VectorEntry`, `Scored`, `SearchOptions`, `RefusedBecause`, `VectorsRefused`, `VectorsUnavailable`, `KEY_LIMIT`, `vectorStoreConformance` (`VectorStoreSubject`) and `inMemoryVectors`, spaces of vectors (ADR 0047): `VectorSpaces`, `SpaceName`, `KeyPage`, `KeysRequest`, `KEYS_PAGE_LIMIT` (ADR 0049), `vectorSpacesConformance` (`VectorSpacesSubject`) and `inMemoryVectorSpaces`, erasure (ADR 0046): `JournalErasure`, `Redaction`, `Generation`, `OwnerId`, `OWNER_LIMIT`, `ownerIdOf`, `ownerKeyOf` (ADR 0048), `ErasureRefused`, `redactedEvent`, `journalErasureConformance` (`JournalErasureSubject`) and `erasableInProcessJournal`, one owner's sessions (ADR 0049): `SessionIndex`, `SessionCursor`, `SessionPage`, `SessionPageRequest`, `SESSION_PAGE`, `SESSION_PAGE_LIMIT`, `ownedPageOf`, `codePointOrder`, `sessionIndexConformance` (`SessionIndexSubject`), passages (ADR 0047): `PassageStore`, `PassageText`, `PASSAGE_LIMIT`, `PassageSource`, `PassageEntry`, `FoundPassage`, `PassageSearch`, `PassagesRefused` (`PassagesRefusedBecause`), `PassagesUnavailable`, `passagesOf` (`PassageSplit`), `passageOrder`, `indexPassages`, `findPassages` (`FindPassagesOptions`, `FoundPassages`, `FusedPassage`), `passageStoreConformance` (`PassageStoreSubject`) and `inMemoryPassages`, knowledge kept by a curator: `Curator`, `CurationJob`, `CurationFailed`, `curatorConformance` (`CuratorSubject`), the ids and texts `SourceId`, `EntityId`, `MemoryId`, `USER_ENTITY`, `USER_NAME`, `USER_ALIASES`, `EntityName`, `EntityKind`, `ENTITY_KINDS`, `ENTITY_NAME_LIMIT`, `MemoryText`, `MemoryKind`, `MemoryDay`, `MEMORY_LIMIT`, `Quote`, `QUOTE_LIMIT`, `SourceText`, `SOURCE_LIMIT`, `SourceContext`, `CONTEXT_LIMIT`, `SaidBy`, `SourcePart`, `SourceCall`, the records `sourceEvent` (`SourceData`), `entityEvent` (`EntityData`), `aliasedEvent` (`AliasedData`), `memoryEvent` (`MemoryData`), `memoryRestatedEvent` (`MemoryRestatedData`), `memoryEndedEvent` (`MemoryEndedData`, `EndedWhy`), `curatedEvent` (`CuratedData`, `Dropped`, `DROPPED_SHOWN`), `curationFailedEvent` (`CurationFailedData`), `knowledgeErasedEvent` (`KnowledgeErasedData`), `KNOWLEDGE_OWNER`, `KNOWLEDGE_VOCABULARY`, `KNOWLEDGE_PROMPT`, `KNOWLEDGE_CHECKS`, the fold `knowledgeOf` (`Knowledge`, `KnownEntity`, `KnownMemory`, `Ended`, `KnownSource`, `SourceState`), `standing`, `endedBy`, `nextIds` (`NextIds`), `folded`, `sourceText`, `turnSource` (`TurnSource`, `TurnSourceOptions`, `TURN_MESSAGE_SHOWN`, `TURN_RESULT_SHOWN`), `shownFor` (`ShownKnowledge`, `ShownLimits`, `SHOWN_LIMITS`), `curationPrompt` (`CurationOptions`), `reviewPrompt`, `curationOf` (`ReadCuration`, `Curation`, `CurationRef`), `staged` (`Staged`, `About`), `draftsOf`, the curation step `curate` and `curateAgain` (`NewSource`, `CurateOptions`, `CurationOutcome`, `CurationCalls`, `NOT_CURATED`), `knowledgeSession`, `knowledgeJournal`, `keptFrom` (`KeptRecords`), knowledge per owner (ADRs 0046 and 0048): `KNOWLEDGE_SESSION`, `OWNED_KNOWLEDGE_PREFIX`, `OwnerRefused`, `SourceFrom`, `knowledgeTombstoneEvent` (`KnowledgeTombstoneData`, `TombstonedTurn`, `ConversationKey`), `conversationKeyOf`, `Erasures`, `tombstoneOf`, `conversationTombstoneOf`, `wholeTombstoneOf`, `visibleRecords`, `finishErasures`, `ownedKnowledgeId`, `ownedKnowledgeSession`, `ownedKnowledgeJournal`, `conversationOwner`, `eraseKnowledgeOf`, `erasureOf`, `eraseSources` (`ErasedSources`), `eraseConversation`, `eraseOwnedKnowledge`, `eraseOwnedSources`, `eraseOwnedConversation`, and the wrappers `withOwnedKnowledge` and `withOwnedKnowledgeByMeaning`, recall from the knowledge: `askedOf` (`Asked`), `seedsOf` (`Seed`, `SeedWay`), `keywordScores` (`ScoredMemory`), `recallKnowledge` (`KnowledgeRecall`, `FusedMemory`, `ListPlace`, `WalkedMemory`, `Bridge`, `SentMemory`), `knowledgeNote`, `knowledgeRecalledOf`, `knowledgeRecalledEvent` (`KnowledgeRecalledData`, `RecalledWhy`), `checkedKnowledgeOptions` (`KnowledgeOptions`, `KnowledgeRecallOptions`, `KNOWLEDGE_RECALL`), `KNOWLEDGE_SHOWN`, `ASKED_SHOWN`, `BEFORE_SHOWN`, and the wrapper `withKnowledge`; found by meaning too: `RecallWeights`, `WORDS_WEIGHTS`, `ByMeaning`, `FoundText`, `MeaningPlace`, `meaningTexts`, `meaningKey`, `MEANING_MODEL_LIMIT`, `SKIPPED_SHOWN`, `checkedMeaningOptions` (`MeaningOptions`, `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`) and the wrapper `withKnowledgeByMeaning`, and background tasks: `Tasks`, `TaskReports`, `TaskId`, `TaskReport`, `TaskOutcome`, `StartedTask`, `TaskRefused`, `TasksOptions`, `taskReport`, `TASKS_OWNER`, `TASK_LIMIT`, `REPORT_LIMIT`, `DEFAULT_RUNNING`, `START_TASK`, `CANCEL_TASK`, `tasks` (`TaskRun`), and the tools `StartTask`, `CancelTask` with `taskTools` and `taskHandlers`, and the stored queue (ADR 0042): `QueueId`, `Delivery`, `QueueInput`, `QueuedData`, `queuedEvent`, `QueueReceipt`, `WaitingInput`, `QueueConflict`, `QueueFull`, `QueueRefused`, `QUEUE_CAPACITY`, `INPUT_LIMIT`, `waitingOf`, `enqueued`, `takenDraft`, `steerable`, `enqueue`, `takeSteers`, `takeNext`. No loop and no tool service: the host writes its turn over these, core's conversation records and Effect AI's `Toolkit` (ADRs 0003 and 0004). A first cut: it changes as the parts it leaves out return.
+- `@xandreed/sdk/node` (`src/node/index.ts`): `directoryJournal` and `erasableDirectoryJournal` (`DirectoryJournalOptions`, `DirectoryMarker`, `DIRECTORY_STORE`, `DIRECTORY_LAYOUT`), `sqliteJournal` and `erasableSqliteJournal` (`SqliteJournalOptions`, `SQLITE_SCHEMA`, `SQLITE_APPLICATION_ID`), `postgresJournal` (`PostgresJournalOptions`, `PostgresTimeouts`, `PostgresMarker`, `POSTGRES_STORE`, `POSTGRES_LAYOUT`), `erasablePostgresJournal`, `postgresJournalErasure`, `postgresSessionIndex` and `JournalOpenFailed` (`OpenRefusal`); vectors and passages in Postgres `postgresVectors` (`PostgresVectorsOptions`) and `postgresPassages` (`PostgresIndexOptions`), with `IndexOpenFailed`, `POSTGRES_VECTORS_STORE`, `POSTGRES_PASSAGES_STORE` and `POSTGRES_INDEX_LAYOUT`; the model providers `openAiCompatibleModel` (`OpenAiCompatibleOptions`, `OpenAiCompatibleTimeouts`, with `OpenAiCompatibleRequest` (`OpenAiCompatibleRequestOptions`), a call's own body fields, and `OPENAI_COMPATIBLE_FILE_LIMIT`) and `anthropicModel` (`AnthropicOptions`), with `ModelPrice`, `SpendOptions`, `Timeouts`, `isSpendRefusal` and `spendRefusalOf`; the embedder `openAiCompatibleEmbedder` (`OpenAiCompatibleEmbedderOptions`, `EmbedPrefixes`, `EMBEDDER_NAME_LIMIT`, `EMBEDDING_TIMEOUTS`); the media store `directoryMedia` (`DirectoryMediaOptions`); the feed's SSE peer `sseNodePeer` (`SseNodePeerOptions`, `SSE_HEADERS`, `SseContentEncoding`, `sseContentEncodingOf`); the workspace's ports `diskFiles` (`DiskFilesOptions`, `DEFAULT_IGNORE`, `DEFAULT_MAX_BYTES`) and `processShell` (`ProcessShellOptions`); the export `otlpTelemetry`, `otlpTelemetryOver`, `otlpTelemetryFromEnv`, `otlpTelemetryFromEnvOver` and `flushTelemetry` (`OtlpTelemetryOptions`, `OtlpSpanPolicy`, `OtlpProtocol`, `OtlpCompression`, `OtlpTemporality`); the browser entry adds `recoverTurns` with `Recovery`, `RecoveredTurn` and `UnreadableSession`.
 - `@xandreed/sdk`, the media store (ADR 0034): `MediaStore`, `MediaHash`, `MediaRefused` (`MediaRefusedBecause`), `MediaUnavailable`, `MediaDamaged`, `MEDIA_LIMIT`, `mediaHashOf`, `checkedBytes`, `mediaStoreConformance` (`MediaStoreSubject`) and `inMemoryMedia` (`InMemoryMediaOptions`). The contract (`contracts/media`): its entities, the pure SHA-256 and the byte check both stores call, and its kit, whose self-test (`media.conformance.test.ts`) holds the eight ids and a careless store for each, failing that check alone; `plugins/media-in-memory`: a map in a `Ref`.
+- `@xandreed/sdk`, a feed for a browser (ADR 0039): `Feed`, `FeedProjection`, `FeedFramesOptions`, `FeedFailure`, `SsePeer`, `FeedEvent`, `FeedData`, `FeedPayload`, `FeedRecord`, `FeedLive`, `FeedReady`, `FeedHeartbeat`, `FeedFrame`, `FeedRefused` (`FeedRefusedBecause`), `FeedPayloadInvalid`, `ssePreamble`, `LIVE_HELD`, `FEED_PAGE`, `encodeSse`, `payloadOf`, `afterOf`, `statusOf`, `ownedJournal`, `serveSse`, `feedConformance` (`FeedSubject`) and `feed` (`FeedOptions`, `FEED_TIMING`). Tests: `contracts/feed/feed.entity.functions.test.ts` (each frame's block pinned, a name that could end its line refused, `payloadOf`, `afterOf`, `nextPollMs`), `contracts/feed/feed.usecase.test.ts` (`serveSse`: the blocks and one end, a failure before the first frame answered 403, 503 or 500 with nothing written, a failure after a frame ending the response, a client that leaves never ended; `ownedJournal`'s refusals), `contracts/feed/feed.conformance.test.ts` (the seven ids, the stock feed passing, and a careless feed for each check failing it alone, `live` by three: live frames before ready, as records, with a seq), `plugins/feed/feed.adapter.test.ts` (the kit; a record stored inside the first read arriving at once with polls a minute apart, which fails when the wake is followed after the read; a record stored after ready arriving long before a poll; one another process stored arriving by polling; a projection's none moving the cursor; the longest duration; a heartbeat `heartbeatMs` after the last frame, a live one included, on Effect's test clock, which fails with the wait left to the poll; a cursor at the end, and one past it seeing only the record past it; a journal of 1,202 records projected 500 before its first frame; a live stream never pulled for a refused feed; a live stream that ends or fails; a payload no feed can send; the stream's services reaching the projection; options refused, a poll cap over the heartbeat among them).
 
 ## Model-facing text
 

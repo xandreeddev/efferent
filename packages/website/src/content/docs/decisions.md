@@ -44,3 +44,16 @@ record it amends or supersedes. The guide,
 | [0034](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0034-media-is-kept-by-its-hash.md) | Media is kept by its hash | accepted |
 | [0036](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0036-the-old-engine-goes-and-the-kernel-takes-the-package-roots.md) | The old engine goes, and the kernel takes the package roots | accepted |
 | [0037](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0037-the-window-memory-goes.md) | The window memory goes: a memory that slides one turn at a time misses the cache on every message | accepted |
+| [0038](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0038-a-journal-can-be-kept-in-postgres.md) | A journal can be kept in Postgres, by many writers; a dead writer's turn is the host's to close | accepted |
+| [0039](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0039-a-browser-follows-a-session-s-records-over-a-feed.md) | A browser follows a session's records over a feed | accepted |
+| [0040](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0040-a-session-takes-notes-beside-its-turns.md) | A session takes notes beside its turns: a check-then-append outside a turn, which the open turn makes room for | accepted |
+| [0041](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0041-a-turn-is-cancelled-through-its-journal.md) | A turn is cancelled through its journal, whoever holds it | accepted |
+| [0042](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0042-a-session-keeps-a-stored-queue-of-input.md) | A session keeps a stored queue of input, built on notes | accepted |
+| [0043](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0043-a-store-tells-the-time-it-stamps-with.md) | A store tells the time it stamps a record with | accepted |
+| [0044](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0044-a-turn-s-claim-expires.md) | A turn's claim expires, by the store's clock | accepted |
+| [0045](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0045-a-host-admits-a-turn-around-its-start.md) | A host admits a turn around its start | accepted |
+| [0046](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0046-what-an-agent-knows-is-kept-per-owner-and-can-be-erased.md) | What an agent knows is kept per owner, and can be erased | accepted |
+| [0047](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0047-vectors-and-passages-can-be-kept-in-postgres-per-owner.md) | Vectors and passages can be kept in Postgres, per owner | accepted |
+| [0048](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0048-an-erasure-holds-by-identity-generation-and-lock.md) | An erasure holds by identity, generation and lock | accepted |
+| [0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md) | What a host of many owners needs of the kernel | accepted |
+| [0050](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0050-composition-and-erasure-parity-across-the-kernel.md) | Composition and erasure parity across the kernel | accepted |

@@ -88,7 +88,9 @@ const turnOf = (turn: TurnNumber, records: ReadonlyArray<StoredEvent>, results: 
  * draws a turn from.
  *
  * A pure function of the records, and total: it refuses no journal. A record belongs to the turn it was stored in
- * (`turn`), whatever its place. One it does not know is in its turn's `records` and nowhere else: this reads a
+ * (`turn`), whatever its place. Records that name a turn no record opened or closed (notes taken on a free session,
+ * ADR 0040) are no turn: they are left out until that turn opens, then read among its records, before its start, so
+ * the last turn of the list is one that ran. One it does not know is in its turn's `records` and nowhere else: this reads a
  * journal for a person or a test, and builds nothing a model is sent, so the rule a memory holds to (refuse a
  * record it does not know, or pass over one marked skippable) is not its rule.
  *
@@ -102,5 +104,8 @@ export const turnsOf = (events: ReadonlyArray<StoredEvent>): ReadonlyArray<TurnR
     if (held === undefined) byTurn.set(event.turn, [event])
     else held.push(event)
   }
-  return [...byTurn].map(([turn, records]) => turnOf(turn, records, results))
+  // Records that name a turn no record opened or closed (notes taken on a free session, ADR 0040) are no turn yet:
+  // they are read with it once it opens, as stored, before its start.
+  const isTurn = (records: ReadonlyArray<StoredEvent>) => records.some((event) => event.name === turnStartedEvent.name || event.name === turnEndedEvent.name)
+  return [...byTurn].flatMap(([turn, records]) => isTurn(records) ? [turnOf(turn, records, results)] : [])
 }

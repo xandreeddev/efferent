@@ -58,12 +58,17 @@ export const store = (storage, { prefix }) => {
         }),
 
       // One more event, at the place after expectedSeq. The check is what keeps a journal in
-      // order when two writers meet: the place before must be taken, and this one free.
-      append: (id, expectedSeq, turn, event) =>
+      // order when two writers meet: the place before must be taken, and this one free. A
+      // writer may ask for it to be stored before a time (options.before): at or past it, it
+      // is refused and nothing is stored.
+      append: (id, expectedSeq, turn, event, options) =>
         Effect.flatMap(Clock.currentTimeMillis, (at) =>
           Effect.suspend(() => {
             if (storage.getItem(headerKey(id)) === null) {
               return refused("SessionMissing", \`no session \${id}\`)
+            }
+            if (options?.before !== undefined && at >= options.before) {
+              return refused("PastDeadline", \`it is \${at}, not before \${options.before}\`)
             }
             const behind = expectedSeq > 0 && kept.getItem(eventKey(id, expectedSeq)) === null
             const taken = kept.getItem(eventKey(id, expectedSeq + 1)) !== null
@@ -120,6 +125,10 @@ export const store = (storage, { prefix }) => {
           storage.setItem(headerKey(header.id), JSON.stringify(header))
           return Effect.void
         }),
+
+      // The clock an append stamps its event with. One tab writes this store, so the tab's clock
+      // is the store's: a program that compares a stored time with now asks here.
+      now: Clock.currentTimeMillis,
     }),
   )
 }`

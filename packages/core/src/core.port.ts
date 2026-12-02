@@ -39,6 +39,20 @@ export interface PublishOptions {
    * asks for it: the end of a turn, a queued message.
    */
   readonly listenerFailures?: "fail" | "report"
+  /**
+   * When the publisher stops waiting. Once this effect completes, the
+   * publish waits for no waiting listener: the one it is waiting for is
+   * interrupted, waited for by nobody (one inside an uninterruptible step
+   * ends when it leaves it), and reported once, after the hand-over
+   * (`core.listener.failed`: it ran longer than its publisher waits); each
+   * after it is still called, and is reported the same unless it ended as
+   * it was called (its failure then reported, never the publish's); the
+   * event is then handed over. Nothing of a call cut so holds the listener
+   * back: every later event calls it afresh. Until the signal the publish
+   * waits as it always does. The session plugin bounds each of its
+   * announcements so.
+   */
+  readonly stopWaiting?: Effect.Effect<void>
 }
 
 /**
@@ -67,7 +81,18 @@ export interface PublishOptions {
  * interrupted behind it. The close of a listener's scope does not wait for
  * a call of the listener that is under way either. Whatever a handler ends
  * with is its own failure, an interrupt it was not sent included: only the
- * interruption of whoever waits cuts a listener short.
+ * interruption of whoever waits cuts a listener short. A publisher that
+ * would bound its wait says when (`PublishOptions.stopWaiting`): from then
+ * on it waits for none, interrupts the listener still running, reports it,
+ * and hands the event over. Every listener call, waiting or background,
+ * runs among the Core's own, so the Core's close interrupts them all,
+ * waiting for none. A publish on a Core whose scope closed, before it or
+ * while its listeners ran, hands nothing over, and is the publisher's
+ * defect whatever its listeners did, never a success and never a
+ * listener's failure: a publish waiting for a listener that never returns
+ * ends so when the Core closes. A waiting listener's own fiber is
+ * marked for as long as it handles the event (`waitingDelivery`, by the
+ * fiber's id, so a fiber it forks is not marked).
  */
 export class Core extends Context.Service<Core, {
   /** Tell every listener; stores nothing. Told to report its listeners' failures, it cannot fail. */

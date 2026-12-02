@@ -22,7 +22,7 @@ describe("the store of vectors in memory", () => {
       return { noKey: [noKey._tag, noKey.reason, noKey.message], noVector: [noVector._tag, noVector.reason], kept }
     }))
     expect(refused).toEqual({
-      noKey: ["VectorsRefused", "key", "\"\" is no key: a key is 1 to 400 characters. Nothing of this put was kept."],
+      noKey: ["VectorsRefused", "key", "\"\" is no key: a key is 1 to 400 characters of well-formed Unicode. Nothing of this put was kept."],
       noVector: ["VectorsRefused", "vector"],
       kept: [],
     })

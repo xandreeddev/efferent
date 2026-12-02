@@ -12,7 +12,7 @@ package's `src` (ADR 0036). Its one entry is the root, `src/index.ts`:
 
 | Entry | Holds | Semver | Who imports it (boundaries) |
 |---|---|---|---|
-| `@xandreed/core` (`src/index.ts`) | Ids, `Message` (`UserMessage`, `AssistantMessage` with its `ToolCall`s, `ToolResult`), the event envelope with its `tags` and `turn` (`Tag`, `taggedWith`), core's own events (`core.session.turn.started`, `core.session.turn.ended`, `core.listener.failed`), the conversation's records (`conversation.user.message`, `conversation.assistant.message`, `conversation.tool.result`, `userMessage`, `assistantMessage`, `toolResult`, `toolResultEvent`, `ToolResultData`, `CONVERSATION_VOCABULARY`) and the helpers a plugin defines its own with (`storedEvent`, `liveEvent`), reading a journal (`readJournal`, `vocabularyOf`, `KERNEL_VOCABULARY`), the session's phase and its fold, `inspectionOf`, the `JournalStorage` and `Sessions` contracts with their kits, `Core` (publish, on, events) with `kernel`, the layer that provides it, and the spend ledger `ModelSpend` with `modelSpendMemory` and its kit (ADR 0020) | a name removed or changed in `api/core.api.txt` comes with a CHANGELOG line saying what a plugin must change | the sdk's kernel, and the eval packages for the spend ledger (`core-kernel`) |
+| `@xandreed/core` (`src/index.ts`) | Ids, `Message` (`UserMessage`, `AssistantMessage` with its `ToolCall`s, `ToolResult`), the event envelope with its `tags` and `turn` (`Tag`, `taggedWith`), core's own events (`core.session.turn.started`, `core.session.turn.ended`, `core.listener.failed`), the conversation's records (`conversation.user.message`, `conversation.assistant.message`, `conversation.tool.result`, `userMessage`, `assistantMessage`, `toolResult`, `toolResultEvent`, `ToolResultData`, `CONVERSATION_VOCABULARY`) and the helpers a plugin defines its own with (`storedEvent`, `liveEvent`), reading a journal (`readJournal`, `vocabularyOf`, `KERNEL_VOCABULARY`), the session's phase and its fold, `inspectionOf`, the `JournalStorage` and `Sessions` contracts with their kits (`JournalStorage.now`, the store's clock; a host's `Admit` of a turn and a `SessionClaim` that expires, ADRs 0043 to 0045), `Core` (publish, on, events) with `kernel`, the layer that provides it, and the spend ledger `ModelSpend` with `modelSpendMemory` and its kit (ADR 0020) | a name removed or changed in `api/core.api.txt` comes with a CHANGELOG line saying what a plugin must change | the sdk's kernel, and the eval packages for the spend ledger (`core-kernel`) |
 
 `quality/exports-have-consumers` runs on the entry (`CURATED_ENTRIES` in
 `foundry.config.ts`): each export is imported, by one of the entry's
@@ -58,7 +58,30 @@ kernel's rules:
   behind itself and returns. Never join or
   interrupt a listener's fiber in a way that waits for it, and never issue
   the report from the listener's own interruption: an uninterruptible one
-  never gets there. Whatever a handler ends with is its own failure,
+  never gets there. A publisher may also bound its wait
+  (`PublishOptions.stopWaiting`): from that signal on, the listener it
+  waits for is interrupted, waited for by nobody, and reported once after
+  the hand-over ("interrupted: it ran longer than its publisher waits for a
+  listener"), and each after it is called (none raced against the signal
+  once it came) and cut the same unless it ended as it was called, whose
+  failure is then reported and fails nothing; the event is handed over.
+  Nothing of a call cut so is kept: every later event calls the listener
+  afresh. There is no map of calls left running, no count of what a
+  listener missed and no cap: a review found its bugs in that subsystem
+  every round, and it is gone (ADR 0041). Every listener call, waiting or
+  background, is held among the Core's calls while it runs (`start`, one
+  `Ref`, a call let go by an observer of its fiber as it ends; not
+  `Effect.forkIn` the Core's scope, whose finalizer waits for the call);
+  the Core's close shuts the hub, then
+  interrupts every call, waiting for none, and a call begun after it is
+  interrupted at once. A hub that takes nothing (`PubSub.publish` gives
+  false once the Core closed) makes the publish a defect whatever its
+  listeners did, a failing one included: never a success, never
+  `ListenerFailed`; so a publish waiting for a listener that never returns
+  ends with that defect when the Core closes. A waiting listener's call marks the listener's
+  own fiber by its id (`waitingDelivery`, the event as published): a fiber
+  it forks inherits the mark and is told apart by its own id, so never read
+  "inside a listener" from a `Context.Reference` alone. Whatever a handler ends with is its own failure,
   `ListenerFailed`, an interrupt it was not sent included (`Effect.interrupt`,
   a join of an interrupted fiber, an await of an interrupted deferred):
   only the interruption of whoever waits is the cut, so a handler's own
@@ -137,6 +160,125 @@ kernel's rules:
   own. A scope's close cannot fail, so an end that cannot be stored is a
   defect of the scope under `open` and the storage failure itself under
   `turn`; the sessions kit checks `open` (`open`).
+- The open turn is not a journal's only writer (ADR 0040). `Sessions.note(id,
+  decide)` is a check-then-append outside any turn: the journal read,
+  `decide` (`Decide`, giving `Decided`: a draft or none, and a result)
+  called with it, the draft stored at the place read and announced as an
+  append is; it claims nothing and opens no turn. It names the turn
+  `noteTurn` gives (the open one, or a free session's next), so the turns
+  records name never go down along a journal. A conflict calls `decide`
+  again, eight times at most, then `SessionRefused` `Contended`, which
+  always means the write stored nothing.
+  `OpenSession.transact(decide)` is the same inside a turn, under its write
+  lock. A turn's writes, its claim and its end are stored after a note that
+  took their place; the end, whose body is stored, has no bound and is never
+  `Contended`. `recover` takes any record stored while the turn is open for
+  a note, and cannot tell a live writer's appends from one: it is the host's
+  word that the writer is gone. A note on a free session is announced
+  stamped with a turn that may never open. A note of a record tagged
+  `conversation` is refused while a turn is open (`ConversationInTurn`).
+  The sessions kit checks `note-beside`, `note-free`, `note-redecide`,
+  `note-reserved`, `transact-in-turn`, `note-conversation`, `claim-note`,
+  `end-note` and `recover-note`, and a note in `format`; each has a careless
+  subject in `kits.test.ts` that fails it. The last three take a place at
+  the moment the plugin asks for it, through the store its subject built it
+  over (`SessionsSubject.open(core, around)`: the plugin over
+  `around(store)`).
+- A turn is cancelled through its journal (ADR 0041): `Sessions.cancel(id,
+  turn)` stores its end as `Interrupted` marked `cancelled: true` (an
+  optional key of `TurnOutcome`, so no format change), announces it and
+  gives true, whoever holds the turn; false for a free session, another
+  turn's number or a turn closed by then, storing nothing. It does not
+  refuse a turn the plugin holds. `OpenSession.closed` completes when
+  someone other than the turn's scope closed it: at once for a cancel of the
+  same plugin, at the holder's next write otherwise; the holder's next write
+  is `NoOpenTurn` and its close stores nothing. A cancel returns once the
+  session is free, but one said to come from a waiting listener of one of
+  the session's events (`CancelOptions.fromListener`, the asker's word,
+  never guessed from its fiber), which returns once the end is stored and
+  does not wait for its announcement. A session's events are announced in
+  one line, in the order stored or said, none lost or announced twice
+  whoever is interrupted (`Sessions`): a turn's end, a cancel's included, is
+  heard after its start, records and live events, each announcement waiting
+  for its listeners a bound of the plugin's at most and the close within
+  another, past which a slower listener is cut (interrupted, waited for by
+  nobody, reported once) and each event is handed over all the same, in
+  order; notes are announced beside the line.
+  Inside the session is a fiber (a waiting listener's own, or a decision's),
+  never what a fiber inherits. A store bounds its own calls and its error
+  means the write did not happen (`JournalStorage`): the plugin waits for
+  its answer and never gives up on a call that may still commit. A plugin
+  whose scope is closing begins nothing new; once gone it refuses every
+  write before the store is asked, and it announces every event already in
+  line before it goes. A
+  turn cancelled before its body runs never runs it (`NoOpenTurn`): a
+  cancel marks it closed in the step that stores its end, and interrupts a
+  body `turn` runs, which then fails with `NoOpenTurn`; a holder under
+  `open` is not interrupted; fibers a body starts live as long as they would
+  on the caller's fiber. A listener a publisher stopped waiting for is
+  interrupted and reported once, and every later event calls it afresh
+  (`Core`); `turn` is `NoOpenTurn` only for a body a cancel stopped before
+  it returned, and a body its caller interrupted reports the interruption.
+  A `decide` that waits for a fiber writing to its turn, a cancel of its
+  own turn included, waits forever: the caller's misuse (ADR 0041). A live
+  event a `transact`'s `decide` publishes is announced before the decision's
+  record, once the write lock is let go (`OpenSession.publish`). A handler
+  that throws as it is called is that listener's failure, never the
+  publisher's defect (`Core.on`). The sessions kit checks
+  `cancel` and `cancel-closed` (under `open`), `cancel-interrupts` (a body
+  under `turn` interrupted, `turn` failing `NoOpenTurn`), `cancel-ordered` (a waiting listener of a
+  record cancels its turn, saying so: its cancel returns before the end is
+  heard, the end is stored as cancelled and handed over after the record), `closed-pending` (a turn its own scope
+  closed leaves `closed` pending, and a cancel asked while its end is
+  announced gives false) and `cancel-other-turn`, each with a careless
+  subject in `kits.test.ts`.
+- A turn's claim may expire (ADR 0044): a plugin built with a
+  `SessionClaim` (`holdFor`) records the hold in its turns' starts
+  (`core.session.turn.started`'s optional `holdFor`, in milliseconds; none,
+  never expires), and closes as `Abandoned` marked `expired` (an optional
+  key, so no format change), at the next `open`, `turn` or
+  `note` of the session, a turn open past its start's `at` plus the hold that
+  start records, by the store's `now`, as a cancel closes one: its end
+  stored and put in line in the cancel's one step, the turn marked closed
+  and a body `turn` runs stopped, which then fails `NoOpenTurn`. Each write of
+  a turn under a claim is asked of the store `before` the deadline
+  (`AppendOptions`), which the store refuses at or past it in the step that
+  would store it (`PastDeadline`, the storage kit's `deadline`): its holder's
+  write is then refused and its `closed` completes. No renewal. The sessions
+  kit hands its claim (an hour) through `SessionsSubjectOptions.claim` to a
+  subject that `claims`, and passes time through `around` (the store's
+  `now` read through it runs ahead, and a deadline asked through it is moved
+  back as much), so its checks need no sleep and run over any clock:
+  `expiry-held`, `expiry`, `expiry-write`, with the careless `unclaimed`,
+  `aheadClock` and `halfClaim` in `kits.test.ts`.
+- A stop says why (ADR 0041, amended). `TurnStop` is `cancelled`,
+  `expired`, `recovered` or `closing`: `OpenSession.closed` completes with
+  it, and a refusal of the stopped turn is `NoOpenTurn` with optional
+  `stop` and, for `turn`'s caller, `began` (whether the body ran).
+  `stopOf(error)` reads both (`Stopped`), `stopOfOutcome` the cause of an
+  end someone other than the turn's scope stored; never match a refusal's
+  message. A turn its own scope closed has no stop. The sessions kit checks
+  `stop-cancelled`, `stop-recovered`, `stop-expired` (a subject that
+  `claims`) and `stop-closing` (a subject that `closes`: built in the scope
+  the kit closes), each with a careless subject that loses that cause alone
+  in `kits.test.ts`.
+- A host may admit a turn (ADR 0045): `Admit`, given the append of a turn's
+  start and its `Admission` (the session, the turn it would open and the
+  session's own owner, ADR 0049), runs it or refuses with `NotAdmitted` in
+  the host's words, which the plugin gives as `SessionRefused` `NotAdmitted`;
+  its type is generic in the start's value alone, the start failing with
+  `JournalStorageError`, so it lets a turn through only by running the start. A
+  plugin that takes one runs it around that append alone, each try, and
+  nothing else. `Admit` needs nothing. The sessions kit hands its own to
+  `SessionsSubject.open` as a third argument (`SessionsSubjectOptions`) and
+  checks it for a subject that `admits` (`admit-refused`, the owner it was
+  told included), with the careless `unadmitted` and `ownerless` in
+  `kits.test.ts`.
+- `conversation.user.message`'s data has two optional keys: `from`, the
+  session a report came from (ADR 0018), and `queued`, the id of the stored
+  input the message took (ADR 0042, the sdk's queue), so the person's
+  message is the input's receipt in one record. A reader that does not know
+  a key reads a person's message; neither changes the journal format.
 - A contract carries a plugin's own tagged error as it was raised
   (`PluginFailure`), so core names no plugin's error.
 - `Sessions.create` takes the input as a host writes it
@@ -173,7 +315,12 @@ kernel's rules:
   a header's `parent`, `createdAt` and `format` read back as given.
 - A store is the `JournalStorage` contract and its kit (ADR 0010). `list`
   gives every header by `byCreation`, a function of the headers alone: a
-  store keeps no index. A store whose journals outlive its handle gives
+  store keeps no index. `now` is the store's clock, the one `append` stamps
+  `at` with (ADR 0043): Effect's `Clock` for a store one process writes, the
+  database's for one many write; a reader that compares a stored `at` with
+  the time now reads `now`, and the kit checks it (`clock`). An append asked
+  to be stored `before` a time is refused at or past it, by that clock, in
+  the step that would store it, and stores nothing (ADR 0044, `deadline`). A store whose journals outlive its handle gives
   the kit a `pair` and is held to `reopens`. A stored value that is not a
   journal's is `Unreadable`, never passed over. `Sessions.recover` closes
   a turn whose writer is gone as `Abandoned`; the kernel never calls it,
@@ -189,7 +336,11 @@ kernel's rules:
   `parent` keeps meaning a sub-agent's caller, and the format is the same.
   A fork announces nothing and claims nothing. The storage kit's `fork` and
   the sessions kit's `fork` hold both; a branch of a journal of another
-  format is refused in the sessions kit's `format`.
+  format is refused in the sessions kit's `format`. A session a plugin keeps
+  is not branched (ADR 0048): every owner under `RESERVED_OWNER_PREFIX`
+  (`plugin.`) is a plugin's (`isReservedOwner`), and `branchable(header)`
+  refuses its session with `SessionRefused` `Unbranchable`, which the sdk's
+  session plugin checks before it forks; no host owner takes the prefix.
 - The spend ledger (ADR 0020) is the one contract here that no turn needs:
   `ModelSpend` (`model-spend.port.ts`), its data and pure transitions
   (`model-spend.entity.ts` and its functions), the ledger in memory

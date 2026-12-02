@@ -1,6 +1,7 @@
 import { Option, Result, Schema } from "effect"
 import { assistantMessageEvent, dataOf, messageOf, userMessageEvent } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
+import { mediaHashOf } from "../media/media.entity.functions.js"
 import { clipTo, estimateTokens, framed, hostNote } from "../memory/memory.entity.functions.js"
 import { KEY_LIMIT, VectorKey } from "../vector-store/vector-store.entity.js"
 import { USER_ENTITY } from "./knowledge.entity.js"
@@ -99,18 +100,31 @@ export const checkedMeaningOptions = (options: MeaningOptions): Result.Result<Me
   })
 
 /**
- * What a memory's vector is kept under in a `VectorStore` (ADR 0025, after ADR 0021): the embedder's model, a line
- * feed, and the memory's text, never an id. A memory's text is one line of at most `MEMORY_LIMIT` characters, so no two
- * models and texts make one key, and a model name of 1 to `MEANING_MODEL_LIMIT` characters keeps every key within
- * `KEY_LIMIT`, whole. A model name that is none, or longer, makes no key and says why; so does a text over its limit.
+ * What a memory's vector is kept under in a `VectorStore` (ADR 0025, after ADR 0021; ADR 0049): the embedder's model, a
+ * line feed, and the SHA-256 of the memory's text's UTF-8 bytes in hexadecimal, never an id and never the text, so a
+ * listing of a store's keys (`VectorSpaces.keys`) holds no sentence a person said: the same text keys the same vector
+ * in every journal, and a host's vectors made ahead are found. A model name of 1 to `MEANING_MODEL_LIMIT` characters
+ * keeps every key within `KEY_LIMIT`. A model name that is none, or longer, makes no key and says why.
  *
  * @public
  */
 export const meaningKey = (model: string, text: string): Result.Result<VectorKey, string> =>
   Result.flatMap(checkedModel(model), (named) => {
-    const key = `${named}\n${text}`
+    const key = `${named}\n${mediaHashOf(new TextEncoder().encode(text))}`
     return Result.mapError(vectorKey(key), () => `a memory's key is 1 to ${KEY_LIMIT} characters, and this one is ${key.length}`)
   })
+
+/**
+ * The texts of the memories a person asked to forget (ended `asked`) that no memory recall may still rank holds
+ * (`meaningTexts`), each once (ADR 0049): their vectors are what a store keeps of what was forgotten, which a host that
+ * recalls by meaning drops. Pure.
+ *
+ * @public
+ */
+export const forgottenTexts = (knowledge: Knowledge): ReadonlyArray<string> => {
+  const ranked = new Set(meaningTexts(knowledge))
+  return [...new Set(knowledge.memories.filter((one) => Option.exists(one.ended, (end) => end.why === "asked") && !ranked.has(one.text)).map((one) => one.text))]
+}
 
 const vectorKey = Schema.decodeUnknownResult(VectorKey)
 

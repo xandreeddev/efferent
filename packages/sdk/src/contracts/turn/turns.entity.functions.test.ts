@@ -161,6 +161,18 @@ describe("a journal as its turns", () => {
     }])
   })
 
+  test("notes taken on a free session are no turn until their turn opens, then are among its records, before its start", () => {
+    const noted = storedEvent("notes", "taken", { data: Schema.Struct({}), skippable: true, tags: ["trace"] })
+    const ran = [[1, started(1)], [1, userMessage("Hello.")], [1, assistantMessage("Hi.")], [1, ended(1)]] as const
+    // A note after turn 1 names turn 2, which has not opened: the last turn is still the one that ran.
+    const waiting = turnsOf(journalOf(...ran, [2, stored(noted, {})]))
+    expect(waiting.map(told)).toEqual([{ turn: 1, opened: 1, messages: ["#2 Hello."], steps: [{ at: 3, text: "Hi.", calls: [] }], answer: "Hi.", closed: "#4 Completed", records: [1, 2, 3, 4] }])
+    expect(Number(waiting.at(-1)?.turn)).toBe(1)
+    // Once turn 2 opens, the note is one of its records, as stored, before its start.
+    const opened = turnsOf(journalOf(...ran, [2, stored(noted, {})], [2, started(2)], [2, userMessage("Again.")]))
+    expect(opened.map(told).at(-1)).toEqual({ turn: 2, opened: 6, messages: ["#7 Again."], steps: [], answer: null, closed: null, records: [5, 6, 7] })
+  })
+
   test("it refuses no journal: records are grouped by the turn each names, whatever their place; the first end closes a turn", () => {
     const journal = journalOf(
       // No record opened turn 4: its records are a turn that was never opened.

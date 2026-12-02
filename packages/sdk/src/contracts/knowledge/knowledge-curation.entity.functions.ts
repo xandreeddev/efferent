@@ -1,4 +1,4 @@
-import { Match, Option, Schema } from "effect"
+import { Array as Arr, Match, Option, Schema } from "effect"
 import { stored } from "@xandreed/core"
 import type { StoredDraft } from "@xandreed/core"
 import {
@@ -335,7 +335,8 @@ export const staged = (curation: Curation, source: { readonly said: ReadonlyArra
 
 /**
  * The records to append for a staged curation (ADR 0022), in this order: the new entities; the new names; each
- * memory, followed by a `plugin.knowledge.ended` for each memory it ends (naming it as what came in their place);
+ * memory, holding the memories it ends in its own record (`replaces`, ADR 0049: the replacement and the end are one
+ * append);
  * the restatements; and a `plugin.knowledge.ended` for each memory to forget (`asked`). Every record names
  * `source`. Ids go on from `nextIds(knowledge)`.
  *
@@ -378,9 +379,14 @@ export const draftsOf = (stage: Staged, knowledge: Knowledge, source: { readonly
       Stored: ({ id: entity }) => [entity],
       New: ({ key }) => Option.toArray(Option.fromNullishOr(made.get(key))),
     })))]
+    // What it ends goes in its own record (ADR 0049): the replacement and the end are one append.
+    const ends = memory.ends.filter(taken)
     return [
-      stored(memoryEvent, { id, kind: memory.kind, text: memory.text, about, quote: memory.quote, by: memory.by, source: source.id, ...Option.match(memory.on, { onNone: () => ({}), onSome: (on) => ({ on }) }) }),
-      ...memory.ends.filter(taken).map((old) => stored(memoryEndedEvent, { id: old, why: memory.why, by: id, source: source.id })),
+      stored(memoryEvent, {
+        id, kind: memory.kind, text: memory.text, about, quote: memory.quote, by: memory.by, source: source.id,
+        ...Option.match(memory.on, { onNone: () => ({}), onSome: (on) => ({ on }) }),
+        ...Arr.match(ends, { onEmpty: () => ({}), onNonEmpty: (ids) => ({ replaces: { ids, why: memory.why } }) }),
+      }),
     ]
   })
   const restates = stage.restates.flatMap(({ id, quote }): ReadonlyArray<StoredDraft> => (stands.has(id) ? [stored(memoryRestatedEvent, { id, source: source.id, quote })] : []))

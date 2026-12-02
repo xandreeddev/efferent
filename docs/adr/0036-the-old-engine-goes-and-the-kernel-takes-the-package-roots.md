@@ -11,7 +11,8 @@
   then it stays `./kernel/node`)
 - **Amended:** 19 November 2026, by its second step: each kernel folder is its package's `src`, the entries are
   `@xandreed/core`, `@xandreed/sdk` and `@xandreed/sdk/node`, `./kernel` and `./kernel/node` are gone, and the service
-  keys are `@xandreed/<package>/<Name>`, frozen from 0.23.0 ("The second step" below)
+  keys are `@xandreed/<package>/<Name>`, frozen from 0.23.0 ("The second step" below); 26 November 2026, by ADR 0038:
+  journals can be kept in Postgres again (`postgresJournal`), and CI runs a Postgres service again for its tests
 - **Skill:** `kernel-architecture` and `release` load this record before a change to the release line or the
   package roots
 
@@ -44,14 +45,14 @@ The old engine is deleted before the next release. Each package that goes, and w
 | `@xandreed/plugin-memory-digest` | None yet; a long tool result is sent as its start and a pointer (`pointed`, `ReadResult`, ADR 0011) |
 | `@xandreed/plugin-memory` | `curate` and `withKnowledge` (ADRs 0022, 0023); `withFacts` for facts the model keeps itself (ADR 0014); the host's Effect AI `EmbeddingModel` it required: an `Embedder`, `openAiCompatibleEmbedder` on the Node entry (ADR 0032) |
 | `@xandreed/plugin-rag` | `withKnowledgeByMeaning` over an `Embedder` and a `VectorStore` recalls memories by meaning (ADR 0025); its `EmbeddingModel`: `openAiCompatibleEmbedder` (ADR 0032); retrieval of a document's passages: none yet |
-| `@xandreed/plugin-knowledge-postgres` | None yet: vectors are an index of the journal (`inMemoryVectors`), and journals are on a disk (`directoryJournal`, `sqliteJournal`) |
+| `@xandreed/plugin-knowledge-postgres` | Vectors: none yet, they are an index of the journal (`inMemoryVectors`); journals are on a disk (`directoryJournal`, `sqliteJournal`) or, since ADR 0038, in Postgres (`postgresJournal`) |
 | `@xandreed/plugin-tool-discovery` | Skills: `defineSkill`, `skills(base, ...skills)` and the `loadSkill` tool (ADR 0013) |
 | `@xandreed/plugin-models` | `openAiCompatibleModel` and `anthropicModel` on the Node entry, which charge the ledger (ADR 0026); the router, the credential and settings stores and the subscription sign-ins: none yet |
 | `@xandreed/plugin-session-files` | `directoryJournal` (ADR 0024); its `MediaStoreDirectoryLive`: `directoryMedia` on the Node entry (ADR 0034) |
 | `@xandreed/plugin-session-sqlite` | `sqliteJournal` (ADR 0024) |
 | `@xandreed/plugin-sessions` | `sessions()` over a journal, `recoverTurns`, and the inbox (`inbox`, `inboxOf`) |
 | `@xandreed/plugin-tasks` | `tasks(run)` with the `startTask` and `cancelTask` tools (ADR 0018) |
-| `@xandreed/plugin-render` | View records (`showView`, `viewsOf`) and live progress (`progressEvent`, ADR 0009); the feed's SSE and WebSocket transports: none yet |
+| `@xandreed/plugin-render` | View records (`showView`, `viewsOf`) and live progress (`progressEvent`, ADR 0009); the feed over SSE: `Feed` with `feed`, `serveSse` and, on the Node entry, `sseNodePeer` (ADR 0039); a WebSocket transport and a snapshot fold for a cold client: none |
 | `@xandreed/plugin-workspace` | `diskFiles`, `processShell`, `filesSearch` and their tools (ADR 0028); image resizing and a skills directory: none yet |
 | `@xandreed/plugin-telemetry` | The kernel's spans and metrics, exported with `otlpTelemetry` and `otlpTelemetryFromEnv` (ADR 0030) |
 | Core's `MediaStore`, `MediaStoreMemoryLive` and their kit (core's old root, which ADR 0034 left for the old engine) | The sdk kernel's `MediaStore`, `inMemoryMedia` and `mediaStoreConformance` (ADR 0034); media in a message or a tool's result (`toolResultMedia`, `withMediaStore`): none yet, since no record names media |

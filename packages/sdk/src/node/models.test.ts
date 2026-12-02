@@ -41,13 +41,12 @@ const twoQuestions = Effect.gen(function* () {
 }).pipe(Effect.provide(stack))
 // #endregion gateway
 
-/** A gateway that answers once, billing `cost`, and counts the requests it was sent. */
+/** A gateway that answers each question whole (`generateText` sends no `stream`), billing `cost`, and counts the requests it was sent. */
 const gatewayBilling = (cost: number) => {
   let sent = 0
-  const chunk = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`
   const fetch = Object.assign(async () => {
     sent++
-    return new Response(`${chunk({ choices: [{ delta: { content: "It keeps what was spent." }, finish_reason: "stop" }] })}${chunk({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 6, cost } })}data: [DONE]\n\n`, { status: 200 })
+    return Response.json({ choices: [{ message: { role: "assistant", content: "It keeps what was spent." }, finish_reason: "stop" }], usage: { prompt_tokens: 12, completion_tokens: 6, cost } })
   }, { preconnect: () => {} })
   return { fetch, sent: () => sent }
 }

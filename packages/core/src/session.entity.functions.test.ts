@@ -3,10 +3,49 @@ import { Array as Arr, Option, Result, Schema } from "effect"
 import { stored, storedEvent } from "./event.entity.functions.js"
 import type { StoredDraft, StoredEvent } from "./event.entity.js"
 import { EventName, Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
-import { abandonedTurn, beginTurn, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, newSession, sessionStateOf } from "./session.entity.functions.js"
-import { JOURNAL_FORMAT, SessionHeader as SessionHeaderSchema } from "./session.entity.js"
+import {
+  abandonedTurn, beginTurn, branchable, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, isReservedOwner, newSession, noteTurn, sessionStateOf,
+  stopOf, stopOfOutcome,
+} from "./session.entity.functions.js"
+import { JOURNAL_FORMAT, SessionHeader as SessionHeaderSchema, SessionRefused } from "./session.entity.js"
 import type { SessionHeader, SessionState } from "./session.entity.js"
 import { turnEnded, turnStarted } from "./vocabulary.entity.functions.js"
+
+describe("a turn's stop (ADR 0041)", () => {
+  test("is read from the end someone other than its scope stored: a cancel's, an expiry's or a recovery's; none for its own", () => {
+    expect([
+      { _tag: "Completed" as const },
+      { _tag: "Failed" as const, reason: "no" },
+      { _tag: "Interrupted" as const },
+      { _tag: "Interrupted" as const, cancelled: true as const },
+      { _tag: "Abandoned" as const, expired: true as const },
+      { _tag: "Abandoned" as const },
+    ].map(stopOfOutcome)).toEqual([Option.none(), Option.none(), Option.none(), Option.some("cancelled"), Option.some("expired"), Option.some("recovered")])
+  })
+
+  test("is read off a NoOpenTurn refusal that says it, with whether the body began; none for any other failure", () => {
+    const refused = (fields: Partial<ConstructorParameters<typeof SessionRefused>[0]>) => new SessionRefused({ reason: "NoOpenTurn", message: "stopped", ...fields })
+    expect([
+      refused({ stop: "cancelled", began: false }),
+      refused({ stop: "expired", began: true }),
+      refused({ stop: "closing" }),
+      refused({}),
+      new SessionRefused({ reason: "SessionBusy", message: "busy", stop: "cancelled" }),
+      { _tag: "SessionRefused", reason: "NoOpenTurn", stop: "not a stop" },
+      new Error("not a refusal"),
+      undefined,
+    ].map(stopOf)).toEqual([
+      Option.some({ stop: "cancelled", began: Option.some(false) }),
+      Option.some({ stop: "expired", began: Option.some(true) }),
+      Option.some({ stop: "closing", began: Option.none() }),
+      Option.none(),
+      Option.none(),
+      Option.none(),
+      Option.none(),
+      Option.none(),
+    ])
+  })
+})
 
 const free = (turns: number): SessionState => ({ _tag: "Free", turns })
 const open = (turn: number): SessionState => ({ _tag: "TurnOpen", turn: TurnNumber.make(turn) })
@@ -21,6 +60,16 @@ const journal = (...drafts: ReadonlyArray<StoredDraft>): ReadonlyArray<StoredEve
 /** A plugin's record bearing a message: whatever a workflow appends inside a turn, as far as core knows. */
 const noted = storedEvent("notes", "noted", { tags: ["trace"], data: Schema.Struct({ text: Schema.String }), skippable: false })
 const note = (text: string) => stored(noted, { text }, { message: { _tag: "User", text } })
+
+describe("a session a plugin keeps", () => {
+  test("an owner under plugin. is a plugin's, and its sessions are not branched; a person's are", () => {
+    const header = (owner: string): SessionHeader => ({ id: SessionId.make("s"), owner: Owner.make(owner), createdAt: 1, format: JOURNAL_FORMAT })
+    expect([isReservedOwner("plugin.knowledge"), isReservedOwner("plugin.tasks"), isReservedOwner("plugins"), isReservedOwner("owner-a")]).toEqual([true, true, false, false])
+    const refused = branchable(header("plugin.knowledge"))
+    expect(Result.isFailure(refused) ? refused.failure.reason : "branched").toBe("Unbranchable")
+    expect(Result.isSuccess(branchable(header("owner-a")))).toBe(true)
+  })
+})
 
 describe("a session's state", () => {
   const table: ReadonlyArray<readonly [string, SessionState, SessionState | string, SessionState | string]> = [
@@ -42,6 +91,33 @@ describe("a session's state", () => {
     const first = Result.getOrThrow(beginTurn(newSession))
     const after = Result.getOrThrow(endTurn(first))
     expect(told(beginTurn(after))).toEqual(open(2))
+  })
+})
+
+describe("the turn a note names", () => {
+  const table: ReadonlyArray<readonly [string, SessionState, number]> = [
+    // the state, the turn a note written then names
+    ["a new session: the first turn, not opened yet", free(0), 1],
+    ["a session after two turns: the third, not opened yet", free(2), 3],
+    ["a session in its first turn: that turn", open(1), 1],
+    ["a session in its third turn: that turn", open(3), 3],
+  ]
+
+  table.forEach(([name, state, turn]) => {
+    test(name, () => {
+      expect(noteTurn(state)).toBe(TurnNumber.make(turn))
+    })
+  })
+
+  test("is the turn the session opens next, or the one open: notes never go back a turn", () => {
+    [free(0), free(4)].forEach((state) => expect(Result.map(beginTurn(state), (opened) => opened.turn)).toEqual(Result.succeed(noteTurn(state))))
+    expect(noteTurn(Result.getOrThrow(endTurn(open(2))))).toBe(TurnNumber.make(3))
+  })
+
+  test("a note moves no state: the fold passes over it, free or open", () => {
+    const one = TurnNumber.make(1)
+    expect(told(sessionStateOf(journal(note("before any turn"))))).toEqual(free(0))
+    expect(told(sessionStateOf(journal(turnStarted(one), note("beside"), turnEnded(one, { _tag: "Completed" }), note("between"))))).toEqual(free(1))
   })
 })
 

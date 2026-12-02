@@ -103,4 +103,9 @@ answer. The inbox runs the host's turn function (`inbox(turn)`) for each message
 the agent acts on, reached only by tools through the `Files` contract. No part that builds the agent's state or a
 prompt reads it, and a file reaches a prompt only as a stored tool result.
 
+*Amended 26 November 2026 (ADR 0040).* A turn's body is no longer the only writer of a session's records: a note,
+`Sessions.note`, is a check-then-append outside any turn, beside an open turn or between turns, and the turn stores
+its next write after it. The conversation's records stay the turn's to write; `core.` records stay the session
+plugin's alone.
+
 A change to this decision is a new record that supersedes this one; this one is not edited.

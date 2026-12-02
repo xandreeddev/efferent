@@ -1,11 +1,12 @@
-import { Match, Option, Order, Result } from "effect"
+import { Match, Option, Order, Predicate, Result, Schema } from "effect"
 import type { StoredEvent } from "./event.entity.js"
 import { TurnNumber } from "./ids.entity.js"
 import type { Seq, SessionId } from "./ids.entity.js"
 import { readJournal } from "./journal.entity.functions.js"
 import type { Journal, UnknownRecord } from "./journal.entity.js"
-import { JOURNAL_FORMAT, SessionRefused } from "./session.entity.js"
-import type { Branch, Free, Inspection, NewSession, SessionHeader, SessionState, TurnOpen } from "./session.entity.js"
+import { JOURNAL_FORMAT, SessionRefused, TurnStop } from "./session.entity.js"
+import type { Branch, Free, Inspection, NewSession, SessionHeader, SessionState, Stopped, TurnOpen } from "./session.entity.js"
+import type { TurnOutcome } from "./vocabulary.entity.js"
 import { KERNEL_VOCABULARY, turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
 
 /**
@@ -47,9 +48,22 @@ export const abandonedTurn = (state: SessionState): Option.Option<TurnNumber> =>
   })
 
 /**
+ * The turn a note names (ADR 0040): the open turn, written beside it, or the
+ * next turn of a free session, which opens no turn. So the turns records
+ * name never go down along a journal, and a record of turn N always sits
+ * after the end of turn N - 1 and before the end of turn N.
+ */
+export const noteTurn = (state: SessionState): TurnNumber =>
+  Match.valueTags(state, {
+    Free: ({ turns }) => TurnNumber.make(turns + 1),
+    TurnOpen: ({ turn }) => turn,
+  })
+
+/**
  * A session's state as its journal tells it: the two transitions folded
  * over its `core.session.turn.started` and `core.session.turn.ended`
- * records. So the state can be rebuilt from storage alone. A journal the
+ * records; any other record, a note's included (ADR 0040), moves nothing.
+ * So the state can be rebuilt from storage alone. A journal the
  * transitions do not allow (a turn ended that never started) is refused as
  * they refuse it.
  */
@@ -95,6 +109,33 @@ export const cutOf = (id: SessionId, events: ReadonlyArray<StoredEvent>, through
     : Result.succeed(end.seq)
 }
 
+/**
+ * The owners a plugin keeps its own sessions under: every owner that starts with `plugin.` (`plugin.knowledge`,
+ * `plugin.facts`, `plugin.tasks`). A host's own owners never take one: a person's name could be read as a plugin's.
+ *
+ * @public
+ */
+export const RESERVED_OWNER_PREFIX = "plugin."
+
+/**
+ * Whether an owner is one a plugin keeps its own sessions under (`RESERVED_OWNER_PREFIX`).
+ *
+ * @public
+ */
+export const isReservedOwner = (owner: string): boolean => owner.startsWith(RESERVED_OWNER_PREFIX)
+
+/**
+ * Whether a session may be branched: a session a plugin owns (`isReservedOwner`) is that plugin's, and a copy of it
+ * would outlive what the plugin does to the session (an erasure of what an owner's knowledge holds, ADR 0046), so it
+ * is refused (`Unbranchable`).
+ *
+ * @public
+ */
+export const branchable = (header: SessionHeader): Result.Result<SessionHeader, SessionRefused> =>
+  isReservedOwner(header.owner)
+    ? Result.fail(new SessionRefused({ reason: "Unbranchable", message: `session ${header.id} is kept by a plugin (${header.owner}), and is not branched` }))
+    : Result.succeed(header)
+
 /** The header of a branch of `from`, cut at `through`: its owner and parent, and where it was cut. */
 export const branchHeaderOf = (id: SessionId, from: SessionHeader, through: Seq, createdAt: number): SessionHeader & { readonly branch: Branch } => ({
   id,
@@ -136,3 +177,32 @@ export const currentFormat = (header: SessionHeader): Result.Result<SessionHeade
 export const inspectionOf = (journal: Journal): Result.Result<Inspection, UnknownRecord | SessionRefused> =>
   Result.flatMap(currentFormat(journal.header), (header) =>
     Result.map(sessionStateOf(journal.events), (state) => ({ header, state, events: journal.events })))
+
+/**
+ * Why a turn was stopped, read from the end someone other than its own scope stored (ADR 0041, ADR 0044): a cancel's
+ * (`Interrupted`, `cancelled`), an expiry's (`Abandoned`, `expired`), or a recovery's (`Abandoned`). None for an end a
+ * turn's own scope stores.
+ *
+ * @public
+ */
+export const stopOfOutcome = (outcome: TurnOutcome): Option.Option<TurnStop> => Match.valueTags(outcome, {
+  Completed: () => Option.none(),
+  Failed: () => Option.none(),
+  Interrupted: (interrupted) => interrupted.cancelled === true ? Option.some("cancelled" as const) : Option.none(),
+  Abandoned: (abandoned) => Option.some(abandoned.expired === true ? "expired" as const : "recovered" as const),
+})
+
+/**
+ * Whether a failure is a turn stopped by someone other than its own scope, and why (ADR 0041): its cause, and whether
+ * its body began, read off the `NoOpenTurn` refusal the session plugin gives. Never match a refusal's message: none
+ * for any other failure, a refusal of a turn its own scope closed included.
+ *
+ * @public
+ */
+export const stopOf = (error: unknown): Option.Option<Stopped> =>
+  Predicate.isTagged(error, "SessionRefused") && Predicate.hasProperty(error, "reason") && error.reason === "NoOpenTurn" && Predicate.hasProperty(error, "stop")
+    ? Option.map(Schema.decodeUnknownOption(TurnStop)(error.stop), (stop) => ({
+      stop,
+      began: Predicate.hasProperty(error, "began") && typeof error.began === "boolean" ? Option.some(error.began) : Option.none(),
+    }))
+    : Option.none()

@@ -17,13 +17,22 @@ import { href, GITHUB } from "../lib/nav"
       <div>
         <h4>Docs</h4>
         <a href={href("/docs/getting-started")}>Getting started</a>
-        <a href={href("/docs/concepts/foundry")}>The factory</a>
-        <a href={href("/review")}>The reviewer</a>
+        <a href={href("/docs/concepts/philosophy")}>Philosophy &amp; extensibility</a>
+        <a href={href("/docs/concepts/lessons")}>Lessons learned</a>
+        <a href={href("/docs/guide")}>The guide</a>
+        <a href={href("/docs/decisions")}>The decisions</a>
+      </div>
+      <div>
+        <h4>Learn &amp; Build</h4>
+        <a href={href("/learn")}>20 browser lessons</a>
+        <a href={href("/docs/concepts/foundry")}>Foundry — the factory</a>
+        <a href={href("/docs/concepts/evals")}>Evaluations</a>
+        <a href={href("/review")}>The PR reviewer</a>
       </div>
       <div>
         <h4>Project</h4>
         <a href={GITHUB} target="_blank" rel="noopener">GitHub</a>
-        <a href={href("/learn")}>Learn</a>
+        <a href={href("/docs/no-longer-published")}>Upgrading from 0.22</a>
       </div>
     </nav>
   </div>
@@ -111,6 +120,9 @@ import { href, GITHUB } from "../lib/nav"
   @media (max-width: 720px) {
     .ft-inner {
       grid-template-columns: 1fr;
+    }
+    .ft-cols {
+      grid-template-columns: 1fr 1fr;
     }
   }
 </style>

@@ -20,7 +20,15 @@ export const REQUIRED: ReadonlyArray<Required> = [
   named("plugin.knowledge.source"),
   named("plugin.knowledge.entity"),
   named("plugin.knowledge.memory"),
-  named("plugin.knowledge.ended"),
+  // A replacement holds the memories it ends in its own record (ADR 0049); released fixtures hold `plugin.knowledge.ended`.
+  { name: "a replacement (plugin.knowledge.memory with replaces)", is: (event) => event.name === "plugin.knowledge.memory" && JSON.stringify(event.data).includes('"replaces":') },
+  { name: "a cancelled turn (core.session.turn.ended, cancelled)", is: (event) => event.name === "core.session.turn.ended" && JSON.stringify(event.data).includes('"cancelled":true') },
+  { name: "an expired turn (core.session.turn.ended, Abandoned, expired)", is: (event) => event.name === "core.session.turn.ended" && JSON.stringify(event.data).includes('"expired":true') },
+  named("plugin.queue.queued"),
+  { name: "a queued input taken (conversation.user.message with queued)", is: (event) => event.name === "conversation.user.message" && JSON.stringify(event.data).includes('"queued":') },
+  // ADR 0049: a try again of a curation, and an owned erasure's tombstone recording the drop it owes, marked paid.
+  named("plugin.knowledge.retried"),
+  { name: "an owed drop (plugin.knowledge.tombstone with drop)", is: (event) => event.name === "plugin.knowledge.tombstone" && JSON.stringify(event.data).includes('"drop":') },
   named("plugin.knowledge.curated"),
 ]
 

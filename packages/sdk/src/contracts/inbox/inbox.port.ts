@@ -34,7 +34,11 @@ export interface Queued {
  * Messages queued per session and answered in order, each in a turn of its
  * own, through the host's own turn, every turn seeing the turns before it.
  * A workflow contract, in a contract folder of the sdk: core does not know it.
- * Queued messages live in the process and do not survive it.
+ * Queued messages live in the process and do not survive it, and each call
+ * gives back a `reply` Effect for that message's turn. For a queue stored in
+ * the journal across processes or HTTP requests, with idempotent `QueueId`s
+ * and mid-turn `steer` vs `next` delivery, use `enqueue`, `takeSteers` and
+ * `takeNext` (`contracts/queue`, ADR 0042).
  */
 export class Inbox extends Context.Service<Inbox, {
   /** Queue a message for the session. Returns at once, in call order, with its ticket and its reply. */

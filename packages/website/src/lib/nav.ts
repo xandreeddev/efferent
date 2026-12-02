@@ -46,13 +46,11 @@ export const docsNav: DocGroup[] = [
     group: "Start here",
     items: [
       { slug: "getting-started", label: "Getting started" },
+      { slug: "concepts/philosophy", label: "Philosophy & extensibility" },
+      { slug: "concepts/lessons", label: "Lessons learned" },
       { slug: "guide", label: "The guide" },
       { slug: "decisions", label: "The decisions" },
     ],
-  },
-  {
-    group: "Upgrading",
-    items: [{ slug: "no-longer-published", label: "Packages no longer published" }],
   },
   {
     group: "Concepts",
@@ -60,6 +58,10 @@ export const docsNav: DocGroup[] = [
       { slug: "concepts/foundry", label: "Foundry — the factory" },
       { slug: "concepts/evals", label: "Evals — calibrations and journeys" },
     ],
+  },
+  {
+    group: "Upgrading",
+    items: [{ slug: "no-longer-published", label: "Packages no longer published" }],
   },
 ]
 

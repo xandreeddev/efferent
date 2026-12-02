@@ -55,7 +55,7 @@ export type { FilesSearchOptions } from "./plugins/search-files/files-search.ent
 export { SearchFiles, searchHandlers, searchTools } from "./plugins/tool-search/search-tool.adapter.js"
 export { Embedder } from "./contracts/embedder/embedder.port.js"
 export { EmbedAs, EmbedFailed, Vector } from "./contracts/embedder/embedder.entity.js"
-export { cosine } from "./contracts/embedder/embedder.entity.functions.js"
+export { cosine, unitVector } from "./contracts/embedder/embedder.entity.functions.js"
 export { embedderConformance } from "./contracts/embedder/embedder.conformance.js"
 export type { EmbedderSubject } from "./contracts/embedder/embedder.conformance.js"
 export { recordedEmbedder } from "./plugins/embedder-recorded/recorded-embedder.adapter.js"
@@ -65,7 +65,32 @@ export { KEY_LIMIT, RefusedBecause, Scored, VectorEntry, VectorKey, VectorsRefus
 export type { SearchOptions } from "./contracts/vector-store/vector-store.entity.js"
 export { vectorStoreConformance } from "./contracts/vector-store/vector-store.conformance.js"
 export type { VectorStoreSubject } from "./contracts/vector-store/vector-store.conformance.js"
-export { inMemoryVectors } from "./plugins/vectors-in-memory/in-memory-vectors.adapter.js"
+export { inMemoryVectors, inMemoryVectorSpaces } from "./plugins/vectors-in-memory/in-memory-vectors.adapter.js"
+export { VectorSpaces } from "./contracts/vector-store/vector-spaces.port.js"
+export { KEYS_PAGE_LIMIT, SpaceName } from "./contracts/vector-store/vector-store.entity.js"
+export type { KeyPage, KeysRequest } from "./contracts/vector-store/vector-store.entity.js"
+export { vectorSpacesConformance } from "./contracts/vector-store/vector-spaces.conformance.js"
+export type { VectorSpacesSubject } from "./contracts/vector-store/vector-spaces.conformance.js"
+export { JournalErasure } from "./contracts/erasure/erasure.port.js"
+export { ownerIdOf, ownerKeyOf, redactedEvent } from "./contracts/erasure/erasure.entity.functions.js"
+export type { Redaction } from "./contracts/erasure/erasure.entity.js"
+export { ErasureRefused, Generation, OWNER_LIMIT, OwnerId } from "./contracts/erasure/erasure.entity.js"
+export { journalErasureConformance } from "./contracts/erasure/erasure.conformance.js"
+export type { JournalErasureSubject } from "./contracts/erasure/erasure.conformance.js"
+export { SessionIndex } from "./contracts/session-index/session-index.port.js"
+export { SESSION_PAGE, SESSION_PAGE_LIMIT, SessionCursor } from "./contracts/session-index/session-index.entity.js"
+export type { SessionPage, SessionPageRequest } from "./contracts/session-index/session-index.entity.js"
+export { codePointOrder, ownedPageOf } from "./contracts/session-index/session-index.entity.functions.js"
+export { sessionIndexConformance } from "./contracts/session-index/session-index.conformance.js"
+export type { SessionIndexSubject } from "./contracts/session-index/session-index.conformance.js"
+export { PassageStore } from "./contracts/passages/passages.port.js"
+export { FoundPassage, PASSAGE_LIMIT, PASSAGE_PLACE_LIMIT, PassageEntry, PassageLength, PassageOffset, PassagePiece, PassagesRefused, PassagesRefusedBecause, PassageSource, PassagesUnavailable, PassageText } from "./contracts/passages/passages.entity.js"
+export type { FindPassagesOptions, FoundPassages, FusedPassage, PassageSearch, PassageSplit } from "./contracts/passages/passages.entity.js"
+export { passageOrder, passagesOf } from "./contracts/passages/passages.entity.functions.js"
+export { findPassages, indexPassages } from "./contracts/passages/passages.usecase.js"
+export { passageStoreConformance } from "./contracts/passages/passages.conformance.js"
+export type { PassageStoreSubject } from "./contracts/passages/passages.conformance.js"
+export { inMemoryPassages } from "./plugins/passages-in-memory/in-memory-passages.adapter.js"
 export { MediaStore } from "./contracts/media/media.port.js"
 export { MEDIA_LIMIT, MediaDamaged, MediaHash, MediaRefused, MediaRefusedBecause, MediaUnavailable } from "./contracts/media/media.entity.js"
 export { checkedBytes, mediaHashOf } from "./contracts/media/media.entity.functions.js"
@@ -73,19 +98,37 @@ export { mediaStoreConformance } from "./contracts/media/media.conformance.js"
 export type { MediaStoreSubject } from "./contracts/media/media.conformance.js"
 export { inMemoryMedia } from "./plugins/media-in-memory/in-memory-media.adapter.js"
 export type { InMemoryMediaOptions } from "./plugins/media-in-memory/in-memory-media.adapter.js"
+export { Feed } from "./contracts/feed/feed.port.js"
+export type { FeedFailure, FeedFramesOptions, FeedProjection, SsePeer } from "./contracts/feed/feed.port.js"
+export {
+  FEED_PAGE, FeedData, FeedEvent, FeedFrame, FeedHeartbeat, FeedLive, FeedPayload, FeedPayloadInvalid, FeedReady, FeedRecord, FeedRefused, FeedRefusedBecause, LIVE_HELD, ssePreamble,
+} from "./contracts/feed/feed.entity.js"
+export { afterOf, encodeSse, payloadOf, statusOf } from "./contracts/feed/feed.entity.functions.js"
+export { ownedJournal, serveSse } from "./contracts/feed/feed.usecase.js"
+export { feedConformance } from "./contracts/feed/feed.conformance.js"
+export type { FeedSubject } from "./contracts/feed/feed.conformance.js"
+export { FEED_TIMING, feed } from "./plugins/feed/feed.adapter.js"
+export type { FeedOptions } from "./plugins/feed/feed.adapter.js"
 export type {
-  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds, ReadCuration, ShownKnowledge,
-  ShownLimits, Staged, TurnSource, TurnSourceOptions,
+  About, CurateOptions, CurationCalls, CurationOptions, CurationOutcome, Ended, ErasedSources, Erasures, FinishedErasures, KeptRecords, Knowledge, KnownEntity, KnownMemory, KnownSource, NewSource, NextIds, SourceScreen,
+  ReadCuration, ShownKnowledge, ShownLimits, Staged, TurnSource, TurnSourceOptions,
 } from "./contracts/knowledge/knowledge.entity.js"
 export {
-  AliasedData, aliasedEvent, CONTEXT_LIMIT, CuratedData, curatedEvent, Curation, CurationFailedData, curationFailedEvent, CurationRef, Dropped, DROPPED_SHOWN, EndedWhy,
-  ENTITY_KINDS, ENTITY_NAME_LIMIT, EntityData, entityEvent, EntityId, EntityKind, EntityName, KNOWLEDGE_CHECKS, KNOWLEDGE_OWNER, KNOWLEDGE_PROMPT, KNOWLEDGE_VOCABULARY,
-  MEMORY_LIMIT, MemoryData, MemoryDay, MemoryEndedData, memoryEndedEvent, memoryEvent, MemoryId, MemoryKind, MemoryRestatedData, memoryRestatedEvent, MemoryText, NOT_CURATED, Quote,
-  QUOTE_LIMIT, SaidBy, SHOWN_LIMITS, SOURCE_LIMIT, SourceCall, SourceContext, SourceData, sourceEvent, SourceId, SourcePart, SourceState, SourceText, TURN_MESSAGE_SHOWN,
-  TURN_RESULT_SHOWN, USER_ALIASES, USER_ENTITY, USER_NAME,
+  AliasedData, aliasedEvent, CONTEXT_LIMIT, ConversationKey, TombstonedTurn, CuratedData, curatedEvent, Curation, CurationFailedData, curationFailedEvent, CurationRef, CurationRetriedData, curationRetriedEvent, Dropped, DROPPED_SHOWN, EndedWhy,
+  ENTITY_KINDS, ENTITY_NAME_LIMIT, EntityData, entityEvent, EntityId, EntityKind, EntityName, KNOWLEDGE_CHECKS, KNOWLEDGE_OWNER, KNOWLEDGE_PROMPT, KNOWLEDGE_SESSION,
+  KNOWLEDGE_VOCABULARY, KnowledgeErasedData, knowledgeErasedEvent, KnowledgeTombstoneData, knowledgeTombstoneEvent, MEMORY_LIMIT, MemoryData, MemoryDay, MemoryEndedData, memoryEndedEvent, memoryEvent, MemoryId, MemoryKind,
+  CURATION_IN_FLIGHT, MemoryReplaces, MemoryRestatedData, memoryRestatedEvent, MemoryText, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, Quote, QUOTE_LIMIT, SaidBy, SHOWN_LIMITS,
+  SOURCE_LIMIT, SourceCall, SourceContext, SourceData, sourceEvent, SourceFrom, SourceId, SourcePart, SourceState, SourceText, TURN_MESSAGE_SHOWN, TURN_RESULT_SHOWN,
+  USER_ALIASES, USER_ENTITY, USER_NAME,
 } from "./contracts/knowledge/knowledge.entity.js"
-export { endedBy, folded, keptFrom, knowledgeOf, nextIds, sourceText, standing } from "./contracts/knowledge/knowledge.entity.functions.js"
-export { curate, curateAgain, knowledgeJournal, knowledgeSession } from "./contracts/knowledge/knowledge.usecase.js"
+export {
+  conversationKeyOf, conversationTombstoneOf, curationsUnderWay, endedBy, erasureOf, folded, keptFrom, knowledgeOf, nextIds, owedDrop, ownedKnowledgeId, paidBy, sourceText, standing, tombstoneOf, visibleRecords,
+  wholeTombstoneOf,
+} from "./contracts/knowledge/knowledge.entity.functions.js"
+export {
+  conversationOwner, curate, curateAgain, eraseConversation, eraseKnowledgeOf, finishErasures, finishOwnedErasures, eraseOwnedConversation, eraseOwnedKnowledge, eraseOwnedSources, eraseSources,
+  knowledgeJournal, knowledgeSession, ownedKnowledgeJournal, ownedKnowledgeSession,
+} from "./contracts/knowledge/knowledge.usecase.js"
 export type {
   Asked, Bridge, ByMeaning, FoundText, FusedMemory, KnowledgeOptions, KnowledgeRecall, KnowledgeRecallOptions, ListPlace, MeaningOptions, MeaningPlace, MeaningRecallOptions, RecallWeights, ScoredMemory, Seed,
   SentMemory, WalkedMemory,
@@ -94,9 +137,9 @@ export {
   ASKED_SHOWN, BEFORE_SHOWN, KNOWLEDGE_BY_MEANING, KNOWLEDGE_RECALL, KNOWLEDGE_SHOWN, KnowledgeRecalledData, knowledgeRecalledEvent, MEANING_MODEL_LIMIT, RecalledWhy, SeedWay, SKIPPED_SHOWN, WORDS_WEIGHTS,
 } from "./contracts/knowledge/knowledge-recall.entity.js"
 export {
-  askedOf, checkedKnowledgeOptions, checkedMeaningOptions, keywordScores, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge, seedsOf,
+  askedOf, checkedKnowledgeOptions, checkedMeaningOptions, forgottenTexts, keywordScores, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge, seedsOf,
 } from "./contracts/knowledge/knowledge-recall.entity.functions.js"
-export { withKnowledge, withKnowledgeByMeaning } from "./plugins/knowledge/knowledge.adapter.js"
+export { withKnowledge, withKnowledgeByMeaning, withOwnedKnowledge, withOwnedKnowledgeByMeaning } from "./plugins/knowledge/knowledge.adapter.js"
 export { turnSource } from "./contracts/knowledge/knowledge-source.entity.functions.js"
 export { shownFor } from "./contracts/knowledge/knowledge-shown.entity.functions.js"
 export { curationPrompt, reviewPrompt } from "./contracts/knowledge/knowledge-prompt.entity.functions.js"
@@ -105,6 +148,10 @@ export { Curator } from "./contracts/knowledge/curator.port.js"
 export { CurationFailed, CurationJob } from "./contracts/knowledge/curator.entity.js"
 export { curatorConformance } from "./contracts/knowledge/curator.conformance.js"
 export type { CuratorSubject } from "./contracts/knowledge/curator.conformance.js"
+export { Delivery, INPUT_LIMIT, QUEUE_CAPACITY, QueueConflict, QueuedData, queuedEvent, QueueFull, QueueId, QueueInput, QueueRefused } from "./contracts/queue/queue.entity.js"
+export type { QueueReceipt, WaitingInput } from "./contracts/queue/queue.entity.js"
+export { enqueued, steerable, takenDraft, waitingOf } from "./contracts/queue/queue.entity.functions.js"
+export { enqueue, takeNext, takeSteers } from "./contracts/queue/queue.usecase.js"
 export { TaskReports, Tasks } from "./contracts/task/task.port.js"
 export { CANCEL_TASK, DEFAULT_RUNNING, REPORT_LIMIT, START_TASK, StartedTask, TASK_LIMIT, TaskId, TaskOutcome, TaskRefused, TaskReport, TASKS_OWNER } from "./contracts/task/task.entity.js"
 export type { TasksOptions } from "./contracts/task/task.entity.js"
@@ -114,7 +161,7 @@ export type { TaskRun } from "./plugins/tasks/tasks.adapter.js"
 export { Inbox } from "./contracts/inbox/inbox.port.js"
 export type { InboxTurn, InboxTurnFailure, Queued } from "./contracts/inbox/inbox.port.js"
 export { InboxClosed, InboxQueuedData, InboxRefused, Ticket, inboxQueuedEvent } from "./contracts/inbox/inbox.entity.js"
-export { inProcessJournal } from "./plugins/journal-in-process/journal.adapter.js"
+export { erasableInProcessJournal, inProcessJournal } from "./plugins/journal-in-process/journal.adapter.js"
 export { webStorageJournal } from "./plugins/journal-web-storage/web-storage.adapter.js"
 export type { KeyValueStore, WebStorageJournalOptions } from "./plugins/journal-web-storage/web-storage.adapter.js"
 export { sessions } from "./plugins/session/sessions.adapter.js"
@@ -125,11 +172,12 @@ export { flatMemory, flatMemoryWith } from "./plugins/memory-flat/flat.adapter.j
 export type { FlatOptions } from "./plugins/memory-flat/flat.entity.js"
 export { scriptedModel } from "./plugins/model-scripted/scripted-model.adapter.js"
 export { ScriptedAnswer, ModelScript } from "./plugins/model-scripted/scripted-model.entity.js"
-export { callTool } from "./contracts/turn/tool-call.entity.functions.js"
-export type { ModelToolCall, OwnTools, ToolNeeds } from "./contracts/turn/tool-call.entity.functions.js"
+export { aroundTools, callTool } from "./contracts/turn/tool-call.entity.functions.js"
+export type { ModelToolCall, OwnTools, ToolNeeds, ToolWrapper, WrappedToolCall } from "./contracts/turn/tool-call.entity.functions.js"
 export { modelAnswer } from "./contracts/turn/model-answer.entity.functions.js"
 export type { Answered } from "./contracts/turn/model-answer.entity.functions.js"
 export { ModelAnswerFailed } from "./contracts/turn/model-answer.entity.js"
+export type { ToolParamsPiece } from "./contracts/turn/model-answer.entity.js"
 export { planned, retryable } from "./contracts/turn/planned.entity.functions.js"
 export { AnswerCut, AttemptData, attemptEvent } from "./contracts/turn/planned.entity.js"
 export { turnsOf } from "./contracts/turn/turns.entity.functions.js"

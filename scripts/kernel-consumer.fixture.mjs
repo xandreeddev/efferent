@@ -1,14 +1,19 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { createServer } from "node:http"
+import { createServer, request } from "node:http"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
+import { SqlClient } from "effect/sql"
+import { PgClient } from "@effect/sql-pg"
 import { assistantMessage, Core, inspectionOf, JournalStorage, journalStorageConformance, kernel, ModelSpend, modelSpendMemory, Sessions, sessionsConformance, userMessage } from "@xandreed/core"
-import { callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
-import { anthropicModel, directoryJournal, directoryMedia, diskFiles, flushTelemetry, isSpendRefusal, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, processShell, sqliteJournal } from "@xandreed/sdk/node"
+import { afterOf, Feed, FeedEvent, feed, feedConformance, serveSse } from "@xandreed/sdk"
+import { sseNodePeer } from "@xandreed/sdk/node"
+import { aroundTools, callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
+import { erasableInProcessJournal, inMemoryPassages, inMemoryVectorSpaces, JournalErasure, journalErasureConformance, PassageStore, passageStoreConformance, SessionIndex, sessionIndexConformance, VectorSpaces, vectorSpacesConformance } from "@xandreed/sdk"
+import { anthropicModel, directoryJournal, directoryMedia, diskFiles, erasableDirectoryJournal, erasablePostgresJournal, erasableSqliteJournal, flushTelemetry, isSpendRefusal, OpenAiCompatibleRequest, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, postgresJournalErasure, postgresPassages, postgresSessionIndex, postgresVectors, processShell, sqliteJournal } from "@xandreed/sdk/node"
 
 const system = "You are a kit."
 const budgetTokens = 200
@@ -33,9 +38,12 @@ const memoryStore = () => {
   }
 }
 const webOver = (store) => built(JournalStorage, webStorageJournal(store, { prefix: "consumer:" }), Layer.empty)
-/** The session plugin over a store, and that store: what the sessions kit asks for. */
-const sessionsOver = (core, store) => Effect.flatMap(built(JournalStorage, store, Layer.empty), (storage) =>
-  Effect.map(built(Sessions, sessions(), Layer.merge(onCore(core), Layer.succeed(JournalStorage, storage))), (all) => ({ sessions: all, storage })))
+/** The session plugin over a store as the kit's `around` gives it back, and that store: what the sessions kit asks for. */
+const sessionsOver = (core, around, store, options) => Effect.flatMap(built(JournalStorage, store, Layer.empty), (storage) =>
+  Effect.map(built(Sessions, sessions(options), Layer.merge(onCore(core), Layer.succeed(JournalStorage, around(storage)))), (all) => ({ sessions: all, storage })))
+/** A store that can erase, as the erasure kit asks for it: its storage and its erasure, of one build. */
+const erasureOver = (store) => Effect.map(Effect.orDie(Layer.build(store)), (services) => ({ storage: Context.get(services, JournalStorage), erasure: Context.get(services, JournalErasure) }))
+const indexOver = (store) => Effect.map(Effect.orDie(Layer.build(store)), (services) => ({ storage: Context.get(services, JournalStorage), index: Context.get(services, SessionIndex) }))
 
 /** Where the durable journals of this run are kept: one folder, removed when the process exits. */
 const scratch = mkdtempSync(join(tmpdir(), "kernel-consumer-"))
@@ -54,6 +62,30 @@ const durableSubject = (kind) => ({
   open: Effect.suspend(() => durableOver(kind, fresh(durable[kind].file))),
   pair: Effect.suspend(() => { const path = fresh(durable[kind].file); return Effect.all([durableOver(kind, path), durableOver(kind, path)], { concurrency: 1 }) }),
 })
+
+/**
+ * The Postgres journal (ADR 0038) over the database `EFFERENT_TEST_POSTGRES_URL` names (CI's service; without it,
+ * none of this runs): a schema of this process's per check, each on a pool of its own, dropped once the kits ran.
+ */
+const postgresUrl = process.env.EFFERENT_TEST_POSTGRES_URL ?? ""
+const postgresSchemas = []
+const freshSchema = () => { const schema = `efferent_consumer_${process.pid}_${postgresSchemas.length + 1}`; postgresSchemas.push(schema); return schema }
+const pgClient = () => PgClient.layer({ url: Redacted.make(postgresUrl), maxConnections: 2 })
+const postgresOver = (schema) => built(JournalStorage, postgresJournal({ schema }), pgClient())
+const postgresKits = postgresUrl === "" ? {} : {
+  postgresStorage: journalStorageConformance({
+    open: Effect.suspend(() => postgresOver(freshSchema())),
+    pair: Effect.suspend(() => { const schema = freshSchema(); return Effect.all([postgresOver(schema), postgresOver(schema)], { concurrency: 1 }) }),
+  }),
+  sessionsOverPostgres: sessionsConformance({ admits: true, claims: true, open: (core, around, options) => sessionsOver(core, around, Layer.provide(postgresJournal({ schema: freshSchema() }), pgClient()), options) }),
+  // Erasure, vectors and passages in Postgres (ADRs 0046 and 0047), pgvector's extension the database's.
+  postgresErasure: journalErasureConformance({ open: Effect.suspend(() => { const schema = freshSchema(); return erasureOver(Layer.provide(postgresJournalErasure({ schema }).pipe(Layer.provideMerge(postgresJournal({ schema }))), pgClient())) }) }),
+  postgresSessionIndex: sessionIndexConformance({ open: Effect.suspend(() => { const schema = freshSchema(); return indexOver(Layer.provide(postgresSessionIndex({ schema }).pipe(Layer.provideMerge(postgresJournal({ schema }))), pgClient())) }) }),
+  erasablePostgres: journalErasureConformance({ open: Effect.suspend(() => erasureOver(Layer.provide(erasablePostgresJournal({ schema: freshSchema() }), pgClient()))) }),
+  postgresVectors: vectorStoreConformance({ open: Effect.suspend(() => built(VectorStore, postgresVectors({ schema: freshSchema() }), pgClient())) }),
+  postgresVectorSpaces: vectorSpacesConformance({ open: Effect.suspend(() => built(VectorSpaces, postgresVectors({ schema: freshSchema() }), pgClient())) }),
+  postgresPassages: passageStoreConformance({ open: Effect.suspend(() => built(PassageStore, postgresPassages({ schema: freshSchema() }), pgClient())) }),
+}
 
 /** A fresh folder under the scratch folder, by its real path (what `pwd -P` prints). */
 const folder = () => { const path = fresh("workspace"); mkdirSync(path, { recursive: true }); return realpathSync(path) }
@@ -75,6 +107,13 @@ const workspaceKits = {
   processShell: shellConformance({ open: built(Shell, processShell({ cwd: shellFolder, env: shellEnv, outputBytes: 1000 }), Layer.empty), folder: shellFolder, env: shellEnv, outputBytes: 1000 }),
 }
 
+/** The stock feed over the stock journal, sessions and kernel, polling quickly. */
+const feedStack = () => feed({ pollMs: 10, maxPollMs: 40, heartbeatMs: 120 }).pipe(
+  Layer.provideMerge(sessions()),
+  Layer.provideMerge(inProcessJournal()),
+  Layer.provideMerge(kernel()),
+)
+
 const kits = {
   storage: journalStorageConformance({ open: built(JournalStorage, inProcessJournal(), Layer.empty) }),
   // A store that outlives its handle is also asked what a second handle on the same storage reads.
@@ -82,8 +121,8 @@ const kits = {
     open: Effect.suspend(() => webOver(memoryStore())),
     pair: Effect.suspend(() => { const store = memoryStore(); return Effect.all([webOver(store), webOver(store)], { concurrency: 1 }) }),
   }),
-  sessions: sessionsConformance({ open: (core) => sessionsOver(core, inProcessJournal()) }),
-  sessionsOverWebStorage: sessionsConformance({ open: (core) => sessionsOver(core, webStorageJournal(memoryStore(), { prefix: "consumer:" })) }),
+  sessions: sessionsConformance({ admits: true, claims: true, open: (core, around, options) => sessionsOver(core, around, inProcessJournal(), options) }),
+  sessionsOverWebStorage: sessionsConformance({ admits: true, claims: true, open: (core, around, options) => sessionsOver(core, around, webStorageJournal(memoryStore(), { prefix: "consumer:" }), options) }),
   memory: memoryConformance({ name: "summary", budgetTokens, open: (core) => built(Memory, Layer.provide(summaryMemory({ budgetTokens }), shortSummaries), onCore(core)) }),
   flatMemory: memoryConformance({ name: "flat", open: (core) => built(Memory, flatMemory, onCore(core)) }),
   pointingMemory: memoryConformance({ name: "flat", pointers, open: (core) => built(Memory, flatMemoryWith({ pointers }), onCore(core)) }),
@@ -96,14 +135,29 @@ const kits = {
     }), Layer.empty),
   }),
   vectors: vectorStoreConformance({ open: built(VectorStore, inMemoryVectors(), Layer.empty) }),
+  // Spaces of vectors, passages and erasure (ADRs 0046 and 0047), in memory.
+  vectorSpaces: vectorSpacesConformance({ open: built(VectorSpaces, inMemoryVectorSpaces(), Layer.empty) }),
+  passages: passageStoreConformance({ open: built(PassageStore, inMemoryPassages(), Layer.empty) }),
+  erasure: journalErasureConformance({ open: erasureOver(erasableInProcessJournal()) }),
+  sessionIndex: sessionIndexConformance({ open: indexOver(erasableInProcessJournal()) }),
   // The media stores (ADR 0034): in memory, and a folder of the Node entry, each at a small bound.
   mediaInMemory: mediaStoreConformance({ open: built(MediaStore, inMemoryMedia({ maxBytes: 4096 }), Layer.empty) }),
   mediaDirectory: mediaStoreConformance({ open: Effect.suspend(() => built(MediaStore, directoryMedia({ directory: fresh("media"), maxBytes: 4096 }), Layer.empty)) }),
   directoryStorage: journalStorageConformance(durableSubject("directory")),
   sqliteStorage: journalStorageConformance(durableSubject("sqlite")),
-  sessionsOverDirectory: sessionsConformance({ open: (core) => sessionsOver(core, durable.directory.layer(fresh("journal"))) }),
-  sessionsOverSqlite: sessionsConformance({ open: (core) => sessionsOver(core, durable.sqlite.layer(fresh("journal.db"))) }),
+  directoryErasure: journalErasureConformance({ open: Effect.suspend(() => erasureOver(erasableDirectoryJournal({ directory: fresh("erasable-dir") }))) }),
+  directorySessionIndex: sessionIndexConformance({ open: Effect.suspend(() => indexOver(erasableDirectoryJournal({ directory: fresh("index-dir") }))) }),
+  sqliteErasure: journalErasureConformance({ open: Effect.suspend(() => erasureOver(erasableSqliteJournal({ path: fresh("erasable.db") }))) }),
+  sqliteSessionIndex: sessionIndexConformance({ open: Effect.suspend(() => indexOver(erasableSqliteJournal({ path: fresh("index.db") }))) }),
+  sessionsOverDirectory: sessionsConformance({ admits: true, claims: true, open: (core, around, options) => sessionsOver(core, around, durable.directory.layer(fresh("journal")), options) }),
+  sessionsOverSqlite: sessionsConformance({ admits: true, claims: true, open: (core, around, options) => sessionsOver(core, around, durable.sqlite.layer(fresh("journal.db")), options) }),
+  ...postgresKits,
   ...workspaceKits,
+  // A session's records for a browser (ADR 0039): the stock feed over the stock journal, sessions and kernel.
+  feed: feedConformance({
+    open: Effect.map(Effect.orDie(Layer.build(feedStack())), (services) => ({ feed: Context.get(services, Feed), sessions: Context.get(services, Sessions) })),
+    waitMs: 2000,
+  }),
 }
 /** Run a kit's checks one after another: how many ran, and what each failure said. */
 const run = (checks) => Effect.runPromise(Effect.forEach(checks, (check) => Effect.map(Effect.result(check.run), (result) =>
@@ -117,6 +171,12 @@ for (const [name, checks] of Object.entries(kits)) {
   ran[name] = await run(checks)
   assert.deepEqual(ran[name].failed, [], `the ${name} kit failed on its stock plugin`)
   assert.ok(ran[name].checks >= 5, `the ${name} kit ran ${ran[name].checks} checks`)
+}
+if (postgresUrl !== "") {
+  await Effect.runPromise(Effect.scoped(Effect.flatMap(Layer.build(pgClient()), (services) => {
+    const sql = Context.get(services, SqlClient.SqlClient)
+    return Effect.forEach(postgresSchemas, (schema) => sql`DROP SCHEMA IF EXISTS ${sql(schema)} CASCADE`, { concurrency: 1 })
+  })))
 }
 
 /** A host's own turn: open it, store the message, ask memory for the context, call the model, store the answer. */
@@ -320,7 +380,8 @@ assert.deepEqual(composed.seen, ["noted: built"])
 /**
  * The Node entry's model providers, one streamed call each over a local HTTP server that answers as the provider's
  * stream does, each charging a ledger: settled at the usage reported, a call over the ledger's cap refused before it
- * is sent, and a call to a closed port released.
+ * is sent, and a call to a closed port released; and one call of the OpenAI-compatible provider answered whole, its
+ * own body field sent.
  */
 const sseOf = (events) => events.map((event) => `${event.type === undefined ? "" : `event: ${event.type}\n`}data: ${JSON.stringify(event)}\n\n`).join("")
 const served = []
@@ -329,6 +390,13 @@ const server = createServer((request, response) => {
   request.on("data", (chunk) => { body += chunk })
   request.on("end", () => {
     served.push(request.url)
+    // An answer asked for whole: the chat completion as one object, with the call's own field said back.
+    const asked = request.url.startsWith("/v1/chat/completions") ? JSON.parse(body) : {}
+    if (request.url.startsWith("/v1/chat/completions") && asked.stream !== true) {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: `Hello, ${asked.prompt_cache_key}!` }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 2 } }))
+      return
+    }
     response.writeHead(200, { "content-type": "text/event-stream" })
     response.end(request.url.startsWith("/v1/chat/completions")
       ? `${sseOf([{ choices: [{ delta: { content: "Hello" } }] }, { choices: [{ delta: { content: "!" }, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } }])}data: [DONE]\n\n`
@@ -352,8 +420,14 @@ const callOver = (layer) => Effect.runPromise(Effect.gen(function* () {
     ? { refused: isSpendRefusal(result.failure), totals }
     : { text: result.success.filter((part) => part.type === "text-delta").map((part) => part.delta).join(""), totals }
 }).pipe(Effect.provide(Layer.provideMerge(layer, modelSpendMemory)), Effect.timeout("20 seconds")))
+/** One call answered whole, with a body field of its own (`OpenAiCompatibleRequest`), charging a ledger. */
+const wholeOver = (layer) => Effect.runPromise(Effect.gen(function* () {
+  const response = yield* LanguageModel.generateText({ prompt: "Hi" }).pipe(Effect.provideService(OpenAiCompatibleRequest, { body: { prompt_cache_key: "kit" } }))
+  return { text: response.text, totals: yield* (yield* ModelSpend).totals }
+}).pipe(Effect.provide(Layer.provideMerge(layer, modelSpendMemory)), Effect.timeout("20 seconds")))
 const providers = {
   openAiCompatible: await callOver(openAiCompatibleModel({ model: "m", baseUrl: `${base}/v1`, apiKey: Redacted.make("k"), maxOutputTokens: 100, spend: spendOf("m") })),
+  openAiCompatibleWhole: await wholeOver(openAiCompatibleModel({ model: "m", baseUrl: `${base}/v1`, apiKey: Redacted.make("k"), maxOutputTokens: 100, spend: spendOf("m") })),
   anthropic: await callOver(anthropicModel({ model: "claude", baseUrl: base, apiKey: Redacted.make("k"), maxOutputTokens: 100, spend: spendOf("claude") })),
   overCap: await callOver(openAiCompatibleModel({ model: "m", baseUrl: `${base}/v1`, maxOutputTokens: 100, spend: spendOf("m", { total: 0.0001 }) })),
 }
@@ -366,11 +440,12 @@ await new Promise((resolve) => closed.close(resolve))
 providers.connectionRefused = await callOver(openAiCompatibleModel({ model: "m", baseUrl: `http://127.0.0.1:${closedPort}/v1`, maxOutputTokens: 100, spend: spendOf("m") }))
 assert.deepEqual(providers, {
   openAiCompatible: { text: "Hello!", totals: { settled: (10 * 1 + 2 * 5) / 1_000_000, reserved: 0 } },
+  openAiCompatibleWhole: { text: "Hello, kit!", totals: { settled: (10 * 1 + 2 * 5) / 1_000_000, reserved: 0 } },
   anthropic: { text: "Hello!", totals: { settled: (10 * 1 + 2 * 5) / 1_000_000, reserved: 0 } },
   overCap: { refused: true, totals: { settled: 0, reserved: 0 } },
   connectionRefused: { refused: false, totals: { settled: 0, reserved: 0 } },
 })
-assert.deepEqual(served, ["/v1/chat/completions", "/v1/messages"])
+assert.deepEqual(served, ["/v1/chat/completions", "/v1/chat/completions", "/v1/messages"])
 
 /**
  * The Node entry's embedder over a local HTTP server that answers as the `/embeddings` wire does (a vector per text by
@@ -474,6 +549,57 @@ assert.deepEqual(toolSpan.attributes.filter((entry) => entry.key === "parameters
 // (ADR 0030), and this registry's model calls are the providers' above.
 assert.ok(exportedMetrics.includes("efferent.tool.calls"))
 
+// A session's records served over SSE from a `node:http` server (ADR 0039): a client that names its last record gets
+// what came after it, then ready; another owner is answered 403 with nothing of the feed written; a client that
+// leaves stops the serving, which Node and Bun tell by different events.
+const fed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+  const services = yield* Effect.orDie(Layer.build(feedStack()))
+  const feedOf = Context.get(services, Feed)
+  const sessionsOf = Context.get(services, Sessions)
+  const session = yield* sessionsOf.create({ owner: "consumer" })
+  yield* sessionsOf.turn(session, (open) => open.append(userMessage("Hello")))
+  const project = (record) => Effect.succeed(Option.some({ event: FeedEvent.make(record.name), data: { seq: record.seq } }))
+  const stopped = []
+  const feedServer = createServer((request, response) => {
+    const after = Option.getOrElse(afterOf(request.headers["last-event-id"]), () => 0)
+    Effect.runFork(Effect.flatMap(sseNodePeer(response), (peer) => serveSse(feedOf.frames(session, String(request.headers["x-user"]), after, project), peer)).pipe(
+      // A refused feed was answered 403 by serveSse itself; what failed is the host's to log.
+      Effect.catch((failure) => Effect.logDebug("the feed ended", failure)),
+      Effect.ensuring(Effect.sync(() => { stopped.push(request.headers["x-user"]) })),
+    ))
+  })
+  yield* Effect.acquireRelease(Effect.callback((resume) => { feedServer.listen(0, "127.0.0.1", () => resume(Effect.void)) }), () => Effect.sync(() => { feedServer.closeAllConnections(); feedServer.close() }))
+  const read = (user, lastEventId) => Effect.callback((resume) => {
+    const sent = request({ host: "127.0.0.1", port: feedServer.address().port, path: "/", headers: { "x-user": user, "last-event-id": lastEventId } }, (response) => {
+      let text = ""
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        sent.destroy()
+        resume(Effect.succeed({ status: response.statusCode, text }))
+      }
+      response.on("data", (chunk) => {
+        text += chunk.toString("utf8")
+        if (text.includes("event: ready")) finish()
+      })
+      response.on("end", finish)
+    })
+    sent.on("error", () => undefined)
+    sent.end()
+  })
+  const caughtUp = yield* read("consumer", "2")
+  const refused = yield* read("someone", "0")
+  // The client that left is told apart once its connection is gone: wait, bounded, for its serving to stop.
+  yield* Effect.sleep("50 millis").pipe(Effect.repeat({ until: () => stopped.includes("consumer"), times: 40 }))
+  return { caughtUp, refused, stopped: stopped.includes("consumer") }
+})).pipe(Effect.timeout("20 seconds")))
+assert.equal(fed.caughtUp.status, 200)
+assert.equal(fed.caughtUp.text, "retry: 1000\n\nid: 3\nevent: core.session.turn.ended\ndata: {\"seq\":3}\n\nevent: ready\ndata: {}\n\n")
+assert.equal(fed.refused.status, 403)
+assert.equal(fed.refused.text, "")
+assert.ok(fed.stopped, "the serving of a client that left did not stop")
+
 console.log(`kernel ${JSON.stringify({
   runtime: typeof Bun === "undefined" ? "Node" : "Bun",
   storageKit: true,
@@ -484,11 +610,13 @@ console.log(`kernel ${JSON.stringify({
   toolTurn: true,
   storeOutlives: true,
   durableKits: true,
+  postgresKits: postgresUrl !== "",
   crashRecovered: true,
   layersComposed: true,
   modelProviders: true,
   remoteEmbedder: true,
   workspaceKits: true,
   exportedTurn: true,
+  feedServed: true,
   checks: Object.fromEntries(Object.entries(ran).map(([name, kit]) => [name, kit.checks])),
 })}`)

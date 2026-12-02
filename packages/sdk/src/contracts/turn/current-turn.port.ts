@@ -1,6 +1,6 @@
 import { Context } from "effect"
 import type { Effect, Schema } from "effect"
-import type { LiveDefinition, SessionId, StoredDraft, StoredEvent, TurnNumber } from "@xandreed/core"
+import type { Decide, LiveDefinition, Noted, SessionId, StoredDraft, StoredEvent, TurnNumber, TurnStop } from "@xandreed/core"
 
 /**
  * The open turn as a piece of its work holds it: the session and the turn,
@@ -20,8 +20,19 @@ export interface RunningTurn {
   readonly journal: Effect.Effect<ReadonlyArray<StoredEvent>>
   /** Store a record in the turn, then announce it. */
   readonly append: (event: StoredDraft) => Effect.Effect<StoredEvent>
+  /**
+   * Check, then append, in the turn (`OpenSession.transact`, ADR 0040): what `decide` makes of the journal is stored
+   * at the place it read. `decide`'s own failure is the call's; a refused or failed write is a defect of the work.
+   */
+  readonly transact: <A, E, R>(decide: Decide<A, E, R>) => Effect.Effect<Noted<A>, E, R>
   /** Publish a live event about the turn: stored nowhere. */
   readonly publish: <D extends Schema.Json>(definition: LiveDefinition<D>, data: D) => Effect.Effect<void>
+  /**
+   * Why the turn was stopped, once someone other than its own scope stopped it (`OpenSession.closed`, ADR 0041): what
+   * work under `open`, or in a turn another writer closed, races; a body `turn` runs is interrupted by its own plugin's
+   * cancel or expiry.
+   */
+  readonly closed: Effect.Effect<TurnStop>
 }
 
 /**
