@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { Effect, Layer, Schema } from "effect"
-import { JOURNAL_FORMAT, journalStorageConformance, Owner, Seq, SessionId, sessionsConformance, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
+import { Context, Effect, Layer, Schema } from "effect"
+import { JOURNAL_FORMAT, JournalStorage, journalStorageConformance, Owner, Seq, SessionId, sessionsConformance, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
+import { JournalErasure, journalErasureConformance, SessionIndex, sessionIndexConformance } from "../../index.js"
 import { failedChecks, scratch, sessionsSubject, storageAt, storageSubject } from "../testing.js"
-import { directoryJournal } from "./directory-journal.adapter.js"
+import { directoryJournal, erasableDirectoryJournal } from "./directory-journal.adapter.js"
 import { DIRECTORY_LAYOUT, DIRECTORY_STORE } from "./directory-journal.entity.js"
 import { fileNameOf } from "./directory-journal.entity.functions.js"
 
@@ -27,6 +28,23 @@ describe("the directory journal", () => {
 
   test("passes the sessions kit under the stock session plugin", async () => {
     expect(await failedChecks(sessionsConformance(sessionsSubject(store, "journal")))).toEqual([])
+  })
+
+  test("erasableDirectoryJournal passes the storage, erasure and session-index kits, leaving nothing in tmp", async () => {
+    const erasable = (directory: string) => erasableDirectoryJournal({ directory })
+    expect(await failedChecks(journalStorageConformance(storageSubject(erasable, "erasable")))).toEqual([])
+    expect(await failedChecks(journalErasureConformance({
+      open: Effect.flatMap(scratch, (directory) => Effect.map(Effect.orDie(Layer.build(erasable(join(directory, "erasable")))), (services) => ({
+        storage: Context.get(services, JournalStorage),
+        erasure: Context.get(services, JournalErasure),
+      }))),
+    }))).toEqual([])
+    expect(await failedChecks(sessionIndexConformance({
+      open: Effect.flatMap(scratch, (directory) => Effect.map(Effect.orDie(Layer.build(erasable(join(directory, "erasable")))), (services) => ({
+        storage: Context.get(services, JournalStorage),
+        index: Context.get(services, SessionIndex),
+      }))),
+    }))).toEqual([])
   })
 
   test("a store opened again reads what the one before wrote, and goes on from it", async () => {

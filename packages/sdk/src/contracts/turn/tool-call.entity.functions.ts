@@ -56,14 +56,67 @@ export type OwnTools<Tools extends Record<string, Tool.Any>> = 0 extends 1 & Too
   : unknown
 
 /**
- * The model's call, handed to the toolkit. The model wrote the name and the parameters, so the compiler cannot know
- * which tool it is or that its parameters fit: the toolkit checks both when it handles the call, and fails one it
- * cannot take, which `callTool` stores as a failed result. These two are the only type assertions on a tool's
- * path. The call is typed over every tool of the toolkit, never over one name, so what any tool needs stays in
- * the type of the effect.
+ * The model's call, handed to the toolkit with its `id` so handlers see `context.toolCallId`. The model wrote the name
+ * and the parameters, so the compiler cannot know which tool it is or that its parameters fit: the toolkit checks both
+ * when it handles the call, and fails one it cannot take, which `callTool` stores as a failed result. These two are
+ * the only type assertions on a tool's path. The call is typed over every tool of the toolkit, never over one name, so
+ * what any tool needs stays in the type of the effect.
  */
 const handled = <Tools extends Record<string, Tool.Any>>(toolkit: Toolkit.WithHandler<Tools>, call: ModelToolCall) =>
-  toolkit.handle<keyof Tools>(call.name as keyof Tools, call.params as Tool.ParametersEncoded<Tools[keyof Tools]>)
+  toolkit.handle<keyof Tools>(call.name as keyof Tools, call.params as Tool.ParametersEncoded<Tools[keyof Tools]>, call.id)
+
+/**
+ * One known tool call as a wrapper around a toolkit sees it (`aroundTools`): the tool's name, its definition, the
+ * raw parameters passed to `handle`, and the call's id when one was given.
+ *
+ * @public
+ */
+export interface WrappedToolCall<Tools extends Record<string, Tool.Any> = Record<string, Tool.Any>, Name extends keyof Tools = keyof Tools> {
+  readonly name: Name & string
+  readonly tool: Tools[Name]
+  readonly params: Tool.ParametersEncoded<Tools[Name]>
+  readonly id: Option.Option<string>
+}
+
+/**
+ * A cross-cutting step around every known tool call of a toolkit (`aroundTools`): given `run` (parameter decoding and
+ * the handler's execution) and `call`, it returns an Effect of the same results, error and requirements. Services the
+ * wrapper itself needs are closed over where it is built, as `Memory` and `Approval` wrappers close over theirs, so
+ * the toolkit's `ToolNeeds` stay what its tools declare.
+ *
+ * @public
+ */
+export type ToolWrapper<Tools extends Record<string, Tool.Any> = Record<string, Tool.Any>> = <Name extends keyof Tools, A, E, R>(
+  run: Effect.Effect<A, E, R>,
+  call: WrappedToolCall<Tools, Name>,
+) => Effect.Effect<A, E, R>
+
+/**
+ * Wrap a `Toolkit.WithHandler` so `around` runs around every known tool call (parameter decoding and the handler's
+ * execution together), keeping every tool's own type (`OwnTools` and `ToolNeeds` unchanged, with no type assertions).
+ * Calls to a name the toolkit does not own pass straight to the inner toolkit to fail as unknown tools. Multiple
+ * wrappers compose outside-in, as `Memory` and `Approval` wrappers do: the outermost applied runs first.
+ *
+ * @public
+ */
+export const aroundTools = <Tools extends Record<string, Tool.Any>>(
+  around: ToolWrapper<Tools>,
+) => (
+  toolkit: Toolkit.WithHandler<Tools> & OwnTools<Tools>,
+): Toolkit.WithHandler<Tools> => ({
+  tools: toolkit.tools,
+  handle: (name, params, toolCallId, options) => {
+    const tool: Tools[typeof name] = toolkit.tools[name]
+    if (typeof name !== "string" || !Object.hasOwn(toolkit.tools, name)) {
+      return toolkit.handle(name, params, toolCallId, options)
+    }
+    const wrapped = around(
+      Effect.flatMap(toolkit.handle(name, params, toolCallId, options), Stream.runCollect),
+      { name, tool, params, id: Option.fromNullishOr(toolCallId) },
+    )
+    return Effect.succeed(Stream.unwrap(Effect.map(wrapped, Stream.fromArray)))
+  },
+})
 
 /**
  * Run one call the model made, in the turn it belongs to, and store its

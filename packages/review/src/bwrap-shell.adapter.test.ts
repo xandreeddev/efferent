@@ -67,7 +67,7 @@ describe("bwrapShell, the isolation probe", () => {
     expect(ran.stdout).toContain("HOME=/tmp/home")
     // The control: bwrap started with the secret in its own environment keeps it for its first process inside.
     if (layout === undefined) return
-    const leaked = execFileSync(layout.bwrap, [...probeArgv(layout).slice(0, -2), "--", "/bin/sh", "-c", "tr '\\0' '\\n' < /proc/1/environ"], { env: { REVIEW_PROBE_SECRET: SECRET } }).toString()
+    const leaked = execFileSync(layout.bwrap, [...probeArgv(layout).slice(0, -2), "--", "/bin/sh", "-c", "tr '\\0' '\\n' < /proc/1/environ"], { env: { REVIEW_PROBE_SECRET: SECRET }, timeout: 10_000 }).toString()
     expect(leaked).toContain(SECRET)
   })
 
@@ -131,7 +131,7 @@ describe("bwrapShell, the isolation probe", () => {
   test.skipIf(skip)("--clearenv is what keeps bwrap's own environment from the command: with it the variable is gone, without it the command sees it", () => {
     if (layout === undefined) return
     const argv = bwrapArgv(layout, offline(work("clearenv")), "/work", "env", SANDBOX_DEFAULTS.limits)
-    const run = (args: ReadonlyArray<string>) => execFileSync(layout.bwrap, [...args], { env: { REVIEW_BWRAP_OWN: "kept" } }).toString()
+    const run = (args: ReadonlyArray<string>) => execFileSync(layout.bwrap, [...args], { env: { REVIEW_BWRAP_OWN: "kept" }, timeout: 10_000 }).toString()
     expect(run(argv)).not.toContain("REVIEW_BWRAP_OWN")
     expect(run(argv.filter((arg) => arg !== "--clearenv"))).toContain("REVIEW_BWRAP_OWN=kept")
   })

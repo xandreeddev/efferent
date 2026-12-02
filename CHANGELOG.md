@@ -10,6 +10,28 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
+- `@xandreed/core`: `kernel()` memoizes its default `Layer<Core>` blueprint when
+  `capacity` is omitted (ADR 0050), so two branches of one `Layer` build that
+  each provide `kernel()` share a single `Core` event bus while separate
+  `Effect.provide` scopes still build independent buses.
+- `@xandreed/sdk`: `aroundTools(wrapper)(toolkit)` (`ToolWrapper`,
+  `WrappedToolCall`, ADR 0050) wraps every known tool call of a
+  `Toolkit.WithHandler` outside-in around parameter decoding and handler
+  execution while keeping `OwnTools` and `ToolNeeds` unchanged, and `callTool`
+  forwards `call.id` to `Toolkit.handle` so handlers receive
+  `context.toolCallId`.
+- `@xandreed/sdk`: `OwnerId` is trimmed and branded as core's `Owner` too
+  (`OwnerId extends Owner`, ADR 0050), refusing untrimmed strings (such as
+  `" plugin.knowledge"`) and letting a validated `OwnerId` pass directly to
+  `Sessions.create`, `SessionIndex.owned` and `Feed.frames` without re-wrapping.
+- `@xandreed/sdk/node`: `postgresSessionIndex` and `postgresJournalErasure` are
+  exported individually beside `erasablePostgresJournal`, `erasableDirectoryJournal`
+  and `erasableSqliteJournal` add `JournalErasure` and `SessionIndex` over the
+  single-writer directory and SQLite stores at their existing layouts (ADR
+  0050), and `sqliteJournal` loads its runtime SQLite driver through a
+  non-literal specifier so `@xandreed/sdk/node` loads on Bun 1.3.0 without
+  eagerly resolving `node:sqlite`.
+
 - **Breaking** `@xandreed/sdk`: a vector's key holds no sentence (ADR
   0049). `meaningKey(model, text)` is the model, a line feed and the
   SHA-256 of the text in hexadecimal, where it was the text, so
@@ -579,6 +601,22 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `new SessionRefused({ reason: "NotAdmitted", message })` fails with
   `new NotAdmitted({ message })`; any other failure of its own is a
   `JournalStorageError`.
+
+### Repository
+
+- Docs: the site adds **Philosophy & extensibility** (`concepts/philosophy`:
+  the modal-editor split across `@xandreed/core`, `@xandreed/sdk` and
+  `@xandreed/sdk/node`, the Effect 4 file roles, the four ways plugins extend
+  each other, `OwnTools` and `ToolNeeds`, and the composition pitfalls around
+  base vs upper scopes, single-contract wrappers, toolkit handlers and
+  single-writer vs multi-writer journals) and **Lessons learned**
+  (`concepts/lessons`: nine takeaways from ADRs 0001–0050, `@xandreed/foundry`,
+  `@xandreed/evals` and `@xandreed/review`, linked to the interactive browser
+  lessons). `/learn/` groups its twenty browser lessons into six progressive
+  arcs and documents the four in-browser model runners; the home page,
+  `getting-started.md` and `README.md` showcase the philosophy, setup recipes
+  across models, journals, memory, knowledge, workspaces, approvals, skills and
+  OTLP telemetry, the twenty lessons, and the repository's guides and ADRs.
 
 ## 0.24.0 — 2026-11-24
 

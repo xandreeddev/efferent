@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto"
-import { link, mkdir, open, readdir, readFile, stat, unlink } from "node:fs/promises"
+import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
-import { Array as Arr, Clock, Effect, Layer, Option, Ref, Result, Schema } from "effect"
+import { Array as Arr, Clock, Context, Effect, Layer, Option, Ref, Result, Schema } from "effect"
 import { byCreation, JournalStorage, JournalStorageError, Seq, SessionHeader, StoredEvent } from "@xandreed/core"
 import type { Journal, SessionId } from "@xandreed/core"
+import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
+import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
+import { SESSION_PAGE_LIMIT } from "../../contracts/session-index/session-index.entity.js"
+import { ownedPageOf, pageLimitOf } from "../../contracts/session-index/session-index.entity.functions.js"
+import { SessionIndex } from "../../contracts/session-index/session-index.port.js"
 import { holdWriter } from "../writer/writer.adapter.js"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
 import { errorCodeOf, messageOf } from "../writer/writer.entity.functions.js"
@@ -166,35 +171,7 @@ const ensureMarker = Effect.fnUntraced(function* (root: string) {
   return yield* Effect.flatMap(Effect.mapError(read, failed(`${marker} could not be read`)), check)
 })
 
-/**
- * Journals in a directory of files, on Node 24 and Bun: one file per session,
- * its header on the first line and an event on each line after it, each
- * line its CRC-32 and its JSON (ADR 0024).
- *
- * - An append returns once its line is on the disk (`datasync`); a session or
- *   a branch is written whole in `tmp/`, flushed, and published by an
- *   exclusive hard link, so a half-made session never exists, and the
- *   folder is flushed after. The file system must have hard links.
- * - A crash in the middle of an append leaves a torn tail, bytes after the
- *   last line break: a read leaves it out, and the next append cuts it
- *   before it writes. A whole line whose CRC-32 does not match, or that
- *   breaks the numbering, is `Unreadable`, never read past.
- * - One writer per directory, a process: the layer takes the store as it is
- *   built (`writer/`, ADR 0024) and fails with `JournalOpenFailed` (`Held`)
- *   while a running process of this machine, or a process of another
- *   machine, holds it; the store is taken over from a holder whose process
- *   is gone, and let go when the layer's scope closes. Two layers of one
- *   process share the hold, and their writes take one lane.
- * - `store.json` records the store and its layout (`DIRECTORY_LAYOUT`): any
- *   other is refused (`Format`), never read, written or migrated, and so is
- *   a directory that holds other files and no marker.
- *
- * A call waits for the file system without a bound: a mount that stops
- * answering holds it. Each call is one span, `journal_directory.<call>`.
- *
- * @public
- */
-export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<JournalStorage, JournalOpenFailed> => Layer.effect(JournalStorage, Effect.gen(function* () {
+const openDirectory = Effect.fnUntraced(function* (options: DirectoryJournalOptions) {
   const root = options.directory
   yield* Effect.mapError(call(() => mkdir(root, { recursive: true, mode: 0o700 })), (cause) =>
     new JournalOpenFailed({ reason: "Unavailable", store: root, message: `the directory ${root} could not be made: ${messageOf(cause)}`, cause }))
@@ -245,12 +222,16 @@ export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<
     return { seq: file.events.length }
   })
 
-  /** Publish a whole new file under `sessions/`: written in `tmp/`, flushed, linked; a name taken is `SessionExists`. */
-  const publish = (id: SessionId, lines: ReadonlyArray<Uint8Array>) => Effect.gen(function* () {
+  const packLines = (lines: ReadonlyArray<Uint8Array>): Uint8Array => {
     const bytes = new Uint8Array(lines.reduce((sum, line) => sum + line.length, 0))
     lines.reduce((at, line) => { bytes.set(line, at); return at + line.length }, 0)
+    return bytes
+  }
+
+  /** Publish a whole new file under `sessions/`: written in `tmp/`, flushed, linked; a name taken is `SessionExists`. */
+  const publish = (id: SessionId, lines: ReadonlyArray<Uint8Array>) => Effect.gen(function* () {
     const temporary = join(tmp, `${randomUUID()}.jsonl`)
-    yield* Effect.mapError(writeSynced(temporary, bytes), unavailable(`${temporary} could not be written`))
+    yield* Effect.mapError(writeSynced(temporary, packLines(lines)), unavailable(`${temporary} could not be written`))
     yield* call(() => link(temporary, fileOf(id))).pipe(
       Effect.mapError((cause) => isTaken(cause) ? exists(id) : unavailable(`${fileOf(id)} could not be published`)(cause)),
       Effect.ensuring(removeQuietly(temporary)),
@@ -269,7 +250,27 @@ export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<
 
   const headerLine = (header: SessionHeader) => Effect.map(Effect.orDie(encodeHeader(header)), lineOf)
 
-  return JournalStorage.of({
+  const listHeaders = Effect.gen(function* () {
+    const names = yield* Effect.mapError(call(() => readdir(sessions)), unavailable(`the folder ${sessions} could not be listed`))
+    const headers = yield* Effect.forEach(names.filter(isSessionFile), (name) => {
+      const file = join(sessions, name)
+      return startOf(file).pipe(
+        Effect.map(Option.some),
+        // A file gone between the listing and the read is no session of this listing.
+        Effect.catch((cause) => isMissing(cause) ? Effect.succeed(Option.none<Uint8Array>()) : Effect.fail(unavailable(`${file} could not be read`)(cause))),
+        Effect.flatMap(Option.match({
+          onNone: () => Effect.succeed([]),
+          onSome: (start) => Result.match(Result.flatMap(firstLineOf(start), (line) => Result.mapError(decodeHeader(line), () => ({ line: 1 }))), {
+            onFailure: () => Effect.fail(unreadable(file, "its first line is no session header")),
+            onSuccess: (header) => Effect.succeed([header]),
+          }),
+        })),
+      )
+    }, { concurrency: 1 })
+    return headers.flat()
+  })
+
+  const storage = JournalStorage.of({
     create: Effect.fn("journal_directory.create")(function* (header) {
       const line = yield* headerLine(header)
       yield* write(publish(header.id, [line]))
@@ -297,25 +298,7 @@ export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<
       const journal: Journal = { header: file.header, events: from === undefined ? file.events : file.events.filter((event) => event.seq >= from) }
       return journal
     }),
-    list: Effect.gen(function* () {
-      const names = yield* Effect.mapError(call(() => readdir(sessions)), unavailable(`the folder ${sessions} could not be listed`))
-      const headers = yield* Effect.forEach(names.filter(isSessionFile), (name) => {
-        const file = join(sessions, name)
-        return startOf(file).pipe(
-          Effect.map(Option.some),
-          // A file gone between the listing and the read is no session of this listing.
-          Effect.catch((cause) => isMissing(cause) ? Effect.succeed(Option.none<Uint8Array>()) : Effect.fail(unavailable(`${file} could not be read`)(cause))),
-          Effect.flatMap(Option.match({
-            onNone: () => Effect.succeed([]),
-            onSome: (start) => Result.match(Result.flatMap(firstLineOf(start), (line) => Result.mapError(decodeHeader(line), () => ({ line: 1 }))), {
-              onFailure: () => Effect.fail(unreadable(file, "its first line is no session header")),
-              onSuccess: (header) => Effect.succeed([header]),
-            }),
-          })),
-        )
-      }, { concurrency: 1 })
-      return Arr.sort(headers.flat(), byCreation)
-    }).pipe(Effect.withSpan("journal_directory.list")),
+    list: Effect.map(listHeaders, (headers) => Arr.sort(headers, byCreation)).pipe(Effect.withSpan("journal_directory.list")),
     fork: Effect.fn("journal_directory.fork")(function* (header) {
       const line = yield* headerLine(header)
       yield* write(Effect.gen(function* () {
@@ -336,4 +319,97 @@ export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<
     // The clock its appends are stamped with: Effect's, the one process's that holds the store (ADR 0043).
     now: Clock.currentTimeMillis,
   })
-}))
+
+  const erasure = JournalErasure.of({
+    erase: Effect.fn("journal_directory.erase")(function* (id) {
+      return yield* write(Effect.gen(function* () {
+        yield* forget(id)
+        const removed = yield* call(() => unlink(fileOf(id))).pipe(
+          Effect.as(true),
+          Effect.catch((cause) => isMissing(cause) ? Effect.succeed(false) : Effect.fail(unavailable(`${fileOf(id)} could not be removed`)(cause))),
+        )
+        if (removed) yield* syncFolder(sessions)
+        return removed
+      }))
+    }),
+    redact: Effect.fn("journal_directory.redact")(function* (id, changes) {
+      yield* write(Effect.gen(function* () {
+        const { file } = yield* readSession(id)
+        const refused = Option.orElse(refusedPlaces(id, file.events.length, changes), () =>
+          refusedChanged(id, (place) => Option.fromNullishOr(file.events[place - 1]), changes))
+        if (Option.isSome(refused)) return yield* Effect.fail(refused.value)
+        const drafts = draftsByPlace(changes)
+        if (drafts.size === 0) return
+        const headerText = file.lines[0]
+        if (headerText === undefined) return yield* Effect.fail(unreadable(fileOf(id), "it holds no header"))
+        const eventLines = yield* Effect.forEach(file.events, (event, index) => Option.match(Option.fromNullishOr(drafts.get(event.seq)), {
+          onNone: () => Effect.succeed(lineOf(file.lines[index + 1] ?? "")),
+          onSome: (draft) => Effect.map(Effect.orDie(encodeEvent(redactedEvent(event, draft))), lineOf),
+        }), { concurrency: 1 })
+        const temporary = join(tmp, `${randomUUID()}.jsonl`)
+        yield* Effect.mapError(writeSynced(temporary, packLines([lineOf(headerText), ...eventLines])), unavailable(`${temporary} could not be written`))
+        yield* call(() => rename(temporary, fileOf(id))).pipe(
+          Effect.mapError(unavailable(`${fileOf(id)} could not be replaced`)),
+          Effect.ensuring(removeQuietly(temporary)),
+        )
+        yield* syncFolder(sessions)
+        yield* remember(id, file.events.length)
+      }))
+    }),
+  })
+
+  const index = SessionIndex.of({
+    owned: Effect.fn("journal_directory.owned")(function* (owner, request = {}) {
+      const limit = yield* Option.match(pageLimitOf(request), {
+        onNone: () => Effect.die(new Error(`a page of sessions holds a whole number of 1 to ${SESSION_PAGE_LIMIT} sessions, not ${String(request.limit)}`)),
+        onSome: Effect.succeed,
+      })
+      return ownedPageOf(yield* listHeaders, owner, request, limit)
+    }),
+  })
+
+  return { storage, erasure, index }
+})
+
+/**
+ * Journals in a directory of files, on Node 24 and Bun: one file per session,
+ * its header on the first line and an event on each line after it, each
+ * line its CRC-32 and its JSON (ADR 0024).
+ *
+ * - An append returns once its line is on the disk (`datasync`); a session or
+ *   a branch is written whole in `tmp/`, flushed, and published by an
+ *   exclusive hard link, so a half-made session never exists, and the
+ *   folder is flushed after. The file system must have hard links.
+ * - A crash in the middle of an append leaves a torn tail, bytes after the
+ *   last line break: a read leaves it out, and the next append cuts it
+ *   before it writes. A whole line whose CRC-32 does not match, or that
+ *   breaks the numbering, is `Unreadable`, never read past.
+ * - One writer per directory, a process: the layer takes the store as it is
+ *   built (`writer/`, ADR 0024) and fails with `JournalOpenFailed` (`Held`)
+ *   while a running process of this machine, or a process of another
+ *   machine, holds it; the store is taken over from a holder whose process
+ *   is gone, and let go when the layer's scope closes. Two layers of one
+ *   process share the hold, and their writes take one lane.
+ * - `store.json` records the store and its layout (`DIRECTORY_LAYOUT`): any
+ *   other is refused (`Format`), never read, written or migrated, and so is
+ *   a directory that holds other files and no marker.
+ *
+ * A call waits for the file system without a bound: a mount that stops
+ * answering holds it. Each call is one span, `journal_directory.<call>`.
+ *
+ * @public
+ */
+export const directoryJournal = (options: DirectoryJournalOptions): Layer.Layer<JournalStorage, JournalOpenFailed> =>
+  Layer.effect(JournalStorage, Effect.map(openDirectory(options), ({ storage }) => storage))
+
+/**
+ * Journals in a directory of files, as `directoryJournal` keeps them, with `JournalErasure` and `SessionIndex` over
+ * the same files under the process's write lane: an erased session unlinks its file and flushes `sessions/`, a
+ * redaction checks every event against `Redaction.was`, writes a replacement file in `tmp/`, flushes it and renames it
+ * atomically into place, and `owned` pages an owner's sessions from the header lines alone.
+ *
+ * @public
+ */
+export const erasableDirectoryJournal = (options: DirectoryJournalOptions): Layer.Layer<JournalStorage | JournalErasure | SessionIndex, JournalOpenFailed> =>
+  Layer.effectContext(Effect.map(openDirectory(options), ({ storage, erasure, index }) =>
+    Context.make(JournalStorage, storage).pipe(Context.add(JournalErasure, erasure), Context.add(SessionIndex, index))))

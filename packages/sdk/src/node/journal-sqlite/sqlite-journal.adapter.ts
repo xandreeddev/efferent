@@ -1,8 +1,15 @@
+import type { Database as BunDatabase } from "bun:sqlite"
 import { mkdir, stat } from "node:fs/promises"
 import { dirname } from "node:path"
-import { Array as Arr, Clock, Effect, Layer, Option, Predicate, Result, Schema, Semaphore } from "effect"
+import type { DatabaseSync as NodeDatabaseSync } from "node:sqlite"
+import { Array as Arr, Clock, Context, Effect, Layer, Option, Predicate, Result, Schema, Semaphore } from "effect"
 import { byCreation, JournalStorage, JournalStorageError, Seq, SessionHeader, StoredEvent } from "@xandreed/core"
 import type { Journal, SessionId } from "@xandreed/core"
+import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
+import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
+import { SESSION_PAGE_LIMIT } from "../../contracts/session-index/session-index.entity.js"
+import { ownedPageOf, pageLimitOf } from "../../contracts/session-index/session-index.entity.functions.js"
+import { SessionIndex } from "../../contracts/session-index/session-index.port.js"
 import { holdWriter } from "../writer/writer.adapter.js"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
 import { errorCodeOf, messageOf } from "../writer/writer.entity.functions.js"
@@ -27,11 +34,17 @@ interface Connection {
 const onBun = typeof process.versions.bun === "string"
 
 /**
+ * Load a runtime module through a variable specifier so Bun 1.3.0 does not try to resolve `node:sqlite` while linking
+ * the module, and Node does not try to resolve `bun:sqlite`.
+ */
+const loadSqlite = <M>(specifier: string): Promise<M> => import(specifier)
+
+/**
  * A connection to the file at `path`, made by this runtime's driver, loaded only now: neither module is imported
  * where the other runs. A read-only one changes nothing of the file, its WAL included.
  */
 const connect = (path: string, readOnly: boolean): Promise<Connection> => onBun
-  ? import("bun:sqlite").then(({ Database }) => {
+  ? loadSqlite<{ readonly Database: typeof BunDatabase }>("bun:sqlite").then(({ Database }) => {
     const db = readOnly ? new Database(path, { readonly: true, strict: true }) : new Database(path, { create: true, strict: true })
     return {
       exec: (sql) => { db.exec(sql) },
@@ -40,7 +53,7 @@ const connect = (path: string, readOnly: boolean): Promise<Connection> => onBun
       close: () => db.close(),
     }
   })
-  : import("node:sqlite").then(({ DatabaseSync }) => {
+  : loadSqlite<{ readonly DatabaseSync: typeof NodeDatabaseSync }>("node:sqlite").then(({ DatabaseSync }) => {
     const db = new DatabaseSync(path, { readOnly })
     return {
       exec: (sql) => { db.exec(sql) },
@@ -81,36 +94,10 @@ const unreadable = (what: string) => new JournalStorageError({ reason: "Unreadab
 const decodedRows = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Result.Result<A, unknown>, what: string): Result.Result<ReadonlyArray<A>, JournalStorageError> =>
   Result.all(rows.map((row) => Result.mapError(decode(row), () => unreadable(what))))
 
-/**
- * Journals in one SQLite file, on Bun (`bun:sqlite`) and on Node 24
- * (`node:sqlite`): one adapter, the driver chosen when the layer is built
- * (ADR 0024).
- *
- * - The database is in WAL mode with `synchronous = FULL`: an append, one
- *   `BEGIN IMMEDIATE` transaction that checks the place and inserts the
- *   event, is on the disk when it returns, and a crash in the middle of one
- *   leaves the database as it was before it. A session and a branch are each
- *   one transaction too.
- * - One writer per database, a process: the layer takes the store as it is
- *   built (the folder `<path>.writer`, ADR 0024) and fails with
- *   `JournalOpenFailed` (`Held`) while another live process holds it; it is
- *   taken over from a holder whose process is gone. SQLite's own locks order
- *   one transaction at a time; they do not name the store's one writer
- *   between transactions, which the lock folder does.
- *   Two layers of one process share the hold, each with its own connection,
- *   and their writes take one lane.
- * - The schema (`PRAGMA user_version`, `SQLITE_SCHEMA`) and the application
- *   (`PRAGMA application_id`, `SQLITE_APPLICATION_ID`) are checked as it
- *   opens: a database of another schema or application, a file that is no
- *   database, or one with tables and no version, is refused (`Format`). An
- *   empty file, or none, becomes a journal database.
- *
- * A row that does not decode is `Unreadable`; a driver that fails is
- * `Unavailable`. Each call is one span, `journal_sqlite.<call>`.
- *
- * @public
- */
-export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<JournalStorage, JournalOpenFailed> => Layer.effect(JournalStorage, Effect.gen(function* () {
+/** How many places a redaction reads in one SQLite statement, well under SQLite's 999 host-parameter floor. */
+const REDACT_CHUNK = 500
+
+const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions) {
   const path = options.path
   const refused = (reason: JournalOpenFailed["reason"], what: string) => (cause: unknown) =>
     new JournalOpenFailed({ reason, store: path, message: `${what}: ${messageOf(cause)}`, cause })
@@ -194,13 +181,17 @@ export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<Journa
   ))
   const transaction = <A>(what: string, work: () => Result.Result<A, JournalStorageError>) => transactionWith(Effect.void, what, work)
 
-  const has =(id: SessionId) => db.all("SELECT id FROM sessions WHERE id = ?", [id]).length > 0
+  const has = (id: SessionId) => db.all("SELECT id FROM sessions WHERE id = ?", [id]).length > 0
   const lastOf = (id: SessionId): Result.Result<number, JournalStorageError> => Result.map(
     Result.mapError(decodeLast(db.all("SELECT max(seq) AS last FROM events WHERE session = ?", [id])[0]), () => unreadable(`the events of ${id}`)),
     (row) => row.last ?? 0,
   )
+  const listHeaders = reading("the sessions could not be listed", () => Result.flatMap(
+    decodedRows(db.all("SELECT header FROM sessions", []), decodeSessionRow, "a session row"),
+    (rows) => Result.all(rows.map((row) => Result.mapError(decodeHeader(row.header), () => unreadable("a session header")))),
+  ))
 
-  return JournalStorage.of({
+  const storage = JournalStorage.of({
     create: Effect.fn("journal_sqlite.create")(function* (header) {
       const text = yield* Effect.orDie(encodeHeader(header))
       yield* transaction("a session could not be created", () => {
@@ -243,13 +234,7 @@ export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<Journa
         ))
       })
     }),
-    list: reading("the sessions could not be listed", () => Result.flatMap(
-      decodedRows(db.all("SELECT header FROM sessions", []), decodeSessionRow, "a session row"),
-      (rows) => Result.map(
-        Result.all(rows.map((row) => Result.mapError(decodeHeader(row.header), () => unreadable("a session header")))),
-        (headers) => Arr.sort(headers, byCreation),
-      ),
-    )).pipe(Effect.withSpan("journal_sqlite.list")),
+    list: Effect.map(listHeaders, (headers) => Arr.sort(headers, byCreation)).pipe(Effect.withSpan("journal_sqlite.list")),
     fork: Effect.fn("journal_sqlite.fork")(function* (header) {
       const text = yield* Effect.orDie(encodeHeader(header))
       const { of, through } = header.branch
@@ -268,4 +253,125 @@ export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<Journa
     // The clock its appends are stamped with: Effect's, the one process's that holds the store (ADR 0043).
     now: Clock.currentTimeMillis,
   })
-}))
+
+  const erasure = JournalErasure.of({
+    erase: Effect.fn("journal_sqlite.erase")(function* (id) {
+      return yield* transaction("a session could not be erased", () => {
+        if (!has(id)) return Result.succeed(false)
+        db.run("DELETE FROM events WHERE session = ?", [id])
+        db.run("DELETE FROM sessions WHERE id = ?", [id])
+        return Result.succeed(true)
+      })
+    }),
+    redact: Effect.fn("journal_sqlite.redact")(function* (id, changes) {
+      yield* writer.lane.withPermits(1)(connection.withPermits(1)(Effect.gen(function* () {
+        const checkedRows = yield* Effect.flatMap(Effect.try({
+          try: (): Result.Result<ReadonlyMap<Seq, StoredEvent>, JournalStorageError> => {
+            if (!has(id)) return Result.fail(missing(id))
+            return Result.flatMap(lastOf(id), (last) => Option.match(refusedPlaces(id, last, changes), {
+              onSome: Result.fail,
+              onNone: () => {
+                const drafts = draftsByPlace(changes)
+                if (drafts.size === 0) return Result.succeed(new Map())
+                const chunks = Arr.chunksOf([...drafts.keys()], REDACT_CHUNK)
+                const raw = chunks.flatMap((chunk) => db.all(`SELECT seq, event FROM events WHERE session = ? AND seq IN (${chunk.map(() => "?").join(", ")})`, [id, ...chunk]))
+                return Result.flatMap(decodedRows(raw, decodeEventRow, `an event row of ${id}`), (rows) => Result.flatMap(
+                  Result.all(rows.map((row) => Result.mapError(
+                    Result.filterOrFail(decodeEvent(row.event), (event) => event.seq === row.seq, () => undefined),
+                    () => unreadable(`the event at place ${row.seq} of ${id}`),
+                  ))),
+                  (events) => {
+                    const current = new Map(events.map((event) => [event.seq, event] as const))
+                    return Option.match(refusedChanged(id, (place) => Option.fromNullishOr(current.get(place)), changes), {
+                      onSome: Result.fail,
+                      onNone: () => Result.succeed(current),
+                    })
+                  },
+                ))
+              },
+            }))
+          },
+          catch: failed(`events of ${id} could not be redacted`),
+        }), Effect.fromResult)
+        const drafts = draftsByPlace(changes)
+        if (drafts.size === 0) return
+        const updates = yield* Effect.forEach([...drafts.entries()], ([place, draft]) => {
+          const event = checkedRows.get(place)
+          return event === undefined
+            ? Effect.succeed(Option.none<readonly [Seq, string]>())
+            : Effect.map(Effect.orDie(encodeEvent(redactedEvent(event, draft))), (text) => Option.some([place, text] as const))
+        }, { concurrency: 1 })
+        yield* Effect.try({
+          try: () => {
+            db.exec("BEGIN IMMEDIATE")
+            for (const item of updates) {
+              if (Option.isSome(item)) db.run("UPDATE events SET event = ? WHERE session = ? AND seq = ?", [item.value[1], id, item.value[0]])
+            }
+            db.exec("COMMIT")
+          },
+          catch: failed(`events of ${id} could not be redacted`),
+        }).pipe(
+          Effect.tapError(() => Effect.try({ try: () => db.exec("ROLLBACK"), catch: (cause) => cause }).pipe(
+            Effect.catch((cause) => Effect.logDebug(`no transaction was left to roll back in ${path}`, cause)),
+          )),
+        )
+      })))
+    }),
+  })
+
+  const index = SessionIndex.of({
+    owned: Effect.fn("journal_sqlite.owned")(function* (owner, request = {}) {
+      const limit = yield* Option.match(pageLimitOf(request), {
+        onNone: () => Effect.die(new Error(`a page of sessions holds a whole number of 1 to ${SESSION_PAGE_LIMIT} sessions, not ${String(request.limit)}`)),
+        onSome: Effect.succeed,
+      })
+      return ownedPageOf(yield* listHeaders, owner, request, limit)
+    }),
+  })
+
+  return { storage, erasure, index }
+})
+
+/**
+ * Journals in one SQLite file, on Bun (`bun:sqlite`) and on Node 24
+ * (`node:sqlite`): one adapter, the driver chosen when the layer is built
+ * (ADR 0024).
+ *
+ * - The database is in WAL mode with `synchronous = FULL`: an append, one
+ *   `BEGIN IMMEDIATE` transaction that checks the place and inserts the
+ *   event, is on the disk when it returns, and a crash in the middle of one
+ *   leaves the database as it was before it. A session and a branch are each
+ *   one transaction too.
+ * - One writer per database, a process: the layer takes the store as it is
+ *   built (the folder `<path>.writer`, ADR 0024) and fails with
+ *   `JournalOpenFailed` (`Held`) while another live process holds it; it is
+ *   taken over from a holder whose process is gone. SQLite's own locks order
+ *   one transaction at a time; they do not name the store's one writer
+ *   between transactions, which the lock folder does.
+ *   Two layers of one process share the hold, each with its own connection,
+ *   and their writes take one lane.
+ * - The schema (`PRAGMA user_version`, `SQLITE_SCHEMA`) and the application
+ *   (`PRAGMA application_id`, `SQLITE_APPLICATION_ID`) are checked as it
+ *   opens: a database of another schema or application, a file that is no
+ *   database, or one with tables and no version, is refused (`Format`). An
+ *   empty file, or none, becomes a journal database.
+ *
+ * A row that does not decode is `Unreadable`; a driver that fails is
+ * `Unavailable`. Each call is one span, `journal_sqlite.<call>`.
+ *
+ * @public
+ */
+export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<JournalStorage, JournalOpenFailed> =>
+  Layer.effect(JournalStorage, Effect.map(openSqlite(options), ({ storage }) => storage))
+
+/**
+ * Journals in one SQLite file, as `sqliteJournal` keeps them, with `JournalErasure` and `SessionIndex` over the same
+ * tables under the process's write lane: an erased session is deleted in one transaction, a redaction checks every
+ * event against `Redaction.was` and updates the rows in one transaction, and `owned` pages an owner's sessions by
+ * creation time then id in code points.
+ *
+ * @public
+ */
+export const erasableSqliteJournal = (options: SqliteJournalOptions): Layer.Layer<JournalStorage | JournalErasure | SessionIndex, JournalOpenFailed> =>
+  Layer.effectContext(Effect.map(openSqlite(options), ({ storage, erasure, index }) =>
+    Context.make(JournalStorage, storage).pipe(Context.add(JournalErasure, erasure), Context.add(SessionIndex, index))))

@@ -16,7 +16,8 @@ import type { SessionPage, SessionPageRequest } from "./session-index.entity.js"
  *   with the person's conversations. A host finds those from the parents' journals, which name each one (a
  *   `startTask` result's `session`, a report's `from`, ADR 0049).
  *
- * A store that fails is `JournalStorageError`, as its reads are. The in-process journals and `postgresJournal` give it.
+ * A store that fails is `JournalStorageError`, as its reads are. `erasableInProcessJournal`, and on the Node entry
+ * `erasableDirectoryJournal`, `erasableSqliteJournal`, `erasablePostgresJournal` and `postgresSessionIndex`, give it.
  * `sessionIndexConformance` is the contract as runnable checks.
  *
  * @public

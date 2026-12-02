@@ -95,7 +95,9 @@ describe("a document's passages", () => {
       true satisfies Same<Parameters<typeof findPassages>[0], OwnerId>,
     ]
     // A session's owner is no owner of passages: it may hold a surrogate alone, or be a plugin's.
+    // Every OwnerId, however, is trimmed and non-empty, and is an Owner where Sessions, Feed or SessionIndex asks for one.
     const notTaken: Same<Owner extends OwnerId ? true : false, false> = true
-    expect([...owners, notTaken]).toEqual(Array.from({ length: 9 }, () => true))
+    const isOwner: Same<OwnerId extends Owner ? true : false, true> = true
+    expect([...owners, notTaken, isOwner]).toEqual(Array.from({ length: 10 }, () => true))
   })
 })

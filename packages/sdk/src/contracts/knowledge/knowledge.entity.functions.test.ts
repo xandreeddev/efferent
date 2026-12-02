@@ -599,6 +599,9 @@ describe("an owner whose knowledge is kept apart (ADR 0046)", () => {
     expect(refused("Ольга 😀")).toBe(false)
     expect(refused("")).toBe(true)
     expect(refused("   ")).toBe(true)
+    expect(refused(" operator-7")).toBe(true)
+    expect(refused("operator-7 ")).toBe(true)
+    expect(refused(" plugin.knowledge")).toBe(true)
     expect(refused("x".repeat(201))).toBe(true)
     // A surrogate alone could not be told from U+FFFD once encoded: two owners would share one id.
     expect(refused("a\uD800")).toBe(true)

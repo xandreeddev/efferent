@@ -250,11 +250,18 @@ export const makeCore = Effect.fnUntraced(function* (options: KernelOptions = {}
   return Core.of({ publish, on, events: Stream.fromPubSub(hub) })
 })
 
+const defaultKernel: Layer.Layer<Core> = Layer.effect(Core, makeCore())
+
 /**
  * The kernel of an agent, as a layer: `Core`, the events of the agent in
  * one process, and nothing else. Every other part is a layer of its own,
  * composed over this one: sessions and their storage, and every workflow.
  *
+ * With default options, one `Layer` value is returned so Effect's layer
+ * memoization shares one `Core` bus across every branch built in the same
+ * scope, while separate `Effect.provide` scopes still build independent buses.
+ *
  * @public
  */
-export const kernel = (options: KernelOptions = {}): Layer.Layer<Core> => Layer.effect(Core, makeCore(options))
+export const kernel = (options?: KernelOptions): Layer.Layer<Core> =>
+  options?.capacity === undefined ? defaultKernel : Layer.effect(Core, makeCore(options))

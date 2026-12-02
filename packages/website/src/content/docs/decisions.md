@@ -56,3 +56,4 @@ record it amends or supersedes. The guide,
 | [0047](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0047-vectors-and-passages-can-be-kept-in-postgres-per-owner.md) | Vectors and passages can be kept in Postgres, per owner | accepted |
 | [0048](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0048-an-erasure-holds-by-identity-generation-and-lock.md) | An erasure holds by identity, generation and lock | accepted |
 | [0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md) | What a host of many owners needs of the kernel | accepted |
+| [0050](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0050-composition-and-erasure-parity-across-the-kernel.md) | Composition and erasure parity across the kernel | accepted |

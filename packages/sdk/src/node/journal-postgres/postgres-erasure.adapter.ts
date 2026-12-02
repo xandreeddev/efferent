@@ -49,6 +49,8 @@ const unreadable = (what: string) => new JournalStorageError({ reason: "Unreadab
  * nothing changed (`ErasureRefused`, ADR 0048), since its snapshot could not see an event appended since it began. A
  * redaction reads its places 10,000 at a time, under the limit of parameters of one statement, in its one
  * transaction. Every `SqlError` is the journal's `storageErrorOf`. Each call is one span, `journal_postgres.<call>`.
+ *
+ * @public
  */
 export const postgresJournalErasure = (options: PostgresJournalOptions = {}): Layer.Layer<JournalErasure, JournalOpenFailed, SqlClient.SqlClient> => Layer.effect(JournalErasure, Effect.gen(function* () {
   const schema = options.schema ?? DEFAULT_POSTGRES_SCHEMA

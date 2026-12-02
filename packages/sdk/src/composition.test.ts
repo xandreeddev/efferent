@@ -4,7 +4,7 @@ import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { kernel } from "@xandreed/core"
 import type { Core, JournalStorage, OpenSession, Sessions } from "@xandreed/core"
 import type { Memory } from "./contracts/memory/memory.port.js"
-import { Approval, approve, callTool, CurrentTurn, defineSkill, factHandlers, factTools, fileHandlers, fileTools, inbox, inMemoryFiles, inProcessJournal, planned, retryable, flatMemory, sessions, skills } from "./index.js"
+import { Approval, approve, aroundTools, callTool, CurrentTurn, defineSkill, factHandlers, factTools, fileHandlers, fileTools, inbox, inMemoryFiles, inProcessJournal, planned, retryable, flatMemory, sessions, skills } from "./index.js"
 import type { AnswerCut, Files, Inbox, ModelAnswerFailed, Skill, ToolNeeds } from "./index.js"
 import { runningTurn } from "./contracts/turn/running-turn.entity.functions.js"
 import { testTurn } from "./testing.js"
@@ -129,6 +129,25 @@ const withoutApproval = (session: OpenSession) => {
   const call: Effect.Effect<unknown, unknown> = asking(session).pipe(Effect.provide(askingLive))
   return call
 }
+
+/** `aroundTools` keeps each tool's own type (`ToolNeeds` unchanged), and refuses a toolkit whose tools lost theirs (`OwnTools`). */
+const wrappedAsking = (session: OpenSession) =>
+  Effect.flatMap(askingTools, (toolkit) => callTool(aroundTools<typeof askingTools.tools>((run) => run)(toolkit), { id: "c1", name: "asks", params: {} }, session))
+
+const wrappedWithApproval = (session: OpenSession, person: Layer.Layer<Approval>) => {
+  const call: Effect.Effect<unknown, unknown> = wrappedAsking(session).pipe(Effect.provide(Layer.merge(askingLive, person)))
+  return call
+}
+
+const wrappedWithoutApproval = (session: OpenSession) => {
+  // @ts-expect-error `aroundTools` preserves `ToolNeeds`: `Approval` is still required
+  const call: Effect.Effect<unknown, unknown> = wrappedAsking(session).pipe(Effect.provide(askingLive))
+  return call
+}
+
+const wrappedWidened = (toolkit: Toolkit.WithHandler<Record<string, Tool.Any>>) =>
+  // @ts-expect-error `aroundTools` refuses a toolkit typed Record<string, Tool.Any> via `OwnTools`
+  aroundTools<Record<string, Tool.Any>>((run) => run)(toolkit)
 
 /** The toolkit's own `handle`, by a tool's name: it needs everything that tool declares, the turn included. */
 const byHand = (person: Layer.Layer<Approval>) => {

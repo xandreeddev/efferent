@@ -362,8 +362,8 @@ const config: typeof GateSuiteConfig.Encoded = {
       // is built on Bun (`node:sqlite` on Node), so the entry loads on both. A new port's folder gets its layer
       // here, its name in the entry's `canImport` and in `SDK_KERNEL_TESTS`.
       { name: "sdk-kernel-node-writer", path: "packages/sdk/src/node/writer/**", canImport: ["core-kernel"], externals: ["effect", "node:"] },
-      { name: "sdk-kernel-node-journal-directory", path: "packages/sdk/src/node/journal-directory/**", canImport: ["sdk-kernel-node-writer", "core-kernel"], externals: ["effect", "node:"] },
-      { name: "sdk-kernel-node-journal-sqlite", path: "packages/sdk/src/node/journal-sqlite/**", canImport: ["sdk-kernel-node-writer", "core-kernel"], externals: ["effect", "node:", "bun:sqlite"] },
+      { name: "sdk-kernel-node-journal-directory", path: "packages/sdk/src/node/journal-directory/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-contracts", "core-kernel"], externals: ["effect", "node:"] },
+      { name: "sdk-kernel-node-journal-sqlite", path: "packages/sdk/src/node/journal-sqlite/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-contracts", "core-kernel"], externals: ["effect", "node:", "bun:sqlite"] },
       // A journal in a Postgres schema (ADR 0038), over the `SqlClient` the host provides (`effect/sql`): it names no
       // driver, and takes no writer lock, since a Postgres store has many writers; it imports the lock's folder for
       // `JournalOpenFailed` alone. The tests run it over `@effect/sql-pg`.

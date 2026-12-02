@@ -3,10 +3,10 @@ title: Getting started
 description: Install the Efferent kernel and write a first agent in Node, its loop your own program.
 ---
 
-Efferent is an Effect-native agent framework for Node 24 and Bun. A small
-kernel holds what every agent has (a journal, sessions and events), and every
-other part is a plain Effect layer you can replace. There is no loop to
-configure: your program is the loop.
+Efferent is an Effect-native agent framework for Node 24, Bun, and the browser.
+A small kernel holds what every agent has (a journal, sessions, events, and a
+spend ledger), and every other part is a plain Effect layer you can replace.
+There is no loop to configure: your program is the loop.
 
 ## Install
 
@@ -17,10 +17,12 @@ npm install effect @xandreed/core @xandreed/sdk
 Install `effect` (4.0.7 or a later 4.x) and `@xandreed/core` beside the sdk:
 the packages and your code share one copy of each. `@xandreed/core` and
 `@xandreed/sdk` run anywhere, a browser included; the parts that need Node or
-Bun (journals on a disk, model providers, a disk workspace and a shell, a
-media folder, OTLP export) are on `@xandreed/sdk/node`.
+Bun (journals on disk or in Postgres, model providers and embedders, a disk
+workspace and a shell, a media folder, SSE peers, OTLP export) are on
+`@xandreed/sdk/node`.
 
-This guide follows version `0.24.0`.
+This guide follows version `0.24.0` (with the `0.25` multi-owner, Postgres, and
+SSE feed contracts on `@xandreed/sdk` and `@xandreed/sdk/node`).
 
 ## A first program
 
@@ -119,27 +121,33 @@ What each part does:
   its answer with the tool calls it made; `callTool` runs one call and stores
   its result, a failure included, which the model reads and goes on from.
 
-Each part is replaced by providing another layer: `sqliteJournal` for the
-folder, `anthropicModel` for the endpoint, `summaryMemory` for the flat
-memory when a conversation must keep to a budget (past it, the summary memory
-folds old turns into a summary in one batch, so the prefix a provider cached
-holds between folds), `withKnowledge` around either, `autoApprove` before a
-tool that asks with `approve`. A test
-runs the same program over `scriptedModel`, which calls no provider, and reads
-what it did back with `turnsOf`.
+Each part is replaced by providing another layer: `sqliteJournal` or
+multi-writer `postgresJournal` for the folder, `anthropicModel` for the
+endpoint, `flatMemoryWith({ pointers })` for oversized tool outputs,
+`summaryMemory` when a conversation must keep to a token budget (folding old
+turns in one batch so the cached prefix holds between folds), `withFacts` or
+`withOwnedKnowledgeByMeaning` around either, `autoApprove` before a tool that
+asks with `approve`, and `otlpTelemetryFromEnv` around the program for traces
+and metrics. A test runs the same program over `scriptedModel`, which calls no
+provider, and reads what it did back with `turnsOf`.
 
 ## Where to go next
 
+- **[Philosophy & extensibility](/docs/concepts/philosophy/)**: why Efferent
+  follows a modal-editor kernel design and the four ways plugins compose.
+- **[Lessons learned](/docs/concepts/lessons/)**: nine engineering takeaways
+  from ADRs 0001–0049, paired with interactive lessons.
+- **[The learn track](/learn/)**: 20 hands-on browser lessons across 6 arcs,
+  runnable on Echo, local WebGPU/CPU models, or AI Gateway.
 - **[The guide](/docs/guide/)**: how a host writes its turn, every contract
   and stock plugin, and why each is shaped as it is. Its examples are tests
   that run.
-- **[The learn track](/learn/)**: a working agent built one lesson at a time,
-  in your browser, with a model that runs on your own machine.
-- **[The decisions](/docs/decisions/)**: one record per architectural
-  decision.
-- **[Evals](/docs/concepts/evals/)**: tasks, trials, graders and suites.
+- **[The decisions](/docs/decisions/)**: one record per architectural decision.
+- **[The PR reviewer](/review/)** & **[Evals](/docs/concepts/evals/)**: how
+  `@xandreed/review` and `@xandreed/evals` put the kernel and calibrated graders
+  to work.
 
 Coming from 0.22.0? The engine of earlier releases (`Agent.define`, the
 runtime, the process host and the `@xandreed/plugin-*` packages) is no longer
-published: [Packages that are no longer published](/docs/no-longer-published/)
-says what replaces each.
+published: [Packages no longer published](/docs/no-longer-published/) says what
+replaces each.

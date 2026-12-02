@@ -12,7 +12,7 @@ import type { Redaction } from "./erasure.entity.js"
  */
 export const ownerIdOf = (owner: string): Result.Result<OwnerId, string> => Result.mapError(
   Schema.decodeUnknownResult(OwnerId)(owner),
-  () => `an owner's knowledge is kept for an owner that is not blank, of at most 200 code units of well-formed Unicode, and not a plugin's (plugin.): ${JSON.stringify(owner.slice(0, 80))} is none`,
+  () => `an owner's knowledge is kept for an owner that is trimmed and not blank, of at most 200 code units of well-formed Unicode, and not a plugin's (plugin.): ${JSON.stringify(owner.slice(0, 80))} is none`,
 )
 
 /**

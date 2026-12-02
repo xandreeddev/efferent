@@ -40,6 +40,8 @@ const ownerText = (owner: string): string => JSON.stringify(owner).slice(1, -1)
  * under the journal's `timeouts`: the owner's rows after the cursor, by when each was created, then by id as UTF-8
  * bytes (`convert_to`, never a collation), at most one more than the limit, so it knows whether more follow. Every
  * `SqlError` is the journal's `storageErrorOf`. Each call is one span, `journal_postgres.owned`.
+ *
+ * @public
  */
 export const postgresSessionIndex = (options: PostgresJournalOptions = {}): Layer.Layer<SessionIndex, JournalOpenFailed, SqlClient.SqlClient> => Layer.effect(SessionIndex, Effect.gen(function* () {
   const schema = options.schema ?? DEFAULT_POSTGRES_SCHEMA

@@ -256,6 +256,7 @@ const afterOf
 const aliasedEvent
 const approve
 const approveIn
+const aroundTools
 const askedOf
 const attemptEvent
 const autoApprove
@@ -534,6 +535,7 @@ interface VectorStoreSubject
 interface WaitingInput
 interface WalkedMemory
 interface WebStorageJournalOptions
+interface WrappedToolCall
 type About
 type AliasedData
 type ApprovalRefusal
@@ -657,6 +659,7 @@ type Ticket
 type Tokens
 type TombstonedTurn
 type ToolNeeds
+type ToolWrapper
 type UnreadableSession
 type Vector
 type VectorEntry

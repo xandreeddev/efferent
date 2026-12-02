@@ -30,7 +30,9 @@ const anthropicModel
 const directoryJournal
 const directoryMedia
 const diskFiles
+const erasableDirectoryJournal
 const erasablePostgresJournal
+const erasableSqliteJournal
 const flushTelemetry
 const isSpendRefusal
 const openAiCompatibleEmbedder
@@ -40,7 +42,9 @@ const otlpTelemetryFromEnv
 const otlpTelemetryFromEnvOver
 const otlpTelemetryOver
 const postgresJournal
+const postgresJournalErasure
 const postgresPassages
+const postgresSessionIndex
 const postgresVectors
 const processShell
 const spendRefusalOf

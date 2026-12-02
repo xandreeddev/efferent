@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { Effect, Layer, Schema } from "effect"
-import { JOURNAL_FORMAT, journalStorageConformance, Owner, Seq, SessionId, sessionsConformance, stored, storedEvent, TurnNumber } from "@xandreed/core"
+import { Context, Effect, Layer, Schema } from "effect"
+import { JOURNAL_FORMAT, JournalStorage, journalStorageConformance, Owner, Seq, SessionId, sessionsConformance, stored, storedEvent, TurnNumber } from "@xandreed/core"
+import { JournalErasure, journalErasureConformance, SessionIndex, sessionIndexConformance } from "../../index.js"
 import { failedChecks, killed, scratch, sessionsSubject, storageAt, storageSubject } from "../testing.js"
-import { sqliteJournal } from "./sqlite-journal.adapter.js"
+import { erasableSqliteJournal, sqliteJournal } from "./sqlite-journal.adapter.js"
 import { SQLITE_APPLICATION_ID, SQLITE_SCHEMA } from "./sqlite-journal.entity.js"
 
 /*
@@ -28,6 +29,23 @@ describe("the SQLite journal", () => {
 
   test("passes the sessions kit under the stock session plugin", async () => {
     expect(await failedChecks(sessionsConformance(sessionsSubject(store, "journal.db")))).toEqual([])
+  })
+
+  test("erasableSqliteJournal passes the storage, erasure and session-index kits", async () => {
+    const erasable = (path: string) => erasableSqliteJournal({ path })
+    expect(await failedChecks(journalStorageConformance(storageSubject(erasable, "erasable.db")))).toEqual([])
+    expect(await failedChecks(journalErasureConformance({
+      open: Effect.flatMap(scratch, (directory) => Effect.map(Effect.orDie(Layer.build(erasable(join(directory, "erasable.db")))), (services) => ({
+        storage: Context.get(services, JournalStorage),
+        erasure: Context.get(services, JournalErasure),
+      }))),
+    }))).toEqual([])
+    expect(await failedChecks(sessionIndexConformance({
+      open: Effect.flatMap(scratch, (directory) => Effect.map(Effect.orDie(Layer.build(erasable(join(directory, "erasable.db")))), (services) => ({
+        storage: Context.get(services, JournalStorage),
+        index: Context.get(services, SessionIndex),
+      }))),
+    }))).toEqual([])
   })
 
   test("a process killed in the middle of an append's transaction left the database as it was before it", async () => {

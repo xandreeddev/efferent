@@ -7,7 +7,9 @@ import type { QueueId, QueueInput, WaitingInput } from "./queue.entity.js"
 /**
  * Queue an input for a session (ADR 0042): a note (`Sessions.note`), so it is stored whether a turn is open or not,
  * by any `Sessions` over the store, and decided where it is stored (`enqueued`). A retry of the same input under its
- * id stores nothing, so a caller that got `Contended`, or lost the answer, asks again.
+ * id stores nothing, so a caller that got `Contended`, or lost the answer, asks again. Unlike `Inbox` (which holds
+ * messages in one process's memory and returns a per-message `reply` Effect), `enqueue` persists inputs in the journal
+ * across processes and supports mid-turn `steer` delivery (`takeSteers`) alongside `next`-turn delivery (`takeNext`).
  *
  * @public
  */

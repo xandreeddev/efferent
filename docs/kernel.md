@@ -315,9 +315,12 @@ const turn = (conversation: SessionId, message: string) =>
   the model with its own prompt, tools and options. A stream that reports
   an error fails with `ModelAnswerFailed`, and nothing is stored.
 - **`callTool(toolkit, call, session)` runs one call** in the turn it
-  belongs to, through the toolkit's handlers, and stores its result. A
-  result that is not stored answers nothing, so the function stores it, and
-  gives back the stored record.
+  belongs to, through the toolkit's handlers (passing `call.id` as
+  `context.toolCallId`), and stores its result. Cross-cutting execution steps
+  around every known tool of a toolkit compose outside-in with
+  `aroundTools(wrapper)(toolkit)` ([ADR 0050](adr/0050-composition-and-erasure-parity-across-the-kernel.md)),
+  keeping `OwnTools` and `ToolNeeds` intact. A result that is not stored answers
+  nothing, so `callTool` stores it, and gives back the stored record.
 - **Both are functions, not services** (ADR 0004): every host's loop wrote
   the same two blocks, so the kernel holds each once, and the loop stays the
   host's. Lesson 2 writes both out by hand, to show what they do.
@@ -1969,8 +1972,9 @@ ADR 0022 has the measurements and their limits.
 A host that serves many people from one store keeps each person's knowledge
 in a session of its own, read by its id (`ownedKnowledgeId(owner)`: the
 prefix `plugin.knowledge/` and the SHA-256 of the owner), never looked for in
-a list (ADRs 0046 and 0048). An owner is an `OwnerId`: not blank, at most 200
-code units of well-formed Unicode, and never a plugin's owner (`plugin.`),
+a list (ADRs 0046, 0048 and 0050). An owner is an `OwnerId`: trimmed and not
+blank, at most 200 code units of well-formed Unicode, branded as core's `Owner`
+too, and never a plugin's owner (`plugin.`),
 whose sessions are not branched and no feed serves. A conversation's owner is
 its root's (`conversationOwner`: a task's session is its caller's person's,
 and a session of another person under the root is refused, so it recalls
@@ -1997,8 +2001,9 @@ request from the conversation's owner's knowledge alone, the second among
 the owner's vectors, kept in the space of `VectorSpaces` named after the
 owner's session; no option names the owner, so recall cannot be pointed at
 another's. A store that can erase gives `JournalErasure` beside
-`JournalStorage` (`erasableInProcessJournal`, and `erasablePostgresJournal`
-on the Node entry). An erasure has three units, and nothing else is traced:
+`JournalStorage` (`erasableInProcessJournal`, and on the Node entry
+`erasableDirectoryJournal`, `erasableSqliteJournal`, `erasablePostgresJournal`
+and `postgresJournalErasure`). An erasure has three units, and nothing else is traced:
 the owner, `eraseKnowledgeOf(owner)`, which replaces every record of the
 owner's session with `plugin.knowledge.erased`, leaving the session with no
 word of what it held, so a curation asked before finds its source gone; the
@@ -2184,7 +2189,8 @@ and a host keeps none of its own. A store of many people's conversations
 lists one person's a page at a time
 ([ADR 0049](adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)):
 `SessionIndex.owned(owner, { after?, limit? })`, which
-`erasableInProcessJournal` and `erasablePostgresJournal` give, pages the
+`erasableInProcessJournal`, `erasableDirectoryJournal`, `erasableSqliteJournal`,
+`erasablePostgresJournal` and `postgresSessionIndex` give, pages the
 sessions whose header names the owner by their creation time, then their id,
 each page ending with the cursor the next one starts after, so no request
 reads every header of the store.

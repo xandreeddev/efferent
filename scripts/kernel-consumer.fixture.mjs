@@ -11,9 +11,9 @@ import { PgClient } from "@effect/sql-pg"
 import { assistantMessage, Core, inspectionOf, JournalStorage, journalStorageConformance, kernel, ModelSpend, modelSpendMemory, Sessions, sessionsConformance, userMessage } from "@xandreed/core"
 import { afterOf, Feed, FeedEvent, feed, feedConformance, serveSse } from "@xandreed/sdk"
 import { sseNodePeer } from "@xandreed/sdk/node"
-import { callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
+import { aroundTools, callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
 import { erasableInProcessJournal, inMemoryPassages, inMemoryVectorSpaces, JournalErasure, journalErasureConformance, PassageStore, passageStoreConformance, SessionIndex, sessionIndexConformance, VectorSpaces, vectorSpacesConformance } from "@xandreed/sdk"
-import { anthropicModel, directoryJournal, directoryMedia, diskFiles, erasablePostgresJournal, flushTelemetry, isSpendRefusal, OpenAiCompatibleRequest, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, postgresPassages, postgresVectors, processShell, sqliteJournal } from "@xandreed/sdk/node"
+import { anthropicModel, directoryJournal, directoryMedia, diskFiles, erasableDirectoryJournal, erasablePostgresJournal, erasableSqliteJournal, flushTelemetry, isSpendRefusal, OpenAiCompatibleRequest, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, postgresJournalErasure, postgresPassages, postgresSessionIndex, postgresVectors, processShell, sqliteJournal } from "@xandreed/sdk/node"
 
 const system = "You are a kit."
 const budgetTokens = 200
@@ -79,8 +79,9 @@ const postgresKits = postgresUrl === "" ? {} : {
   }),
   sessionsOverPostgres: sessionsConformance({ admits: true, claims: true, open: (core, around, options) => sessionsOver(core, around, Layer.provide(postgresJournal({ schema: freshSchema() }), pgClient()), options) }),
   // Erasure, vectors and passages in Postgres (ADRs 0046 and 0047), pgvector's extension the database's.
-  postgresErasure: journalErasureConformance({ open: Effect.suspend(() => erasureOver(Layer.provide(erasablePostgresJournal({ schema: freshSchema() }), pgClient()))) }),
-  postgresSessionIndex: sessionIndexConformance({ open: Effect.suspend(() => indexOver(Layer.provide(erasablePostgresJournal({ schema: freshSchema() }), pgClient()))) }),
+  postgresErasure: journalErasureConformance({ open: Effect.suspend(() => { const schema = freshSchema(); return erasureOver(Layer.provide(postgresJournalErasure({ schema }).pipe(Layer.provideMerge(postgresJournal({ schema }))), pgClient())) }) }),
+  postgresSessionIndex: sessionIndexConformance({ open: Effect.suspend(() => { const schema = freshSchema(); return indexOver(Layer.provide(postgresSessionIndex({ schema }).pipe(Layer.provideMerge(postgresJournal({ schema }))), pgClient())) }) }),
+  erasablePostgres: journalErasureConformance({ open: Effect.suspend(() => erasureOver(Layer.provide(erasablePostgresJournal({ schema: freshSchema() }), pgClient()))) }),
   postgresVectors: vectorStoreConformance({ open: Effect.suspend(() => built(VectorStore, postgresVectors({ schema: freshSchema() }), pgClient())) }),
   postgresVectorSpaces: vectorSpacesConformance({ open: Effect.suspend(() => built(VectorSpaces, postgresVectors({ schema: freshSchema() }), pgClient())) }),
   postgresPassages: passageStoreConformance({ open: Effect.suspend(() => built(PassageStore, postgresPassages({ schema: freshSchema() }), pgClient())) }),
@@ -144,6 +145,10 @@ const kits = {
   mediaDirectory: mediaStoreConformance({ open: Effect.suspend(() => built(MediaStore, directoryMedia({ directory: fresh("media"), maxBytes: 4096 }), Layer.empty)) }),
   directoryStorage: journalStorageConformance(durableSubject("directory")),
   sqliteStorage: journalStorageConformance(durableSubject("sqlite")),
+  directoryErasure: journalErasureConformance({ open: Effect.suspend(() => erasureOver(erasableDirectoryJournal({ directory: fresh("erasable-dir") }))) }),
+  directorySessionIndex: sessionIndexConformance({ open: Effect.suspend(() => indexOver(erasableDirectoryJournal({ directory: fresh("index-dir") }))) }),
+  sqliteErasure: journalErasureConformance({ open: Effect.suspend(() => erasureOver(erasableSqliteJournal({ path: fresh("erasable.db") }))) }),
+  sqliteSessionIndex: sessionIndexConformance({ open: Effect.suspend(() => indexOver(erasableSqliteJournal({ path: fresh("index.db") }))) }),
   sessionsOverDirectory: sessionsConformance({ admits: true, claims: true, open: (core, around, options) => sessionsOver(core, around, durable.directory.layer(fresh("journal")), options) }),
   sessionsOverSqlite: sessionsConformance({ admits: true, claims: true, open: (core, around, options) => sessionsOver(core, around, durable.sqlite.layer(fresh("journal.db")), options) }),
   ...postgresKits,

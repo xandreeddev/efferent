@@ -832,3 +832,19 @@ describe("the publisher's own step, beforeHandOver", () => {
     expect(results.filter((one) => one !== "handed over")).toEqual([])
   })
 })
+
+describe("kernel layer memoization", () => {
+  test("two branches of one layer graph that each provide kernel() share one Core bus; separate runs stay isolated", async () => {
+    const runGraph = async (secondBranch: Layer.Layer<Core>) => {
+      const seen: Array<number> = []
+      const listenerBranch = Layer.effectDiscard(Effect.flatMap(Core, (core) =>
+        core.on(ticked, (event) => Effect.sync(() => { seen.push(event.data.n) }), { wait: true, name: "meter" }))).pipe(Layer.provide(kernel()))
+      await Effect.runPromise(Effect.flatMap(Core, (core) => core.publish(tick(7))).pipe(Effect.provide(Layer.merge(listenerBranch, secondBranch))))
+      return seen
+    }
+    expect(await runGraph(kernel())).toEqual([7])
+    expect(await runGraph(kernel({}))).toEqual([7])
+    // A custom capacity builds its own bus, so the listener on the default bus does not hear it.
+    expect(await runGraph(kernel({ capacity: 16 }))).toEqual([])
+  })
+})
