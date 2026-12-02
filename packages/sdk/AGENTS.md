@@ -80,8 +80,8 @@ imports `node:path` and must be caught.
   `callTool(toolkit, call, session)` (with `ModelToolCall`), which runs the
   call in its turn and stores its result, a failure or a defect as a
   failed result (parameters given as text, the arguments a provider could
-  not read as a JSON object, refused before a tool the toolkit has is asked,
-  `refusedArguments`: `IncompleteArguments` for text cut before it is whole
+  not read as a JSON object, refused before a tool the toolkit has, or an
+  `aroundTools` wrapper of it, is asked, `refusedArguments`: `IncompleteArguments` for text cut before it is whole
   JSON, `ArgumentsNotAnObject` for whole JSON that is no object), as `whole` when the tool carries the annotation
   `SentWhole` (`sent-whole.port.ts`; the tool is looked up among the
   toolkit's own, so a name every object has asks for nothing). Its type is

@@ -193,6 +193,33 @@ describe("callTool", () => {
     ])
   })
 
+  test("a call whose arguments came as text reaches no aroundTools wrapper: it is refused before the toolkit is asked", async () => {
+    const seen: Array<string> = []
+    const ran = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const all = yield* Sessions
+      const session = yield* all.open(yield* all.create({ owner: "test" }))
+      yield* session.append(userMessage("go"))
+      const wrapped = aroundTools<typeof tools.tools>((run, call) => Effect.andThen(Effect.sync(() => { seen.push(call.name) }), run))(yield* tools)
+      const cut = yield* callTool(wrapped, { id: "c-1", name: "echo", params: "{\"text\":\"Add the" }, session)
+      const whole = yield* callTool(wrapped, { id: "c-2", name: "echo", params: { text: "hi" } }, session)
+      return [cut.message, whole.message]
+    })).pipe(Effect.provide(Layer.mergeAll(handlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))))))
+    expect<unknown>(ran).toEqual([
+      {
+        _tag: "ToolResult",
+        id: "c-1",
+        name: "echo",
+        result: {
+          error: "IncompleteArguments",
+          message: "The call to echo arrived incomplete, so it did not run: its arguments stop after 16 characters, before they are whole JSON. They were most likely cut off because the call was larger than one answer's output allows. Send the work in smaller calls.",
+        },
+        isFailure: true,
+      },
+      { _tag: "ToolResult", id: "c-2", name: "echo", result: "hi", isFailure: false },
+    ])
+    expect(seen).toEqual(["echo"])
+  })
+
   test("a call with text for its arguments to a tool the toolkit has not is the toolkit's unknown tool, and an object is handed to the tool as before", async () => {
     const [unknown, plain] = await results([{ name: "search", params: "{\"q\":" }, { name: "echo", params: { text: "hi" } }])
     expect(unknown).toMatchObject({ _tag: "ToolResult", name: "search", isFailure: true })
