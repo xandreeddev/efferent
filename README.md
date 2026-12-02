@@ -318,13 +318,15 @@ API**, or **AI Gateway**:
 
 ## Packages
 
+Workspace packages share version `0.24.0` on npm under `latest`:
+
 | Package | Published | What it is |
 | --- | --- | --- |
-| `@xandreed/core` | npm (`0.24.0`) | Kernel core: ids, messages, events, `JournalStorage`, `Sessions`, `Core`, and `ModelSpend`, with conformance kits |
-| `@xandreed/sdk` | npm (`0.24.0`) | Workflow contracts, kits, and browser-safe `Layer` plugins; `@xandreed/sdk/node` holds Node 24, Bun, and Postgres adapters |
-| `@xandreed/evals` | npm (`0.24.0`) | Evaluations: tasks, journeys, trials, graders, calibrations, and suites over one shared `ModelSpend` ledger |
-| `@xandreed/evals-cli` | npm (`0.24.0`) | `efferent-eval` Node 24 CLI for running, grading, comparing, and calibrating suites |
-| `@xandreed/evals-langfuse`, `@xandreed/evals-langsmith` | npm (`0.24.0`) | Optional evaluation run exporters for Langfuse and LangSmith |
+| `@xandreed/core` | npm | Kernel core: ids, messages, events, `JournalStorage`, `Sessions`, `Core`, and `ModelSpend`, with conformance kits |
+| `@xandreed/sdk` | npm | Workflow contracts, kits, and browser-safe `Layer` plugins; `@xandreed/sdk/node` holds Node 24, Bun, and Postgres adapters |
+| `@xandreed/evals` | npm | Evaluations: tasks, journeys, trials, graders, calibrations, and suites over one shared `ModelSpend` ledger |
+| `@xandreed/evals-cli` | npm | `efferent-eval` Node 24 CLI for running, grading, comparing, and calibrating suites |
+| `@xandreed/evals-langfuse`, `@xandreed/evals-langsmith` | npm | Optional evaluation run exporters for Langfuse and LangSmith |
 | `@xandreed/review` | repo-private | `efferent-review`: multi-turn PR reviewer on the kernel with bubblewrap sandboxes and its own eval suite |
 | `@xandreed/foundry` | repo-private | Static Effect/architecture/boundary gate runner and forge loop |
 | `@xandreed/website` | repo-private | Astro documentation site, `/review` case study, and `/learn` interactive workbench |
