@@ -1,4 +1,4 @@
-import { Context, Effect, Option, Predicate, Stream } from "effect"
+import { Context, Effect, Option, Predicate, Schema, Stream } from "effect"
 import type { Tool, Toolkit } from "effect/ai"
 import { toolResult } from "@xandreed/core"
 import type { JournalStorageError, ListenerFailed, OpenSession, SessionRefused, StoredDraft, StoredEvent } from "@xandreed/core"
@@ -7,6 +7,7 @@ import { runningTurn } from "./running-turn.entity.functions.js"
 import { SentWhole } from "./sent-whole.port.js"
 import { ASKED_ATTRIBUTE, OUTCOME_ATTRIBUTE, UNKNOWN } from "./telemetry.entity.js"
 import { countTool } from "./telemetry.entity.functions.js"
+import type { ArgumentsRefused } from "./tool-call.entity.js"
 
 /**
  * A tool call as the model made it: its id, the tool's name and its parameters. Neither the name nor the
@@ -32,6 +33,32 @@ const sentWhole = (tools: Record<string, Tool.Any>, name: string): boolean => {
 
 /** A failure as the model reads it: its message, or the value itself. */
 const failureText = (error: unknown): string => Predicate.hasProperty(error, "message") ? String(error.message) : String(error)
+
+/** The words for a call whose arguments stop after `length` characters, before they are whole JSON. */
+export const incompleteArguments = (tool: string, length: number): ArgumentsRefused => ({
+  error: "IncompleteArguments",
+  message: `The call to ${tool} arrived incomplete, so it did not run: its arguments stop after ${length} characters, before they are whole JSON. They were most likely cut off because the call was larger than one answer's output allows. Send the work in smaller calls.`,
+})
+
+/** The words for a call whose arguments are whole JSON but no object. */
+export const argumentsNotAnObject = (tool: string): ArgumentsRefused => ({
+  error: "ArgumentsNotAnObject",
+  message: `The call to ${tool} did not run: its arguments are whole JSON, but not a JSON object. Call ${tool} again with its arguments as one JSON object.`,
+})
+
+/**
+ * Why a call's parameters are refused before its tool is asked, when they are: parameters given as text are the
+ * arguments as the provider received them, which did not read as a JSON object (the OpenAI-compatible provider hands
+ * them on so). Text that does not parse is a call cut short; text that parses is a whole value that is no object. Any
+ * other value is the toolkit's to check.
+ */
+export const refusedArguments = (tool: string, params: unknown): Option.Option<ArgumentsRefused> =>
+  Predicate.isString(params)
+    ? Option.some(Option.match(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(params), {
+      onNone: () => incompleteArguments(tool, params.length),
+      onSome: () => argumentsNotAnObject(tool),
+    }))
+    : Option.none()
 
 /**
  * What a call of a toolkit's tools needs from the program that makes it: every service its tools declare in
@@ -122,7 +149,12 @@ export const aroundTools = <Tools extends Record<string, Tool.Any>>(
  * Run one call the model made, in the turn it belongs to, and store its
  * result: the tool's answer, or a failed result the model reads (the tool's
  * own failure, an unknown tool, parameters the toolkit refused, or a defect
- * in a handler, a write of its own that failed included). The stored record
+ * in a handler, a write of its own that failed included). Parameters given as
+ * text, the arguments a provider could not read as a JSON object, never reach
+ * the tool, nor an `aroundTools` wrapper: the result says the call arrived incomplete (`IncompleteArguments`,
+ * text cut before it is whole JSON) or that its arguments are no object
+ * (`ArgumentsNotAnObject`), so the model can send it again in smaller calls
+ * in the same turn (`refusedArguments`). The stored record
  * is returned. The turn is provided as `CurrentTurn`, so a tool that
  * declares it reaches the session; every other service a tool declares is
  * the program's to provide, and is in this effect's type (`ToolNeeds`), so
@@ -150,14 +182,21 @@ export const callTool = <Tools extends Record<string, Tool.Any>>(
   // A name the toolkit has is the host's; one it has not is the model's text, kept apart where the export can leave it out.
   const known = Object.hasOwn(toolkit.tools, call.name)
   const ran = (result: unknown, failed: boolean): Ran => ({ draft: toolResult(call, result, failed, options), failed })
-  return handled<Tools>(toolkit, call).pipe(
-    Effect.flatMap(Stream.runLast),
-    Effect.map(Option.match({
-      onNone: () => ran(null, false),
-      onSome: (last) => ran(last.encodedResult, last.isFailure),
-    })),
-    Effect.catch((error) => Effect.succeed(ran(failureText(error), true))),
-    Effect.catchDefect((defect) => Effect.succeed(ran(failureText(defect), true))),
+  // Arguments that never read as an object are refused here, in words that say why, before the tool is asked: the
+  // toolkit would say only that it expected an object. A name the toolkit has not stays its unknown tool.
+  const refused = known ? refusedArguments(call.name, call.params) : Option.none()
+  return Option.match(refused, {
+    onSome: (failure) => Effect.succeed(ran(failure, true)),
+    onNone: () => handled<Tools>(toolkit, call).pipe(
+      Effect.flatMap(Stream.runLast),
+      Effect.map(Option.match({
+        onNone: () => ran(null, false),
+        onSome: (last) => ran(last.encodedResult, last.isFailure),
+      })),
+      Effect.catch((error) => Effect.succeed(ran(failureText(error), true))),
+      Effect.catchDefect((defect) => Effect.succeed(ran(failureText(defect), true))),
+    ),
+  }).pipe(
     Effect.provideService(CurrentTurn, runningTurn(session)),
     Effect.tap(({ failed }) => Effect.andThen(
       Effect.annotateCurrentSpan(OUTCOME_ATTRIBUTE, failed ? "failed" : "succeeded"),

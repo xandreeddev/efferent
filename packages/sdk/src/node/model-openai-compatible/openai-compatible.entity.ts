@@ -75,3 +75,9 @@ export const OPENAI_COMPATIBLE_FILE_LIMIT = 20 * 1024 * 1024
 
 /** The `AiError` module this provider's failures name. */
 export const OPENAI_COMPATIBLE = "OpenAiCompatible"
+
+/**
+ * The attribute a streamed call's span counts the stream's chunks under that it could not read and passed over (a
+ * line that is no chunk, a piece of a call with no index): the count alone, never their text.
+ */
+export const CHUNKS_DROPPED = "efferent.model.chunks_dropped"

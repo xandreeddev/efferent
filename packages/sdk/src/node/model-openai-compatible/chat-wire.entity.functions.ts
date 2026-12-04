@@ -327,9 +327,14 @@ export const streamRefusal = (reading: Reading): Option.Option<AiError.AiErrorRe
     ? Option.some(new AiError.UnknownError({ description: "the model used up its room for one answer before it wrote anything" }))
     : Option.none())
 
-/** A call's arguments as the model wrote them: an object when they read as JSON, else the text as it came. */
+/**
+ * A call's arguments as the model wrote them: the object they are when they read as a JSON object (none at all is
+ * `{}`), else the text as it came, which a tool never takes. Text cut mid-call (a provider that stops the answer at
+ * its output cap may still say `tool_calls`) and whole JSON that is no object both come as text, so the kernel's
+ * `callTool` tells the model why the call did not run (`refusedArguments`), whatever the finish said.
+ */
 const paramsOf = (args: string): Schema.Json =>
-  Option.getOrElse(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(args.length > 0 ? args : "{}"), () => args)
+  Option.getOrElse(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject))(args.length > 0 ? args : "{}"), () => args)
 
 /** The finish reasons the wire gives, in Effect AI's words. */
 const FINISH: Readonly<Record<string, Response.FinishReason>> = { stop: "stop", length: "length", tool_calls: "tool-calls", content_filter: "content-filter" }

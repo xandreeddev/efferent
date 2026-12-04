@@ -499,6 +499,82 @@ describe("the OpenAI-compatible provider", () => {
     expect(wholeRun.outcome).toMatchObject({ _tag: "Success", success: ["call_0_1", "call_0"] })
   })
 
+  test("a call whose arguments are no JSON object is handed on with the text that came as its parameters, whatever the finish: cut mid-string under tool_calls or length, a bare string, a list", async () => {
+    const deferred = LanguageModel.streamText({ prompt, toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" }).pipe(Stream.runCollect)
+    // As a provider sent it when the call outgrew the output cap: every token used, the finish still tool_calls.
+    const cutAt = (finish: string, args: ReadonlyArray<string>) => sse([
+      delta({ tool_calls: [{ index: 0, id: "c1", function: { name: "add", arguments: args[0] } }] }),
+      ...args.slice(1).map((piece) => delta({ tool_calls: [{ index: 0, function: { arguments: piece } }] })),
+      delta({}, finish),
+      { choices: [], usage: { prompt_tokens: 40, completion_tokens: 1000 } },
+    ])
+    const paramsOf = async (body: string) => {
+      const run = await over(fakeFetch(stream(body)).fetch, options(priced), deferred)
+      return (run.outcome._tag === "Success" ? run.outcome.success : []).flatMap((part): ReadonlyArray<unknown> => Match.value(part).pipe(
+        Match.discriminator("type")("tool-call", (call) => [call.params]),
+        Match.discriminator("type")("finish", (finish) => [finish.reason]),
+        Match.orElse(() => []),
+      ))
+    }
+    expect(await paramsOf(cutAt("tool_calls", ["{\"a\": 2, \"b\"", ": \"three and a ha"]))).toEqual(["{\"a\": 2, \"b\": \"three and a ha", "tool-calls"])
+    expect(await paramsOf(cutAt("length", ["{\"a\": 2, \"b\"", ": \"three and a ha"]))).toEqual(["{\"a\": 2, \"b\": \"three and a ha", "length"])
+    expect(await paramsOf(cutAt("tool_calls", ["\"two and three\""]))).toEqual(["\"two and three\"", "tool-calls"])
+    expect(await paramsOf(cutAt("tool_calls", ["[2, 3]"]))).toEqual(["[2, 3]", "tool-calls"])
+    // A call with no arguments at all is still an empty object, and whole arguments are the object they are.
+    expect(await paramsOf(cutAt("tool_calls", [""]))).toEqual([{}, "tool-calls"])
+    expect(await paramsOf(cutAt("tool_calls", ["{\"a\": 2, \"b\": 3}"]))).toEqual([{ a: 2, b: 3 }, "tool-calls"])
+  })
+
+  test("an answer asked for whole whose call's arguments are no JSON object hands the call on with the text that came", async () => {
+    const asked = (args: string) => over(fakeFetch(whole({ choices: [{ message: { tool_calls: [{ id: "c1", function: { name: "add", arguments: args } }] }, finish_reason: "tool_calls" }], usage })).fetch,
+      options(priced), Effect.map(LanguageModel.generateText({ prompt, toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" }), (response) => response.toolCalls.map((call) => call.params)))
+    expect((await asked("{\"a\": 2, \"b\": \"three and a ha")).outcome).toMatchObject({ _tag: "Success", success: ["{\"a\": 2, \"b\": \"three and a ha"] })
+    expect((await asked("\"two and three\"")).outcome).toMatchObject({ _tag: "Success", success: ["\"two and three\""] })
+    expect((await asked("{\"a\": 2, \"b\": 3}")).outcome).toMatchObject({ _tag: "Success", success: [{ a: 2, b: 3 }] })
+  })
+
+  test("a kernel host's turn over it: a call cut at the output cap is a failed result saying it arrived incomplete, and the model, asked again in the same turn, answers", async () => {
+    const cut = "{\"a\":2,\"b\":\"three and a ha"
+    const { fetch, sent } = fakeFetch((sent) => stream(Array.isArray(sent.body["messages"]) && sent.body["messages"].length > 2
+      ? sse([delta({ content: "I will send it in smaller calls." }, "stop"), { choices: [], usage: { prompt_tokens: 60, completion_tokens: 8 } }])
+      : sse([
+        delta({ tool_calls: [{ index: 0, id: "c1", function: { name: "add", arguments: cut } }] }, "tool_calls"),
+        { choices: [], usage: { prompt_tokens: 40, completion_tokens: 1000 } },
+      ]))())
+    const added: Array<unknown> = []
+    const turn = Effect.gen(function* () {
+      const all = yield* Sessions
+      const conversation = yield* all.create({ owner: "host" })
+      return yield* Effect.scoped(Effect.gen(function* () {
+        const session = yield* all.open(conversation)
+        const toolkit = yield* tools
+        yield* session.append(userMessage("What is 2 + 3?"))
+        for (let step = 1; step <= 3; step++) {
+          const history = yield* (yield* Memory).context(session)
+          const answer = yield* modelAnswer((yield* LanguageModel.LanguageModel).streamText({ prompt: Prompt.make([{ role: "system", content: "Use a tool." }, ...history]), toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" }), session)
+          if (answer.toolCalls.length === 0) return answer.text
+          for (const call of answer.toolCalls) yield* callTool(toolkit, call, session)
+        }
+        return "stopped"
+      }))
+    })
+    const host = flatMemory.pipe(Layer.provideMerge(sessions()), Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()), Layer.provideMerge(tools.toLayer({ add: (params) => Effect.sync(() => {
+      added.push(params)
+      return 0
+    }) })))
+    const run = await over(fetch, options(priced), turn.pipe(Effect.provide(host)))
+    expect(run.outcome).toMatchObject({ _tag: "Success", success: "I will send it in smaller calls." })
+    expect(added).toEqual([])
+    // The second request sends the call as it came and, under its id, why it did not run.
+    expect((sent[1]?.body["messages"] as ReadonlyArray<unknown>).slice(2)).toEqual([
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "add", arguments: JSON.stringify(cut) } }] },
+      { role: "tool", tool_call_id: "c1", content: JSON.stringify({
+        error: "IncompleteArguments",
+        message: `The call to add arrived incomplete, so it did not run: its arguments stop after ${cut.length} characters, before they are whole JSON. They were most likely cut off because the call was larger than one answer's output allows. Send the work in smaller calls.`,
+      }) },
+    ])
+  })
+
   test("a kernel host's turn over it: the model asks for a tool, its parameters shown as they stream, the call runs, the model answers; both calls charged", async () => {
     const { fetch } = fakeFetch((sent) => stream(Array.isArray(sent.body["messages"]) && sent.body["messages"].length > 2
       ? sse([delta({ content: "It is 5." }, "stop"), { choices: [], usage: { prompt_tokens: 50, completion_tokens: 5, cost: 0.0001 } }])
@@ -624,6 +700,28 @@ describe("the OpenAI-compatible provider's span", () => {
     const [interrupted] = callSpans(stopped.spans)
     expect(interrupted?.status._tag).toBe("Ended")
     expect(Object.fromEntries(interrupted!.attributes)).toMatchObject(asked)
+  })
+
+  test("counts the stream's chunks it could not read, a piece of a call with no index among them, and none of their text", async () => {
+    const { spans, tracer } = recording()
+    const body = [
+      `data: ${JSON.stringify(delta({ content: "12 × 3" }))}\n\n`,
+      "data: {\"choices\": [{\"delta\": \n\n",
+      `data: ${JSON.stringify(delta({ tool_calls: [{ id: "c9", function: { name: "add", arguments: "{\"a\":1,\"b\":2}" } }] }))}\n\n`,
+      "event: ping\n\n",
+      `data: ${JSON.stringify(delta({ content: " = 36." }, "stop"))}\n\n`,
+      `data: ${JSON.stringify({ choices: [], usage })}\n\n`,
+      "data: [DONE]\n\n",
+    ].join("")
+    const run = await over(fakeFetch(stream(body)).fetch, options(priced), streamed.pipe(Effect.withTracer(tracer)))
+    expect(run.outcome._tag).toBe("Success")
+    const [call] = callSpans(spans)
+    expect(call?.attributes.get("efferent.model.chunks_dropped")).toBe(2)
+    expect([...call!.attributes.values()].some((value) => String(value).includes("c9"))).toBe(false)
+    // A stream that dropped nothing says so.
+    const clean = recording()
+    await over(fakeFetch(stream(words)).fetch, options(priced), streamed.pipe(Effect.withTracer(clean.tracer)))
+    expect(callSpans(clean.spans)[0]?.attributes.get("efferent.model.chunks_dropped")).toBe(0)
   })
 
   test("names the provider it is told: Gemini's endpoint as gcp.gemini", async () => {

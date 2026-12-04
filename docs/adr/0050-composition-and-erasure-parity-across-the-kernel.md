@@ -54,7 +54,9 @@ of the kernel did not compose as cleanly as the rest:
   `call.id` as `toolCallId` so handlers receive `context.toolCallId`. `aroundTools(around)(toolkit)` wraps every known
   tool call (parameter decoding and handler execution together, via `Stream.runCollect` and `Stream.unwrap`) outside-in,
   preserving each tool's type (`OwnTools` and `ToolNeeds` unchanged, with no type assertions) and passing unknown tool
-  names straight through to fail as before.
+  names straight through to fail as before. Amended: a call whose parameters came as text that is no JSON object is
+  refused by `callTool` before the toolkit is asked (`IncompleteArguments`, `ArgumentsNotAnObject`), so it reaches no
+  wrapper, as it reaches no handler.
 - **`postgresSessionIndex` and `postgresJournalErasure` are exported individually, and the directory and SQLite stores
   gain `erasable*` layers.** `@xandreed/sdk/node` exports `postgresSessionIndex` and `postgresJournalErasure` beside
   `erasablePostgresJournal`, and adds `erasableDirectoryJournal` and `erasableSqliteJournal`
