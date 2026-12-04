@@ -4,7 +4,7 @@ import type { Journal, SessionId, StoredEvent } from "@xandreed/core"
 import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
 import { SESSION_PAGE_LIMIT } from "../../contracts/session-index/session-index.entity.js"
-import { ownedPageOf, pageLimitOf } from "../../contracts/session-index/session-index.entity.functions.js"
+import { childrenPageOf, ownedPageOf, pageLimitOf } from "../../contracts/session-index/session-index.entity.functions.js"
 import { SessionIndex } from "../../contracts/session-index/session-index.port.js"
 
 type Journals = ReadonlyMap<SessionId, Journal>
@@ -70,11 +70,15 @@ const erasureOver = (journals: Ref.Ref<Journals>) => JournalErasure.of({
   }).pipe(Effect.flatten),
 })
 
-/** An owner's sessions over the same map, a page at a time (ADR 0049): the map's headers filtered and ordered in one read. */
+/** An owner's sessions or a parent's direct children over the same map, a page at a time (ADRs 0049 and 0051). */
 const indexOver = (journals: Ref.Ref<Journals>) => SessionIndex.of({
   owned: (owner, request = {}) => Option.match(pageLimitOf(request), {
     onNone: () => Effect.die(new Error(`a page of sessions holds a whole number of 1 to ${SESSION_PAGE_LIMIT} sessions, not ${String(request.limit)}`)),
     onSome: (limit) => Effect.map(Ref.get(journals), (all) => ownedPageOf(Array.from(all.values(), (journal) => journal.header), owner, request, limit)),
+  }),
+  children: (parent, request = {}) => Option.match(pageLimitOf(request), {
+    onNone: () => Effect.die(new Error(`a page of sessions holds a whole number of 1 to ${SESSION_PAGE_LIMIT} sessions, not ${String(request.limit)}`)),
+    onSome: (limit) => Effect.map(Ref.get(journals), (all) => childrenPageOf(Array.from(all.values(), (journal) => journal.header), parent, request, limit)),
   }),
 })
 

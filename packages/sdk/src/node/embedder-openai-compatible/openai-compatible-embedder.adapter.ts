@@ -5,10 +5,13 @@ import type { HttpClientError } from "effect/http"
 import { ModelSpend } from "@xandreed/core"
 import type { EmbedAs, Vector } from "../../contracts/embedder/embedder.entity.js"
 import { Embedder } from "../../contracts/embedder/embedder.port.js"
+import { COST_ATTRIBUTE, COST_BASIS_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
+import type { CostBasis } from "../../contracts/turn/telemetry.entity.js"
 import { chargedEffect, reaching } from "../model-spend/charge.adapter.js"
 import type { Charging } from "../model-spend/charge.adapter.js"
 import type { CallReach } from "../model-spend/call-reach.port.js"
 import { chargeOf, unchargeable } from "../model-spend/model-spend.entity.functions.js"
+import type { MetredCost } from "../model-spend/model-spend.entity.functions.js"
 import type { Reported } from "../model-spend/model-spend.entity.js"
 import { answeredWith, batchesOf, bodyOf, embedderNameOf, embedFailedOf, failedWith, optionsProblem, reportedOf, vectorsOf } from "./openai-compatible-embedder.entity.functions.js"
 import { EMBEDDING_TIMEOUTS, EmbeddingsResponse, OPENAI_COMPATIBLE_EMBEDDER } from "./openai-compatible-embedder.entity.js"
@@ -31,6 +34,9 @@ const transportFailure = (url: string) => (error: HttpClientError.HttpClientErro
   Match.tag("InvalidUrlError", (reason) => failedWith(new AiError.NetworkError({ reason: "InvalidUrlError", request: { method: "POST", url, urlParams: [], headers: {} }, description: reason.description ?? "the address is not one a request can be sent to" }))),
   Match.orElse((reason) => lost(url, reason.description ?? "the connection failed")),
 )
+
+const combinedBasis = (first: CostBasis, next: CostBasis): CostBasis =>
+  first === "held" || next === "held" ? "held" : first === "billed" && next === "billed" ? "billed" : "usage"
 
 const decodeResponse = Schema.decodeUnknownOption(Schema.fromJsonString(EmbeddingsResponse))
 
@@ -100,11 +106,15 @@ export const openAiCompatibleEmbedder = (options: OpenAiCompatibleEmbedderOption
         )),
     )
 
-    const request = (texts: ReadonlyArray<string>, as: EmbedAs): Effect.Effect<Answered, AiError.AiError> => {
+    const request = (
+      texts: ReadonlyArray<string>,
+      as: EmbedAs,
+      onSettled: (metred: MetredCost) => Effect.Effect<void>,
+    ): Effect.Effect<Answered, AiError.AiError> => {
       const body = bodyOf(options, texts, as)
       return Result.match(chargeOf(options.spend, options.model, new TextEncoder().encode(body).length, Option.some(0)), {
         onFailure: (why) => Effect.fail(unchargeable(why, options.model, OPENAI_COMPATIBLE_EMBEDDER, METHOD)),
-        onSuccess: (charge) => chargedEffect(charging, METHOD, charge, (report) => send(body, texts.length, report)),
+        onSuccess: (charge) => chargedEffect(charging, METHOD, charge, (report) => send(body, texts.length, report), onSettled),
       })
     }
 
@@ -117,17 +127,28 @@ export const openAiCompatibleEmbedder = (options: OpenAiCompatibleEmbedderOption
         ...(options.dimensions === undefined ? {} : { "gen_ai.embeddings.dimension.count": options.dimensions }),
       })
       const input = yield* Ref.make(Option.none<number>())
-      const batches = yield* Effect.forEach(batchesOf(texts, options.batch), (batch) => request(batch, as).pipe(
+      const settled = yield* Ref.make(Option.none<MetredCost>())
+      const onSettled = (metred: MetredCost) => Ref.update(settled, Option.match({
+        onNone: () => Option.some(metred),
+        onSome: (sum) => Option.some({ cost: sum.cost + metred.cost, basis: combinedBasis(sum.basis, metred.basis) }),
+      }))
+      const batches = yield* Effect.forEach(batchesOf(texts, options.batch), (batch) => request(batch, as, onSettled).pipe(
         Effect.tap((answered) => Option.match(answered.input, {
           onNone: () => Effect.void,
           onSome: (tokens) => Ref.update(input, (sum) => Option.some(Option.getOrElse(sum, () => 0) + tokens)),
         })),
       ), { concurrency: 1 }).pipe(
-        // The input tokens reported, on the span however the call ends: a backend sums what was spent.
-        Effect.ensuring(Effect.flatMap(Ref.get(input), Option.match({
-          onNone: () => Effect.void,
-          onSome: (tokens) => Effect.annotateCurrentSpan("gen_ai.usage.input_tokens", tokens),
-        }))),
+        // The input tokens reported and what the ledger settled, on the span however the call ends.
+        Effect.ensuring(Effect.all([
+          Effect.flatMap(Ref.get(input), Option.match({
+            onNone: () => Effect.void,
+            onSome: (tokens) => Effect.annotateCurrentSpan("gen_ai.usage.input_tokens", tokens),
+          })),
+          Effect.flatMap(Ref.get(settled), Option.match({
+            onNone: () => Effect.void,
+            onSome: (metred) => Effect.annotateCurrentSpan({ [COST_ATTRIBUTE]: metred.cost, [COST_BASIS_ATTRIBUTE]: metred.basis }),
+          })),
+        ], { concurrency: 1, discard: true })),
         Effect.mapError(failed),
       )
       const vectors: ReadonlyArray<Vector> = batches.flatMap((answered) => answered.vectors)

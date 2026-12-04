@@ -45,22 +45,29 @@ describe("erasure of journals in Postgres", () => {
       const schema = yield* freshSchema
       // Two layers built over one schema make the index once.
       yield* Effect.orDie(Layer.build(Layer.merge(storeIn(schema), storeIn(schema))))
-      return yield* onDatabase((sql) => sql<{ readonly indexdef: string }>`SELECT indexdef FROM pg_catalog.pg_indexes WHERE schemaname = ${schema} AND indexname = 'sessions_by_owner_text'`)
+      return yield* onDatabase((sql) => sql<{ readonly indexdef: string }>`SELECT indexdef FROM pg_catalog.pg_indexes WHERE schemaname = ${schema} AND indexname IN ('sessions_by_owner_text', 'sessions_by_parent_text')`)
     })))
-    expect(indexed.length).toBe(1)
+    expect(indexed.length).toBe(2)
   }, 60_000)
 
-  test.skipIf(postgresOff)("an owner whose header holds an escaped NUL, a quote, a backslash or a character past the BMP opens the journal and is listed (ADR 0049)", async () => {
-    const owners = ["team\u0000east", "q\"uote", "back\\slash", "smile \u{1F600}", "plain"].map((name) => Owner.make(name))
+  test.skipIf(postgresOff)("an owner or parent whose header holds an escaped NUL, a quote, a backslash or a character past the BMP opens the journal and is listed (ADRs 0049 and 0051)", async () => {
+    const owners = ["team\u0000east", "q\"uote", "back\\slash", "smile \u{1F600}", "plain,\"parent\":\"spoof"].map((name) => Owner.make(name))
+    const parents = ["parent\u0000one", "p\"quote", "p\\slash", "p-\u{1F600}"].map((id) => SessionId.make(id))
     const listed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const schema = yield* freshSchema
       // Sessions stored by the plain journal, as a release before the index stored them, before the index is made.
       const plain = Context.get(yield* Effect.orDie(Layer.build(postgresJournal({ schema }).pipe(Layer.provide(pgClient())))), JournalStorage)
       yield* Effect.forEach(owners, (owner, at) => Effect.orDie(plain.create({ id: SessionId.make(`s-${at}`), owner, createdAt: at, format: JOURNAL_FORMAT })), { concurrency: 1, discard: true })
+      yield* Effect.forEach(parents, (parent, at) => Effect.orDie(plain.create({ id: SessionId.make(`c-${at}`), owner: Owner.make("plugin.helper"), parent, createdAt: 100 + at, format: JOURNAL_FORMAT })), { concurrency: 1, discard: true })
       const index = Context.get(yield* Effect.orDie(Layer.build(storeIn(schema))), SessionIndex)
-      return yield* Effect.forEach(owners, (owner) => Effect.map(Effect.orDie(index.owned(owner)), (page) => page.sessions.map((header) => `${header.id} ${header.owner === owner}`)), { concurrency: 1 })
+      const byOwner = yield* Effect.forEach(owners, (owner) => Effect.map(Effect.orDie(index.owned(owner)), (page) => page.sessions.map((header) => `${header.id} ${header.owner === owner}`)), { concurrency: 1 })
+      const byParent = yield* Effect.forEach(parents, (parent) => Effect.map(Effect.orDie(index.children(parent)), (page) => page.sessions.map((header) => `${header.id} ${header.parent === parent}`)), { concurrency: 1 })
+      const spoofed = yield* Effect.map(Effect.orDie(index.children(SessionId.make("spoof"))), (page) => page.sessions.map((header) => header.id))
+      return { byOwner, byParent, spoofed }
     })))
-    expect(listed).toEqual([["s-0 true"], ["s-1 true"], ["s-2 true"], ["s-3 true"], ["s-4 true"]])
+    expect(listed.byOwner).toEqual([["s-0 true"], ["s-1 true"], ["s-2 true"], ["s-3 true"], ["s-4 true"]])
+    expect(listed.byParent).toEqual([["c-0 true"], ["c-1 true"], ["c-2 true"], ["c-3 true"]])
+    expect(listed.spoofed).toEqual([])
   }, 60_000)
 
   test.skipIf(postgresOff)("a schema that holds no journal is refused, and nothing is made in it", async () => {

@@ -243,11 +243,11 @@ const recording = () => {
 const callSpans = (spans: ReadonlyArray<Tracer.Span>) => spans.filter((span) => span.name === "LanguageModel.streamText")
 
 describe("the Anthropic provider's span", () => {
-  test("is the call's own span (Effect AI's), with the provider's gen_ai attributes, ended with the stream: whole, cut and interrupted", async () => {
+  test("is the call's own span (Effect AI's), with the provider's gen_ai attributes and settled cost, ended with the stream: whole, cut, interrupted and non-streamed", async () => {
     const asked = { "gen_ai.provider.name": "anthropic", "gen_ai.operation.name": "chat", "gen_ai.request.model": MODEL, "gen_ai.request.max_tokens": 1000 }
 
     const whole = recording()
-    await over(fakeFetch(stream(words)).fetch, options(priced), streamed.pipe(Effect.withTracer(whole.tracer)))
+    const done = await over(fakeFetch(stream(words)).fetch, options(priced), streamed.pipe(Effect.withTracer(whole.tracer)))
     const [answered] = callSpans(whole.spans)
     expect(answered?.status._tag).toBe("Ended")
     expect(Object.fromEntries(answered!.attributes)).toMatchObject({
@@ -257,6 +257,8 @@ describe("the Anthropic provider's span", () => {
       "gen_ai.usage.output_tokens": 12,
       "gen_ai.usage.cache_read.input_tokens": 1000,
       "gen_ai.usage.cache_write.input_tokens": 200,
+      "efferent.model.cost": done.totals.settled,
+      "efferent.cost.basis": "usage",
     })
 
     const cut = recording()
@@ -264,7 +266,11 @@ describe("the Anthropic provider's span", () => {
     expect(early.outcome._tag).toBe("Failure")
     const [lost] = callSpans(cut.spans)
     expect(lost?.status._tag).toBe("Ended")
-    expect(Object.fromEntries(lost!.attributes)).toMatchObject(asked)
+    expect(Object.fromEntries(lost!.attributes)).toMatchObject({
+      ...asked,
+      "efferent.model.cost": early.totals.settled,
+      "efferent.cost.basis": "held",
+    })
 
     const stopped = recording()
     const started = Effect.runSync(Deferred.make<void>())
@@ -275,13 +281,30 @@ describe("the Anthropic provider's span", () => {
         signal.addEventListener("abort", () => controller.error(new Error("aborted")))
       },
     }), { status: 200, headers: { "content-type": "text/event-stream" } })
-    await over(fakeFetch(hanging).fetch, options(priced), Effect.gen(function* () {
+    const aborted = await over(fakeFetch(hanging).fetch, options(priced), Effect.gen(function* () {
       const fiber = yield* Effect.forkChild(streamed)
       yield* Deferred.await(started)
       yield* Fiber.interrupt(fiber)
     }).pipe(Effect.withTracer(stopped.tracer)))
     const [interrupted] = callSpans(stopped.spans)
     expect(interrupted?.status._tag).toBe("Ended")
-    expect(Object.fromEntries(interrupted!.attributes)).toMatchObject(asked)
+    expect(Object.fromEntries(interrupted!.attributes)).toMatchObject({
+      ...asked,
+      "efferent.model.cost": aborted.totals.settled,
+      "efferent.cost.basis": "held",
+    })
+
+    const nonStreamed = recording()
+    const body = JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: MODEL, content: [{ type: "text", text: "36." }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 30, output_tokens: 3 } })
+    const generated = await over(
+      fakeFetch(() => new Response(body, { status: 200, headers: { "content-type": "application/json" } })).fetch,
+      options(priced),
+      LanguageModel.generateText({ prompt }).pipe(Effect.withTracer(nonStreamed.tracer)),
+    )
+    const [genSpan] = nonStreamed.spans.filter((span) => span.name === "LanguageModel.generateText")
+    expect(Object.fromEntries(genSpan!.attributes)).toMatchObject({
+      "efferent.model.cost": generated.totals.settled,
+      "efferent.cost.basis": "usage",
+    })
   })
 })

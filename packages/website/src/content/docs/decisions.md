@@ -57,3 +57,4 @@ record it amends or supersedes. The guide,
 | [0048](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0048-an-erasure-holds-by-identity-generation-and-lock.md) | An erasure holds by identity, generation and lock | accepted |
 | [0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md) | What a host of many owners needs of the kernel | accepted |
 | [0050](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0050-composition-and-erasure-parity-across-the-kernel.md) | Composition and erasure parity across the kernel | accepted |
+| [0051](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md) | Child session indexing, model call span cost and reasoning counts, and standalone recall by meaning | accepted |

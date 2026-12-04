@@ -11,7 +11,7 @@ import { PgClient } from "@effect/sql-pg"
 import { assistantMessage, Core, inspectionOf, JournalStorage, journalStorageConformance, kernel, ModelSpend, modelSpendMemory, Sessions, sessionsConformance, userMessage } from "@xandreed/core"
 import { afterOf, Feed, FeedEvent, feed, feedConformance, serveSse } from "@xandreed/sdk"
 import { sseNodePeer } from "@xandreed/sdk/node"
-import { aroundTools, callTool, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, Memory, memoryConformance, modelAnswer, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
+import { aroundTools, callTool, childrenPageOf, COST_ATTRIBUTE, COST_BASIS_ATTRIBUTE, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, knowledgeSession, Memory, memoryConformance, modelAnswer, ownedKnowledgeSession, OwnerId, recallKnowledgeByMeaning, recallOwnedKnowledgeByMeaning, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
 import { erasableInProcessJournal, inMemoryPassages, inMemoryVectorSpaces, JournalErasure, journalErasureConformance, PassageStore, passageStoreConformance, SessionIndex, sessionIndexConformance, VectorSpaces, vectorSpacesConformance } from "@xandreed/sdk"
 import { anthropicModel, directoryJournal, directoryMedia, diskFiles, erasableDirectoryJournal, erasablePostgresJournal, erasableSqliteJournal, flushTelemetry, isSpendRefusal, OpenAiCompatibleRequest, openAiCompatibleEmbedder, openAiCompatibleModel, otlpTelemetry, postgresJournal, postgresJournalErasure, postgresPassages, postgresSessionIndex, postgresVectors, processShell, sqliteJournal } from "@xandreed/sdk/node"
 
@@ -599,6 +599,38 @@ assert.equal(fed.caughtUp.text, "retry: 1000\n\nid: 3\nevent: core.session.turn.
 assert.equal(fed.refused.status, 403)
 assert.equal(fed.refused.text, "")
 assert.ok(fed.stopped, "the serving of a client that left did not stop")
+
+// Child session pages, model cost attribute constants, and standalone recall by meaning (ADR 0051).
+assert.equal(COST_ATTRIBUTE, "efferent.model.cost")
+assert.equal(COST_BASIS_ATTRIBUTE, "efferent.cost.basis")
+const childPage = childrenPageOf(
+  [
+    { id: "c-2", owner: "plugin.tasks", parent: "root", createdAt: 10 },
+    { id: "c-1", owner: "consumer", parent: "root", createdAt: 10 },
+    { id: "other", owner: "consumer", createdAt: 10 },
+  ],
+  "root",
+  {},
+  1,
+)
+assert.deepEqual(childPage.sessions.map((header) => header.id), ["c-1"])
+assert.deepEqual(Option.getOrNull(childPage.next), { createdAt: 10, id: "c-1" })
+const standaloneRecall = await Effect.runPromise(Effect.gen(function* () {
+  const shared = yield* recallKnowledgeByMeaning({ last: "a cat", before: { user: "", answer: "" } })
+  const owned = yield* recallOwnedKnowledgeByMeaning(OwnerId.make("consumer"), { last: "a cat", before: { user: "", answer: "" } })
+  return { shared: shared.sent.length, owned: owned.sent.length, sharedSession: yield* knowledgeSession, ownedSession: yield* ownedKnowledgeSession(OwnerId.make("consumer")) }
+}).pipe(
+  Effect.provide(Layer.mergeAll(
+    sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel())),
+    recordedEmbedder({ model: "consumer", vectors: { query: { "a cat": [1, 0] }, passage: {} } }),
+    inMemoryVectors(),
+    inMemoryVectorSpaces(),
+  )),
+))
+assert.equal(standaloneRecall.shared, 0)
+assert.equal(standaloneRecall.owned, 0)
+assert.equal(standaloneRecall.sharedSession, "plugin.knowledge")
+assert.ok(standaloneRecall.ownedSession.startsWith("plugin.knowledge/"))
 
 console.log(`kernel ${JSON.stringify({
   runtime: typeof Bun === "undefined" ? "Node" : "Bun",

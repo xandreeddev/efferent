@@ -1,4 +1,5 @@
 import { Duration, Effect, Exit, Match, Metric, Option, Ref, Scope, Stream } from "effect"
+import type { Tracer } from "effect"
 import type { AiError } from "effect/ai"
 import { HttpClient, HttpClientError } from "effect/http"
 import type { HttpClientRequest } from "effect/http"
@@ -7,7 +8,8 @@ import { CallReach } from "./call-reach.port.js"
 import { DEFAULT_TIMEOUTS, modelCalls, modelCost, modelTokens } from "./model-spend.entity.js"
 import type { Charge, Reach, Reported, SpendOptions, Timeouts } from "./model-spend.entity.js"
 import { callOutcomeOf, heldBy, isRefusalStatus, ledgerUnavailable, metredCostOf, neverConnected, settlementOf, spendRefused, tokensOf } from "./model-spend.entity.functions.js"
-import { COST_BASIS_ATTRIBUTE, MODEL_ATTRIBUTE, OPERATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, TOKEN_KIND_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
+import type { MetredCost } from "./model-spend.entity.functions.js"
+import { COST_ATTRIBUTE, COST_BASIS_ATTRIBUTE, MODEL_ATTRIBUTE, OPERATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, TOKEN_KIND_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 import type { CallOperation, CallOutcome } from "../../contracts/turn/telemetry.entity.js"
 
 /** What charges a provider's calls: the ledger in its context, the host's spend options, and names for its failures. */
@@ -43,17 +45,29 @@ const counted = (charging: Charging, outcome: CallOutcome, usage: Option.Option<
     Metric.update(Metric.withAttributes(modelTokens, { [MODEL_ATTRIBUTE]: charging.model, [OPERATION_ATTRIBUTE]: charging.operation, [TOKEN_KIND_ATTRIBUTE]: kind }), count), { concurrency: 1, discard: true }),
 )
 
+/** What a settled call writes onto its own span (`efferent.model.cost` and `efferent.cost.basis`, ADR 0051). */
+export const annotateCost = (span: Tracer.Span) => (metred: MetredCost): Effect.Effect<void> => Effect.sync(() => {
+  span.attribute(COST_ATTRIBUTE, metred.cost)
+  span.attribute(COST_BASIS_ATTRIBUTE, metred.basis)
+})
+
 /**
  * Take one call's hold in the scope it runs in, before anything is sent, and close it when that scope closes,
  * whatever ended it (an answer, a failure, an interruption): settled at what the provider reported, else at the
  * amount held once the request left, else released (`settlementOf`). The reservation is the acquire of an
  * `acquireRelease`, so it runs uninterruptibly with the finalizer that closes it: a hold the ledger took is always
  * closed; as it closes, the call is counted (`efferent.model.calls`, `efferent.model.tokens`) and, once the ledger
- * settled it, its cost (`efferent.model.cost`). A refused reservation sends nothing and fails the call with the ledger's refusal, non-retryable
+ * settled it, its cost (`efferent.model.cost`, and `onSettled` for the call's span). A refused reservation sends
+ * nothing and fails the call with the ledger's refusal, non-retryable
  * (`spendRefused`); a ledger that cannot be reached fails it too (closed, not sent). A close the ledger fails is
  * logged: a finalizer cannot fail.
  */
-export const holdIn = Effect.fnUntraced(function* (charging: Charging, method: string, charge: Charge): Effect.fn.Return<Held, AiError.AiError, Scope.Scope> {
+export const holdIn = Effect.fnUntraced(function* (
+  charging: Charging,
+  method: string,
+  charge: Charge,
+  onSettled?: (metred: MetredCost) => Effect.Effect<void>,
+): Effect.fn.Return<Held, AiError.AiError, Scope.Scope> {
   const reach = yield* Ref.make<Reach>("Unsent")
   const reported = yield* Ref.make(Option.none<Reported>())
   yield* Effect.acquireRelease(
@@ -66,7 +80,10 @@ export const holdIn = Effect.fnUntraced(function* (charging: Charging, method: s
           // The cost counted once the ledger took it: the ledger is the one source of what a call cost.
           onSome: (cost) => Effect.andThen(charging.spend.settle(hold, cost), Option.match(metredCostOf(charge, usage, at), {
             onNone: () => Effect.void,
-            onSome: (metred) => Metric.update(Metric.withAttributes(modelCost, { [MODEL_ATTRIBUTE]: charging.model, [OPERATION_ATTRIBUTE]: charging.operation, [COST_BASIS_ATTRIBUTE]: metred.basis }), metred.cost),
+            onSome: (metred) => Effect.andThen(
+              Metric.update(Metric.withAttributes(modelCost, { [MODEL_ATTRIBUTE]: charging.model, [OPERATION_ATTRIBUTE]: charging.operation, [COST_BASIS_ATTRIBUTE]: metred.basis }), metred.cost),
+              onSettled === undefined ? Effect.void : onSettled(metred),
+            ),
           })),
           onNone: () => charging.spend.release(hold),
         }),
@@ -87,8 +104,9 @@ export const chargedStream = <A, E, R>(
   method: string,
   charge: Charge,
   open: (report: Held["report"]) => Stream.Stream<A, E, R>,
+  onSettled?: (metred: MetredCost) => Effect.Effect<void>,
 ): Stream.Stream<A, E | AiError.AiError, Exclude<R, CallReach>> =>
-  Stream.unwrap(Effect.map(holdIn(charging, method, charge), (held) => open(held.report).pipe(Stream.provideService(CallReach, held.reach))))
+  Stream.unwrap(Effect.map(holdIn(charging, method, charge, onSettled), (held) => open(held.report).pipe(Stream.provideService(CallReach, held.reach))))
 
 /**
  * A call that returns its answer whole, charged: its hold taken before `send` runs and closed when it ends, whatever
@@ -99,8 +117,9 @@ export const chargedEffect = <A, E, R>(
   method: string,
   charge: Charge,
   send: (report: Held["report"]) => Effect.Effect<A, E, R>,
+  onSettled?: (metred: MetredCost) => Effect.Effect<void>,
 ): Effect.Effect<A, E | AiError.AiError, Exclude<R, CallReach>> =>
-  Effect.scoped(Effect.flatMap(holdIn(charging, method, charge), (held) => send(held.report).pipe(Effect.provideService(CallReach, held.reach))))
+  Effect.scoped(Effect.flatMap(holdIn(charging, method, charge, onSettled), (held) => send(held.report).pipe(Effect.provideService(CallReach, held.reach))))
 
 /**
  * A call that sends its request in an effect and reads its answer from the stream that effect gives (Effect AI's
@@ -114,12 +133,13 @@ export const chargedSend = <S, A, E1, E2, R1>(
   method: string,
   charge: Charge,
   send: (report: Held["report"]) => Effect.Effect<[S, Stream.Stream<A, E2>], E1, R1>,
+  onSettled?: (metred: MetredCost) => Effect.Effect<void>,
 ): Effect.Effect<[S, Stream.Stream<A, E2>], E1 | AiError.AiError, Exclude<R1, CallReach>> =>
   Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
     // A child of the scope it runs in, when there is one: the child closes with it, and leaves it when the child
     // closes first, so a scope that outlives many calls (a host's) keeps nothing of each.
     const own = yield* Option.match(yield* Effect.serviceOption(Scope.Scope), { onNone: () => Scope.make(), onSome: (scope) => Scope.fork(scope) })
-    const held = yield* holdIn(charging, method, charge).pipe(Scope.provide(own), Effect.onError((cause) => Scope.close(own, Exit.failCause(cause))))
+    const held = yield* holdIn(charging, method, charge, onSettled).pipe(Scope.provide(own), Effect.onError((cause) => Scope.close(own, Exit.failCause(cause))))
     const [sent, stream] = yield* restore(send(held.report).pipe(Effect.provideService(CallReach, held.reach))).pipe(
       Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(own, exit) : Effect.void)),
     )

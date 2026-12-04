@@ -7,7 +7,7 @@ import {
   conversationOwner, curate, curateAgain, CurationFailed, Curator, Embedder, erasableInProcessJournal, eraseConversation, eraseKnowledgeOf, finishErasures, finishOwnedErasures, owedDrop, VectorsUnavailable, eraseOwnedConversation, eraseOwnedKnowledge,
   eraseOwnedSources, eraseSources, flatMemory, inMemoryVectorSpaces,
   JournalErasure, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeJournal, knowledgeOf, knowledgeTombstoneEvent, knowledgeSession, meaningKey, Memory, NOT_CURATED, ownedJournal, ownedKnowledgeId,
-  ownedKnowledgeJournal, ownedKnowledgeSession, OwnerId, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorKey, VectorSpaces, visibleRecords, withOwnedKnowledge,
+  ownedKnowledgeJournal, ownedKnowledgeSession, OwnerId, recallOwnedKnowledgeByMeaning, recordedEmbedder, sessions, SourceId, SpaceName, standing, turnSource, turnsOf, VectorKey, VectorSpaces, visibleRecords, withOwnedKnowledge,
   Generation,
   withOwnedKnowledgeByMeaning,
 } from "./index.js"
@@ -1053,6 +1053,42 @@ describe("knowledge kept per owner, found by meaning", () => {
     const wrapped = withOwnedKnowledgeByMeaning()(Layer.succeed(Memory, Memory.of({ context: () => Effect.succeed([]) })))
     const needs: Same<Needs<typeof wrapped>, Sessions | Embedder | VectorSpaces> = true
     expect(needs).toBe(true)
+  })
+
+  test("recallOwnedKnowledgeByMeaning recalls an owner's memories by meaning outside a Memory wrapper and drops a space holding a forgotten sentence's key (ADR 0051)", async () => {
+    const forgetting = Layer.effect(Curator, Effect.map(Curator, (inner) => Curator.of({
+      curate: (input) => turnOf(input.prompt).includes("Forget the parrot of Person A")
+        ? Effect.succeed(JSON.stringify({ entities: [], aliases: [], memories: [], restates: [], forget: ["m1"] }))
+        : inner.curate(input),
+    }))).pipe(Layer.provide(scripted()))
+    const asked = { last: "Who keeps a bird?", before: { user: "", answer: "" } }
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      yield* keepTurn(yield* talk(ownerA, "Person A has a parrot called Pip."), 1)
+      yield* keepTurn(yield* talk(ownerA, "Person B has a cat."), 1)
+      yield* keepTurn(yield* talk(ownerB, "Person B has a cat."), 1)
+      const fromA = yield* recallOwnedKnowledgeByMeaning(ownerA, asked, { limit: 1, walk: 0 })
+      const fromB = yield* recallOwnedKnowledgeByMeaning(ownerB, asked, { limit: 1, walk: 0 })
+      const spaces = yield* VectorSpaces
+      const name = SpaceName.make(owned(ownerA))
+      const genBefore = yield* spaces.generation(name)
+      yield* keepTurn(yield* talk(ownerA, "Forget the parrot of Person A."), 1)
+      const afterForget = yield* recallOwnedKnowledgeByMeaning(ownerA, asked, { limit: 1, walk: 0 })
+      const genAfter = yield* spaces.generation(name)
+      const keysAfter = (yield* spaces.keys(name, { limit: 10 })).keys
+      return {
+        fromA: fromA.sent.map((one) => one.memory.text),
+        fromB: fromB.sent.map((one) => one.memory.text),
+        afterForget: afterForget.sent.map((one) => one.memory.text),
+        genBefore,
+        genAfter,
+        keysAfter,
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(forgetting, recorded, inMemoryVectorSpaces()).pipe(Layer.provideMerge(store()))), Effect.orDie))
+    expect(result.fromA).toEqual(["Person A has parrot Pip."])
+    expect(result.fromB).toEqual(["Person B has a cat."])
+    expect(result.afterForget).toEqual(["Person B has a cat."])
+    expect<unknown>([result.genBefore, result.genAfter]).toEqual([0, 1])
+    expect<unknown>(result.keysAfter).toEqual([key("Person B has a cat.")])
   })
 })
 
