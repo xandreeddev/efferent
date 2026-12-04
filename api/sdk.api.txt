@@ -59,6 +59,8 @@ const BEFORE_SHOWN
 const CANCEL_TASK
 const COMMAND_TIMEOUT_LIMIT
 const CONTEXT_LIMIT
+const COST_ATTRIBUTE
+const COST_BASIS_ATTRIBUTE
 const CURATION_IN_FLIGHT
 const CancelTask
 const CardView
@@ -265,6 +267,7 @@ const catalogue
 const checkedBytes
 const checkedKnowledgeOptions
 const checkedMeaningOptions
+const childrenPageOf
 const clipTo
 const clippedMarker
 const codePointOrder
@@ -380,6 +383,8 @@ const questionOf
 const queuedEvent
 const readResult
 const recallKnowledge
+const recallKnowledgeByMeaning
+const recallOwnedKnowledgeByMeaning
 const recordedEmbedder
 const recoverTurns
 const redactedEvent
@@ -543,6 +548,7 @@ type ApprovalRequest
 type AttemptData
 type CommandRun
 type ConversationKey
+type CostBasis
 type CuratedData
 type Curation
 type CurationFailedData

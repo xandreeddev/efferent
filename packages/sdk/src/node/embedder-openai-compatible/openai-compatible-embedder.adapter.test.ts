@@ -352,7 +352,7 @@ const recording = () => {
 }
 
 describe("the embedder's span and counts", () => {
-  test("each embed is a client span with the gen_ai attributes of an embeddings call, the input tokens summed over its requests, and no text", async () => {
+  test("each embed is a client span with the gen_ai attributes of an embeddings call, the input tokens and settled cost summed over its requests, and no text", async () => {
     const { spans, tracer } = recording()
     const { fetch } = fakeFetch()
     await over(fetch, options({ batch: 2, dimensions: 8, provider: "vercel.ai_gateway" }), embedded(["ab", "cd", "ef"]).pipe(Effect.withTracer(tracer)))
@@ -365,6 +365,35 @@ describe("the embedder's span and counts", () => {
       "gen_ai.request.model": MODEL,
       "gen_ai.embeddings.dimension.count": 8,
       "gen_ai.usage.input_tokens": 6,
+      "efferent.model.cost": 2 * 0.0000012,
+      "efferent.cost.basis": "billed",
+    })
+
+    // Usage-priced batches sum at the model's price; a later batch that fails on the server settles at its hold, so the call's basis is "held".
+    const usageSpans = recording()
+    await over(fakeFetch((sent) => embeddings(sent, { prompt_tokens: 50 })).fetch, options({ batch: 2 }), embedded(["ab", "cd", "ef"]).pipe(Effect.withTracer(usageSpans.tracer)))
+    const [usageSpan] = usageSpans.spans.filter((one) => one.name === "openai_compatible_embedder.embed")
+    expect(Object.fromEntries(usageSpan!.attributes)).toMatchObject({
+      "gen_ai.usage.input_tokens": 100,
+      "efferent.model.cost": 100 * price.input / 1_000_000,
+      "efferent.cost.basis": "usage",
+    })
+
+    let batchCount = 0
+    const halfSpans = recording()
+    const half = await over(
+      fakeFetch((sent) => {
+        batchCount += 1
+        return batchCount === 1 ? embeddings(sent) : refuse(503, "{\"error\":{\"message\":\"down\"}}")()
+      }).fetch,
+      options({ batch: 2 }),
+      embedded(["ab", "cd", "ef"]).pipe(Effect.withTracer(halfSpans.tracer)),
+    )
+    const [halfSpan] = halfSpans.spans.filter((one) => one.name === "openai_compatible_embedder.embed")
+    expect(Object.fromEntries(halfSpan!.attributes)).toMatchObject({
+      "gen_ai.usage.input_tokens": 4,
+      "efferent.model.cost": half.totals.settled,
+      "efferent.cost.basis": "held",
     })
   })
 

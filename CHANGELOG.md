@@ -8,6 +8,27 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `@xandreed/sdk`, `@xandreed/sdk/node`: `SessionIndex.children(parent, request?)`
+  and `childrenPageOf` list every session whose header names `parent`,
+  regardless of owner, in `createdAt` then `codePointOrder` order, with
+  `sessionIndexConformance` checks (`children`, `children-paged`) and a partial
+  expression index (`sessions_by_parent_text`) in `postgresSessionIndex` (ADR
+  0051).
+- `@xandreed/sdk`, `@xandreed/sdk/node`: `COST_ATTRIBUTE`
+  (`"efferent.model.cost"`), `COST_BASIS_ATTRIBUTE` (`"efferent.cost.basis"`)
+  and `CostBasis` are exported from `@xandreed/sdk`; `openAiCompatibleModel`
+  sets `gen_ai.usage.reasoning.output_tokens` on its call span when the
+  provider reports reasoning tokens, and `openAiCompatibleModel`,
+  `anthropicModel` and `openAiCompatibleEmbedder` write the ledger's settled
+  cost and basis onto their call spans before they close (ADR 0051).
+- `@xandreed/sdk`: `recallKnowledgeByMeaning` and
+  `recallOwnedKnowledgeByMeaning` run hybrid seed, BM25 and vector-meaning
+  recall outside a `Memory` wrapper, with lazy 32-sentence passage embedding,
+  forgotten-sentence space drops, erasure-epoch retries and `EmbedFailed`
+  fallback (ADR 0051).
+
 ### Changed
 
 - `@xandreed/sdk`: a tool call whose arguments do not read as a JSON object

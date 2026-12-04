@@ -1,9 +1,9 @@
-import { Duration, Effect, Layer, Match, Option, Predicate, Result, Schema, Stream } from "effect"
+import { Context, Duration, Effect, Layer, Match, Option, Predicate, Result, Schema, Stream, Tracer } from "effect"
 import { AiError, LanguageModel } from "effect/ai"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { AnthropicClient, AnthropicLanguageModel } from "@effect/ai-anthropic"
 import { ModelSpend } from "@xandreed/core"
-import { chargedEffect, chargedSend, reaching } from "../model-spend/charge.adapter.js"
+import { annotateCost, chargedEffect, chargedSend, reaching } from "../model-spend/charge.adapter.js"
 import type { Charging, Held } from "../model-spend/charge.adapter.js"
 import { chargeOf, outputBoundOf, priceOf, unchargeable } from "../model-spend/model-spend.entity.functions.js"
 import { DEFAULT_TIMEOUTS } from "../model-spend/model-spend.entity.js"
@@ -57,6 +57,19 @@ const signedStarts = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
 
 const lostPartWay = (description: string) =>
   AiError.make({ module: ANTHROPIC, method: "streamText", reason: new AiError.InternalProviderError({ description }) })
+
+/**
+ * Holds the `LanguageModel.streamText` span Effect AI opens for one streamed call (`makeSpanScoped` passes it on
+ * `ProviderOptions` without setting `ParentSpan`), so `createMessageStream` inside that pull can hand it to `holdIn`.
+ */
+interface SpanHolder {
+  current: Option.Option<Tracer.Span>
+}
+
+const StreamCallSpan = Context.Reference<Option.Option<SpanHolder>>(
+  "@xandreed/sdk/node/AnthropicStreamCallSpan",
+  { defaultValue: () => Option.none() },
+)
 
 /**
  * The events of a streamed message, watched for its usage: the input counted as it starts (`message_start`), and
@@ -115,16 +128,20 @@ export const anthropicModel = (options: AnthropicOptions): Layer.Layer<LanguageM
       ...client,
       createMessage: (request) => Result.match(chargeFor(request.payload, "generateText"), {
         onFailure: Effect.fail,
-        onSuccess: (charge) => chargedEffect(charging, "generateText", charge, (report) =>
-          client.createMessage(request).pipe(Effect.tap(([body]) => report(reportedOf(body.usage))))),
+        onSuccess: (charge) => Effect.flatMap(Effect.option(Effect.currentSpan), (span) => chargedEffect(charging, "generateText", charge, (report) =>
+          client.createMessage(request).pipe(Effect.tap(([body]) => report(reportedOf(body.usage)))), Option.getOrUndefined(Option.map(span, annotateCost)))),
       }),
       createMessageStream: (request) => Result.match(chargeFor(request.payload, "streamText"), {
         onFailure: Effect.fail,
-        onSuccess: (charge) => chargedSend(charging, "streamText", charge, (report) =>
-          Effect.map(client.createMessageStream(request), ([response, events]) => [response, watched(events, report, idle)])),
+        onSuccess: (charge) => Effect.gen(function* () {
+          const held = Option.flatten(Option.map(yield* StreamCallSpan, (holder) => holder.current))
+          const span = Option.isSome(held) ? held : yield* Effect.option(Effect.currentSpan)
+          return yield* chargedSend(charging, "streamText", charge, (report) =>
+            Effect.map(client.createMessageStream(request), ([response, events]) => [response, watched(events, report, idle)]), Option.getOrUndefined(Option.map(span, annotateCost)))
+        }),
       }),
     })
-    return yield* AnthropicLanguageModel.make({
+    const inner = yield* AnthropicLanguageModel.make({
       model: options.model,
       config: {
         ...Option.match(bound, { onNone: () => ({}), onSome: (cap) => ({ max_tokens: cap }) }),
@@ -132,4 +149,22 @@ export const anthropicModel = (options: AnthropicOptions): Layer.Layer<LanguageM
         ...(options.effort === undefined ? {} : { thinking: { type: "adaptive" }, output_config: { effort: options.effort } }),
       },
     }).pipe(Effect.provideService(AnthropicClient.AnthropicClient, charged))
+    const streamText = ((callOptions: Parameters<typeof inner.streamText>[0]) => Stream.unwrap(Effect.map(Effect.tracer, (underlying) => {
+      const holder: SpanHolder = { current: Option.none() }
+      const tracer = Tracer.make({
+        ...(underlying.context === undefined ? {} : { context: underlying.context }),
+        span: (spanOptions) => {
+          const opened = underlying.span(spanOptions)
+          if (spanOptions.name === "LanguageModel.streamText" && Option.isNone(holder.current)) {
+            holder.current = Option.some(opened)
+          }
+          return opened
+        },
+      })
+      return inner.streamText(callOptions).pipe(
+        Stream.provideService(Tracer.Tracer, tracer),
+        Stream.provideService(StreamCallSpan, Option.some(holder)),
+      )
+    }))) as typeof inner.streamText
+    return { ...inner, streamText }
   })).pipe(Layer.provide(FetchHttpClient.layer))

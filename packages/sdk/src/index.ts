@@ -16,6 +16,8 @@ export { memoryConformance, memoryWrapperConformance } from "./contracts/memory/
 export type { MemorySubject, MemoryWrapperSubject } from "./contracts/memory/memory.conformance.js"
 export { CurrentTurn } from "./contracts/turn/current-turn.port.js"
 export { SentWhole } from "./contracts/turn/sent-whole.port.js"
+export { COST_ATTRIBUTE, COST_BASIS_ATTRIBUTE } from "./contracts/turn/telemetry.entity.js"
+export type { CostBasis } from "./contracts/turn/telemetry.entity.js"
 export { Approval } from "./contracts/approval/approval.port.js"
 export type { ApprovalRefusal } from "./contracts/approval/approval.entity.js"
 export { APPROVAL_REFUSED, ApprovalRequest, DecidedData, decidedEvent, Decision, DETAIL_LIMIT } from "./contracts/approval/approval.entity.js"
@@ -80,7 +82,7 @@ export type { JournalErasureSubject } from "./contracts/erasure/erasure.conforma
 export { SessionIndex } from "./contracts/session-index/session-index.port.js"
 export { SESSION_PAGE, SESSION_PAGE_LIMIT, SessionCursor } from "./contracts/session-index/session-index.entity.js"
 export type { SessionPage, SessionPageRequest } from "./contracts/session-index/session-index.entity.js"
-export { codePointOrder, ownedPageOf } from "./contracts/session-index/session-index.entity.functions.js"
+export { childrenPageOf, codePointOrder, ownedPageOf } from "./contracts/session-index/session-index.entity.functions.js"
 export { sessionIndexConformance } from "./contracts/session-index/session-index.conformance.js"
 export type { SessionIndexSubject } from "./contracts/session-index/session-index.conformance.js"
 export { PassageStore } from "./contracts/passages/passages.port.js"
@@ -139,6 +141,7 @@ export {
 export {
   askedOf, checkedKnowledgeOptions, checkedMeaningOptions, forgottenTexts, keywordScores, knowledgeNote, knowledgeRecalledOf, meaningKey, meaningTexts, recallKnowledge, seedsOf,
 } from "./contracts/knowledge/knowledge-recall.entity.functions.js"
+export { recallKnowledgeByMeaning, recallOwnedKnowledgeByMeaning } from "./contracts/knowledge/knowledge-meaning.usecase.js"
 export { withKnowledge, withKnowledgeByMeaning, withOwnedKnowledge, withOwnedKnowledgeByMeaning } from "./plugins/knowledge/knowledge.adapter.js"
 export { turnSource } from "./contracts/knowledge/knowledge-source.entity.functions.js"
 export { shownFor } from "./contracts/knowledge/knowledge-shown.entity.functions.js"

@@ -203,8 +203,15 @@ describe("a kernel host's turn, exported over OTLP", () => {
       "gen_ai.usage.input_tokens": 100,
       "gen_ai.usage.output_tokens": 10,
       "gen_ai.usage.cache_read.input_tokens": 40,
+      "efferent.model.cost": (60 * 1 + 40 * 0.5 + 10 * 4) / 1_000_000,
+      "efferent.cost.basis": "usage",
     })
-    expect(answered).toMatchObject({ "gen_ai.usage.input_tokens": 150, "gen_ai.usage.output_tokens": 5 })
+    expect(answered).toMatchObject({
+      "gen_ai.usage.input_tokens": 150,
+      "gen_ai.usage.output_tokens": 5,
+      "efferent.model.cost": (150 * 1 + 5 * 4) / 1_000_000,
+      "efferent.cost.basis": "usage",
+    })
     const [tool] = named(spans, "tool.call")
     expect(attributesOf(tool!.attributes)).toMatchObject({
       "gen_ai.operation.name": "execute_tool",

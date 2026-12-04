@@ -48,10 +48,26 @@ export type CallOperation = "chat" | "embeddings"
 /** A kind of token a provider reported: apart, as the charge prices them, so they sum to the call's input and output. */
 export type TokenKind = "input" | "cache_read" | "cache_write" | "output"
 
-/** What a cost point was settled from: the provider's bill, its usage at the host's price, or the hold (nothing reported). */
+/**
+ * What the spend ledger settled a model or embedder call at, in the host's currency, on the call's span
+ * (`efferent.cost.basis` says what it came from; ADR 0051).
+ *
+ * @public
+ */
+export const COST_ATTRIBUTE = "efferent.model.cost"
+
+/**
+ * What a cost point was settled from: the provider's bill, its usage at the host's price, or the hold (nothing reported).
+ *
+ * @public
+ */
 export const COST_BASIS_ATTRIBUTE = "efferent.cost.basis"
 
-/** The basis of a cost point (`efferent.cost.basis`): only `held` is an estimate, the call's worst case. */
+/**
+ * The basis of a cost point (`efferent.cost.basis`): only `held` is an estimate, the call's worst case.
+ *
+ * @public
+ */
 export type CostBasis = "billed" | "usage" | "held"
 
 /** The calls `callTool` ran, by tool (`efferent.tool`) and whether their stored result is a failure (`efferent.outcome`). */

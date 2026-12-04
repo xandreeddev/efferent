@@ -5,7 +5,7 @@ import type { Response } from "effect/ai"
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http"
 import type { HttpClientError, HttpClientResponse } from "effect/http"
 import { ModelSpend } from "@xandreed/core"
-import { chargedEffect, chargedStream, reaching } from "../model-spend/charge.adapter.js"
+import { annotateCost, chargedEffect, chargedStream, reaching } from "../model-spend/charge.adapter.js"
 import type { Charging } from "../model-spend/charge.adapter.js"
 import { chargeOf, outputBoundOf, priceOf, unchargeable } from "../model-spend/model-spend.entity.functions.js"
 import { DEFAULT_TIMEOUTS } from "../model-spend/model-spend.entity.js"
@@ -42,6 +42,7 @@ const annotated = (span: Tracer.Span, part: Response.StreamPartEncoded | Respons
     // Cache counts are in `gen_ai.usage.input_tokens` too, as Effect AI's Anthropic provider counts them.
     if (part.usage.inputTokens.cacheRead !== undefined) span.attribute("gen_ai.usage.cache_read.input_tokens", part.usage.inputTokens.cacheRead)
     if (part.usage.inputTokens.cacheWrite !== undefined) span.attribute("gen_ai.usage.cache_write.input_tokens", part.usage.inputTokens.cacheWrite)
+    if (part.usage.outputTokens.reasoning !== undefined) span.attribute("gen_ai.usage.reasoning.output_tokens", part.usage.outputTokens.reasoning)
   }
 }
 
@@ -192,7 +193,7 @@ export const openAiCompatibleModel = (options: OpenAiCompatibleOptions): Layer.L
           return chargedStream(charging, "streamText", charge, (report) => Stream.unwrap(Effect.map(post("streamText", body), (response) => Stream.concat(
             Stream.succeed<Response.StreamPartEncoded>({ type: "response-metadata", modelId: options.model }),
             answerOf(response.stream, url, idle, provider.span, report),
-          )))).pipe(Stream.tap((part) => Effect.sync(() => annotated(provider.span, part))))
+          ))), annotateCost(provider.span)).pipe(Stream.tap((part) => Effect.sync(() => annotated(provider.span, part))))
         }),
       })))
     /**
@@ -208,7 +209,7 @@ export const openAiCompatibleModel = (options: OpenAiCompatibleOptions): Layer.L
           asked(provider.span)
           return chargedEffect(charging, "generateText", charge, (report) => Effect.flatMap(post("generateText", body), (response) => wholeOf(response, url, provider.span, report)).pipe(
             Effect.timeoutOrElse({ duration: whole, orElse: () => Effect.fail(lost("generateText", url, `the answer did not come whole within ${Duration.format(whole)}`)) }),
-          )).pipe(
+          ), annotateCost(provider.span)).pipe(
             Effect.map((parts): Array<Response.PartEncoded> => [{ type: "response-metadata", modelId: options.model }, ...parts]),
             Effect.tap((parts) => Effect.sync(() => parts.forEach((part) => annotated(provider.span, part)))),
           )

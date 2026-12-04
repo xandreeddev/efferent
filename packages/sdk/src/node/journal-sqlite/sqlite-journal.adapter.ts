@@ -8,7 +8,7 @@ import type { Journal, SessionId } from "@xandreed/core"
 import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
 import { SESSION_PAGE_LIMIT } from "../../contracts/session-index/session-index.entity.js"
-import { ownedPageOf, pageLimitOf } from "../../contracts/session-index/session-index.entity.functions.js"
+import { childrenPageOf, ownedPageOf, pageLimitOf } from "../../contracts/session-index/session-index.entity.functions.js"
 import { SessionIndex } from "../../contracts/session-index/session-index.port.js"
 import { holdWriter } from "../writer/writer.adapter.js"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
@@ -326,6 +326,13 @@ const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions) {
         onSome: Effect.succeed,
       })
       return ownedPageOf(yield* listHeaders, owner, request, limit)
+    }),
+    children: Effect.fn("journal_sqlite.children")(function* (parent, request = {}) {
+      const limit = yield* Option.match(pageLimitOf(request), {
+        onNone: () => Effect.die(new Error(`a page of sessions holds a whole number of 1 to ${SESSION_PAGE_LIMIT} sessions, not ${String(request.limit)}`)),
+        onSome: Effect.succeed,
+      })
+      return childrenPageOf(yield* listHeaders, parent, request, limit)
     }),
   })
 

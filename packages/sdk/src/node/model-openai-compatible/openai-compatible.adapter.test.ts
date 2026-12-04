@@ -659,7 +659,7 @@ const recording = () => {
 const callSpans = (spans: ReadonlyArray<Tracer.Span>) => spans.filter((span) => span.name === "LanguageModel.streamText")
 
 describe("the OpenAI-compatible provider's span", () => {
-  test("is the call's own span (Effect AI's), given the gen_ai attributes Anthropic's provider sets, and ended with the stream: whole, cut and interrupted", async () => {
+  test("is the call's own span (Effect AI's), given the gen_ai attributes Anthropic's provider sets, reasoning tokens and settled cost, and ended with the stream: whole, cut and interrupted", async () => {
     const asked = { "gen_ai.provider.name": "openai", "gen_ai.operation.name": "chat", "gen_ai.request.model": MODEL, "gen_ai.request.max_tokens": 1000 }
 
     const whole = recording()
@@ -673,6 +673,9 @@ describe("the OpenAI-compatible provider's span", () => {
       "gen_ai.usage.input_tokens": 411,
       "gen_ai.usage.output_tokens": 81,
       "gen_ai.usage.cache_read.input_tokens": 256,
+      "gen_ai.usage.reasoning.output_tokens": 11,
+      "efferent.model.cost": 0.0002205,
+      "efferent.cost.basis": "billed",
     })
 
     const cut = recording()
@@ -680,7 +683,11 @@ describe("the OpenAI-compatible provider's span", () => {
     expect(failureOf(early.outcome)).toEqual(["NetworkError", true])
     const [lost] = callSpans(cut.spans)
     expect(lost?.status._tag).toBe("Ended")
-    expect(Object.fromEntries(lost!.attributes)).toMatchObject(asked)
+    expect(Object.fromEntries(lost!.attributes)).toMatchObject({
+      ...asked,
+      "efferent.model.cost": early.totals.settled,
+      "efferent.cost.basis": "held",
+    })
     expect(lost!.attributes.has("gen_ai.usage.input_tokens")).toBe(false)
 
     const stopped = recording()
@@ -692,14 +699,47 @@ describe("the OpenAI-compatible provider's span", () => {
         signal.addEventListener("abort", () => controller.error(new Error("aborted")))
       },
     }), { status: 200 })
-    await over(fakeFetch(hanging).fetch, options(priced), Effect.gen(function* () {
+    const aborted = await over(fakeFetch(hanging).fetch, options(priced), Effect.gen(function* () {
       const fiber = yield* Effect.forkChild(streamed)
       yield* Deferred.await(started)
       yield* Fiber.interrupt(fiber)
     }).pipe(Effect.withTracer(stopped.tracer)))
     const [interrupted] = callSpans(stopped.spans)
     expect(interrupted?.status._tag).toBe("Ended")
-    expect(Object.fromEntries(interrupted!.attributes)).toMatchObject(asked)
+    expect(Object.fromEntries(interrupted!.attributes)).toMatchObject({
+      ...asked,
+      "efferent.model.cost": aborted.totals.settled,
+      "efferent.cost.basis": "held",
+    })
+  })
+
+  test("an answer asked whole sets reasoning tokens and settled cost on generateText's span; an answer with no reasoning tokens or refused before it leaves sets neither", async () => {
+    const withReasoning = recording()
+    const generated = await over(
+      fakeFetch(whole({ choices: [{ message: { content: "36." }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, completion_tokens_details: { reasoning_tokens: 7 } } })).fetch,
+      options(priced),
+      LanguageModel.generateText({ prompt }).pipe(Effect.withTracer(withReasoning.tracer)),
+    )
+    const [genSpan] = withReasoning.spans.filter((span) => span.name === "LanguageModel.generateText")
+    expect(Object.fromEntries(genSpan!.attributes)).toMatchObject({
+      "gen_ai.usage.input_tokens": 100,
+      "gen_ai.usage.output_tokens": 20,
+      "gen_ai.usage.reasoning.output_tokens": 7,
+      "efferent.model.cost": generated.totals.settled,
+      "efferent.cost.basis": "usage",
+    })
+
+    const noReasoning = recording()
+    await over(fakeFetch(stream(twoCalls)).fetch, options(priced), streamed.pipe(Effect.withTracer(noReasoning.tracer)))
+    const [plainSpan] = callSpans(noReasoning.spans)
+    expect(plainSpan!.attributes.has("gen_ai.usage.reasoning.output_tokens")).toBe(false)
+    expect(plainSpan!.attributes.get("efferent.cost.basis")).toBe("usage")
+
+    const capped = recording()
+    await over(fakeFetch(stream(words)).fetch, options({ ...priced, caps: { total: 0.001 } }), streamed.pipe(Effect.withTracer(capped.tracer)))
+    const [refusedSpan] = callSpans(capped.spans)
+    expect(refusedSpan!.attributes.has("efferent.model.cost")).toBe(false)
+    expect(refusedSpan!.attributes.has("efferent.cost.basis")).toBe(false)
   })
 
   test("counts the stream's chunks it could not read, a piece of a call with no index among them, and none of their text", async () => {

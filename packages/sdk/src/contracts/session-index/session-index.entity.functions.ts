@@ -1,5 +1,5 @@
 import { Array as Arr, Option, Order } from "effect"
-import type { Owner, SessionHeader } from "@xandreed/core"
+import type { Owner, SessionHeader, SessionId } from "@xandreed/core"
 import { SESSION_PAGE, SESSION_PAGE_LIMIT } from "./session-index.entity.js"
 import type { SessionCursor, SessionPage, SessionPageRequest } from "./session-index.entity.js"
 
@@ -38,19 +38,32 @@ export const pageLimitOf = (request: SessionPageRequest): Option.Option<number> 
   return Number.isInteger(limit) && limit >= 1 && limit <= SESSION_PAGE_LIMIT ? Option.some(limit) : Option.none()
 }
 
+const pageWhere = (headers: ReadonlyArray<SessionHeader>, keep: (header: SessionHeader) => boolean, request: SessionPageRequest, limit: number): SessionPage => {
+  const after = request.after
+  const matching = Arr.sort(
+    headers.filter((header) => keep(header) && (after === undefined || cursorOrder(cursorOf(header), after) > 0)),
+    Order.mapInput(cursorOrder, cursorOf),
+  )
+  const sessions = matching.slice(0, limit)
+  const last = sessions.at(-1)
+  return { sessions, next: matching.length > limit && last !== undefined ? Option.some(cursorOf(last)) : Option.none() }
+}
+
 /**
  * A page of `owner`'s sessions among `headers` (ADR 0049), for a store with no index of its own: those of the owner
  * after `request.after`, in `cursorOrder`, at most `limit`, and the cursor of the last when more follow. Pure.
  *
  * @public
  */
-export const ownedPageOf = (headers: ReadonlyArray<SessionHeader>, owner: Owner, request: SessionPageRequest, limit: number): SessionPage => {
-  const after = request.after
-  const owned = Arr.sort(
-    headers.filter((header) => header.owner === owner && (after === undefined || cursorOrder(cursorOf(header), after) > 0)),
-    Order.mapInput(cursorOrder, cursorOf),
-  )
-  const sessions = owned.slice(0, limit)
-  const last = sessions.at(-1)
-  return { sessions, next: owned.length > limit && last !== undefined ? Option.some(cursorOf(last)) : Option.none() }
-}
+export const ownedPageOf = (headers: ReadonlyArray<SessionHeader>, owner: Owner, request: SessionPageRequest, limit: number): SessionPage =>
+  pageWhere(headers, (header) => header.owner === owner, request, limit)
+
+/**
+ * A page of `parent`'s direct child sessions among `headers` (ADR 0051), for a store with no index of its own: those
+ * whose `header.parent` is `parent` (whatever `owner` each bears, never a branch's `branch.of`) after `request.after`,
+ * in `cursorOrder`, at most `limit`, and the cursor of the last when more follow. Pure.
+ *
+ * @public
+ */
+export const childrenPageOf = (headers: ReadonlyArray<SessionHeader>, parent: SessionId, request: SessionPageRequest, limit: number): SessionPage =>
+  pageWhere(headers, (header) => header.parent === parent, request, limit)

@@ -290,16 +290,20 @@ imports `node:path` and must be caught.
   `sameRecord`; a store that cannot erase where it is asked refuses with
   nothing changed, `ErasureRefused`, as `VectorSpaces.drop` and
   `PassageStore.erase` may); `contracts/session-index` holds one owner's
-  sessions a page at a time (ADR 0049): `SessionIndex` (`session-index.port.ts`,
-  key `@xandreed/sdk/SessionIndex`, beside `JournalStorage` as `JournalErasure`
-  is: `owned(owner, { after?, limit? })`, the header's own owner, by
-  `createdAt` then id in code points (`codePointOrder`, the UTF-8 bytes'
-  order), at most `limit` (`SESSION_PAGE` 100, `SESSION_PAGE_LIMIT` 500, any
-  other a defect), and the `SessionCursor` the next page starts after),
-  `ownedPageOf` (the page over a list of headers), and its kit
-  (`sessionIndexConformance`, `SessionIndexSubject`: `alone`, `order`,
-  `paged`, `ties`, `limit`, `default`; careless ones in its test); `erasableInProcessJournal` and
-  `erasablePostgresJournal` give it; `contracts/passages` holds documents kept as passages
+  sessions and a parent's child sessions a page at a time (ADRs 0049 and 0051):
+  `SessionIndex` (`session-index.port.ts`, key `@xandreed/sdk/SessionIndex`,
+  beside `JournalStorage` as `JournalErasure` is: `owned(owner, { after?,
+  limit? })`, the header's own owner, and `children(parent, { after?,
+  limit? })`, every session whose header names `parent` regardless of owner,
+  both by `createdAt` then id in code points (`codePointOrder`, the UTF-8
+  bytes' order), at most `limit` (`SESSION_PAGE` 100, `SESSION_PAGE_LIMIT`
+  500, any other a defect), and the `SessionCursor` the next page starts
+  after), `ownedPageOf` and `childrenPageOf` (the pages over a list of
+  headers), and its kit (`sessionIndexConformance`, `SessionIndexSubject`:
+  `alone`, `order`, `paged`, `ties`, `limit`, `default`, `children`,
+  `children-paged`; careless ones in its test); `erasableInProcessJournal`,
+  `erasableDirectoryJournal`, `erasableSqliteJournal` and
+  `erasablePostgresJournal` (`postgresSessionIndex`) give it; `contracts/passages` holds documents kept as passages
   (ADR 0047): `PassageStore` (`passages.port.ts`, key
   `@xandreed/sdk/PassageStore`: `generation(owner)`, how many times an
   erasure took the owner's passages out (ADR 0048); `put(owner, source, model,
@@ -609,7 +613,17 @@ imports `node:path` and must be caught.
   `MeaningRecallOptions`, `KNOWLEDGE_BY_MEANING`); the event carries the
   weights, the model, the pool, the floor and why the list was skipped
   (`skipped`, cut at `SKIPPED_SHOWN`, 300; `meaning` is `null` by words) and
-  each memory's place and cosine by meaning. Keep the recall the port of the measured one: ADRs
+  each memory's place and cosine by meaning; and `knowledge-meaning.usecase.ts`
+  holds standalone recall by meaning outside a `Memory` wrapper (ADR 0051),
+  `recallKnowledgeByMeaning(asked, options?)` (over `Sessions`, `Embedder` and
+  `VectorStore`, span `knowledge.recall_by_meaning`) and
+  `recallOwnedKnowledgeByMeaning(owner, asked, options?)` (over `Sessions`,
+  `Embedder` and `VectorSpaces`, span `knowledge.recall_owned_by_meaning`),
+  sharing `sharedMeaningEpoch`, `ownedMeaningEpoch` and `recallByMeaningFrom`
+  with the memory wrappers so lazy 32-sentence passage batching, `meaningKey`,
+  forgotten-text space drops, four-attempt erasure-epoch retries and
+  `EmbedFailed` fallback hold identically for an on-demand recall tool or HTTP
+  endpoint. Keep the recall the port of the measured one: ADRs
   0023's and 0025's counts are this code's; `knowledge.testing.ts` holds the drafts
   the contract's tests build journals with; `contracts/task` holds background
   tasks (ADR 0018): `Tasks` (`start(parent, task)` at once, `cancel(parent,
@@ -1523,14 +1537,15 @@ the package roots.
   they change anything (`ErasureRefused`, `isolation`, ADR 0048), and a
   redaction reads its places 10,000 at a time (`REDACT_CHUNK`), under the
   limit of parameters of one statement, in its one transaction. It gives a
-  `SessionIndex` too (ADR 0049, `postgres-session-index.adapter.ts`, the
+  `SessionIndex` too (ADRs 0049 and 0051, `postgres-session-index.adapter.ts`, the
   store row checked by `journalMarked`): an expression index of the header's
-  owner and creation time (`sessions_by_owner_text`), each read from the
-  header's text by a regular expression, the owner left JSON-escaped, never
-  cast to `json` or `jsonb` (both refuse an escaped NUL an owner may hold),
-  made when the schema has none under the journal's advisory lock (an
-  earlier build's `jsonb` index, `sessions_by_owner`, dropped), no layout
-  change; a page one
+  owner and creation time (`sessions_by_owner_text`) and a partial expression
+  index of the header's `parent` and creation time (`sessions_by_parent_text`),
+  each read from the header's text by a regular expression, the owner or
+  parent left JSON-escaped, never cast to `json` or `jsonb` (both refuse an
+  escaped NUL a header string may hold), made when the schema has none under
+  the journal's advisory lock (an earlier build's `jsonb` index,
+  `sessions_by_owner`, dropped), no layout change; each page one
   statement, ordered by creation time then `convert_to(id, 'UTF8')`, never a
   collation, one more row than the limit read to know whether more follow.
 - Vectors and passages in Postgres (`vectors-postgres/`, ADR 0047), each a
@@ -1663,7 +1678,11 @@ the package roots.
   whatever the finish, and `callTool` refuses them in words. A streamed
   call's span counts, from 0, the `data:` lines it could not read and passed
   over, a piece of a call with no index making its whole chunk one
-  (`CHUNKS_DROPPED`, `efferent.model.chunks_dropped`). Body fields
+  (`CHUNKS_DROPPED`, `efferent.model.chunks_dropped`), and its finish writes
+  `gen_ai.usage.reasoning.output_tokens` when `completion_tokens_details.reasoning_tokens`
+  is reported and `COST_ATTRIBUTE` (`efferent.model.cost`) with
+  `COST_BASIS_ATTRIBUTE` (`efferent.cost.basis`: `billed`, `usage` or `held`)
+  when the charge settles (ADR 0051). Body fields
   given opaque come from the layer's `extra` and, per call, from
   `OpenAiCompatibleRequest` (`openai-compatible-request.port.ts`, key
   `@xandreed/sdk/node/OpenAiCompatibleRequest`, a `Context.Reference` read as
@@ -1696,8 +1715,10 @@ the package roots.
   acquire of an `acquireRelease` in the call's scope and closed by its
   finalizer at what was reported, else at the hold once the request left
   (`Reach`, which `reaching` marks per call through `CallReach`), else
-  released; `chargedStream`, `chargedEffect` and `chargedSend` around the
-  three shapes a provider sends in. A refusal is an `AiError`
+  released, handing the settled `MetredCost` (`annotateCost(span)`) to the
+  provider's or embedder's span (`COST_ATTRIBUTE`, `COST_BASIS_ATTRIBUTE`, ADR
+  0051) before Effect AI's call span closes; `chargedStream`, `chargedEffect`
+  and `chargedSend` around the three shapes a provider sends in. A refusal is an `AiError`
   (`InvalidRequestError`, not retryable) carrying the ledger's
   `ModelSpendExceeded` in its reason's metadata (`spendRefused`): Effect AI
   makes an `AiError`'s `cause` its reason. `isSpendRefusal` and

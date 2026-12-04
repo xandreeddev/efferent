@@ -5,8 +5,8 @@ import type { Prompt } from "effect/ai"
 import { Core, kernel, Sessions, userMessage } from "@xandreed/core"
 import type { StoredDraft } from "@xandreed/core"
 import {
-  cosine, EmbedFailed, Embedder, flatMemory, inMemoryVectors, inProcessJournal, knowledgeRecalledEvent, knowledgeSession, meaningKey, Memory, memoryWrapperConformance, recordedEmbedder, sessions,
-  VectorStore, VectorsUnavailable, withKnowledge, withKnowledgeByMeaning,
+  cosine, EmbedFailed, Embedder, flatMemory, inMemoryVectors, inProcessJournal, knowledgeRecalledEvent, knowledgeSession, meaningKey, Memory, memoryWrapperConformance, recallKnowledgeByMeaning,
+  recordedEmbedder, sessions, VectorStore, VectorsUnavailable, withKnowledge, withKnowledgeByMeaning,
 } from "./index.js"
 import type { EmbedAs, KnowledgeRecalledData, MeaningOptions, VectorEntry } from "./index.js"
 import { ended, entity, memory, noon, parts, source } from "./contracts/knowledge/knowledge.testing.js"
@@ -349,5 +349,46 @@ describe("the wrapper", () => {
     const wrapped = withKnowledgeByMeaning()(Layer.succeed(Memory, Memory.of({ context: () => Effect.succeed([]) })))
     const needs: Same<Needs<typeof wrapped>, Sessions | Embedder | VectorStore> = true
     expect(needs).toBe(true)
+  })
+})
+
+describe("recallKnowledgeByMeaning outside a Memory wrapper (ADR 0051)", () => {
+  const asked = (last: string) => ({ last, before: { user: "", answer: "" } })
+
+  test("embeds missing candidate sentences into VectorStore, reuses them on the next call, and finds a memory by meaning alone", async () => {
+    const wrapped = counted(embedder)
+    const run = await Effect.runPromise(Effect.gen(function* () {
+      yield* keep(KEPT)
+      const first = yield* recallKnowledgeByMeaning(asked("Who keeps a bird?"), { limit: 3, walk: 0, ...english })
+      const second = yield* recallKnowledgeByMeaning(asked("Who keeps a bird?"), { limit: 3, walk: 0, ...english })
+      return { first, second }
+    }).pipe(Effect.provide(Layer.mergeAll(store(), wrapped.layer, inMemoryVectors())), Effect.orDie))
+    expect(run.first.sent[0]?.memory.text).toBe("Ana Silva has parrot Pip.")
+    expect(Option.map(run.first.meaning, (m) => m.skipped)).toEqual(Option.some(Option.none()))
+    expect(run.second.sent.map((one) => one.memory.text)).toEqual(run.first.sent.map((one) => one.memory.text))
+    // 9 candidate texts (8 standing + m8 ended as changed into m9) embedded once on the first call, then only the query.
+    expect(wrapped.calls).toEqual([["passage", 9], ["query", 1], ["query", 1]])
+  })
+
+  test("falls back to seed and words when the embedder fails, recording why in meaning.skipped", async () => {
+    const down = Layer.succeed(Embedder, Embedder.of({ model: "down", embed: () => Effect.fail(new EmbedFailed({ message: "The embedder is not loaded." })) }))
+    const recalled = await Effect.runPromise(Effect.gen(function* () {
+      yield* keep(KEPT)
+      return yield* recallKnowledgeByMeaning(asked("Where does Ana Silva work?"), { limit: 3, walk: 0, ...english })
+    }).pipe(Effect.provide(Layer.mergeAll(store(), down, inMemoryVectors())), Effect.orDie))
+    expect(recalled.sent[0]?.memory.text).toBe("Ana Silva works at Acme.")
+    expect(Option.flatMap(recalled.meaning, (m) => m.skipped)).toEqual(Option.some("The embedder is not loaded."))
+  })
+
+  test("dies naming recallKnowledgeByMeaning on invalid options or an overlong model name", async () => {
+    const badLimit = await Effect.runPromise(Effect.exit(
+      recallKnowledgeByMeaning(asked("Who keeps a bird?"), { limit: 0 }).pipe(Effect.provide(Layer.mergeAll(store(), embedder, inMemoryVectors()))),
+    ))
+    const longModel = Layer.succeed(Embedder, Embedder.of({ model: "m".repeat(100), embed: () => Effect.succeed([]) }))
+    const badModel = await Effect.runPromise(Effect.exit(
+      recallKnowledgeByMeaning(asked("Who keeps a bird?")).pipe(Effect.provide(Layer.mergeAll(store(), longModel, inMemoryVectors()))),
+    ))
+    expect(Exit.isFailure(badLimit) && Cause.pretty(badLimit.cause).includes("recallKnowledgeByMeaning's limit")).toBe(true)
+    expect(Exit.isFailure(badModel) && Cause.pretty(badModel.cause).includes("recallKnowledgeByMeaning keys vectors by the embedder's model")).toBe(true)
   })
 })

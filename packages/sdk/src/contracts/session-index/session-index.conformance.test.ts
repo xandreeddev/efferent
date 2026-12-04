@@ -34,7 +34,7 @@ const careless = (change: (stock: IndexShape, storage: StorageShape) => Partial<
 describe("the session index kit", () => {
   test("has the checks its doc comment lists, and passes on the in-process journal that can erase", async () => {
     const stock = careless(() => ({}))
-    expect(sessionIndexConformance(stock).map((check) => check.id)).toEqual(["alone", "order", "paged", "ties", "limit", "default"])
+    expect(sessionIndexConformance(stock).map((check) => check.id)).toEqual(["alone", "order", "paged", "ties", "limit", "default", "children", "children-paged"])
     expect(await failedChecks(sessionIndexConformance(stock))).toEqual([])
   })
 
@@ -67,7 +67,27 @@ describe("the session index kit", () => {
       generous: await failedChecks(sessionIndexConformance(careless((stock) => ({
         owned: (owner, request = {}) => stock.owned(owner, { ...request, limit: request.limit ?? SESSION_PAGE_LIMIT }),
       })))),
+      // Lists only children that share the parent's own owner: misses plugin.* or other-owner sub-agents in both checks.
+      sameOwnerChildren: await failedChecks(sessionIndexConformance(careless((stock, storage) => ({
+        children: (parent, request) => Effect.flatMap(storage.list, (all) => {
+          const parentOwner = all.find((header) => header.id === parent)?.owner
+          return Effect.map(stock.children(parent, request), (page) => ({ ...page, sessions: page.sessions.filter((header) => header.owner === parentOwner) }))
+        }),
+      })))),
+      // Orders children ties by code units (`byCreation`) instead of code points.
+      childrenByUnits: await failedChecks(sessionIndexConformance(careless((stock) => ({
+        children: (parent, request) => Effect.map(stock.children(parent, { limit: request?.limit ?? SESSION_PAGE }), (page) => ({ ...page, sessions: Arr.sort(page.sessions, byCreation) })),
+      })))),
     }
-    expect(failed).toEqual({ everyone: ["alone", "paged"], byUnits: ["order"], repeating: ["paged", "ties"], unbounded: ["limit"], generous: ["default"], timeOnly: ["ties"] })
+    expect(failed).toEqual({
+      everyone: ["alone", "paged"],
+      byUnits: ["order"],
+      repeating: ["paged", "ties"],
+      unbounded: ["limit"],
+      generous: ["default"],
+      timeOnly: ["ties"],
+      sameOwnerChildren: ["children", "children-paged"],
+      childrenByUnits: ["children-paged"],
+    })
   })
 })
