@@ -8,6 +8,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+## 0.26.0 — 2026-12-04
+
 ### Added
 
 - `@xandreed/sdk`, `@xandreed/sdk/node`: `SessionIndex.children(parent, request?)`
@@ -50,6 +52,12 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   decoded. A streamed call's span counts the chunks it could not read and
   passed over, a piece of a call with no index among them
   (`efferent.model.chunks_dropped`).
+
+### Changes
+
+- A tool call whose arguments do not read as a JSON object never reaches its tool: `callTool` stores a failed result that says the call arrived incomplete (`IncompleteArguments`, text cut before it is whole JSON, as when a call outgrew the answer's output cap) or that its arguments are no object (`ArgumentsNotAnObject`), so the model can send the work in smaller calls in the same turn. The OpenAI-compatible provider hands such arguments on as the text that came, streamed or whole, whatever the finish says, and a streamed call's span counts the chunks it could not read (`efferent.model.chunks_dropped`).
+
+- Add `SessionIndex.children` and `childrenPageOf` for listing a parent session's direct children across owners, record `gen_ai.usage.reasoning.output_tokens` and settled `efferent.model.cost` / `efferent.cost.basis` (`COST_ATTRIBUTE`, `COST_BASIS_ATTRIBUTE`) on model and embedder call spans, and export standalone `recallKnowledgeByMeaning` and `recallOwnedKnowledgeByMeaning` for on-demand vector-backed recall outside a `Memory` wrapper (ADR 0051).
 
 ## 0.25.0 — 2026-12-02
 
