@@ -170,9 +170,12 @@ export const readChunk = (reading: Reading, chunk: WireChunk): { readonly readin
   return { reading: { text, calls, finish, usage }, parts }
 }
 
-/** A call's arguments as the model wrote them: an object when they read as JSON, else the text as it came. */
+/**
+ * A call's arguments as the model wrote them: an object when they read as a JSON object (none at all is `{}`), else
+ * the text as it came, so whole JSON that is no object and text cut mid-call both reach `callTool` as text.
+ */
 const paramsOf = (args: string): unknown =>
-  Option.getOrElse(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(args.length > 0 ? args : "{}"), () => args)
+  Option.getOrElse(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject))(args.length > 0 ? args : "{}"), () => args)
 
 /** What the provider counted, in `effect/ai`'s usage. */
 export const usageOf = (usage: Option.Option<typeof WireUsage.Type>) => Option.match(usage, {

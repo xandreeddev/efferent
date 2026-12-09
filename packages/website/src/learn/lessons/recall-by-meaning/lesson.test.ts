@@ -10,8 +10,7 @@
 // of the mdx is pinned here as it is worded.
 import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { Option, Result } from "effect"
-import { SessionId } from "@xandreed/core"
-import { knowledgeOf, KNOWLEDGE_OWNER, meaningKey, meaningTexts } from "@xandreed/sdk"
+import { knowledgeOf, KNOWLEDGE_SESSION, meaningKey, meaningTexts } from "@xandreed/sdk"
 import type { KnowledgeRecalledData } from "@xandreed/sdk"
 import { emptyRecalls, heardRecall, pickedRecall, recallsStartedOver, recallViewOf } from "../../graph-model.ts"
 import type { RecallBoard } from "../../graph-model.ts"
@@ -93,12 +92,14 @@ describe("lesson 20 on the page", () => {
     expect(Math.round(SHIPPED.length / 10_000) * 10).toBe(310)
     const { runtime } = await page()
     await runtime.loadWorld()
-    const id = SessionId.make((await runtime.list()).find((header) => header.owner === KNOWLEDGE_OWNER)!.id)
-    const texts = meaningTexts(knowledgeOf(await runtime.journal(id)))
+    const texts = meaningTexts(knowledgeOf(await runtime.journal(KNOWLEDGE_SESSION)))
     // Every memory the world keeps, the three ended as changed among them, and nothing else.
     expect(texts).toHaveLength(557)
     expect(Object.keys(file.passages).toSorted()).toEqual([...texts].toSorted())
     expect(texts.every((text) => Result.isSuccess(meaningKey(EMBEDDER_MODEL, text)))).toBe(true)
+    const sample = String(Result.getOrThrow(meaningKey(EMBEDDER_MODEL, texts[0]!)))
+    expect(sample).toMatch(new RegExp(`^${EMBEDDER_MODEL}\n[0-9a-f]{64}$`))
+    expect(sample).not.toContain(texts[0]!)
   })
 
   test("before the embedder is loaded, a question is answered by recall by words alone, as lesson 18's, and the status line says so; once it is loaded, with nothing rebuilt, the next is ranked by meaning too", async () => {

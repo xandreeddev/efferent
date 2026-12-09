@@ -29,7 +29,7 @@ const prev = i > 0 ? reviewNav[i - 1] : undefined
 const next = i >= 0 && i < reviewNav.length - 1 ? reviewNav[i + 1] : undefined
 ---
 
-<BaseLayout title={`${title} · Review`} description={description}>
+<BaseLayout title={`${title} · Review`} description={description} hasMain>
   <div class="shell">
     <aside class="col-side">
       <div class="side-sticky">
@@ -53,7 +53,7 @@ const next = i >= 0 && i < reviewNav.length - 1 ? reviewNav[i + 1] : undefined
       </div>
     </aside>
 
-    <main class="col-main">
+    <main id="main" class="col-main">
       <details class="mobile-nav">
         <summary><Icon name="menu" size={16} /> The reviewer: {reviewNav[i]?.label ?? title}</summary>
         <ul class="m-list">

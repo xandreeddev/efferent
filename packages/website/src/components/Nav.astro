@@ -5,8 +5,9 @@ import { href, topNav, GITHUB } from "../lib/nav"
 const path = Astro.url.pathname
 const isActive = (h: string) =>
   (h.startsWith("/docs") && path.includes("/docs")) ||
-  (h === "/learn" && path.includes("/learn")) ||
-  (h === "/review" && path.includes("/review"))
+  (h.startsWith("/learn") && path.includes("/learn")) ||
+  (h.startsWith("/review") && path.includes("/review"))
+const isExternal = (h: string) => /^https?:/.test(h)
 ---
 
 <header class="nav">
@@ -16,11 +17,20 @@ const isActive = (h: string) =>
     </a>
 
     <nav class="links" aria-label="Primary">
-      {topNav.map((l) => (
-        <a href={href(l.href)} class:list={["nav-link", { active: isActive(l.href) }]}>
-          {l.label}
-        </a>
-      ))}
+      {topNav.map((l) => {
+        const external = isExternal(l.href)
+        return (
+          <a
+            href={href(l.href)}
+            class:list={["nav-link", { active: isActive(l.href) }]}
+            aria-current={isActive(l.href) ? "page" : undefined}
+            target={external ? "_blank" : undefined}
+            rel={external ? "noopener" : undefined}
+          >
+            {l.label}
+          </a>
+        )
+      })}
     </nav>
 
     <div class="actions">
@@ -31,9 +41,53 @@ const isActive = (h: string) =>
         <Icon name="sun" size={18} class="i-sun" />
         <Icon name="moon" size={18} class="i-moon" />
       </button>
+
+      <details class="nav-mobile" data-nav-mobile>
+        <summary class="icon-btn" aria-label="Primary navigation menu">
+          <Icon name="menu" size={18} class="i-menu" />
+          <Icon name="close" size={18} class="i-close" />
+        </summary>
+        <nav class="nav-mobile-panel" aria-label="Primary mobile">
+          {topNav.map((l) => {
+            const external = isExternal(l.href)
+            return (
+              <a
+                href={href(l.href)}
+                class:list={["nav-mobile-link", { active: isActive(l.href) }]}
+                aria-current={isActive(l.href) ? "page" : undefined}
+                target={external ? "_blank" : undefined}
+                rel={external ? "noopener" : undefined}
+              >
+                <span>{l.label}</span>
+                {external && <span class="ext" aria-hidden="true">↗</span>}
+              </a>
+            )
+          })}
+        </nav>
+      </details>
     </div>
   </div>
 </header>
+
+<script>
+  const menu = document.querySelector<HTMLDetailsElement>("[data-nav-mobile]")
+  if (menu) {
+    const summary = menu.querySelector("summary")
+    menu.addEventListener("click", (event) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest("a")) menu.open = false
+    })
+    document.addEventListener("click", (event) => {
+      if (menu.open && !menu.contains(event.target as Node)) menu.open = false
+    })
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && menu.open) {
+        menu.open = false
+        summary?.focus()
+      }
+    })
+  }
+</script>
 
 <style>
   .nav {
@@ -112,15 +166,96 @@ const isActive = (h: string) =>
     border-color: var(--hairline);
     text-decoration: none;
   }
+  .icon-btn:focus-visible,
+  .nav-link:focus-visible,
+  .nav-mobile-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   :global(:root[data-theme="dark"]) .i-sun {
     display: none;
   }
   :global(:root[data-theme="light"]) .i-moon {
     display: none;
   }
-  @media (max-width: 620px) {
+
+  .nav-mobile {
+    display: none;
+    position: relative;
+  }
+  .nav-mobile summary {
+    list-style: none;
+  }
+  .nav-mobile summary::-webkit-details-marker {
+    display: none;
+  }
+  .nav-mobile .i-close {
+    display: none;
+  }
+  .nav-mobile[open] .i-menu {
+    display: none;
+  }
+  .nav-mobile[open] .i-close {
+    display: block;
+  }
+  .nav-mobile[open] summary {
+    color: var(--text);
+    background: var(--surface);
+    border-color: var(--border);
+  }
+  .nav-mobile-panel {
+    position: absolute;
+    top: calc(100% + 0.6rem);
+    right: 0;
+    width: min(230px, calc(100vw - 2rem));
+    padding: 0.45rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    z-index: 60;
+  }
+  .nav-mobile-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.5rem 0.75rem;
+    border-radius: 8px;
+    color: var(--text-dim);
+    font-size: 0.94rem;
+    font-weight: 520;
+  }
+  .nav-mobile-link:hover {
+    color: var(--text);
+    background: var(--surface-2);
+    text-decoration: none;
+  }
+  .nav-mobile-link.active {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    font-weight: 580;
+  }
+  .nav-mobile-link .ext {
+    font-size: 0.82rem;
+    color: var(--text-faint);
+  }
+
+  @media (max-width: 720px) {
+    .nav-inner {
+      padding: 0 1rem;
+      gap: 0.75rem;
+    }
     .links {
       display: none;
+    }
+    .actions {
+      margin-left: auto;
+    }
+    .nav-mobile {
+      display: block;
     }
   }
 </style>

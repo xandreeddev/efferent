@@ -46,7 +46,7 @@ This page's embedder is e5-small-v2, made by others, small enough to run in your
 
 <Embedder />
 
-The first time, it downloads about 35 MB, and says how far under the button; after that, the browser keeps it, and it loads in about two seconds. Then it says *The embedder is loaded: each message is now turned into numbers here, in the page, one text at a time.*, and how long it took.
+The first time, it downloads about 34 MB, and says how far under the button; after that, the browser keeps it, and it loads in about two seconds. Then it says *The embedder is loaded: each message is now turned into numbers here, in the page, one text at a time.*, and how long it took.
 
 Before it is loaded, nothing fails. Recall makes its list by meaning with the embedder, which says it is not loaded; recall leaves that list out for the request and runs by the other two, the list about a seed and the words' list: lesson 18's recall, by words alone. After the curation's line, the status line says so: *The embedder is not loaded: recall used words alone.*, and the Graph tab says why: *Nothing was ranked by meaning. The embedder is not loaded: press Load the embedder to turn your messages into numbers. Recall used the other lists.* Nothing is built again when it loads: the next request uses it.
 
@@ -60,7 +60,7 @@ Press **Load the world**:
 
 <World />
 
-It is lesson 18's world of 654 sentences, kept the same way, and one thing more. Under the button: *… Put 557 vectors in the page's store, made ahead by the page's embedder, one for each memory's text: a message is the only text turned into numbers when you ask.* The vectors of the world's 557 memories were made ahead, by this page's embedder in the same way, and come with the page, about 310 KB of them. They are an **index**: a quicker way to find memories, never the memories themselves: what stands is what the knowledge session's records say. Each is kept under the embedder's name and its memory's text, so a vector made by another embedder is never compared with these, and a lost one is made again from the text.
+It is lesson 18's world of 654 sentences, kept the same way, and one thing more. Under the button: *… Put 557 vectors in the page's store, made ahead by the page's embedder, one for each memory's text: a message is the only text turned into numbers when you ask.* The vectors of the world's 557 memories were made ahead, by this page's embedder in the same way, and come with the page, about 310 KB of them. They are an **index**: a quicker way to find memories, never the memories themselves: what stands is what the knowledge session's records say. Each is kept under a key `meaningKey` makes from the embedder's name and a **hash** of the memory's text (a fixed-length fingerprint of 64 characters worked out from the text by a standard rule, SHA-256), so a vector made by another embedder is never compared with these, a lost one is made again from the memory's text, and the store of vectors itself holds no sentences.
 
 Press **Who keeps a bird?** Echo answers *From what I know: Ana Silva has parrot Pip.* Open the Graph tab's recall, step 2, *Memories about the seeds, those your words reach, and those nearest your message in meaning, fused*, fused meaning put in one order:
 

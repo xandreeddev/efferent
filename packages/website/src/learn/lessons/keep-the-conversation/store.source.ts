@@ -17,7 +17,7 @@ import {
 } from "@xandreed/core"`
 
 /** What the learner edits: the store. */
-export const DEFAULT_STORE = `// The store: where every record is kept. It is one more module, with five calls, and this one
+export const DEFAULT_STORE = `// The store: where every record is kept. It is one more module, with six calls, and this one
 // keeps what it is given in the browser's localStorage, so a conversation outlives the page.
 // A session's header has a key of its own, and so has each of its events:
 //   <prefix><id>:header    <prefix><id>:1    <prefix><id>:2    ...

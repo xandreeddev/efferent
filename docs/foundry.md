@@ -1,8 +1,10 @@
 # Foundry — the factory loop + gate pipeline
 
 > Historical design record. Some APIs, package names and gates below have been
-> retired. Current contracts are [kernel.md](kernel.md), the root
-> [AGENTS.md](../AGENTS.md) and package instructions.
+> retired (including `no-let` and `no-loop-statements`, retired when confined
+> local builders were permitted). Live contracts and the active gate rule roster
+> are in [`foundry.config.ts`](../foundry.config.ts), the root
+> [`AGENTS.md`](../AGENTS.md), [kernel.md](kernel.md) and package instructions.
 
 
 `@xandreed/foundry` (`packages/foundry`) is the **factory model** from

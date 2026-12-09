@@ -6,7 +6,7 @@ description: Nine architectural lessons from building, auditing, and evolving Ef
 Efferent's current kernel (`@xandreed/core`, `@xandreed/sdk`, and
 `@xandreed/sdk/node`) is the result of building a full 24-package agent harness,
 auditing every failure mode in production and evaluations, and distilling what
-worked into 50 [architectural decision records](/docs/decisions/) and 20
+worked into 46 [architectural decision records (ADRs 0001–0051)](/docs/decisions/) and 20
 [interactive browser lessons](/learn/).
 
 Here are the nine core lessons behind the framework — and where you can run and
@@ -20,9 +20,13 @@ Two repository-wide audits showed that userland dependency planners mostly
 re-invent what Effect's `Layer` and `Scope` already guarantee — while turning
 compile-time missing-service errors into runtime surprises.
 
-- **What replaced it ([ADRs 0001–0004, 0036](/docs/decisions/)):** Plugins are
+- **What replaced it ([ADRs 0001–0004, 0036, 0050](/docs/decisions/)):** Plugins are
   plain `Layer`s, boundaries are checked statically by Foundry, and your program
-  writes its own `for` / `while` loop over `modelAnswer` and `callTool`.
+  writes its own `for` / `while` loop over `modelAnswer` and `callTool` (with
+  `aroundTools` for cross-cutting tool wrappers, and `callTool` refusing
+  truncated non-JSON or non-object JSON arguments as `IncompleteArguments` or
+  `ArgumentsNotAnObject` before reaching the toolkit or any wrapper so the model
+  recovers in the same turn).
 - **Try it live:** [1. Your first agent](/learn/your-first-agent) ·
   [2. Tools](/learn/tools) · [3. A plugin of your own](/learn/your-own-plugin)
 
@@ -42,7 +46,7 @@ reducing prompt-cache reuse to zero.
 - **Try it live:** [5. Compaction](/learn/compaction) ·
   [8. Pointers](/learn/pointers)
 
-## 3. UI views, active skills,queued inputs, and approvals belong in the journal — not side stores
+## 3. UI views, active skills, queued inputs, and approvals belong in the journal — not side stores
 
 Whenever state lives in an in-memory `Map` or a separate config file beside the
 conversation journal, reloading a process or cutting a branch splits what the
@@ -68,9 +72,11 @@ Agent systems often invent separate storage abstractions for delegated workers,
 conversation forks, async jobs, and long-term memory. In Efferent, **a session
 is the universal unit of ordered state**:
 
-- **Sub-agents ([ADR 0006](/docs/decisions/)):** Child sessions created with
+- **Sub-agents ([ADRs 0006, 0051](/docs/decisions/)):** Child sessions created with
   `parent` set to the caller's session (`CurrentTurn`), bounded by parent-chain
-  depth.
+  depth; sub-agents can run under a reserved `plugin.*` owner to stay out of
+  `SessionIndex.owned(owner)` while `SessionIndex.children(parent)` pages direct
+  child sessions across every owner.
 - **Branches ([ADR 0016](/docs/decisions/)):** `Sessions.fork(id, { through })`
   copies a journal atomically in storage up to a closed turn (`branch: { of, through }`),
   preserving prior context and `"Always"` approvals without re-announcing old events.
@@ -89,13 +95,15 @@ steps, merges distinct entities when small embeddings score `Lisbon` closer to
 permanent memory ([ADR 0019](/docs/decisions/), superseded by
 [ADR 0022](/docs/decisions/)).
 
-- **What replaced it ([ADRs 0014, 0021–0025, 0046–0049](/docs/decisions/)):**
+- **What replaced it ([ADRs 0014, 0021–0025, 0046–0051](/docs/decisions/)):**
   - Lightweight cross-session preferences can use `factTools` + `withFacts`.
   - Rich long-term memory runs **post-turn** through `curate(session, source)`
     with a `Curator`. Every extracted memory must cite a verbatim quote from the
     **user, a tool, or the host — never the assistant** (`KNOWLEDGE_CHECKS`
     drops violations item-by-item).
-  - Recall (`withKnowledge` / `withOwnedKnowledgeByMeaning`) seeds entities from
+  - Recall (`withKnowledge` / `withOwnedKnowledgeByMeaning`, and standalone
+    `recallKnowledgeByMeaning` / `recallOwnedKnowledgeByMeaning` for on-demand
+    memory-search tools and endpoints) seeds entities from
     the conversation, fuses entity matches + kernel BM25 + unit-vector cosine
     search (`Embedder` + `VectorStore` / `VectorSpaces`), walks connected
     subjects, and degrades cleanly to words-only if the embedder fails
@@ -114,7 +122,7 @@ Retrying a streaming model call *after* partial text has already reached the UI
 duplicates sentences; checking token budgets *after* a response arrives lets
 concurrent calls blow past spend caps.
 
-- **What replaced it ([ADRs 0015, 0020, 0026, 0032](/docs/decisions/)):**
+- **What replaced it ([ADRs 0015, 0020, 0026, 0030, 0032, 0051](/docs/decisions/)):**
   - `planned(plan)` applies Effect's `ExecutionPlan` before `modelAnswer`:
     failures before the first text or tool call retry or fall back across
     providers (`retryable`), whereas any failure after content starts becomes a
@@ -122,7 +130,9 @@ concurrent calls blow past spend caps.
   - `openAiCompatibleModel`, `anthropicModel`, and `openAiCompatibleEmbedder`
     acquire a worst-case hold in `ModelSpend` via `Effect.acquireRelease`
     **before** sending HTTP bytes, settle at reported bill/usage on completion,
-    and release holds on unsent or 4xx-refused requests.
+    write settled `efferent.model.cost` and `efferent.cost.basis` (plus
+    `gen_ai.usage.reasoning.output_tokens` on `openAiCompatibleModel`) onto the
+    open call span, and release holds on unsent or 4xx-refused requests.
 - **Try it live:** [14. Model failures](/learn/model-failures)
 
 ## 7. Multi-writer concurrency needs store clocks and expiring claims, not global locks

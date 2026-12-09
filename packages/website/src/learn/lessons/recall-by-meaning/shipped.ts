@@ -7,7 +7,8 @@
 // 4 bytes (a float, little end first) and the 384 bytes go in one text, in
 // base64, under the memory's text. Load the world puts each one in the page's
 // store under the key the kernel's `meaningKey` makes (the model, a line feed
-// and the text), so the kernel's `has` finds it and embeds only what is new.
+// and the SHA-256 of the text in hexadecimal), so the kernel's `has` finds it
+// and embeds only what is new.
 // This codec and the data, vectors.ts, are imported only when Load the world
 // is pressed (ship.ts): no page carries them before.
 import { Result, Schema } from "effect"

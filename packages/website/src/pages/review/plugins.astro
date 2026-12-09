@@ -64,6 +64,12 @@ const policies = excerpt("prepare-review.entity.ts", "export interface ReviewPol
     <li><strong>The six tools' declarations</strong> (<code>reviewTools</code>): their names, descriptions and parameters, which every turn is offered first, in one order, before any tools a host adds.</li>
     <li><strong>The turn's loop</strong>, inside the stock <code>kernelTurns</code>: steps, the closing call, the harvest. A host that replaces the whole <code>ReviewTurns</code> port brings its own loop instead.</li>
   </ul>
+  <p>
+    Offline scoring lives outside this core in <code>packages/review/src/evals</code>, an
+    <code>@xandreed/evals</code> application in its own boundary layer (<code>review-evals</code>) that imports
+    <code>mergeFindings</code> and <code>FINDING_ORDER</code> to replay recorded draws with no live model calls; the
+    reviewer itself never imports it (<a href={reviewHref("pipeline") + "#evals"}>offline replay</a>).
+  </p>
   <PortsDiagram />
 
   <h2 id="ports">Every port and its stock plugin</h2>

@@ -25,9 +25,11 @@ const headings = [
   <h2 id="memory">Memory tied to the codebase</h2>
   <p><span class="rv-tag planned">planned</span></p>
   <p>
-    Today every review starts from nothing but the repository's instruction files. The plan is a memory tied to the
-    codebase: rules kept as records on the kernel's journal, where every turn already keeps its own records, learned
-    from merged pull requests, and held to evals.
+    Today every review starts with no memory of earlier reviews: only the repository's instruction files and, in a
+    focused review with <code>--skills</code>, the skills routed by <code>.agents/review-skills.json</code>
+    (<a href={reviewHref("pipeline") + "#skills"}>the repository's skills</a>). The plan is a memory tied to the
+    codebase across reviews: rules kept as records on the kernel's journal, where every turn already keeps its own
+    records, learned from merged pull requests, and held to evals.
   </p>
 
   <h2 id="lsp">Language-server tools, as an add-on</h2>

@@ -21,7 +21,7 @@ labels never reach the grader under test. It is an `Effect`: a case whose
 input does not encode with the input codec fails it with `invalid`.
 
 ```ts
-import { Effect, Layer, Option, Schema } from "effect"
+import { Effect, Layer, Option, Random, Schema } from "effect"
 import { calibrateGrader, defineEvaluationApp, defineGraderCalibration, EvaluationServicesLive } from "@xandreed/evals"
 import type { EvaluationRunStore, GraderRegistration } from "@xandreed/evals"
 
@@ -55,7 +55,8 @@ export const report = Effect.gen(function* () {
     runnables: [runnable], graders, projections,
     environmentFor: { [runnable.definition.id]: environment.id }, fingerprints: {}, commands: {},
   })
-  return yield* calibrateGrader(app, "evidence-agreement", crypto.randomUUID(), { ids: [], split: "all" }).pipe(
+  const runId = `calibration-${yield* Random.nextIntBetween(100_000, 999_999)}`
+  return yield* calibrateGrader(app, "evidence-agreement", runId, { ids: [], split: "all" }).pipe(
     Effect.provide(Layer.merge(EvaluationServicesLive(app), runStore)),
   )
 })
@@ -176,7 +177,18 @@ predictions against boolean references. `summarizeCalibration` applies the same
 counts, precision/recall, false-pass/false-fail rates, scalar absolute error and
 ten probability reliability bins; empty bins stay unavailable.
 A host can preserve both blinded pairwise judgments and flag order
-sensitivity instead of converting it to a tie.
+sensitivity instead of converting it to a tie. For multi-step agent action
+rubrics, `assessCompleteness(evidence, actions)` keeps scoring deterministic: a
+model labels each `RequiredAction` in `CompletenessEvidence` as `"matched"`,
+`"partial"` or `"missing"` with tool and evidence attributions, while
+`assessCompleteness` verifies every action is judged once and computes the
+`[0, 1]` `completeness` score (`1`, `0.5`, `0`) without letting the model set
+the denominator. For candidate comparisons and discrete choice tasks,
+`decisionTrialOf`, `compareDecisionTrials` (1,000-draw group-bootstrap 95%
+intervals over task families, counting errored/cancelled/budget-skipped trials
+as `"infrastructure"` rather than regressions) and `selectionMetrics`
+(coverage, accepted error rate, and Brier error on single-label choice
+probabilities) summarize settled runs purely.
 
 Evaluator failure, unavailable evidence and skipped execution contain no metrics.
 Unknown usage/cost encodes as null through Effect Option. Gates are separate
@@ -207,8 +219,10 @@ The run opens one `ModelSpend` ledger (`@xandreed/core`) and gives
 each trial its own account in it, which a runnable reads from its context.
 Whatever sends a model call reserves the call's worst case in it before the
 call goes out, and settles the hold at what the call cost, or releases it.
-No first-party model provider charges the ledger yet: a runnable that sends
-model calls itself reserves as below.
+`openAiCompatibleModel`, `anthropicModel` and `openAiCompatibleEmbedder` on
+`@xandreed/sdk/node` automatically reserve and settle against `ModelSpend` in
+context (ADRs 0026 and 0032); a runnable that calls a foreign SDK directly
+reserves and settles its own holds as below.
 
 ```ts
 const execute = (question: string) => Effect.gen(function* () {

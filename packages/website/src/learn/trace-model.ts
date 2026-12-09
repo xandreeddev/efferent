@@ -8,8 +8,8 @@ import { Option, Predicate } from "effect"
 import { dataOf, messageOf, SessionId, turnEndedEvent, TurnNumber, turnStartedEvent } from "@xandreed/core"
 import type { Message, StoredEvent } from "@xandreed/core"
 import {
-  aliasedEvent, curatedEvent, curationFailedEvent, curationRetriedEvent, entityEvent, estimateTokens, FACTS_OWNER, forgottenEvent, KNOWLEDGE_OWNER, knowledgeOf, learnedEvent, memoryEndedEvent,
-  memoryEvent, memoryRestatedEvent, resultText, sourceEvent, TASKS_OWNER, turnsOf,
+  aliasedEvent, curatedEvent, curationFailedEvent, curationRetriedEvent, entityEvent, estimateTokens, FACTS_OWNER, forgottenEvent, KNOWLEDGE_OWNER, knowledgeErasedEvent, knowledgeOf,
+  knowledgeTombstoneEvent, learnedEvent, memoryEndedEvent, memoryEvent, memoryRestatedEvent, resultText, sourceEvent, TASKS_OWNER, turnsOf,
 } from "@xandreed/sdk"
 import type { ClosedRead, TurnRead } from "@xandreed/sdk"
 import type { Reported, Said, Trace } from "./runtime.ts"
@@ -194,6 +194,14 @@ export const summaryOf = (record: Pick<StoredEvent, "name" | "data" | "tags" | "
       if (Option.isSome(failed)) return clip(`${failed.value.source}: try ${failed.value.attempt} failed: ${failed.value.reason}`)
       const retried = dataOf(curationRetriedEvent, record)
       if (Option.isSome(retried)) return `${retried.value.source}: try ${retried.value.attempt} taken up again`
+      const erased = dataOf(knowledgeErasedEvent, record)
+      if (Option.isSome(erased)) return erased.value.sources.length === 0 ? "erased record" : `erased source ${erased.value.sources.join(", ")}`
+      const tombstone = dataOf(knowledgeTombstoneEvent, record)
+      if (Option.isSome(tombstone)) {
+        if (tombstone.value.whole) return "erasure of all knowledge"
+        const taken = tombstone.value.sources.length === 0 ? "no stored source" : tombstone.value.sources.join(", ")
+        return clip(`erasure of ${taken}${tombstone.value.reset.length === 0 ? "" : ` (resetting ${tombstone.value.reset.join(", ")})`}`)
+      }
       if (record.name === turnStartedEvent.name && typeof data === "object" && data !== null && "turn" in data) return `turn ${String(data.turn)} opened`
       if (record.name === turnEndedEvent.name && typeof data === "object" && data !== null && "outcome" in data) {
         const outcome = data.outcome
@@ -654,10 +662,16 @@ const keptLabel = (record: StoredEvent): string =>
                 : Option.isSome(dataOf(memoryEndedEvent, record)) ? "Memory ended"
                   : Option.isSome(dataOf(curatedEvent, record)) ? "Curated"
                     : Option.isSome(dataOf(curationFailedEvent, record)) ? "Curation failed"
-                      : "Record stored"
+                      : Option.isSome(dataOf(curationRetriedEvent, record)) ? "Source tried again"
+                        : Option.isSome(dataOf(knowledgeErasedEvent, record)) ? "Knowledge erased"
+                          : Option.isSome(dataOf(knowledgeTombstoneEvent, record)) ? "Erasure recorded"
+                            : "Record stored"
 
 /** The labels of the knowledge session's records (lesson 18). */
-const KNOWLEDGE_LABELS: ReadonlyArray<string> = ["Source stored", "Entity stored", "Name added", "Memory stored", "Memory said again", "Memory ended", "Curated", "Curation failed"]
+const KNOWLEDGE_LABELS: ReadonlyArray<string> = [
+  "Source stored", "Entity stored", "Name added", "Memory stored", "Memory said again", "Memory ended", "Curated", "Curation failed",
+  "Source tried again", "Knowledge erased", "Erasure recorded",
+]
 
 /** What the checks dropped of a curator's reply, from the records that say a source was curated (lesson 18). */
 const droppedIn = (stored: ReadonlyArray<StoredEvent>): ReadonlyArray<{ readonly what: string; readonly why: string }> =>
@@ -682,7 +696,9 @@ const batchStep = (stored: ReadonlyArray<StoredEvent>): StepView => {
     ...said("Fact learned", "fact", "facts"), ...said("Fact forgotten", "forgotten", "forgotten"),
     ...said("Memory stored", "memory", "memories"), ...said("Memory said again", "said again", "said again"), ...said("Memory ended", "ended", "ended"),
     ...said("Entity stored", "entity", "entities"), ...said("Name added", "other name", "other names"), ...said("Source stored", "source", "sources"),
-    ...said("Curated", "curated", "curated"), ...said("Curation failed", "failed try", "failed tries"), ...said("Record stored", "other record", "other records"),
+    ...said("Curated", "curated", "curated"), ...said("Curation failed", "failed try", "failed tries"),
+    ...said("Source tried again", "retried", "retried"), ...said("Knowledge erased", "erased", "erased"), ...said("Erasure recorded", "erasure", "erasures"),
+    ...said("Record stored", "other record", "other records"),
   ]
   const dropped = droppedIn(stored)
   if (dropped.length > 0) parts.push(`${dropped.length} dropped`)

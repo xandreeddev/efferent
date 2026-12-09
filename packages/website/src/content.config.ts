@@ -6,10 +6,6 @@ const docs = defineCollection({
   schema: z.object({
     title: z.string(),
     description: z.string().optional(),
-    // tolerated from the old frontmatter; sidebar order/labels now live in nav.ts
-    sidebar: z
-      .object({ label: z.string().optional(), order: z.number().optional() })
-      .optional(),
   }),
 })
 

@@ -2,9 +2,10 @@
 // Baseten): reasoning deltas the page does not show, a call's arguments in pieces, two calls by index, the usage in the
 // last chunk with the cached tokens, and the failures a key, a credit or a busy provider bring.
 import { describe, expect, test } from "bun:test"
-import { Effect, Fiber, Option, Stream } from "effect"
+import { Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { Schema } from "effect"
+import { kernel, Sessions } from "@xandreed/core"
+import { callTool, inProcessJournal, sessions } from "@xandreed/sdk"
 import { cacheKeyOf, DEFAULT_GATEWAY_MODEL, failureOf, gatewayChoice, loadGateway } from "./gateway.ts"
 import type { Fetch } from "./gateway.ts"
 import { chunkOf, endReading, GATEWAY_URL, readChunk, startReading, wireMessages, wireTools } from "./gateway-wire.ts"
@@ -69,6 +70,32 @@ describe("the gateway's wire", () => {
       { type: "tool-call", id: "call-a", name: "calculator", params: { a: 2, op: "+", b: 3 }, providerExecuted: false },
       { type: "tool-call", id: "call-b", name: "calculator", params: { a: 4, op: "*", b: 5 }, providerExecuted: false },
       { type: "finish", reason: "tool-calls", usage: { inputTokens: { total: 411, cacheRead: 256, uncached: 155 }, outputTokens: { total: 81, reasoning: 11 } } },
+    ])
+  })
+
+  test("object JSON and empty arguments decode to objects; non-object JSON and truncated JSON stay raw strings so callTool classifies each refusal", async () => {
+    const rawArgs = ['{"a":1}', "", '"hello"', "[1,2]", "42", '{"a":']
+    const calls = new Map(rawArgs.map((args, index) => [index, { id: `c-${index}`, name: "calculator", args }] as const))
+    const emitted = endReading({ ...startReading, calls }).flatMap((part) => (part.type === "tool-call" ? [part] : []))
+    expect(emitted.map((call) => call.params)).toEqual([{ a: 1 }, {}, '"hello"', "[1,2]", "42", '{"a":'])
+
+    const handlers = toolkit.toLayer({ calculator: ({ a, b }) => Effect.succeed(a + b) })
+    const stack = sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()), Layer.provideMerge(handlers))
+    const results = await Effect.runPromise(Effect.gen(function* () {
+      const store = yield* Sessions
+      const resolved = yield* toolkit
+      const session = yield* store.create({ owner: "learner" })
+      return yield* store.turn(session, (open) =>
+        Effect.forEach(emitted.slice(2), (call) => callTool(resolved, call, open), { concurrency: 1 }))
+    }).pipe(Effect.provide(stack)))
+    expect(results.map((record) => [
+      record.message?._tag === "ToolResult" ? record.message.isFailure : false,
+      record.message?._tag === "ToolResult" ? (record.message.result as { readonly error?: string }).error : undefined,
+    ])).toEqual([
+      [true, "ArgumentsNotAnObject"],
+      [true, "ArgumentsNotAnObject"],
+      [true, "ArgumentsNotAnObject"],
+      [true, "IncompleteArguments"],
     ])
   })
 })

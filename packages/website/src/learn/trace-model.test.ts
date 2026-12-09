@@ -6,8 +6,9 @@
 // the row of sessions, built from each session's header.
 import { afterEach, describe, expect, test } from "bun:test"
 import { Option, Result } from "effect"
-import { toolResult, userMessage } from "@xandreed/core"
-import { estimateTokens } from "@xandreed/sdk"
+import { Seq, stored, toolResult, TurnNumber, turnEndedEvent, turnStartedEvent, userMessage } from "@xandreed/core"
+import type { StoredDraft } from "@xandreed/core"
+import { curationRetriedEvent, estimateTokens, KNOWLEDGE_SESSION, knowledgeErasedEvent, knowledgeTombstoneEvent, SourceId } from "@xandreed/sdk"
 import { DEFAULT_AGENT } from "./lessons/your-first-agent/agent.source.ts"
 import { DEFAULT_MEMORY } from "./lessons/your-first-agent/memory.source.ts"
 import { withReminder } from "./lessons/your-first-agent/config-edit.ts"
@@ -457,6 +458,41 @@ describe("the Context tab's row of sessions", () => {
     expect(view.steps[0]?.detail).toBe("Record #1, core.session.turn.started. This turn stored many records at once: what the checks kept of the curator's reply, then the record that the source was curated; or, with no model, the page's Load the world, a source for each day the world says something and what a curator that made no mistake would keep.")
     expect(view.steps[1]?.detail).toBe("Records #2 to #2142: 2141 records stored in this one turn. Open any of them in the Journal column. The first, in short: source s1: host: Ana Silva works at Acme.")
     expect(view.calls[0]?.journal).toHaveLength(2143)
+  })
+
+  test("knowledge retry, erasure and tombstone records are labelled and counted on the knowledge board", () => {
+    let seq = 0
+    const feed = (board: Board, turn: number, drafts: ReadonlyArray<StoredDraft>): Board => {
+      const t = TurnNumber.make(turn)
+      const all: ReadonlyArray<StoredDraft> = [
+        stored(turnStartedEvent, { turn: t }),
+        ...drafts,
+        stored(turnEndedEvent, { turn: t, outcome: { _tag: "Completed" } }),
+      ]
+      return all.reduce((now, draft) => record(now, {
+        _tag: "Event",
+        event: { _tag: "Stored", session: KNOWLEDGE_SESSION, seq: Seq.make(++seq), turn: t, at: seq * 10, ...draft },
+      }, 0), board)
+    }
+    const s1 = SourceId.make("s1")
+    const retried = stored(curationRetriedEvent, { source: s1, attempt: 2 })
+    const tombstone = stored(knowledgeTombstoneEvent, { turns: [], conversations: [], sources: [s1], reset: [], whole: false })
+    const erasedSource = stored(knowledgeErasedEvent, { sources: [s1] })
+    const erasedOther = stored(knowledgeErasedEvent, { sources: [] })
+
+    let board = emptyBoard(KNOWLEDGE_SESSION, "knowledge")
+    board = feed(board, 1, [retried])
+    board = feed(board, 2, [tombstone])
+    board = feed(board, 3, [erasedSource])
+    board = feed(board, 4, [retried, tombstone, erasedSource, erasedOther])
+
+    expect(viewOf(board, 1).steps[1]?.label).toBe("Source tried again")
+    expect(viewOf(board, 1).steps[1]?.detail).toContain("In short: s1: try 2 taken up again")
+    expect(viewOf(board, 2).steps[1]?.label).toBe("Erasure recorded")
+    expect(viewOf(board, 2).steps[1]?.detail).toContain("In short: erasure of s1")
+    expect(viewOf(board, 3).steps[1]?.label).toBe("Knowledge erased")
+    expect(viewOf(board, 3).steps[1]?.detail).toContain("In short: erased source s1")
+    expect(viewOf(board, 4).steps[1]?.label).toBe("Kept: 1 retried, 2 erased, 1 erasure")
   })
 
   test("a new conversation keeps the memory session's board, with its records, and retires every other session with the old chat's", async () => {
