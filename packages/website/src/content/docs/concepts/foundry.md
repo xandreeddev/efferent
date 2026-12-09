@@ -6,8 +6,9 @@ description: The forge loop, the gate pipeline, and the ratchet — the develope
 `@xandreed/foundry` is the factory: the idea that the developer's real output
 is not code but **the system that produces code** — a spec, an implementor,
 chained deterministic quality gates, typed feedback routed back into the
-loop, and guardrails. It imports nothing internal; everything else may import
-it.
+loop, and guardrails. It is development and CI tooling: it imports no runtime
+package, and no runtime package imports it, enforced by the `boundaries` layers
+in `foundry.config.ts`.
 
 ## The forge loop
 
@@ -25,7 +26,8 @@ it.
 
 One attempt: the implementor (any agent that satisfies the `Implementor`
 port) writes into the workspace; foundry snapshots it; the **gate pipeline**
-runs — ranked stages, fail-fast within a rank; every finding is a typed value
+runs — ranked stages, running every gate within a rank and failing fast across
+ranks; every finding is a typed value
 with a rule id, a location, and a message. A red report is rendered into the
 next attempt's brief; a green report ends the run **accepted**. The run
 artifact (`.foundry/runs/<id>.json`) records every attempt, every finding,

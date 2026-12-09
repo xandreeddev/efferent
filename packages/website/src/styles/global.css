@@ -9,7 +9,7 @@
 
 /* ── Tokens ──────────────────────────────────────────────────────────────── */
 :root {
-  --ember: #78d6c6;
+  --ember: #ffa657;
   --verdigris: #78d6c6;
   --chartreuse: #a3e635;
 
@@ -132,6 +132,41 @@ h4 {
   background: rgba(255, 166, 87, 0.28);
   color: #fff;
 }
+:root[data-theme="light"] ::selection {
+  background: rgba(194, 90, 18, 0.2);
+  color: var(--text);
+}
+:root[data-theme="light"] .astro-code ::selection,
+:root[data-theme="light"] .rv-tree ::selection {
+  background: rgba(255, 166, 87, 0.28);
+  color: #fff;
+}
+
+/* ── Skip link ───────────────────────────────────────────────────────────── */
+.skip-link {
+  position: fixed;
+  top: 0.6rem;
+  left: 0.75rem;
+  z-index: 100;
+  padding: 0.45rem 0.85rem;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #0b1419;
+  font-size: 0.88rem;
+  font-weight: 640;
+  text-decoration: none;
+  transform: translateY(-200%);
+  transition: transform 0.15s var(--ease);
+}
+:root[data-theme="light"] .skip-link {
+  color: #fff;
+}
+.skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  text-decoration: none;
+}
 
 /* ── Shared bits ─────────────────────────────────────────────────────────── */
 .eyebrow {
@@ -183,24 +218,24 @@ h4 {
   margin-bottom: 0.35rem !important;
 }
 .callout-note {
-  border-left-color: var(--verdigris);
+  border-left-color: var(--accent-2);
 }
 .callout-note .callout-title {
-  color: var(--verdigris);
+  color: var(--accent-2);
 }
 .callout-tip {
-  border-left-color: var(--chartreuse);
+  border-left-color: var(--accent-3);
 }
 .callout-tip .callout-title {
-  color: var(--chartreuse);
+  color: var(--accent-3);
 }
 .callout-caution,
 .callout-important {
-  border-left-color: var(--ember);
+  border-left-color: var(--accent);
 }
 .callout-caution .callout-title,
 .callout-important .callout-title {
-  color: var(--ember);
+  color: var(--accent);
 }
 .callout-danger {
   border-left-color: #f47067;

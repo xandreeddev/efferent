@@ -33,7 +33,8 @@ const y = (i: number) => 72 + i * 70
           <text x={LX + 215} y={y(i) + 20} text-anchor="middle" class="t-xs">rules · title and description</text>
           <text x={LX + 215} y={y(i) + 36} text-anchor="middle" class="t-xs">every changed file · CI digest</text>
           <rect class={r.thirdClass} x={LX + 334} y={y(i)} width="136" height="46" rx="6"></rect>
-          <text x={LX + 402} y={y(i) + 28} text-anchor="middle" class="t-xs">{r.third}</text>
+          <text x={LX + 402} y={y(i) + 20} text-anchor="middle" class="t-xs">{r.third}</text>
+          <text x={LX + 402} y={y(i) + 36} text-anchor="middle" class="t-xs t-dim">(+ routed skills)</text>
           <rect class="box" x={LX + 482} y={y(i)} width="122" height="46" rx="6"></rect>
           <text x={LX + 543} y={y(i) + 28} text-anchor="middle" class="t-xs">{r.tail}</text>
           <rect class="box" x={LX + 608} y={y(i)} width="146" height="46" rx="6" stroke-dasharray="4 4"></rect>
@@ -48,8 +49,10 @@ const y = (i: number) => 72 + i * 70
   </svg>
   <Fragment slot="caption">
     <strong>Why the prefix is byte-stable.</strong> It holds no date, sha or run number, and nothing of one turn's: so
-    a provider's prompt cache can serve it again across steps, groups and checks. A check runs on the prefix of the
-    group holding its finding's file, so its request starts with that turn's three messages exactly. With
-    <code>--focus whole</code> the second message holds the packed diff instead, and there is no third.
+    a provider's prompt cache can serve it again across steps, groups and checks. When <code>--skills</code> is enabled,
+    path-matched skills land in message 3 (the group's own message, before its diffs) so messages 1–2 stay
+    byte-identical across groups. A check runs on the prefix of the group holding its finding's file, so its request
+    starts with that turn's three messages exactly. With <code>--focus whole</code> the second message holds the packed
+    diff instead, and there is no third.
   </Fragment>
 </Figure>

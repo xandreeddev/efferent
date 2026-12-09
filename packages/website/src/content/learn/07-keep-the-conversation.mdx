@@ -13,7 +13,7 @@ import StartOver from '../../components/learn/keep-the-conversation/StartOver.as
 
 Until now a reload lost everything. The journal was kept in the page, by `inProcessJournal()`, and went with it.
 
-The journal's store is a module like the others: a contract, **`JournalStorage`**, with five calls (the fifth, `fork`, which starts a new session as a copy of another up to a turn, is lesson 15's). In this lesson you write one that keeps the journal in the browser's `localStorage`. Then:
+The journal's store is a module like the others: a contract, **`JournalStorage`**, with six calls (`fork`, which starts a new session as a copy of another up to a turn, is lesson 15's). In this lesson you write one that keeps the journal in the browser's `localStorage`. Then:
 
 - the conversation **outlives the page**: reload, and it is there;
 - the chat **finds it again** when the page loads, and closes a turn the page before it left open: started, and stopped by the reload before it could store its end;
@@ -40,9 +40,10 @@ A reload comes back on Echo, so pick the gateway's model again after one. In one
 **store.ts** is the whole store. A session's **header**, its own description (its id, its owner, its parent if it has one, its format), has a key of its own, and so has each of its **events**: the store's name for the records of its journal, not lesson 1's announcements:
 
 - **`create`** stores a header, once.
-- **`append`** stores one more event at the **place** after `expectedSeq` (a place is an event's number in its journal). It checks the place first: the one before must be taken, and this one free. That check is what keeps a journal in order when two **writers**, programs that store records in the same journal, meet: two at once could take the same place.
+- **`append`** stores one more event at the **place** after `expectedSeq` (a place is an event's number in its journal), and refuses it if a `before` time was given and that time has come. It checks the place first: the one before must be taken, and this one free. That check is what keeps a journal in order when two **writers**, programs that store records in the same journal, meet: two at once could take the same place.
 - **`read`** gives a header and its events in order.
 - **`list`** gives every header, by the time each session was created: how a program finds a conversation again.
+- **`now`** gives the time of the store's own clock, the same clock `append` stamps each event with and checks `before` against.
 
 The store never looks inside an event. It keeps what it is given, and says so when a stored text is not a journal's (`Unreadable`).
 

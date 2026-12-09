@@ -1,8 +1,10 @@
 # Framework reset implementation
 
-> **Historical (2026-10-28).** The coding CLI (`cli`, `tui`, `smith`), the
-> reference applications and their plugins moved out of this repository, which
-> now holds the agent framework only. Mentions of them below are historical.
+> **Historical (2026-10-28; updated for 0.23.0).** The coding CLI (`cli`, `tui`,
+> `smith`), the reference applications and their plugins moved out of this
+> repository, and [ADR 0036](adr/0036-the-old-engine-goes-and-the-kernel-takes-the-package-roots.md)
+> (`0.23.0`) retired the `Agent.define` / `@xandreed/plugin-*` engine described
+> below in favor of the [kernel](kernel.md). Everything below is historical.
 
 September 2026 implementation status. Efferent now has an Effect-native,
 Bun/Linux agent SDK, a validated plugin graph, and a new terminal client.

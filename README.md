@@ -10,7 +10,7 @@ ledger** — while every workflow capability (`@xandreed/sdk` and
 is no black-box step engine: **your program is the loop**, written over two
 functions that each store what they produce, `modelAnswer` and `callTool`.
 
-**[Documentation](https://xandreeddev.github.io/efferent/docs/)** · **[Learn (20 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[The decisions](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Changelog](CHANGELOG.md)**
+**[Documentation](https://xandreeddev.github.io/efferent/docs/)** · **[Learn (20 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[The decisions](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Writing (`xandreed.dev`)](https://xandreed.dev)** · **[Changelog](CHANGELOG.md)**
 
 ---
 
@@ -44,12 +44,12 @@ npm install effect @xandreed/core @xandreed/sdk
 | Entry | Runtime | What it provides |
 | --- | --- | --- |
 | `@xandreed/core` | Browser, Node 24, Bun | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions`, `Core` (`publish`, `on`, `events`), `ModelSpend`, and core conformance kits |
-| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, `modelAnswer` & `callTool`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` & `PassageStore`, `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
-| `@xandreed/sdk/node` | Node ≥ 24, Bun ≥ 1.3 | `directoryJournal`, `sqliteJournal`, multi-writer `postgresJournal` & `erasablePostgresJournal`, `postgresVectors` & `postgresPassages`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, and `otlpTelemetry` / `otlpTelemetryFromEnv` |
+| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, `modelAnswer`, `callTool` & `aroundTools`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`recallKnowledgeByMeaning`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `inProcessJournal` / `erasableInProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
+| `@xandreed/sdk/node` | Node ≥ 24, Bun ≥ 1.3 | `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, multi-writer `postgresJournal`, `erasablePostgresJournal`, `postgresSessionIndex` & `postgresJournalErasure`, `postgresVectors` & `postgresPassages`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, and `otlpTelemetry` / `otlpTelemetryFromEnv` |
 
 `effect` (`4.0.7` or later `4.x`) and `@xandreed/core` are peer dependencies so
-your application and every package share a single copy of each. Workspace
-packages currently share version `0.24.0`.
+your application and every package share a single copy of each; all published
+`@xandreed/*` packages are versioned in lockstep on npm (see [Packages](#packages)).
 
 ---
 
@@ -143,7 +143,8 @@ all parts share one event bus and ledger.
 
 ### 1. Models, local endpoints, retries & spend caps
 
-Use `anthropicModel` (Messages wire with top-level prompt caching),
+Use `anthropicModel` (Messages wire with top-level prompt caching and optional
+`effort`: `"low" | "medium" | "high"` adaptive thinking),
 `openAiCompatibleModel` (OpenAI, Gemini's compatible endpoint, Ollama, vLLM, or
 an AI gateway), and `planned(plan)` to retry or fall back before the first token
 streams:
@@ -153,12 +154,13 @@ import { Config, Effect, ExecutionPlan, Layer, Schedule } from "effect"
 import { anthropicModel, openAiCompatibleEmbedder, openAiCompatibleModel } from "@xandreed/sdk/node"
 import { planned, retryable } from "@xandreed/sdk"
 
-// Anthropic Messages with prompt caching and worst-case spend reservation in ModelSpend.
+// Anthropic Messages with prompt caching, adaptive thinking, and worst-case spend reservation in ModelSpend.
 const claude = Layer.unwrap(Effect.map(Config.Redacted("ANTHROPIC_API_KEY"), (apiKey) =>
   anthropicModel({
     model: "claude-sonnet-4-5",
     apiKey,
-    maxTokens: 4096,
+    maxOutputTokens: 4096,
+    effort: "medium", // optional adaptive thinking: "low" | "medium" | "high"
     spend: {
       prices: { "claude-sonnet-4-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
       caps: { total: 1.0 },
@@ -254,7 +256,9 @@ void [pointerMemory, memoryTools, memoryHandlers, boundedKnowledgeMemory]
 
 Confine disk files and child processes on `@xandreed/sdk/node`, load skills on
 demand with `skills(base, ...skills)` (folded from the journal via `offered`),
-and export traces and metrics over OTLP with content kept private by default:
+and export traces and metrics over OTLP (including settled `efferent.model.cost`
+and `efferent.cost.basis` attributes on model and embedder call spans) with
+content kept private by default:
 
 ```ts
 import { Layer } from "effect"
@@ -279,7 +283,7 @@ const workspaceLive = filesSearch().pipe(
   Layer.provideMerge(processShell({ cwd: "./workspace", env: { PATH: "/usr/bin:/bin" } })),
 )
 
-// Wrap your program with `otlpTelemetryFromEnv()` (`OTEL_EXPORTER_OTLP_ENDPOINT`); prompts/params stay local unless `content: true`.
+// Wrap your program with `otlpTelemetryFromEnv()` (`OTEL_EXPORTER_OTLP_ENDPOINT`); call spans carry settled `efferent.model.cost` / `efferent.cost.basis`, while prompts/params stay local unless `content: true`.
 const telemetryLive = otlpTelemetryFromEnv()
 void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
 ```
@@ -308,13 +312,14 @@ API**, or **AI Gateway**:
 
 - **[Getting started](https://xandreeddev.github.io/efferent/docs/getting-started/)** — install, first program, and how each layer fits.
 - **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** — the modal-editor kernel split, Effect 4 file roles, the 4 composition rules, and composition pitfalls to avoid.
-- **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** — nine design takeaways from ADRs 0001–0050.
+- **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** — nine design takeaways from ADRs 0001–0051.
 - **[The kernel guide](docs/kernel.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/guide/)) — complete reference for every contract, event, fold, and stock plugin, with test-pinned snippets.
 - **[Architecture decision records](docs/adr/)** ([on the site](https://xandreeddev.github.io/efferent/docs/decisions/)) — one immutable ADR per kernel decision, context, and trade-off.
 - **[Foundry — the factory](https://xandreeddev.github.io/efferent/docs/concepts/foundry/)** — zero-baseline AST/type-checker gates, boundary layers, and the forge loop.
 - **[Composable evaluations](docs/composable-evaluations.md)** & **[Evaluation domain](docs/evaluation-domain.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/concepts/evals/)) — tasks, trials, Wilson gates, grader calibrations, CLI, and exporters.
 - **[The pull request reviewer](https://xandreeddev.github.io/efferent/review/)** — case study of `@xandreed/review`, a multi-turn PR reviewer with bubblewrap sandboxes built on the kernel.
 - **[Upgrading from 0.22.0](https://xandreeddev.github.io/efferent/docs/no-longer-published/)** & **[Changelog](CHANGELOG.md)** — what replaced `Agent.define` and the retired `@xandreed/plugin-*` packages.
+- **[Writing (`xandreed.dev`)](https://xandreed.dev)** — essays and engineering notes on composable agent design.
 
 ## Packages
 

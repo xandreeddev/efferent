@@ -22,7 +22,8 @@ Neovim ([ADR 0001](/docs/decisions/), [ADR 0002](/docs/decisions/)):
   `callTool`.
 - **Plugins are plain Effect `Layer`s.** Workflow contracts (`Memory`,
   `Approval`, `Files`, `Shell`, `Search`, `Curator`, `Embedder`, `VectorStore`,
-  `VectorSpaces`, `PassageStore`, `Feed`, `Tasks`, `Inbox`, `MediaStore`) live
+  `VectorSpaces`, `PassageStore`, `JournalErasure`, `SessionIndex`, `Feed`,
+  `Tasks`, `Inbox`, `MediaStore`) live
   in `@xandreed/sdk`, and OS/network/database adapters live in
   `@xandreed/sdk/node`. Missing services fail in TypeScript before your program
   runs.
@@ -37,7 +38,7 @@ both the package level and the compiler boundary:
 | **Core kernel** | `@xandreed/core` | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions`, `Core`, `ModelSpend`, and their conformance kits | `effect` alone (zero runtime or model imports) |
 | **Workflow contracts** | `@xandreed/sdk` (`contracts/*`) | Domain schemas, tagged errors, pure folds (`turnsOf`, `viewsOf`, `loadedOf`, `grantsOf`, `knowledgeOf`), `modelAnswer`, `callTool`, and port conformance kits | `@xandreed/core`, `effect`, `effect/ai`, sibling contracts — **never** a plugin |
 | **Stock plugins** | `@xandreed/sdk` (`plugins/*`) | Browser-safe Effect `Layer`s (`sessions`, `flatMemory`, `summaryMemory`, `withFacts`, `withKnowledge`, `skills`, `autoApprove`, `feed`, `tasks`, `inProcessJournal`, `webStorageJournal`) | `@xandreed/core` and contracts — **never** another plugin |
-| **Runtime edges** | `@xandreed/sdk/node` | Node 24 & Bun IO layers (`directoryJournal`, `sqliteJournal`, `postgresJournal`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, `otlpTelemetry`) | `@xandreed/core`, `@xandreed/sdk`, runtime modules, SQL/HTTP clients |
+| **Runtime edges** | `@xandreed/sdk/node` | Node 24 & Bun IO layers (`directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, `postgresJournal` / `erasablePostgresJournal` / `postgresSessionIndex` / `postgresJournalErasure`, `postgresVectors`, `postgresPassages`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, `otlpTelemetry`) | `@xandreed/core`, `@xandreed/sdk`, runtime modules, SQL/HTTP clients |
 
 Inside every package, [Foundry](/docs/concepts/foundry/) enforces file roles as
 static gates on one shared `ts.Program`:
@@ -152,7 +153,10 @@ host author should know:
    kernel `Context.Service`, and step workflows (`enqueue`, `curate`,
    `indexPassages`) are plain Effects over `Sessions` or storage ports. Wrap
    every known call of a `Toolkit.WithHandler` outside-in with
-   `aroundTools(wrapper)(toolkit)` (preserving `OwnTools` and `ToolNeeds`), or
+   `aroundTools(wrapper)(toolkit)` (preserving `OwnTools` and `ToolNeeds`; note
+   that truncated or non-object JSON argument strings refused upfront by
+   `callTool` as `IncompleteArguments` or `ArgumentsNotAnObject` bypass
+   `aroundTools` just as they bypass handlers), or
    wrap the port a tool acts on (for example, wrapping `Files` to enforce
    read-only paths, as in [Lesson 16: Workspace](/learn/workspace)).
 4. **Choose the journal store and queue that match your topology.**
@@ -164,14 +168,14 @@ host author should know:
    sequence keys, database-clock timestamps (`JournalStorage.now`), expiring
    turn claims (`sessions({ claim: { holdFor } })`), transactional turn
    admission (`sessions({ admit })`), and the journal-backed `enqueue` /
-   `takeSteers` / `takeNext` queue ([ADRs 0038–0050](/docs/decisions/)), whereas
+   `takeSteers` / `takeNext` queue ([ADRs 0038–0051](/docs/decisions/)), whereas
    `Inbox` serves single-process hosts that want an awaitable in-memory `reply`
    per message.
 
 ## Where to go next
 
 - **[Lessons learned](/docs/concepts/lessons/)**: the nine design lessons
-  distilled from ADRs 0001–0049, mapped to the 20 interactive browser lessons.
+  distilled from ADRs 0001–0051, mapped to the 20 interactive browser lessons.
 - **[Learn by building](/learn/)**: edit and break real kernel programs in your
   browser across 6 progressive arcs.
 - **[The guide](/docs/guide/)**: the complete contract-by-contract manual with

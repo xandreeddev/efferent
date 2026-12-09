@@ -177,7 +177,7 @@ const lesson = Option.getOrThrowWith(lessonOf(slug), () => new Error(`no lesson 
       </div>
       <div class="chips" data-chips>
         {lesson.chips.map((chip) => <button type="button" class="chip" data-chip-text={chip}>{chip}</button>)}
-        <button type="button" class="chip chip-three" data-send-three title="Send three messages at once: each waits in the chat's queue, and gets a turn of its own, in order">Send three at once</button>
+        <button type="button" class="chip chip-three" data-send-three title="Send three messages at once: all three enter the chat's queue, and the turn that starts drains the other two into that same turn">Send three at once</button>
       </div>
       <form class="compose" data-compose>
         <textarea data-input rows="2" placeholder="Message the agent. Enter sends, Shift+Enter adds a line. Messages sent while it answers wait in the queue." aria-label="Message" disabled></textarea>

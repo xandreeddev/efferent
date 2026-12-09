@@ -1,12 +1,13 @@
 ---
 import DocLayout from "../../layouts/DocLayout.astro"
-import { href, docsNav } from "../../lib/nav"
+import { href, docsNav, docsOrder } from "../../lib/nav"
 ---
 
 <DocLayout
   title="Documentation"
   description="Build an agent on the Efferent kernel: a journal, sessions and events, and every other part a layer you can replace."
   current=""
+  next={docsOrder[0]}
 >
   <p>
     Efferent is a composable agent framework on

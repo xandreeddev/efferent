@@ -15,8 +15,8 @@ interface Props {
 const { title, description, minutes, lesson } = Astro.props
 ---
 
-<BaseLayout title={title} description={description} app>
-  <div class="wb" data-wb>
+<BaseLayout title={title} description={description} app hasMain>
+  <main id="main" class="wb" data-wb>
     <aside class="wb-lesson" aria-label="Lesson">
       <header class="wb-lesson-head">
         <a class="wb-crumb" href={href("/learn")}>Learn</a>
@@ -34,7 +34,7 @@ const { title, description, minutes, lesson } = Astro.props
       </footer>
     </aside>
     <Workbench lesson={lesson} />
-  </div>
+  </main>
 
   <script>
     const steps = [...document.querySelectorAll<HTMLElement>("[data-step]")]

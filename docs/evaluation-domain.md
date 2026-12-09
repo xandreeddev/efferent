@@ -143,6 +143,55 @@ Each grader binding chooses versioned `EvidenceProjection` metadata and a scope.
 
 `Grader` and `Grade` are the one assessment model: a grader is its definition and a `GraderAssessment` Layer. An `Evaluator` (a judging primitive such as `semanticEvaluator`, or an app's own over a model) grades behind one: `graderFromEvaluator({ definition, input, evaluator, timeoutMs }, services)` decodes the grading context's input with `input` (the codec the projection encoded it with), runs the evaluator with `services` within `timeoutMs` (90 s), keeps the grader's metrics and turns an `AssessmentError` into the `EvaluationError` of the same code, message and cause. A context that does not decode is an `invalid` grade; an evaluator that does not declare one of the grader's metrics fails the grader's Layer as `invalid`. The runner grades, gates, regrades (`gradeEvaluation`) and calibrates it like any other grader; this is the only way an evaluator runs.
 
+Shared semantic rubrics (`semanticEvaluator`) run over the `SemanticJudge` service, backed either by a native `LanguageModel` (`SemanticLlmLive`) or by an optional Vercel AI Gateway JEV transport (`SemanticJevLive`), and are calibrated before gating a suite with `defineGraderCalibration` (see [Evals: calibrations and journeys](composable-evaluations.md)):
+
+```ts
+import { Layer, Schema } from "effect"
+import type { LanguageModel } from "effect/ai"
+import { Prompt } from "effect/ai"
+import {
+  defineGraderCalibration, EvalId, graderFromEvaluator,
+  semanticEvaluator, SemanticJevLive, SemanticLlmLive,
+} from "@xandreed/evals"
+import type { AssessmentError, SemanticInput, SemanticJudge } from "@xandreed/evals"
+
+const Answer = Schema.Struct({ answer: Schema.String, evidence: Schema.String })
+const rubric = semanticEvaluator({
+  id: "grounded",
+  version: "1",
+  questions: { groundedness: { type: "boolean", instructions: "Is every claim supported by evidence?" } },
+  state: (input: typeof Answer.Type) => JSON.stringify(input),
+})
+
+const makeJudgeGrader = (id: string, judge: Layer.Layer<SemanticJudge, AssessmentError>) =>
+  graderFromEvaluator({
+    definition: { id: EvalId.make(id), version: "1", kind: "model", metrics: ["groundedness"], fingerprints: { rubric: "1" } },
+    input: Answer,
+    evaluator: rubric,
+  }, judge)
+
+// Native Effect AI judge (`SemanticLlmLive`) or Gateway JEV transport (`SemanticJevLive`), calibrated against reviewed labels:
+export const calibratedLlmJudge = (model: Layer.Layer<LanguageModel.LanguageModel>) => {
+  const llmJudge = SemanticLlmLive({
+    id: "llm",
+    prompt: (input: SemanticInput) => Prompt.make([{ role: "user", content: JSON.stringify(input) }]),
+  }).pipe(Layer.provide(model))
+  return defineGraderCalibration({
+    id: "grounded-calibration",
+    version: "1",
+    description: "Calibrates the groundedness judge on controlled supported and unsupported answers",
+    input: Answer,
+    grader: makeJudgeGrader("grounded-llm", llmJudge),
+    cases: [],
+  })
+}
+void SemanticJevLive
+```
+
+For multi-step action completeness, `assessCompleteness(evidence, actions)` separates model labelling from arithmetic: a model labels each `RequiredAction` in `CompletenessEvidence` with an `ActionAssessment` (`"matched" | "partial" | "missing"` plus tool and evidence attributions), and `assessCompleteness` verifies every required action is judged once with valid attributions (failing empty required lists as `unavailable`) before computing the `[0, 1]` `completeness` score (`1` matched, `0.5` partial, `0` missing).
+
+For comparing candidates across repetitions and scenario families, `decisionTrialOf(trial, { passed, quality? })` projects settled trials into `DecisionTrial` rows (marking errored, cancelled, or budget-skipped trials as `"infrastructure"` so unmeasured trials never count as regressions or pull latency percentiles toward zero), `compareDecisionTrials(rows, baseline)` computes paired quality, latency and cost deltas with 1,000-draw group-bootstrap 95% intervals over `task.family` (`DecisionDelta`) plus `missingPairs` and `costPerSuccess`, and `selectionMetrics(rows)` reports coverage, accepted error rate and multi-class Brier error over discrete `SelectionObservation` choices.
+
 ## Local CLI
 
 ```sh
@@ -152,15 +201,16 @@ efferent-eval run function-contract --config eval.config.ts --split validation -
 efferent-eval calibrate grader-agreement --config eval.config.ts --repetitions 2
 efferent-eval inspect --report .eval-results/run-1/report.json
 efferent-eval compare --baseline baseline.json --candidate-report candidate.json
-efferent-eval grade --config eval.config.ts --from .eval-results/run-1/execution.json --directory .eval-results/grade-1
+efferent-eval run function-contract --config eval.config.ts --execute-only --directory .eval-results/capture
+efferent-eval grade --config eval.config.ts --from .eval-results/capture/execution.json --directory .eval-results/grades-1
 efferent-eval review --config eval.config.ts --report report.json --directory .eval-results/review
 ```
 
-Flags take `--flag value` or `--flag=value`. The list flags `--task`, `--candidate`, `--grader` and `--exporter` repeat or take a comma list, and every occurrence counts: `--task a --task b,c` selects `a`, `b` and `c`, each once, in the order first given. Any other flag takes one value: one given twice with different values (`--split validation --split calibration`) is a usage error (`invalid`), never its first value; an app's own command reads its arguments as given. Without `--directory`, results go to `.eval-results/runs/<id>`, named after the run or grading revision they hold. `--repetitions`, `--concurrency` and `--timeout-ms` take positive integers and `--budget-usd` a positive number; anything else is a usage error (`invalid`), never a silent default. A report or review file that does not exist fails as `missing`; one that does not decode, as `invalid`; any other file failure, as `persistence`. Each such error says what failed (`Cannot read <path>: EISDIR: …`) and keeps the underlying error as its `cause`.
+`run` defaults to the validation split; `calibrate` defaults to calibration. Use `--split all` when a declared suite intentionally crosses both. Flags take `--flag value` or `--flag=value`. The list flags `--task`, `--candidate`, `--grader` and `--exporter` repeat or take a comma list, and every occurrence counts: `--task a --task b,c` selects `a`, `b` and `c`, each once, in the order first given. Any other flag takes one value: one given twice with different values (`--split validation --split calibration`) is a usage error (`invalid`), never its first value; an app's own command reads its arguments as given. Without `--directory`, results go to `.eval-results/runs/<id>`, named after the run or grading revision they hold. `--repetitions`, `--concurrency` and `--timeout-ms` take positive integers and `--budget-usd` a positive number; anything else is a usage error (`invalid`), never a silent default. A report or review file that does not exist fails as `missing`; one that does not decode, as `invalid`; any other file failure, as `persistence`. Each such error says what failed (`Cannot read <path>: EISDIR: …`) and keeps the underlying error as its `cause`.
 
 `inspect` and `compare` work without loading app configuration. `list`, `validate` and `estimate` require declarations only; resource acquisition belongs to environment/runnable execution. An async default configuration factory can inspect command arguments without acquiring execution resources. Apps register extensions for domain-specific cost estimation or plan selection.
 
-`grade` runs the app's graders against saved output/evidence and creates a separate report revision without acquiring the subject environment. Reviews start unapproved; `review --import review.json` requires unchanged evidence fingerprints and named approvals with rationales, and writes approved records separately. Applying labels to an app's dataset remains an app-owned, versioned operation.
+Execution writes `execution.json` before any grader runs. `--execute-only` stops there. `grade --from execution.json` projects and grades saved work with the registered graders, creates new run/trial identities, records source execution provenance and writes a separate `report.json` without opening an execution environment. Use `--grader id` for a subset and a fresh directory for each revision. Required projection context has a deadline as well as a byte budget. Incomplete execution cannot pass a gate even if a grader returns a score. Reviews start unapproved; `review --import review.json` requires unchanged evidence fingerprints and named approvals with rationales, and writes approved records separately. Applying labels to an app's dataset remains an app-owned, versioned operation.
 
 A run writes `report.json` and individual trial files under `trials/`. Writes use a temporary file followed by atomic rename; a failed write removes its temporary file. Run files, individual trial files and transcript event lines are encoded through bounded JSON text buffers, and JSON files are parsed through bounded UTF-8 chunks. A run or individual trial may therefore exceed the runtime's maximum string length without requiring its complete JSON text in memory. The on-disk JSON bytes, schemas and native serialization behavior are unchanged. Decoded scalar strings (and numeric tokens) must still fit the runtime's string limit, and the complete decoded object graph must fit memory; this is not a constant-memory evaluation runner. While a trial runs, its transcript events are appended to `trials/<id>.events.jsonl`, one JSON line each (mode 0600); the file is removed once the settled trial is written, so one left behind belongs to a trial whose process died, and holds the events it recorded. A logical event append finishes before ordinary interruption; an encoding or IO failure restores the preceding prefix. A process kill may still leave a partial final line as crash evidence. Blocking gate failure exits with status 2; missing measurements remain unavailable. Ctrl-C or SIGTERM interrupts the command: running trials settle as `cancelled`, their scoped worlds close, and the command exits with status 130 (a second signal ends it at once). `runCliMain` runs a command this way for an app's own entrypoint.
 
@@ -172,8 +222,10 @@ sends, in the currency of the prices their ledgers reserve at. A run opens one `
 ledger (`@xandreed/core`) for its trials, and every runnable reads its trial's account in
 it from its context (`yield* ModelSpend`). Whatever sends a model call reserves the call's worst
 case in it before the call goes out, and settles the hold at what the call cost, or releases it.
-No first-party model provider charges the ledger yet: a runnable that sends model calls itself
-reserves and settles them.
+`openAiCompatibleModel`, `anthropicModel` and `openAiCompatibleEmbedder` on
+`@xandreed/sdk/node` automatically reserve and settle against the `ModelSpend`
+service in context (ADRs 0026 and 0032); a runnable that calls a foreign SDK
+directly reserves and settles its own holds.
 Every reservation's total cap is the budget, or the lower cap the request names, and
 concurrent trials share it.
 
@@ -236,3 +288,24 @@ Reports written since 0.14.0 stay readable: `packages/evals/fixtures/run-<versio
 holds the execution and the report a release wrote, recorded once per release by
 `bun scripts/record-run-fixture.ts`, and `packages/evals/src/run-compat.test.ts` decodes
 every one with the current schemas.
+
+## Migration
+
+The previous calibration/journey execution APIs and `rescore` / `rejudge` command aliases
+are removed. The public package exports the native domain and its pure grading helpers;
+`./stats` remains a separate entrypoint. There is no historical report importer. Existing
+historical artifacts can remain on disk while new runs use the native schema.
+
+## The agent's parts and captured context
+
+An application composes its agent (the kernel's layers: its memory, its tools and skills)
+independently of its `EvaluationApp` registry. Memory builds each request's context from the
+session's journal; skills change the tools a step offers. An app model adapter captures the
+serialized request after those steps and any provider-specific transformations, then the
+runnable copies capture into the portable execution. Final database state is useful as an
+independent outcome but cannot reproduce what an earlier model call saw.
+
+A projection reads saved capture, not current memory or live storage. Another app supplies
+its own environment, runnable, evidence codecs and projections while reusing this domain,
+CLI, retrieval graders and optional export adapters. To test a changed memory, execute
+again. To test a changed rubric or projection, grade the same saved execution again.

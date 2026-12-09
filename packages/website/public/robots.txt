@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://xandreeddev.github.io/efferent/sitemap-index.xml

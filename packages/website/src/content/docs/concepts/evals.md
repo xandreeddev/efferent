@@ -138,6 +138,55 @@ Each grader binding chooses versioned `EvidenceProjection` metadata and a scope.
 
 `Grader` and `Grade` are the one assessment model: a grader is its definition and a `GraderAssessment` Layer. An `Evaluator` (a judging primitive such as `semanticEvaluator`, or an app's own over a model) grades behind one: `graderFromEvaluator({ definition, input, evaluator, timeoutMs }, services)` decodes the grading context's input with `input` (the codec the projection encoded it with), runs the evaluator with `services` within `timeoutMs` (90 s), keeps the grader's metrics and turns an `AssessmentError` into the `EvaluationError` of the same code, message and cause. A context that does not decode is an `invalid` grade; an evaluator that does not declare one of the grader's metrics fails the grader's Layer as `invalid`. The runner grades, gates, regrades (`gradeEvaluation`) and calibrates it like any other grader; this is the only way an evaluator runs.
 
+Shared semantic rubrics (`semanticEvaluator`) run over the `SemanticJudge` service, backed either by a native `LanguageModel` (`SemanticLlmLive`) or by an optional Vercel AI Gateway JEV transport (`SemanticJevLive`), and are calibrated before gating a suite with `defineGraderCalibration` (see [Composable evaluations](https://github.com/xandreeddev/efferent/blob/main/docs/composable-evaluations.md) and [Lesson 19: Grade the grader](/learn/grade-the-grader)):
+
+```ts
+import { Layer, Schema } from "effect"
+import type { LanguageModel } from "effect/ai"
+import { Prompt } from "effect/ai"
+import {
+  defineGraderCalibration, EvalId, graderFromEvaluator,
+  semanticEvaluator, SemanticJevLive, SemanticLlmLive,
+} from "@xandreed/evals"
+import type { AssessmentError, SemanticInput, SemanticJudge } from "@xandreed/evals"
+
+const Answer = Schema.Struct({ answer: Schema.String, evidence: Schema.String })
+const rubric = semanticEvaluator({
+  id: "grounded",
+  version: "1",
+  questions: { groundedness: { type: "boolean", instructions: "Is every claim supported by evidence?" } },
+  state: (input: typeof Answer.Type) => JSON.stringify(input),
+})
+
+const makeJudgeGrader = (id: string, judge: Layer.Layer<SemanticJudge, AssessmentError>) =>
+  graderFromEvaluator({
+    definition: { id: EvalId.make(id), version: "1", kind: "model", metrics: ["groundedness"], fingerprints: { rubric: "1" } },
+    input: Answer,
+    evaluator: rubric,
+  }, judge)
+
+// Native Effect AI judge (`SemanticLlmLive`) or Gateway JEV transport (`SemanticJevLive`), calibrated against reviewed labels:
+export const calibratedLlmJudge = (model: Layer.Layer<LanguageModel.LanguageModel>) => {
+  const llmJudge = SemanticLlmLive({
+    id: "llm",
+    prompt: (input: SemanticInput) => Prompt.make([{ role: "user", content: JSON.stringify(input) }]),
+  }).pipe(Layer.provide(model))
+  return defineGraderCalibration({
+    id: "grounded-calibration",
+    version: "1",
+    description: "Calibrates the groundedness judge on controlled supported and unsupported answers",
+    input: Answer,
+    grader: makeJudgeGrader("grounded-llm", llmJudge),
+    cases: [],
+  })
+}
+void SemanticJevLive
+```
+
+For multi-step action completeness, `assessCompleteness(evidence, actions)` separates model labelling from arithmetic: a model labels each `RequiredAction` in `CompletenessEvidence` with an `ActionAssessment` (`"matched" | "partial" | "missing"` plus tool and evidence attributions), and `assessCompleteness` verifies every required action is judged once with valid attributions (failing empty required lists as `unavailable`) before computing the `[0, 1]` `completeness` score (`1` matched, `0.5` partial, `0` missing).
+
+For comparing candidates across repetitions and scenario families, `decisionTrialOf(trial, { passed, quality? })` projects settled trials into `DecisionTrial` rows (marking errored, cancelled, or budget-skipped trials as `"infrastructure"` so unmeasured trials never count as regressions or pull latency percentiles toward zero), `compareDecisionTrials(rows, baseline)` computes paired quality, latency and cost deltas with 1,000-draw group-bootstrap 95% intervals over `task.family` (`DecisionDelta`) plus `missingPairs` and `costPerSuccess`, and `selectionMetrics(rows)` reports coverage, accepted error rate and multi-class Brier error over discrete `SelectionObservation` choices.
+
 ## Local CLI
 
 ```sh
@@ -201,8 +250,10 @@ sends, in the currency of the prices their ledgers reserve at. A run opens one `
 ledger (`@xandreed/core`) for its trials, and every runnable reads its trial's account in
 it from its context (`yield* ModelSpend`). Whatever sends a model call reserves the call's worst
 case in it before the call goes out, and settles the hold at what the call cost, or releases it.
-No first-party model provider charges the ledger yet: a runnable that sends model calls itself
-reserves and settles them.
+`openAiCompatibleModel`, `anthropicModel` and `openAiCompatibleEmbedder` on
+`@xandreed/sdk/node` automatically reserve and settle against the `ModelSpend`
+service in context (ADRs 0026 and 0032); a runnable that calls a foreign SDK
+directly reserves and settles its own holds.
 Every reservation's total cap is the budget, or the lower cap the request names, and
 concurrent trials share it.
 
@@ -253,6 +304,18 @@ The command line traces through the app. An app's `observability` layer (a `Laye
 `rankingMetrics` provides hit rate, precision, recall, MRR, nDCG, anchor nDCG and unjudged/duplicate counts. Unknown relevance makes judged precision/full nDCG unavailable. Anchor nDCG deliberately measures against the known positive anchors and must be named as such. Applications may supply observed relevance grades when they own a stronger duplicate identity rule.
 
 `semanticRetrievalGraders(judge, { rubric })` provides contextual precision over ranked passages, contextual recall over expected claims and contextual relevancy over statements. Apps project documents, sentence units and claims, bind their judge model and cost guard, and preserve the verdicts. The judge is given the units to rule on (`retrievalItems`: the documents, the claims as `claim:<n>` or the statements as `<document>/statement:<n>`, each with its text) and returns one verdict per id; missing or duplicate verdict IDs fail validation. `rubric` holds each measure's judge prompt (or its template): its fingerprint becomes the grader's `rubric` fingerprint, so reports graded under different prompts do not compare as alike. Empty required units are unavailable. The definitions are informed by DeepEval's [precision](https://deepeval.com/docs/metrics-contextual-precision), [recall](https://deepeval.com/docs/metrics-contextual-recall) and [relevancy](https://deepeval.com/docs/metrics-contextual-relevancy) metrics; no Python runtime is required. Answer faithfulness and answer relevance are separate answer graders.
+
+## Historical reports
+
+The root entrypoint exposes the typed evaluation domain. The previous calibration/journey
+execution APIs and the `legacy` entrypoint have been removed. Historical evidence stays
+unchanged; migrate declarations to tasks and use `grade` with a new directory for each
+grading revision.
+
+Reports written since 0.14.0 stay readable: `packages/evals/fixtures/run-<version>.json`
+holds the execution and the report a release wrote, recorded once per release by
+`bun scripts/record-run-fixture.ts`, and `packages/evals/src/run-compat.test.ts` decodes
+every one with the current schemas.
 
 ## Migration
 

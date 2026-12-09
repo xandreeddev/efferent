@@ -1,7 +1,7 @@
 ---
 import Icon from "./Icon.astro"
 import BrandLogo from "./BrandLogo.astro"
-import { href, GITHUB } from "../lib/nav"
+import { href, GITHUB, BLOG } from "../lib/nav"
 ---
 
 <footer class="ft">
@@ -10,7 +10,7 @@ import { href, GITHUB } from "../lib/nav"
       <a class="brand" href={href("/")} aria-label="efferent home">
         <BrandLogo height={26} />
       </a>
-      <p>A composable agent framework on Effect, for Node and Bun.</p>
+      <p>A composable agent framework on Effect, for Browser, Node 24, and Bun.</p>
     </div>
 
     <nav class="ft-cols" aria-label="Footer">
@@ -32,6 +32,7 @@ import { href, GITHUB } from "../lib/nav"
       <div>
         <h4>Project</h4>
         <a href={GITHUB} target="_blank" rel="noopener">GitHub</a>
+        <a href={BLOG} target="_blank" rel="noopener">Writing (xandreed.dev)</a>
         <a href={href("/docs/no-longer-published")}>Upgrading from 0.22</a>
       </div>
     </nav>

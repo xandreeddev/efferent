@@ -135,7 +135,7 @@ provider, and reads what it did back with `turnsOf`.
 - **[Philosophy & extensibility](/docs/concepts/philosophy/)**: why Efferent
   follows a modal-editor kernel design and the four ways plugins compose.
 - **[Lessons learned](/docs/concepts/lessons/)**: nine engineering takeaways
-  from ADRs 0001–0049, paired with interactive lessons.
+  from ADRs 0001–0051, paired with interactive lessons.
 - **[The learn track](/learn/)**: 20 hands-on browser lessons across 6 arcs,
   runnable on Echo, local WebGPU/CPU models, or AI Gateway.
 - **[The guide](/docs/guide/)**: how a host writes its turn, every contract

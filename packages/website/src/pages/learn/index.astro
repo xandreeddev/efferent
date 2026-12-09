@@ -75,7 +75,7 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
       </p>
       <div class="learn-runners" aria-label="Supported in-browser model runners">
         <div><strong>Echo</strong><span>Instant deterministic rules — zero download, works anywhere</span></div>
-        <div><strong>WebGPU / CPU</strong><span>Local Qwen &amp; SmolLM models on your own machine</span></div>
+        <div><strong>WebGPU / CPU</strong><span>Local Qwen, SmolLM, Llama &amp; Phi models on your own machine</span></div>
         <div><strong>Chrome Prompt API</strong><span>Built-in local browser model when available</span></div>
         <div><strong>AI Gateway</strong><span>Bring a session key to watch live provider prompt-cache hits</span></div>
       </div>
@@ -109,6 +109,62 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
         ))
       }
     </div>
+
+    <section class="learn-production" aria-labelledby="after-lesson-20">
+      <header class="arc-head">
+        <p class="arc-code">AFTER LESSON 20 · PRODUCTION KERNEL</p>
+        <h2 id="after-lesson-20">After lesson 20: going to production</h2>
+        <p>
+          Every contract you ran in the browser scales directly to multi-writer servers and CLI hosts via
+          <code>@xandreed/sdk</code> and <code>@xandreed/sdk/node</code>, without changing your loop.
+        </p>
+      </header>
+      <ul class="learn-prod-grid">
+        <li>
+          <strong>Multi-writer journals &amp; turn claims</strong>
+          <span>
+            Swap <code>webStorageJournal</code> for <code>postgresJournal</code> (or single-writer
+            <code>sqliteJournal</code> and <code>directoryJournal</code>), with expiring turn claims,
+            <code>recoverTurns</code>, and cross-process <code>Sessions.cancel</code>.
+          </span>
+        </li>
+        <li>
+          <strong>Durable queues &amp; tool middleware</strong>
+          <span>
+            Replace in-memory chat queues with journal-backed <code>enqueue</code>, <code>takeNext</code>, and
+            <code>takeSteers</code>, and wrap toolkits with <code>aroundTools</code> while preserving every tool&rsquo;s
+            <code>ToolNeeds</code> types.
+          </span>
+        </li>
+        <li>
+          <strong>Spend holds &amp; OTLP telemetry</strong>
+          <span>
+            Hold budget against core&rsquo;s <code>ModelSpend</code> ledger before each model or embedder request, record
+            call-span spend attributes, and export spans and metrics with <code>otlpTelemetry</code>.
+          </span>
+        </li>
+        <li>
+          <strong>Per-owner knowledge, passages &amp; erasure</strong>
+          <span>
+            Isolate memory per tenant with <code>withOwnedKnowledgeByMeaning</code>, index document chunks in
+            <code>PassageStore</code> (<code>postgresPassages</code>), and redact turns or owners through
+            <code>JournalErasure</code>.
+          </span>
+        </li>
+        <li>
+          <strong>Live browser feeds over SSE</strong>
+          <span>
+            Stream a session&rsquo;s stored records and live projections to browsers with <code>Feed</code>,
+            <code>serveSse</code>, and <code>sseNodePeer</code>, resuming cleanly from <code>Last-Event-ID</code>.
+          </span>
+        </li>
+      </ul>
+      <div class="learn-prod-links">
+        <a href={href("/docs/getting-started")}>Getting started</a>
+        <a href={href("/docs/guide")}>The kernel guide</a>
+        <a href={href("/review")}>Pull request reviewer</a>
+      </div>
+    </section>
 
     <p class="learn-note">
       Want the architectural synthesis behind these 20 lessons? Read
@@ -181,5 +237,56 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
     color: var(--text-dim);
     font-size: 0.9rem;
     line-height: 1.55;
+  }
+  .learn-production {
+    margin-top: 2.5rem;
+    padding-top: 1.75rem;
+    border-top: 1px solid var(--hairline);
+  }
+  .learn-prod-grid {
+    list-style: none;
+    padding: 0;
+    margin: 1.25rem 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 0.85rem;
+  }
+  .learn-prod-grid li {
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+  .learn-prod-grid strong {
+    font-size: 0.92rem;
+    color: var(--text);
+  }
+  .learn-prod-grid span {
+    font-size: 0.83rem;
+    color: var(--text-dim);
+    line-height: 1.5;
+  }
+  .learn-prod-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin: 1.1rem 0 1.6rem;
+  }
+  .learn-prod-links a {
+    font-size: 0.86rem;
+    font-weight: 560;
+    padding: 0.45rem 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--text);
+  }
+  .learn-prod-links a:hover {
+    text-decoration: none;
+    border-color: var(--accent);
+    color: var(--text);
   }
 </style>

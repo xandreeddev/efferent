@@ -7,7 +7,9 @@
 // `plugin.knowledge.curated` of no model call, so no program takes it up
 // again. A sentence's first saying is a memory about the entities it names,
 // a saying after it a restatement (`plugin.knowledge.restated`), and a later
-// employer or home ends the earlier one (`plugin.knowledge.ended`, changed).
+// employer or home ends the earlier one with an explicit
+// `plugin.knowledge.ended` (`changed`), which `knowledgeOf` folds alongside a
+// curated replacement's `replaces`.
 // Entities are one per name, compared as the knowledge contract compares names
 // (`folded`): a name the knowledge session holds already, as a name or
 // as another name, is that entity, and two names the world means as one (Lisboa

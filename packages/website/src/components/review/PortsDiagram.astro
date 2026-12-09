@@ -19,7 +19,14 @@ const right = [
   { port: "Findings", adapter: "findingsInMemory", what: "findings and verdicts" },
   { port: "ReviewPolicies", adapter: "STOCK_POLICIES", what: "an argument: group, pack, digest…" },
 ] as const
-const parts = ["model", "verifyModel", "memory", "tools", "journal"] as const
+const parts = [
+  { name: "model", what: "a LanguageModel layer" },
+  { name: "verifyModel", what: "the checks' model" },
+  { name: "memory", what: "flatMemory" },
+  { name: "tools", what: "reviewToolHandlers" },
+  { name: "hostTools", what: "extra tools (optional)" },
+  { name: "journal", what: "directoryJournal" },
+] as const
 const ROW = 58
 ---
 
@@ -74,26 +81,22 @@ const ROW = 58
       ))
     }
     <rect class="box" x="680" y="214" width="290" height="218" rx="10"></rect>
-    <text x="692" y="236" class="t-sm t-b"><tspan class="t-mono">kernelTurns</tspan>'s parts</text>
+    <text x="692" y="235" class="t-sm t-b"><tspan class="t-mono">kernelTurns</tspan>'s parts</text>
     {
       parts.map((p, i) => (
         <g>
-          <rect class="plug" x="692" y={248 + i * 34} width="266" height="26" rx="6"></rect>
-          <text x="704" y={265 + i * 34} class="t-mono t-xs">{p}</text>
+          <rect class="plug" x="692" y={246 + i * 29} width="266" height="23" rx="6"></rect>
+          <text x="704" y={261 + i * 29} class="t-mono t-xs">{p.name}</text>
+          <text x="820" y={261 + i * 29} class="t-xs t-dim">{p.what}</text>
         </g>
       ))
     }
-    <text x="830" y="265" class="t-xs t-dim">a LanguageModel layer</text>
-    <text x="830" y="299" class="t-xs t-dim">the checks' model</text>
-    <text x="830" y="333" class="t-xs t-dim">flatMemory</text>
-    <text x="830" y="367" class="t-xs t-dim">reviewToolHandlers</text>
-    <text x="830" y="401" class="t-xs t-dim">directoryJournal</text>
 
     <rect class="box-2" x="10" y="460" width="960" height="88" rx="12"></rect>
     <text x="26" y="484" class="t-b">The kernel</text>
     <text x="120" y="484" class="t-mono t-xs t-dim">@xandreed/core · @xandreed/sdk · @xandreed/sdk/node</text>
     <text x="26" y="508" class="t-xs t-dim">Sessions and JournalStorage (each turn a session in a journal of its own) · modelAnswer and callTool (store what they read and run)</text>
-    <text x="26" y="528" class="t-xs t-dim">ModelSpend (hold, then settle) · flatMemory · framed, hostNote, clipTo (untrusted text) · openAiCompatibleModel · directoryJournal</text>
+    <text x="26" y="528" class="t-xs t-dim">ModelSpend (hold, settle) · flatMemory · framed, hostNote, clipTo · openAiCompatibleModel, anthropicModel · directoryJournal</text>
   </svg>
   <Fragment slot="caption">
     <strong>Neovim-style: a small core, everything else a plugin.</strong> Each port is an Effect

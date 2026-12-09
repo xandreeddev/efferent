@@ -396,7 +396,8 @@ export class LessonRuntime {
 
   /**
    * The curator's Echo (lesson 18): what curates while a model that runs in the browser is picked. A local model
-   * cannot read the curation prompt (about 2,300 tokens) in one request, so Echo curates by rule in its place.
+   * cannot read the curation prompt (about 1,100 tokens on turn 1, 2,100 with the world loaded) in one request, so Echo
+   * curates by rule in its place.
    */
   private readonly curatorEcho: LoadedModel = loadEcho()
 

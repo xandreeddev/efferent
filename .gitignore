@@ -31,8 +31,9 @@ pg-data/
 .worktrees/
 # Local debug screenshots
 *.png
-# tracked brand asset (the GitHub avatar) — exception to the *.png ignore above
+# tracked brand assets (the GitHub avatar and website social card) — exceptions to *.png above
 !assets/avatar.png
+!packages/website/public/og.png
 # Local Efferent state; shared development skills live in .agents/skills/.
 .efferent/
 !.efferent/

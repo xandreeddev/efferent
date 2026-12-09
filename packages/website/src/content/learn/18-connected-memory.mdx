@@ -91,7 +91,7 @@ The status line says *Curated turn 2: 0 new, 0 said again, 0 ended; 1 dropped*. 
 
 <Step n={5} id="change" title="A change ends a memory" focus="graph" wide={true}>
 
-Press **Ana Silva now works at Globex.** The status line says *Curated turn 3: 1 new, 0 said again, 1 ended; 0 dropped*. "now" made the curator end what Ana Silva held under "works at": the memory *Ana Silva works at Acme.* is **ended**, not deleted. Its record, `plugin.knowledge.ended`, says why (`changed`) and what replaced it. On the Graph tab it is still there, dashed.
+Press **Ana Silva now works at Globex.** The status line says *Curated turn 3: 1 new, 0 said again, 1 ended; 0 dropped*. "now" made the curator end what Ana Silva held under "works at": the memory *Ana Silva works at Acme.* is **ended**, not deleted. The new memory's record, `plugin.knowledge.memory`, carries `replaces` with the memory it ends and why (`changed`), so the replacement and the end are stored as one record (a separate `plugin.knowledge.ended` record is written only when you ask to forget a memory). On the Graph tab the old memory is still there, dashed.
 
 Press **Where does Ana Silva work now?** Echo answers *From what I know: Ana Silva works at Globex. Before that: Ana Silva works at Acme.* The note has the old memory under the new one: `  before that: Ana Silva works at Acme. (said on …, until …)`. An ended memory is never sent alone, only under what replaced it, so the model knows what was true and what is true now.
 

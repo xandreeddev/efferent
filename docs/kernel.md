@@ -47,39 +47,39 @@ is listed below.
 
 | Part | Where | What it is |
 |---|---|---|
-| Vocabulary | core | `SessionId`, `Seq`, `TurnNumber`, `Tag`; `Message`; `StoredEvent` and `KernelEvent` |
-| The conversation's records | core | `conversation.user.message` and `conversation.assistant.message`, `userMessage(text, { from? })` (`from`: the session that sent it, when not the person, ADR 0018) and `assistantMessage(text, meta?)`, `CONVERSATION_VOCABULARY` |
+| Vocabulary | core | `SessionId`, `Owner`, `Seq`, `TurnNumber`, `Tag`; `Message`; `StoredEvent` and `KernelEvent` |
+| The conversation's records | core | `conversation.user.message`, `conversation.assistant.message` and `conversation.tool.result`; `userMessage(text, { from?, queued? })` (`from`: the session that sent it, when not the person, ADR 0018), `assistantMessage(text, meta?)` and `toolResult(call, result, isFailure, options?)`; `CONVERSATION_VOCABULARY` |
 | Event definitions | core for its own, and the folder of each contract or plugin for theirs | a name, what the event is for (its tags), the schema of the data, stored or live, and for a stored one whether it may be skipped |
-| Contracts | core | `JournalStorage`, `Sessions`, each with a kit; and `ModelSpend`, the spend ledger, with its kit and a ledger in memory (`modelSpendMemory`): no turn needs it, it is here for the eval packages (ADR 0020) |
+| Contracts | core | `JournalStorage`, `Sessions`, each with a kit; and `ModelSpend`, the spend ledger, with its kit and a ledger in memory (`modelSpendMemory`): no turn needs it, it is here for the providers and the eval packages (ADRs 0020, 0026) |
 | Pure rules | core | a session's two transitions and the fold of a journal to its state, reading a journal |
-| `kernel({ capacity? })` | core | the layer that provides `Core`, and nothing of a workflow |
-| The memory contract | sdk, `contracts/memory` | `Memory` with its kit; `promptMessage`, `estimateTokens`, `estimateContext`, `Tokens` |
-| The inbox contract | sdk, `contracts/inbox` | `Inbox`, its ticket, refusals and event; `InboxTurn`, the host's turn it runs |
-| `inProcessJournal()` | sdk, `plugins/journal-in-process` | keeps journals in the process; knows nothing else |
-| `webStorageJournal(storage, { prefix })` | sdk, `plugins/journal-web-storage` | keeps journals in a browser's `localStorage`, or any value with its five members: they outlive the page |
-| `sessions()` | sdk, `plugins/session` | owns turns and the journal's order; stores, then publishes |
+| `kernel({ capacity? })` | core | the layer that provides `Core`, memoized when `capacity` is omitted so one `Layer` build shares one bus (ADR 0050), and nothing of a workflow |
+| The memory contract | sdk, `contracts/memory` | `Memory` with its kits (`memoryConformance`, `memoryWrapperConformance`); `pointed`, `hostNote`, `framed`, `clipTo`, `paired`, `promptMessage`, `estimateTokens`, `estimateContext`, `Tokens` |
+| The turn helpers | sdk, `contracts/turn` | `CurrentTurn`, `SentWhole`, `modelAnswer`, `callTool`, `aroundTools` (`ToolWrapper`, `WrappedToolCall`), `turnsOf`, `planned` / `retryable` (live `plugin.model.attempt`), and span cost keys (`COST_ATTRIBUTE`, `COST_BASIS_ATTRIBUTE`, `CostBasis`) |
+| The summarizer contract | sdk, `contracts/summary` | `Summarizer`, which the host provides for compaction, with `summarizerConformance` |
 | `flatMemory` | sdk, `plugins/memory-flat` | every message of the conversation, oldest first |
 | `flatMemoryWith({ pointers })` | sdk, `plugins/memory-flat` | the same, a long tool result sent as its start and a pointer |
-| `inbox(turn)` | sdk, `plugins/inbox` | queues messages per session and answers them in order, through the host's `turn` |
-| `ReadResult`, `readResult` | sdk, `plugins/tool-read-result` | the one tool the kernel ships, and its handler: reads on from a pointer to a long result |
-| The approval contract | sdk, `contracts/approval` | `Approval`, which the host provides; `approve`, `approveIn`, `grantsOf`; the `plugin.approval.decided` record |
-| `autoApprove(allows)` | sdk, `plugins/approval-auto` | a policy before the person: a wrapper of `Approval` |
-| The skill contract | sdk, `contracts/skill` | `defineSkill`, `catalogue`, `loadedOf`: a skill is a value, and it is loaded where a result of `loadSkill` is stored |
-| The facts contract | sdk, `contracts/facts` | `factsOf`, `relevant`; the `plugin.facts.learned` and `plugin.facts.forgotten` records, kept in a session of their own |
-| `factTools`, `factHandlers`, `withFacts({ limit })` | sdk, `plugins/facts` | what an agent knows across conversations: two tools that write facts to the memory session, and a memory wrapper that reads them for each request |
-| `skills(base, ...skills)` | sdk, `plugins/skills` | a host's tools and skills as one value: the whole toolkit, the catalogue, `LoadSkill`'s handler, what a step offers, and a memory wrapper for instructions a memory dropped |
-| The files contract | sdk, `contracts/files` | `Files`, the workspace the host provides; `FilePath`, `workspacePath`; the live `plugin.files.written` |
-| `inMemoryFiles(initial?)` | sdk, `plugins/files-in-memory` | a workspace in memory |
-| The embedder contract | sdk, `contracts/embedder` | `Embedder`, which turns texts into vectors, the host's; `Vector`, `cosine` |
-| `recordedEmbedder({ model, vectors })` | sdk, `plugins/embedder-recorded` | an embedder of recorded vectors, for tests and a page with no model |
-| The vector store contract | sdk, `contracts/vector-store` | `VectorStore`, an index of the journal found by meaning, the host's; `VectorKey`, `Scored` |
-| `inMemoryVectors()` | sdk, `plugins/vectors-in-memory` | a store of vectors in memory |
-| The media contract | sdk, `contracts/media` | `MediaStore`, bytes for the model kept under their SHA-256, the host's; `MediaHash`, `mediaHashOf` |
-| `inMemoryMedia({ maxBytes? })` | sdk, `plugins/media-in-memory` | a store of media in memory |
-| `fileTools`, `fileHandlers` | sdk, `plugins/tool-files` | `readFile`, `listFiles`, `writeFile`, `editFile`: they reach the workspace and never ask anyone |
-| The task contract | sdk, `contracts/task` | `Tasks`, `TaskReports` (where the host takes a report), `TaskReport`, `taskReport`: a report the program stores as a user message whose `from` is the task's session |
-| `tasks(run)`, `taskTools`, `taskHandlers` | sdk, `plugins/tasks` | background tasks: the host's helper on a fiber of the plugin, the two tools that start and cancel one |
+| `summaryMemory(options)` | sdk, `plugins/memory-summary` | folds the oldest closed turns in one batch through `Summarizer` and stores `plugin.summary.summarized` |
+| `ReadResult`, `readResult` | sdk, `plugins/tool-read-result` | reads on from a pointer to a long result |
+| The render records | sdk, `contracts/render` | `View` (`Text`, `List`, `Table`, `Card`), `showView`, `viewsOf`; stored `plugin.render.view` and live `plugin.render.progress` |
+| The feed contract & `feed(options?)` | sdk, `contracts/feed`, `plugins/feed` | `Feed` (`feedConformance`), `serveSse`, `encodeSse`, `afterOf`, `ownedJournal`: owner-checked SSE catch-up and live frames |
+| The inbox contract & `inbox(turn)` | sdk, `contracts/inbox`, `plugins/inbox` | `Inbox`, its ticket, refusals and live `plugin.inbox.queued`; queues messages per session in memory and runs the host's `turn` |
+| The stored queue | sdk, `contracts/queue` | `enqueue`, `takeSteers`, `takeNext`, `waitingOf`; stored `plugin.queue.queued` notes that survive the process (ADR 0042) |
+| `inProcessJournal()`, `erasableInProcessJournal()` | sdk, `plugins/journal-in-process` | keeps journals in the process (`erasableInProcessJournal` adds `JournalErasure` and `SessionIndex`) |
+| `webStorageJournal(storage, { prefix })` | sdk, `plugins/journal-web-storage` | keeps journals in a browser's `localStorage`, or any value with its five members: they outlive the page |
+| `sessions(options?)`, `recoverTurns` | sdk, `plugins/session` | owns turns (`claim: { holdFor }`, `admit`), notes, cancels and the journal's order; stores, then publishes |
+| The session index contract | sdk, `contracts/session-index` | `SessionIndex` (`owned`, `children`) with `sessionIndexConformance`; `ownedPageOf`, `childrenPageOf`, `codePointOrder` (ADRs 0049, 0051) |
+| The journal erasure contract | sdk, `contracts/erasure` | `JournalErasure` with `journalErasureConformance`; `OwnerId`, `ownerIdOf`, `redactedEvent` (ADRs 0046, 0048, 0050) |
+| The approval contract & `autoApprove(allows)` | sdk, `contracts/approval`, `plugins/approval-auto` | `Approval`, which the host provides; `approve`, `approveIn`, `grantsOf`; stored `plugin.approval.decided`; `autoApprove` policy wrapper |
+| The skill contract & `skills(base, ...skills)` | sdk, `contracts/skill`, `plugins/skills` | `defineSkill`, `catalogue`, `loadedOf`; the whole toolkit, `LoadSkill`'s handler, `offered(journal)` and `withReloadNote` |
+| The facts contract & `withFacts({ limit })` | sdk, `contracts/facts`, `plugins/facts` | `factsOf`, `relevant`; `factTools` and `factHandlers` writing `plugin.facts.learned` and `plugin.facts.forgotten` to the memory session, and `withFacts` reading them |
+| The knowledge contract & wrappers | sdk, `contracts/knowledge`, `plugins/knowledge` | `Curator` (`curatorConformance`), `curate`, `curateAgain`, `knowledgeOf`, `recallKnowledge`, standalone `recallKnowledgeByMeaning` & `recallOwnedKnowledgeByMeaning` (ADR 0051), `eraseOwned*`, and `withKnowledge` / `withKnowledgeByMeaning` / `withOwnedKnowledge` / `withOwnedKnowledgeByMeaning` |
+| The workspace contracts & tools | sdk, `contracts/files`, `contracts/shell`, `contracts/search` | `Files` (`filesConformance`, live `plugin.files.written`, `inMemoryFiles`, `fileTools`), `Shell` (`shellConformance`, `scriptedShell`, `shellTools`), `Search` (`searchConformance`, `filesSearch`, `searchTools`) |
+| The embedder & vector contracts | sdk, `contracts/embedder`, `contracts/vector-store` | `Embedder` (`embedderConformance`, `recordedEmbedder`), `VectorStore` (`vectorStoreConformance`, `inMemoryVectors`), `VectorSpaces` (`vectorSpacesConformance`, `inMemoryVectorSpaces`) |
+| The passages contract | sdk, `contracts/passages`, `plugins/passages-in-memory` | `PassageStore` (`passageStoreConformance`), `passagesOf`, `indexPassages`, `findPassages`, `inMemoryPassages` (ADRs 0047, 0049) |
+| The media contract | sdk, `contracts/media`, `plugins/media-in-memory` | `MediaStore` (`mediaStoreConformance`), bytes for the model kept under their SHA-256 (`MediaHash`, `mediaHashOf`), `inMemoryMedia` |
+| The task contract & `tasks(run)` | sdk, `contracts/task`, `plugins/tasks` | `Tasks`, `TaskReports`, `TaskReport`, `taskReport`; background child-session helpers and `taskTools` / `taskHandlers` |
 | `scriptedModel(script)` | sdk, `plugins/model-scripted` | a model that follows a script and calls no provider, for tests and examples |
+| The Node entry | sdk, `@xandreed/sdk/node` | `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, `postgresJournal` / `erasablePostgresJournal` / `postgresSessionIndex` / `postgresJournalErasure`, `postgresVectors`, `postgresPassages`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, `otlpTelemetry` / `otlpTelemetryFromEnv` |
 
 A file's suffix says its role, as everywhere in this repository: `.entity.ts`
 is data, `.entity.functions.ts` the pure rules of that data, `.port.ts` a
@@ -315,12 +315,18 @@ const turn = (conversation: SessionId, message: string) =>
   the model with its own prompt, tools and options. A stream that reports
   an error fails with `ModelAnswerFailed`, and nothing is stored.
 - **`callTool(toolkit, call, session)` runs one call** in the turn it
-  belongs to, through the toolkit's handlers (passing `call.id` as
-  `context.toolCallId`), and stores its result. Cross-cutting execution steps
-  around every known tool of a toolkit compose outside-in with
-  `aroundTools(wrapper)(toolkit)` ([ADR 0050](adr/0050-composition-and-erasure-parity-across-the-kernel.md)),
-  keeping `OwnTools` and `ToolNeeds` intact. A result that is not stored answers
-  nothing, so `callTool` stores it, and gives back the stored record.
+  belongs to, through the toolkit's handlers (passing `call.id` as the third
+  argument to `toolkit.handle`, so handlers receive `context.toolCallId`), and
+  stores its result. Cross-cutting execution steps around every known tool of
+  a `Toolkit.WithHandler` compose outside-in with `aroundTools(around)(toolkit)`
+  ([ADR 0050](adr/0050-composition-and-erasure-parity-across-the-kernel.md)):
+  `around` (`ToolWrapper<Tools>`) receives `run` (parameter decoding and handler
+  execution together) and `call` (`WrappedToolCall<Tools, Name>`: `{ name, tool,
+  params, id }`, `id` an `Option<string>`), closing over any services the wrapper
+  itself needs so `OwnTools` and `ToolNeeds` stay unchanged with no type
+  assertions, while unknown tool names pass straight through to fail as unknown
+  tools. A result that is not stored answers nothing, so `callTool` stores it,
+  and gives back the stored record.
 - **Both are functions, not services** (ADR 0004): every host's loop wrote
   the same two blocks, so the kernel holds each once, and the loop stays the
   host's. Lesson 2 writes both out by hand, to show what they do.
@@ -334,9 +340,17 @@ const turn = (conversation: SessionId, message: string) =>
 - **Failures are data.** A tool that fails with `failureMode: "return"`
   answers with its failure; an unknown tool, bad parameters or a defect in a
   handler fail the call, and `callTool` stores that as a failed result.
+  When a known tool's arguments arrive as raw text because the provider could
+  not read them as a JSON object (as `openAiCompatibleModel` hands them on),
+  `callTool` refuses the call before asking Effect AI's toolkit or any
+  `aroundTools` wrapper, storing a kernel-authored failed result:
+  `IncompleteArguments` when the text stops before it forms whole JSON (most
+  often cut at an output cap, telling the model to send the work in smaller
+  calls), or `ArgumentsNotAnObject` when the text is whole JSON that is not an
+  object. Unknown tool names and object arguments that fail parameter schema
+  decoding still go to Effect AI's toolkit, whose failure text is stored.
   Either way the model reads the failure as the answer to its call, and the
-  turn goes on. The failure text comes from Effect AI's toolkit, not from
-  the kernel.
+  turn goes on in the same session.
 - **Every call and result is a record.** The model's answer is stored with
   the calls it made (`assistantMessage(text, { toolCalls })`, which takes the
   stream's `tool-call` parts as they came), and each result as
@@ -762,7 +776,13 @@ loop provides around each call (ADR 0007): the helper is created under
 whichever session called it, so a helper's helper is filed under the helper,
 and the depth, read from the `parent` chain, is bounded by the host
 (`MAX_DEPTH`): the loop's step limit bounds one turn, not helpers calling
-helpers.
+helpers. In a multi-owner store, a host can create helpers under a reserved
+`plugin.*` owner so `SessionIndex.owned(owner)` lists only a person's own
+conversations while `conversationOwner` still resolves the root owner, and
+page a conversation's direct child sessions across every owner with
+`SessionIndex.children(parent, request?)`
+([ADR 0051](adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md);
+see [A store that outlives its process](#a-store-that-outlives-its-process)).
 
 ## What the UI shows: a record tagged ui
 
@@ -957,6 +977,15 @@ when its writer has them.
 | `conversation.user.message` | whoever runs the turn | stored; bears the message | `conversation` |
 | `conversation.assistant.message` | whoever runs the turn | stored; bears the message (its text and the tool calls it made), its data the model and the usage | `conversation` |
 | `conversation.tool.result` | whoever runs the turn, after running a call | stored; bears the result, or the failure, and the call it answers | `conversation` |
+| `plugin.approval.decided` | `approve` and `approveIn`, when an approval request is decided | stored; may be skipped | `trace` |
+| `plugin.summary.summarized` | `summaryMemory`, when old closed turns are folded into a summary | stored; bears the summary as its message | `memory` |
+| `plugin.facts.learned` | `rememberFact`, in a turn on the memory session | stored, in the memory session | `memory` |
+| `plugin.facts.forgotten` | `forgetFact`, in a turn on the memory session | stored, in the memory session | `memory` |
+| `plugin.render.view` | a tool or turn (`showView`), under a `ViewId` | stored; may be skipped | `ui` |
+| `plugin.render.progress` | a tool or turn (`session.publish(progressEvent, …)`) | live only | `ui` |
+| `plugin.files.written` | `writeFile` and `editFile`, after a write to `Files` | live only | `trace` |
+| `plugin.queue.queued` | `enqueue`, as a note (`Sessions.note`) on the session (ADR 0042) | stored | `ui` |
+| `plugin.model.attempt` | `planned`, as each attempt of a planned model call starts, succeeds or fails | live only | `trace` |
 | `plugin.knowledge.source` | the curation step (`curate`), before a curator is asked: what was said, in parts | stored, in the knowledge session | `memory` |
 | `plugin.knowledge.entity` | the same, from a checked reply: a named thing | stored | `memory` |
 | `plugin.knowledge.aliased` | the same: another name an entity bears | stored; may be skipped | `memory` |
@@ -966,6 +995,8 @@ when its writer has them.
 | `plugin.knowledge.curated` | the curation step, after a source was read and what passed was stored | stored | `memory` |
 | `plugin.knowledge.failed` | the same, after a try that failed | stored | `memory` |
 | `plugin.knowledge.retried` | `curateAgain`, as it takes a source up again: a curation under way (ADR 0049) | stored; may be skipped | `memory` |
+| `plugin.knowledge.tombstone` | the erasure steps (`erase*`), before redacting: the turns, conversations and sources taken out or reset, and any vector-space drop owed (ADRs 0048, 0049) | stored; may be skipped | `memory` |
+| `plugin.knowledge.erased` | the erasure steps (`erase*`), replacing an erased record at its place with no words of what it held (ADR 0046) | stored; may be skipped | `memory` |
 | `plugin.knowledge.recalled` | the knowledge's memory wrapper, for every model call, with what its recall did | live only | `trace` |
 | `plugin.inbox.queued` | the inbox, as it queues a message, with its ticket | live only; about the session, no turn | `ui` |
 | `core.listener.failed` | core, when a listener fails where nothing can fail for it | live only | `trace` |
@@ -1386,10 +1417,11 @@ return Memory.of({
 })
 ```
 
-Two more strategies sit behind the same call, each in its section below: a
-long result sent as its start and a pointer, with a tool that reads it back,
-and facts kept in a session of their own, added for each request. Facts
-retrieved from an index built from the journal are still to come.
+Three more strategies sit behind the same call, each in its section below: a
+long result sent as its start and a pointer, with a tool that reads it back;
+facts kept in a session of their own, added for each request; and knowledge
+kept after the turn by a curator ([Knowledge kept by a curator](#knowledge-kept-by-a-curator)),
+recalled by entities, words and vector meaning ([Found by meaning](#found-by-meaning)).
 
 A journal outlives the code that wrote it. A plugin reads it with a
 vocabulary: plain data, the prefixes it answers for and the record names it
@@ -1954,6 +1986,24 @@ about what a curator kept, the third list found 189 (e5-small-v2) and 194
 (Gemini's embedder) of 224 questions against 178 by words alone, losing
 none; ADR 0025 has the table and what it leaves out.
 
+A host that offers an explicit memory-search tool or endpoint outside a
+`Memory` wrapper calls `recallKnowledgeByMeaning(asked, options?)` (requiring
+`Sessions | Embedder | VectorStore`, span `knowledge.recall_by_meaning`) or,
+for one `OwnerId`'s knowledge session, `recallOwnedKnowledgeByMeaning(owner,
+asked, options?)` (requiring `Sessions | Embedder | VectorSpaces`, span
+`knowledge.recall_owned_by_meaning`,
+[ADR 0051](adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md)).
+Both return `KnowledgeRecall` under the same hybrid seed, BM25 and vector
+protocol as the `Memory` wrappers: for owned knowledge, dropping the owner's
+space in `VectorSpaces` first whenever a forgotten sentence's digest key
+(`forgottenTexts`, `meaningKey`) is still stored; lazily embedding missing
+standing sentences as `"passage"` 32 a call before embedding `asked.last` as
+`"query"`; re-reading up to four times when a concurrent erasure advances the
+tombstone or space-generation epoch while embedding (answering empty if
+erasures moved the epoch on every attempt); and on `EmbedFailed`, logging a
+warning and falling back to entity-and-word recall with `meaning.skipped` set
+to the failure's message.
+
 A host proves its own curator with `curatorConformance`: asked for a first
 call and for a review, it answers with text that is not blank or fails with
 `CurationFailed`, and never dies. A reply that is no JSON is still a reply:
@@ -1999,7 +2049,10 @@ const keepTurn = (conversation: SessionId, turn: number) => Effect.gen(function*
 `withOwnedKnowledge` and `withOwnedKnowledgeByMeaning` recall for each
 request from the conversation's owner's knowledge alone, the second among
 the owner's vectors, kept in the space of `VectorSpaces` named after the
-owner's session; no option names the owner, so recall cannot be pointed at
+owner's session (reachable outside a `Memory` wrapper via
+`recallOwnedKnowledgeByMeaning(owner, asked, options?)`,
+[ADR 0051](adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md));
+no option on the wrapper names the owner, so per-turn recall cannot be pointed at
 another's. A store that can erase gives `JournalErasure` beside
 `JournalStorage` (`erasableInProcessJournal`, and on the Node entry
 `erasableDirectoryJournal`, `erasableSqliteJournal`, `erasablePostgresJournal`
@@ -2185,15 +2238,32 @@ does not decode is `Unreadable`, which trying again does not help.
 A host finds its sessions in the store. `Sessions.list` gives every header,
 ordered by `byCreation`: the time the session was created at, then its id.
 The order is a function of the headers alone, so a store keeps no index,
-and a host keeps none of its own. A store of many people's conversations
-lists one person's a page at a time
-([ADR 0049](adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md)):
-`SessionIndex.owned(owner, { after?, limit? })`, which
-`erasableInProcessJournal`, `erasableDirectoryJournal`, `erasableSqliteJournal`,
-`erasablePostgresJournal` and `postgresSessionIndex` give, pages the
-sessions whose header names the owner by their creation time, then their id,
-each page ending with the cursor the next one starts after, so no request
-reads every header of the store.
+and a host keeps none of its own. A store of many people's conversations lists one person's, or one session's
+direct children, a page at a time
+([ADRs 0049](adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md) and
+[0051](adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md)):
+`SessionIndex`, which `erasableInProcessJournal`, `erasableDirectoryJournal`,
+`erasableSqliteJournal`, `erasablePostgresJournal` and `postgresSessionIndex`
+give (`sessionIndexConformance` holds both `owned` and `children`, including
+`children` and `children-paged`):
+
+- `SessionIndex.owned(owner, request?)` (implemented purely for unindexed
+  stores by `ownedPageOf`) pages the sessions whose header names `owner`
+  (`SessionHeader.owner`), ordered by `createdAt` then `id` in
+  `codePointOrder` (UTF-8 byte order, matching Postgres `convert_to(id, 'UTF8')`
+  whatever the collation), after `request.after`, at most `request.limit`
+  (`SESSION_PAGE`, 100, when omitted; 1 to `SESSION_PAGE_LIMIT`, 500, any
+  other a defect of the call), ending with the cursor the next page starts
+  after, so no request reads every header of the store.
+- `SessionIndex.children(parent, request?)` (implemented purely by
+  `childrenPageOf`) pages the direct child sessions whose header has
+  `header.parent === parent` (sub-agents and background tasks,
+  [ADR 0006](adr/0006-a-sub-agent-is-a-session.md)), whatever `header.owner`
+  each bears (its parent's owner, another owner, or a reserved `plugin.*`
+  owner), never branches (`branch.of` is not `parent`,
+  [ADR 0016](adr/0016-a-branch-is-a-copy-cut-at-a-closed-turn.md)) and never
+  grandchildren, in the same `createdAt` then `codePointOrder` and under the
+  same page bounds; a `parent` no session names lists an empty page.
 
 A process that dies inside a turn leaves it open in the journal, and
 nothing of the kernel will close it: the journal cannot say whether its
@@ -2244,18 +2314,35 @@ which Node 24 and Bun both provide ([ADR 0024](adr/0024-the-kernel-s-node-ports-
 The browser entry imports none of it. Three stores pass the storage and
 sessions kits there:
 
-- `directoryJournal({ directory })`: one file per session, its header on the
+- `directoryJournal({ directory })` (and `erasableDirectoryJournal({ directory })`,
+  which adds `JournalErasure` and `SessionIndex` under the same layout and
+  single-writer lane, [ADR 0050](adr/0050-composition-and-erasure-parity-across-the-kernel.md)):
+  one file per session, its header on the
   first line and an event on each line after it, each line its CRC-32 and
   its JSON. An append returns once its line is on the disk; a new session or
   branch is written whole and published by an exclusive hard link. A line a
   crash left unfinished is never read, and is cut before the next append; a
   line that is not the line written makes the session `Unreadable`.
-- `sqliteJournal({ path })`: one SQLite file in WAL mode with
+- `sqliteJournal({ path })` (and `erasableSqliteJournal({ path })`, with
+  `JournalErasure` and `SessionIndex` over the same `SQLITE_SCHEMA`):
+  one SQLite file in WAL mode with
   `synchronous = FULL`, an append one transaction. On Bun it opens the file
   with `bun:sqlite`, on Node with `node:sqlite`.
-- `postgresJournal({ schema? })`: three tables in a schema of a Postgres
+- `postgresJournal({ schema? })` (and `erasablePostgresJournal({ schema? })`,
+  or standalone `postgresSessionIndex({ schema? })` and
+  `postgresJournalErasure({ schema? })` when a service needs only listing or
+  erasure): three tables in a schema of a Postgres
   database (`efferent` by default), over the `SqlClient` the host provides
-  ([ADR 0038](adr/0038-a-journal-can-be-kept-in-postgres.md)). An append is one
+  ([ADR 0038](adr/0038-a-journal-can-be-kept-in-postgres.md)). Under the
+  journal's advisory lock, `postgresSessionIndex` creates expression indexes
+  `sessions_by_owner_text` and partial `sessions_by_parent_text` (`WHERE
+  parent IS NOT NULL`) over the header's JSON-escaped `owner`, `parent` and
+  `createdAt` without casting to `json` or `jsonb` (so headers holding
+  `\u0000` still index and page), running each `owned` or `children` page in
+  one `READ COMMITTED` statement (`journal_postgres.owned`,
+  `journal_postgres.children`,
+  [ADR 0051](adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md)).
+  An append is one
   transaction, a header and an event each a row of JSON text. Many processes
   may write one schema at once; it is described below.
 
@@ -2458,7 +2545,7 @@ test("a branch starts as the conversation up to the turn it was cut after, and g
   memory session, which every conversation shares, so a branch reads the
   same ones.
 - **Every part reads it unchanged.** The test beside these holds it for the
-  three stock memories, a stored summary, an approval for good and
+  two stock memories, a stored summary, an approval for good and
   `readResult`.
 
 ## A workspace: files the agent acts on
@@ -3071,7 +3158,27 @@ PDF by its address, is refused in words before anything is sent. Body fields
 a host sets for one call (a `prompt_cache_key`, the gateway's routing order,
 a reasoning effort) need no new layer: provided as `OpenAiCompatibleRequest`
 around that call, they go over the layer's `extra`, and a field a request is
-made of is refused in either.
+made of is refused in either. When a tool call's `function.arguments` on the
+wire is empty it reads as `{}`; when it is cut short before forming whole JSON
+or parses to valid JSON that is not an object, `openAiCompatibleModel` forwards
+the raw string as `call.params` so `callTool` refuses it with
+`IncompleteArguments` or `ArgumentsNotAnObject`.
+
+`anthropicModel({ model, apiKey, baseUrl?, maxOutputTokens?, cache?, effort?,
+timeouts?, spend })` wraps Effect AI's `@effect/ai-anthropic` client on the
+Messages wire (`x-api-key`, `https://api.anthropic.com` by default or an
+Anthropic-compatible gateway), charging `ModelSpend` on both `generateText` and
+`streamText` and failing a stream that ends before `message_stop` or waits
+longer than `timeouts.idle` between events. `cache` (`"5m"` by default, `"1h"`,
+or `"off"`) sets top-level ephemeral `cache_control`, with cache reads and
+writes priced separately in `ModelPrice` (`cacheRead`, `cacheWrite`). `effort`
+(`"low" | "medium" | "high"`, `AnthropicEffort`) enables adaptive thinking
+(`thinking: { type: "adaptive" }` and `output_config: { effort }`, omitted when
+left out): Claude's thinking streams back as reasoning parts carrying their
+signature in metadata (adding an empty `signature` on `content_block_start`
+when an Anthropic-compatible gateway omits it before later deltas), and sending
+those reasoning parts back with their metadata within the same tool loop lets
+the model continue from its signed thinking blocks.
 
 ### An embedder that charges it
 
@@ -3147,7 +3254,25 @@ and by what it did (`gen_ai.operation.name`: `chat` or `embeddings`):
 `efferent.model.tokens` by kind, and `efferent.model.cost`, what the ledger
 settled each call at, the one source of a cost, with its basis (`billed`,
 `usage` at the price, or `held`, an estimate for a call that reported
-nothing); a call whose cost is not known counts none. `callTool` counts
+nothing); a call whose cost is not known counts none. As soon as
+`ModelSpend.settle` completes with a metered cost — while the enclosing
+`LanguageModel.streamText`, `LanguageModel.generateText` / `generateObject` or
+`openai_compatible_embedder.embed` span is still open, streamed calls included —
+the providers and embedder also write `COST_ATTRIBUTE` (`"efferent.model.cost"`)
+and `COST_BASIS_ATTRIBUTE` (`"efferent.cost.basis"`, typed `CostBasis`:
+`"billed" | "usage" | "held"`, exported from `@xandreed/sdk`; summed across
+batches on `openai_compatible_embedder.embed`, `"held"` if any batch settled at
+its hold, `"billed"` if every batch carried a provider bill, else `"usage"`)
+onto that call span, and neither attribute on released calls or uncapped calls
+with no provider bill
+([ADR 0051](adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md)).
+`openAiCompatibleModel` also writes `gen_ai.usage.reasoning.output_tokens` onto
+the call span whenever the provider reports reasoning output tokens
+(`completion_tokens_details.reasoning_tokens`), alongside
+`gen_ai.usage.cache_read.input_tokens` and
+`gen_ai.usage.cache_write.input_tokens`, and on streamed calls records
+`efferent.model.chunks_dropped` (from `0`) counting any `data:` lines passed
+over without recording their text. `callTool` counts
 `efferent.tool.calls` by tool and outcome. No metric names a session or a turn.
 
 The Node entry exports them over OTLP/HTTP, as a layer around the host's
@@ -3245,8 +3370,14 @@ fail on a careless plugin written for it.
 | knowledge | none of its own | nothing a host implements but its curator, which has its kit: records, folds, two prompts, the checks, the curation step and recall, held by their own tests. `withKnowledge` passes the memory wrapper kit |
 | skills | none of its own | nothing a host implements: skills are values and pure functions. `withReloadNote` passes the memory wrapper kit |
 | `Files` | `filesConformance` | |
+| `Shell` | `shellConformance`, including process-group cleanup (`*-kills`) on timeout, return, interrupt and close | |
+| `Search` | `searchConformance`, over a workspace seeded with texts | |
 | `Embedder` | `embedderConformance`, over texts the subject gives | |
 | `VectorStore` | `vectorStoreConformance` | |
+| `VectorSpaces` | `vectorSpacesConformance`, per-space isolation, key paging, generation fencing and drops | |
+| `PassageStore` | `passageStoreConformance`, per-owner and per-source indexing, BM25 and cosine retrieval, UTF-16 offsets and generation-fenced erasure | |
+| `JournalErasure` | `journalErasureConformance`, session deletion and compare-and-set record redaction | |
+| `SessionIndex` | `sessionIndexConformance`, cursor-paged `owned` and `children` (`children`, `children-paged`) in `createdAt` then `codePointOrder` | |
 | `MediaStore` | `mediaStoreConformance`, at the store's own `maxBytes` | |
 | `Feed` | `feedConformance`, over a feed and the sessions that write to its store | |
 | `ModelSpend` | `modelSpendConformance` | |
@@ -3258,23 +3389,13 @@ fail on a careless plugin written for it.
 
 This cut keeps journals in the process, in a browser's storage, in a directory, in a SQLite file or in a Postgres schema, and has one
 session plugin and two memories, flat (with or without pointers) and summary. A host's turn runs tools itself, through Effect AI's `Toolkit`
-(see "Tools: the turn becomes a loop"). What follows returns in this order.
+(see "Tools: the turn becomes a loop"). Durable stores (`webStorageJournal`, `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, and multi-writer `postgresJournal` / `erasablePostgresJournal`), recovery (`Sessions.recover`, `recoverTurns`), expiring turn claims (`sessions({ claim: { holdFor } })`, ADR 0044), batch compaction (`summaryMemory`), and pointers (`pointed`, `readResult`) have all returned since the first cut. What follows returns in this order.
 
 1. **Views beyond the first four.** A client draws `Text`, `List`, `Table`
    and `Card`; a richer vocabulary, or one a host extends, returns when a
    client needs it. (What the UI shows has returned: a record tagged `ui`,
    `viewsOf`.)
-2. **Claims that expire**, so a turn whose writer died can be told from
-   the journal alone on a store that several processes write. (Stores on a
-   disk and in a database have returned, with one writer each:
-   `directoryJournal` and `sqliteJournal` on `@xandreed/sdk/node`, and
-   `recoverTurns`; and a store that several processes write,
-   `postgresJournal`, whose dead writers' turns the host closes. So have a store that outlives its process and the close
-   of a turn its writer left open, `webStorageJournal` and
-   `Sessions.recover`; a summary of old turns, `summaryMemory`; and results
-   sent as pointers with a tool that reads them back, `pointed` and
-   `readResult`.)
-3. **Media in the conversation.** A record that names a store's key, an
+2. **Media in the conversation.** A record that names a store's key, an
    image sent from it on the OpenAI-compatible wire, and a memory that
    resolves the key as it builds a context. (The store has returned:
    `MediaStore`, `inMemoryMedia`, `directoryMedia`.)
@@ -3305,8 +3426,13 @@ are not made by accident.
   body. A body can append under another plugin's prefix.
 - **`PluginFailure` is any tagged error with a message**, so a host cannot
   handle a memory's or an inbox turn's failures exhaustively.
-- **Two `kernel()` layers give two cores**, silently: the one nearer the
-  consumer wins.
+- **How `kernel()` shares a `Core` bus** ([ADR 0050](adr/0050-composition-and-erasure-parity-across-the-kernel.md)).
+  Called with no custom `capacity` (`kernel()` or `kernel({})`), `kernel`
+  memoizes one `Layer<Core>` blueprint, so two branches of one `Layer` build
+  share a single `Core` event bus through Effect's `MemoMap`. Separate
+  `Effect.provide` runs, or explicit `kernel({ capacity })` calls, each build
+  an independent `Core` bus (and where one shadows another, the nearer
+  provider wins).
 
 ## Keeping a tailored context cache-stable
 

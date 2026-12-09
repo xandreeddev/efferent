@@ -22,29 +22,30 @@ import Figure from "./Figure.astro"
     <path class="line" d="M220 80 V108" marker-end="url(#tl-a)"></path>
 
     <!-- the step -->
-    <rect class="zone" x="20" y="112" width="560" height="296" rx="14"></rect>
-    <text x="36" y="134" class="t-mono t-sm t-accent">step n   (n ≤ the step cap)</text>
-    <rect class="box" x="40" y="146" width="360" height="48" rx="8"></rect>
-    <text x="56" y="166" class="t-sm"><tspan class="t-mono">memory.context(session)</tspan></text>
-    <text x="56" y="184" class="t-xs t-dim">the journal as messages: append-only</text>
-    <path class="line" d="M220 194 V214" marker-end="url(#tl-a)"></path>
-    <rect class="model" x="40" y="218" width="360" height="56" rx="8"></rect>
-    <text x="56" y="240" class="t-sm"><tspan class="t-mono">modelAnswer</tspan>: one model call</text>
-    <text x="56" y="258" class="t-xs t-dim">prefix + context, all six tools offered; held, then settled on the ledger</text>
-    <path class="line" d="M220 274 V294" marker-end="url(#tl-a)"></path>
-    <rect class="box-2" x="40" y="298" width="360" height="44" rx="8"></rect>
-    <text x="56" y="318" class="t-sm">Does the answer ask for tool calls?</text>
-    <text x="56" y="334" class="t-xs t-dim">(an answer cut at the output cap runs its calls, then ends)</text>
-    <path class="line" d="M220 342 V362" marker-end="url(#tl-a)"></path>
-    <text x="230" y="358" class="t-xs t-dim">yes</text>
-    <rect class="box" x="40" y="366" width="360" height="34" rx="8"></rect>
-    <text x="56" y="388" class="t-sm"><tspan class="t-mono">callTool</tspan> for each: its result stored</text>
-    <path class="line-accent" d="M40 383 H28 V170 H38" marker-end="url(#tl-b)"></path>
-    <text x="410" y="388" class="t-xs t-accent">↺ then the next step</text>
+    <rect class="zone" x="20" y="110" width="560" height="302" rx="14"></rect>
+    <text x="36" y="131" class="t-mono t-sm t-accent">step n   (n ≤ the step cap)</text>
+    <rect class="box" x="40" y="142" width="384" height="46" rx="8"></rect>
+    <text x="56" y="161" class="t-sm"><tspan class="t-mono">memory.context(session)</tspan></text>
+    <text x="56" y="178" class="t-xs t-dim">the journal as messages: append-only</text>
+    <path class="line" d="M232 188 V206" marker-end="url(#tl-a)"></path>
+    <rect class="model" x="40" y="210" width="384" height="68" rx="8"></rect>
+    <text x="56" y="230" class="t-sm"><tspan class="t-mono">modelAnswer</tspan>: one model call</text>
+    <text x="56" y="248" class="t-xs t-dim">prefix + context; the six tools (+ hostTools); held, then settled</text>
+    <text x="56" y="264" class="t-xs t-dim">asked once more if a tool call's parameters are not JSON</text>
+    <path class="line" d="M232 278 V296" marker-end="url(#tl-a)"></path>
+    <rect class="box-2" x="40" y="300" width="384" height="44" rx="8"></rect>
+    <text x="56" y="320" class="t-sm">Does the answer ask for tool calls?</text>
+    <text x="56" y="336" class="t-xs t-dim">(an answer cut at the output cap runs its calls, then ends)</text>
+    <path class="line" d="M232 344 V364" marker-end="url(#tl-a)"></path>
+    <text x="242" y="359" class="t-xs t-dim">yes</text>
+    <rect class="box" x="40" y="368" width="384" height="34" rx="8"></rect>
+    <text x="56" y="390" class="t-sm"><tspan class="t-mono">callTool</tspan> for each: its result stored</text>
+    <path class="line-accent" d="M40 385 H28 V165 H38" marker-end="url(#tl-b)"></path>
+    <text x="434" y="390" class="t-xs t-accent">↺ then the next step</text>
 
     <!-- no calls -->
-    <path class="line" d="M400 320 H612" marker-end="url(#tl-a)"></path>
-    <text x="440" y="314" class="t-xs t-dim">no: it answered in words</text>
+    <path class="line" d="M424 322 H612" marker-end="url(#tl-a)"></path>
+    <text x="438" y="315" class="t-xs t-dim">no: answered in words</text>
     <rect class="box" x="616" y="226" width="270" height="140" rx="10"></rect>
     <text x="630" y="248" class="t-b t-sm">Answered in words</text>
     <text x="630" y="270" class="t-xs t-dim">a finder turn: one harvest call, its</text>
@@ -63,12 +64,12 @@ import Figure from "./Figure.astro"
     <text x="630" y="190" class="t-mono t-xs t-core">→ Judged</text>
 
     <!-- step cap -->
-    <path class="line" d="M300 408 V436" marker-end="url(#tl-a)"></path>
+    <path class="line" d="M300 412 V436" marker-end="url(#tl-a)"></path>
     <text x="310" y="428" class="t-xs t-dim">the step cap, or a refusal with the reserve held</text>
     <rect class="core" x="40" y="440" width="560" height="104" rx="10"></rect>
     <text x="56" y="462" class="t-b t-sm">The closing call</text>
     <text x="56" y="482" class="t-xs t-dim">the reserve released · the host's note stored (step cap note, or the harvest note)</text>
-    <text x="56" y="498" class="t-xs t-dim">one more call with the same six tools offered, so the cached prefix holds;</text>
+    <text x="56" y="498" class="t-xs t-dim">one more call with the same tools offered (+ hostTools), so the cached prefix holds;</text>
     <text x="56" y="514" class="t-xs t-dim">only its reporting calls run (reportFinding, or verdict), asked once more when the</text>
     <text x="56" y="530" class="t-xs t-dim">tool refused one: at most two calls · <tspan class="t-mono t-core">→ StepCap · Judged · SpendRefused</tspan></text>
 
@@ -86,6 +87,7 @@ import Figure from "./Figure.astro"
     <strong>A turn is the host's loop on the kernel.</strong> Each <strong>step</strong> is one model call; the tool
     calls its answer asks for run in that step. The kernel stores every answer and result in the turn's journal, and
     the next step's context is read back from it. The first call of a group's turn, or of the first turn of a whole
-    review, is asked once more after a failure worth another try (a rate limit, a provider's error, a lost connection).
+    review, is asked once more after a failure worth another try (a rate limit, a provider's error, a lost connection),
+    and any call whose answer fails because tool call parameters are not valid JSON is asked once more too.
   </Fragment>
 </Figure>
