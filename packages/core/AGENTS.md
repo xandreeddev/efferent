@@ -341,6 +341,11 @@ kernel's rules:
   (`plugin.`) is a plugin's (`isReservedOwner`), and `branchable(header)`
   refuses its session with `SessionRefused` `Unbranchable`, which the sdk's
   session plugin checks before it forks; no host owner takes the prefix.
+- `JournalStorage.read` may answer a page with `JournalRead.last` or an
+  unchanged prefix with `revision` (ADR 0052). A page includes the journal's
+  last sequence even past its limit. A revision must change on any rewrite
+  or id reuse across handles. Omit it when in doubt. A full suffix remains
+  valid. `OpenSession.journal.readFrom` belongs to that journal view only.
 - The spend ledger (ADR 0020) is the one contract here that no turn needs:
   `ModelSpend` (`model-spend.port.ts`), its data and pure transitions
   (`model-spend.entity.ts` and its functions), the ledger in memory
@@ -350,6 +355,8 @@ kernel's rules:
   and must not depend on the sdk. It holds no conversation and calls no
   model: whoever sends a model call reserves. It has the total cap alone; a
   per-turn cap comes with the provider that names a turn and forgets it.
+  Reject negative or nonfinite amounts, caps and totals. An invalid bill
+  for an open hold leaves it open.
 - Service keys are `@xandreed/core/<Name>`. The kits use the
   kernel's own helpers (`conformance.entity.ts` and its functions, which
   are not exported), not core's `src/conformance.functions.ts`. A check

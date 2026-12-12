@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { Effect, Option, Schema, Tracer } from "effect"
@@ -601,7 +601,31 @@ describe("the repository profile", () => {
     ]
     expect(scaffolding.map(layerOf)).toEqual(scaffolding.map(() => "sdk-kernel-tests"))
     // The source beside it stays in its folder's own layer.
-    expect(["contracts/loop/loop.port.ts", "plugins/inbox/inbox.adapter.ts", "index.ts"].map(layerOf)).toEqual(["sdk-kernel-contracts", "sdk-kernel-plugin-inbox", "sdk-kernel"])
+    expect(["contracts/memory/memory.port.ts", "plugins/inbox/inbox.adapter.ts", "index.ts"].map(layerOf)).toEqual(["sdk-kernel-contract-memory", "sdk-kernel-plugin-inbox", "sdk-kernel"])
+  })
+
+  test("each SDK contract can reach only earlier contracts and core, and plugins cannot reach one another", async () => {
+    const { config } = await Effect.runPromise(loadConfig(path.join(REPO_ROOT, "foundry.config.ts")))
+    const layers = Option.getOrThrow(config.boundaries).layers
+    const allowed = new Set(["core-kernel"])
+    for (const layer of layers) {
+      const contract = layer.name.startsWith("sdk-kernel-contract-")
+      if (!contract && !layer.name.startsWith("sdk-kernel-plugin-")) continue
+      expect(layer.canImport.filter((name) => !allowed.has(name)), layer.name).toEqual([])
+      if (contract) allowed.add(layer.name)
+    }
+
+    // A missing folder must not silently fall into the entry's layer.
+    for (const kind of ["contract", "plugin"]) {
+      const root = `packages/sdk/src/${kind}s`
+      const folders = readdirSync(path.join(REPO_ROOT, root), { withFileTypes: true })
+      for (const folder of folders.filter((entry) => entry.isDirectory())) {
+        const layer = layers.find((candidate) => matchesGlob(candidate.path, `${root}/${folder.name}/source.ts`))
+        expect(layer?.name).toBe(`sdk-kernel-${kind}-${folder.name}`)
+      }
+    }
+    const ai = layers.filter((layer) => layer.name.startsWith("sdk-kernel-contract-") && layer.externals.includes("effect/ai"))
+    expect(new Set(ai.map((layer) => layer.name))).toEqual(new Set(["sdk-kernel-contract-memory", "sdk-kernel-contract-skill", "sdk-kernel-contract-turn"]))
   })
 
   test("the private-text profile names a denylist that git ignores", async () => {

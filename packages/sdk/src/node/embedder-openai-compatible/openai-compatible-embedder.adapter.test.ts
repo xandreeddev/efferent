@@ -274,6 +274,13 @@ describe("the embedder's failures", () => {
     expect(run.totals).toEqual({ settled: 0, reserved: 0 })
   })
 
+  test("a stalled error body uses the embedder's own deadline and preserves the refusal", async () => {
+    const hanging = () => new Response(new ReadableStream(), { status: 401 })
+    const run = await over(fakeFetch(hanging).fetch, options({ timeouts: { idle: "20 millis" } }), embedded(["ab"]).pipe(Effect.timeout("2 seconds")))
+    expect(failureOf(run.outcome).slice(0, 3)).toEqual(["EmbedFailed", "AuthenticationError", false])
+    expect(run.totals).toEqual({ settled: 0, reserved: 0 })
+  })
+
   test("headers that do not come within the response timeout fail the call as a lost connection, settled at the hold", async () => {
     const run = await over(fakeFetch(() => new Promise<Response>(() => {})).fetch, options({ timeouts: { response: "20 millis" } }), embedded(["ab"]))
     expect(failureOf(run.outcome).slice(0, 3)).toEqual(["EmbedFailed", "NetworkError", true])
@@ -337,6 +344,16 @@ describe("the embedder's charge", () => {
     const refused = await settled(refuse(400, "{}"))
     expect(bill.held).toBe(new TextEncoder().encode(body).length * price.input / 1_000_000)
     expect([bill.run, usage.run, cut.run, refused.run]).toEqual([0.0000012, 1000 * price.input / 1_000_000, bill.held, 0])
+  })
+
+  test("a malformed bill or count leaves valid vectors usable and settles the request at the hold", async () => {
+    for (const bad of [{ cost: -1 }, { cost: "-1" }, { prompt_tokens: -1 }, { total_tokens: 3.5 }]) {
+      const { fetch, sent } = fakeFetch((one) => embeddings(one, { prompt_tokens: 1, total_tokens: 1, ...bad }))
+      const run = await over(fetch, options(), embedded(["hello"]))
+      expect(run.outcome._tag).toBe("Success")
+      const bytes = new TextEncoder().encode(JSON.stringify(sent[0]!.body)).length
+      expect(run.totals).toEqual({ settled: bytes * price.input / 1_000_000, reserved: 0 })
+    }
   })
 })
 

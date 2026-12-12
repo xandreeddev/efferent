@@ -4,6 +4,12 @@ import { ModelSpendExceeded, SpendAmount, SpendCaps } from "@xandreed/core"
 const PerMillion = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 const Tokens = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
+/** Counts and bills shared by the chat and embedding wires. A gateway may encode its bill as text. */
+export const TokenCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const WireCount = Schema.optional(Schema.NullOr(TokenCount))
+const AmountText = Schema.Trimmed.check(Schema.isNonEmpty()).pipe(Schema.decodeTo(Schema.FiniteFromString), Schema.decodeTo(SpendAmount))
+export const WireCost = Schema.optional(Schema.NullOr(Schema.Union([SpendAmount, AmountText])))
+
 /**
  * What a model costs, in USD per million tokens: `input` and `output`, and the dearer or cheaper price of input
  * read from (`cacheRead`) or written to (`cacheWrite`) the provider's cache, each the input price when absent.
@@ -62,13 +68,14 @@ export type Reach = typeof Reach.Type
  * What a provider reported a call used, once the call's answer was whole: the tokens, in Effect AI's counts (`input`
  * holds the cached shares too), and what the provider billed for it, when it says (the gateway does).
  */
-export interface Reported {
-  readonly input: number
-  readonly output: number
-  readonly cacheRead: number
-  readonly cacheWrite: number
-  readonly billed: number | undefined
-}
+export const Reported = Schema.Struct({
+  input: TokenCount,
+  output: TokenCount,
+  cacheRead: TokenCount,
+  cacheWrite: TokenCount,
+  billed: Schema.UndefinedOr(SpendAmount),
+}).check(Schema.makeFilter((usage) => usage.cacheRead + usage.cacheWrite <= usage.input || "cached tokens exceed the input"))
+export type Reported = typeof Reported.Type
 
 /**
  * The key, in an `AiError` reason's metadata, under which a spend refusal is carried: Effect AI sets an `AiError`'s

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { compareDecisionTrials, decisionTrialOf, selectionMetrics } from "./decision-comparison.entity.functions.js"
 import { Trial } from "./domain/trial.entity.js"
+import { EvalId } from "./domain/identity.entity.js"
 import { Option, Schema } from "effect"
 import { DecisionCaseId, DecisionComparison } from "./decision-comparison.entity.js"
 import type { DecisionTrial } from "./decision-comparison.entity.js"
@@ -74,9 +75,31 @@ test("a trial that measured nothing has no latency, so it leaves the comparison'
 
 test("a row names the candidate, the task as its case, the family as its group, and keeps the latency and what was settled", () => {
   expect(decisionTrialOf(trial("completed", 0.004), { passed: false, quality: 0.5 })).toEqual(Option.some({
-    candidate: "next", caseId: DecisionCaseId.make("sum"), group: "sums", sample: 2, status: "completed",
+    candidate: "next", suiteId: EvalId.make("suite"), caseId: DecisionCaseId.make("sum"), group: "sums", sample: 2, status: "completed",
     passed: false, quality: 0.5, latencyMs: 250, costUsd: 0.004,
   }))
   // A trial that reserved nothing spent what is unknown, not zero.
   expect(Option.map(decisionTrialOf(trial("completed"), { passed: true }), (row) => [row.costUsd, row.quality])).toEqual(Option.some([null, null]))
+})
+
+test("the same task id and repetition in different suites never pair across suites", () => {
+  const task = trial("completed")
+  const projected = (candidate: string, suite: string, quality: number) => Option.getOrThrow(decisionTrialOf({
+    ...task, suiteId: EvalId.make(suite), candidate: { ...task.candidate, id: EvalId.make(candidate) },
+  }, { passed: quality === 1, quality }))
+  const rows = [projected("base", "a", 1), projected("base", "b", 0), projected("next", "b", 0), projected("next", "a", 1)]
+  for (const order of [rows, rows.toReversed()]) {
+    for (const report of compareDecisionTrials(order, "base")) {
+      expect([report.pairs, report.missingPairs, report.quality.mean, report.regressions]).toEqual([2, 0, 0, []])
+    }
+  }
+  const changed = compareDecisionTrials([...rows.slice(0, 3), projected("next", "a", 0)], "base")[1]!
+  expect([changed.quality.mean, changed.regressions]).toEqual([-0.5, [DecisionCaseId.make("a/sum")]])
+})
+
+test("an ambiguous key on either side cannot create a pair and disjoint missing cases count separately", () => {
+  const base = [row("base", "a"), row("base", "a"), row("base", "b"), row("base", "c")]
+  const next = [row("next", "a", { quality: 0, passed: false }), row("next", "b"), row("next", "b"), row("next", "d")]
+  const report = compareDecisionTrials([...base, ...next], "base")[1]!
+  expect([report.pairs, report.missingPairs, report.quality.mean, report.regressions]).toEqual([0, 6, null, []])
 })

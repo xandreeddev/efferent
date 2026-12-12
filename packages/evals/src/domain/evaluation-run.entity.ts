@@ -5,14 +5,13 @@ import { Gate } from "./suite.entity.js"
 import { RunSpend } from "./spend.entity.js"
 
 /**
- * A gate's verdict for one candidate; its grader, metric and mode are the gate's own, and so are `aggregate` and the
- * bounds it was held to (`minimum`, `maximum`, each present when the gate has a finite one), so a finding reads without its
- * suite. Runs recorded before they were written lack all three: the keys are optional, and such reports decode
- * unchanged.
+ * A gate's verdict for one candidate in one suite. It records the aggregation, finite bounds and reference
+ * review policy that decided the verdict. Earlier reports may lack those details and the suite id.
  *
  * @public
  */
 export const GateFinding = Schema.Struct({ candidate: EvalId, grader: Gate.fields.grader, metric: Gate.fields.metric, mode: Gate.fields.mode, passed: Schema.Boolean, measured: Schema.Int, value: Schema.OptionFromNullOr(Schema.Number), reason: Schema.String,
+  suiteId: Schema.optionalKey(EvalId), requiresReviewedReference: Schema.optionalKey(Gate.fields.requiresReviewedReference),
   aggregate: Schema.optionalKey(Gate.fields.aggregate), minimum: Schema.optionalKey(Schema.Finite), maximum: Schema.optionalKey(Schema.Finite) })
 /**
  * A run: its trials, gate findings and failures (trials that did not

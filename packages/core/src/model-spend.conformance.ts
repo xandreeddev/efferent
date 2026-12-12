@@ -1,6 +1,6 @@
 import { Effect, Result } from "effect"
 import type { Context, Scope } from "effect"
-import { expect, fail, show, unexpected } from "./conformance.entity.functions.js"
+import { expect, fail, refuses, show, unexpected } from "./conformance.entity.functions.js"
 import type { ConformanceCheck } from "./conformance.entity.js"
 import type { SpendCaps, SpendHold, SpendTotals } from "./model-spend.entity.js"
 import type { ModelSpend } from "./model-spend.port.js"
@@ -33,7 +33,8 @@ const over = (
  * holds nothing (`total-cap`); settling closes a hold at the observed cost, below or above what it held, and settled
  * spend counts toward the cap (`settle`); releasing settles nothing and frees the amount (`release`); closing a hold
  * again changes nothing (`repeat`); reservations made at once never pass a cap together (`concurrent`); with no cap,
- * anything is held (`uncapped`). Amounts are binary fractions, so a ledger may sum them as plain numbers.
+ * any valid amount is held (`uncapped`). A negative or nonfinite amount cannot be reserved or settled and leaves
+ * the ledger unchanged (`invalid-amount`). Valid amounts are binary fractions, so a ledger may sum them as plain numbers.
  *
  * @public
  */
@@ -101,9 +102,19 @@ export const modelSpendConformance = (subject: ModelSpendSubject): ReadonlyArray
     yield* expect("concurrent", held.length === 8 && new Set(held.map((hold) => hold.id)).size === 8 && totalsAre(totals, 0, 4),
       `${held.length} of 24 reservations made at once were held under a cap for 8, or two shared an id (${shown(totals)})`)
   })),
-  over(subject, "uncapped", "without a cap anything is held", (ledger) => Effect.gen(function* () {
+  over(subject, "uncapped", "without a cap any valid amount is held", (ledger) => Effect.gen(function* () {
     yield* ledger.reserve({ amount: 1_000_000, caps: {} })
     const totals = yield* ledger.totals
     yield* expect("uncapped", totalsAre(totals, 0, 1_000_000), `an uncapped reservation was not held as asked (${shown(totals)})`)
+  })),
+  over(subject, "invalid-amount", "an invalid amount leaves totals and open holds unchanged", (ledger) => Effect.gen(function* () {
+    const hold = yield* ledger.reserve({ amount: 1, caps: {} })
+    for (const amount of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      yield* refuses("invalid-amount", `reserve ${amount}`, ledger.reserve({ amount, caps: {} }), (error) => error._tag === "ModelSpendUnavailable")
+      yield* refuses("invalid-amount", `settle ${amount}`, ledger.settle(hold, amount), (error) => error._tag === "ModelSpendUnavailable")
+      yield* expect("invalid-amount", totalsAre(yield* ledger.totals, 0, 1), "an invalid amount changed the ledger")
+    }
+    yield* ledger.settle(hold, 0.5)
+    yield* expect("invalid-amount", totalsAre(yield* ledger.totals, 0.5, 0), "the open hold could no longer be settled")
   })),
 ]

@@ -46,6 +46,17 @@ export type Plan =
   /** Over the budget with nothing left to fold: the open turn alone does not fit. */
   | { readonly _tag: "Over"; readonly estimatedTokens: Tokens }
 
+/** A checkpoint may skip only records covered by a summary that the remaining suffix still contains. */
+export const latestSummary = (known: ReadonlyArray<StoredEvent>) => {
+  for (let i = known.length - 1; i >= 0; i--) {
+    const event = known[i]
+    if (event === undefined || event.message === undefined) continue
+    const data = dataOf(summarizedEvent, event)
+    if (Option.isSome(data)) return Option.some({ through: data.value.through, seq: event.seq, note: messageText(event.message) })
+  }
+  return Option.none<{ readonly through: Seq; readonly seq: Seq; readonly note: string }>()
+}
+
 /**
  * Plan a context from a journal as `SUMMARY_VOCABULARY` read it: the latest summary's note, then every message after it,
  * when that fits the budget. When it does not, fold every closed turn but the latest `keepTurns`, so the next
@@ -61,12 +72,8 @@ export const plan = (
   budgetTokens: Tokens,
   keepTurns: number,
   sent: (record: StoredEvent) => Option.Option<Message> = messageOf,
+  latest = latestSummary(known),
 ): Plan => {
-  const latest = known.reduceRight<Option.Option<{ readonly through: Seq; readonly note: string }>>(
-    (found, event) => Option.isSome(found) ? found : Option.flatMap(dataOf(summarizedEvent, event), (data) =>
-      Option.map(Option.fromNullishOr(event.message), (message) => ({ through: data.through, note: messageText(message) }))),
-    Option.none(),
-  )
   const through = Option.match(latest, { onNone: () => 0, onSome: (summary) => summary.through })
   const note: ReadonlyArray<Message> = Option.match(latest, { onNone: () => [], onSome: (summary) => [{ _tag: "User", text: summary.note }] })
   const noteTokens = note.reduce((sum, message) => sum + estimateTokens(messageText(message)), 0)

@@ -154,6 +154,13 @@ describe("the Anthropic provider", () => {
     expect(runs.every((run) => run.totals.reserved === 0)).toBe(true)
   })
 
+  test("a stalled error body cannot hold a streamed call open", async () => {
+    const refused = () => new Response(new ReadableStream(), { status: 429, headers: { "content-type": "application/json" } })
+    const run = await over(fakeFetch(refused).fetch, options(priced, { timeouts: { idle: "20 millis" } }), streamed.pipe(Effect.timeout("2 seconds")))
+    expect(failureOf(run.outcome)).toEqual(["RateLimitError", true])
+    expect(run.totals).toEqual({ settled: 0, reserved: 0 })
+  })
+
   test("a stream cut after it started settles at the hold", async () => {
     const cut = sse([start({ input_tokens: 20, output_tokens: 1 }), ...textBlock(["12"]).slice(0, 2)])
     const run = await over(fakeFetch(stream(cut)).fetch, options(priced), streamed)

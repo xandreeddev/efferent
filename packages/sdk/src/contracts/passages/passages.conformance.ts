@@ -179,6 +179,19 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
     const kept = yield* store.matching(ana, "lines", { limit: 10 })
     yield* expect("places", kept.length === 2, `after the refused puts, the source holds ${show(placed(kept))}`)
   }).pipe(unexpected("places"))],
+  ["hybrid", "both rankings describe the same passages and respect the owner's search", (store) => Effect.gen(function* () {
+    const doc = source("doc")
+    yield* putNow(store, ana, doc, MODEL, [passage("alpha"), passage("beta", [0, 1, 0], 6)])
+    yield* putNow(store, ana, source("another"), MODEL, [passage("beta alpha")])
+    yield* putNow(store, bruno, doc, MODEL, [passage("beta alpha")])
+    const search = { limit: 1, sources: [doc] }
+    const { meaning, words } = yield* store.hybrid(ana, MODEL, [1, 0, 0], "beta", search)
+    yield* expect("hybrid", meaning.length === 1 && meaning[0]?.text === "alpha" && words.length === 1 && words[0]?.text === "beta" && words[0].offset === 6,
+      `the lists for one document gave ${show(meaning)} and ${show(words)}`)
+    const both = yield* store.hybrid(ana, MODEL, [0, 1, 0], "beta", search)
+    yield* expect("hybrid", both.meaning[0]?.text === "beta" && both.words[0]?.text === "beta" && both.meaning[0].place === both.words[0].place,
+      `the same passage in both lists gave ${show(both)}`)
+  }).pipe(unexpected("hybrid"))],
 ]
 
 /**
@@ -196,7 +209,8 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
  * keeping nothing (`generation`); a found passage says where it sits in its source's text, its offset and length as it
  * was put (a length given back as it was put, never counted from the text), by meaning and by words, and a passage
  * that sits nowhere (a negative or fractional offset, a length of 0, either past `PASSAGE_PLACE_LIMIT`) is refused
- * (`places`, ADR 0049). The words are ASCII letters, and no check pins a words' score beyond its order of more
+ * (`places`, ADR 0049). Both rankings agree on the document searched (`hybrid`).
+ * The words are ASCII letters, and no check pins a words' score beyond its order of more
  * and fewer.
  *
  * @public

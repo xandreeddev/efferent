@@ -174,6 +174,47 @@ describe("the Postgres journal", () => {
     expect(await failedChecks(checks)).toEqual([])
   }, 60_000)
 
+  test.skipIf(off)("a page keeps the owner, last place and records of one snapshot across reuse of the session id", async () => {
+    const result = await run(Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const storage = yield* storageIn(schema)
+      const sql = Context.get(yield* Layer.build(client()), SqlClient.SqlClient)
+      yield* storage.create(header)
+      yield* storage.append(header.id, Seq.make(0), turn, stored(noted, "first"))
+      yield* storage.append(header.id, Seq.make(1), turn, stored(noted, "second"))
+      // Pause the reader inside the statement that sees the original header. The writer can
+      // replace the session in the meantime, before any subsequent statement gets its snapshot.
+      const sessions = sql(`${schema}.sessions`)
+      const headers = sql(`${schema}.headers`)
+      const events = sql(`${schema}.events`)
+      yield* sql`ALTER TABLE ${sessions} RENAME TO headers`
+      yield* sql`CREATE VIEW ${sessions} AS SELECT s.id, s.header FROM ${headers} s
+        CROSS JOIN LATERAL pg_advisory_xact_lock(s.tableoid::int, hashtext(s.id))`
+      const page = storage.read(header.id, Seq.make(1), { limit: 1 }).pipe(
+        Effect.map(({ header, last, events }) => [header.owner, last, events[0]?.data]),
+      )
+      const go = yield* Deferred.make<void>()
+      const reading = yield* Effect.forkScoped(Effect.andThen(Deferred.await(go), page))
+      yield* sql.withTransaction(Effect.gen(function* () {
+        yield* sql`SELECT pg_advisory_xact_lock(tableoid::int, hashtext(id)) FROM ${headers}`
+        yield* Deferred.succeed(go, undefined)
+        yield* onDatabase((other) => other`SELECT 1 FROM pg_stat_activity
+          WHERE wait_event = 'advisory' AND position(${schema} in query) > 0`.pipe(
+          Effect.repeat({ until: (rows) => rows.length > 0, schedule: Schedule.spaced("20 millis") }),
+          Effect.timeout("5 seconds"),
+        ))
+        const next = JSON.stringify({ ...header, owner: "another" })
+        const event = yield* encodeEvent({ seq: Seq.make(1), at: 1, turn, ...stored(noted, "replacement") })
+        yield* sql`DELETE FROM ${events} WHERE session = ${header.id}`
+        yield* sql`DELETE FROM ${headers} WHERE id = ${header.id}`
+        yield* sql`INSERT INTO ${headers} (id, header) VALUES (${header.id}, ${next})`
+        yield* sql`INSERT INTO ${events} (session, seq, event) VALUES (${header.id}, 1, ${event})`
+      }))
+      return [yield* Fiber.join(reading), yield* page]
+    }))
+    expect<unknown>(result).toEqual([["learner", 2, "first"], ["another", 1, "replacement"]])
+  }, 30_000)
+
   test.skipIf(off)("stamps an append with the database's clock, which its now reads, whatever the writer's clock says (ADR 0043)", async () => {
     // The writer's Effect clock is a test clock, pinned at 0: an append stamped by it would say 1970.
     const result = await run(Effect.gen(function* () {

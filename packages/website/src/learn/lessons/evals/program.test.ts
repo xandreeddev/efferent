@@ -14,7 +14,7 @@ import { Effect, Layer, Option, Schema } from "effect"
 import type { LanguageModel } from "effect/ai"
 import { scriptedModel } from "@xandreed/sdk"
 import type { ModelScript } from "@xandreed/sdk"
-import { DecisionComparison, EvaluationRun, Trial } from "@xandreed/evals"
+import { compareDecisionTrials, DecisionComparison, type DecisionTrial, EvalId, EvaluationRun, Trial } from "@xandreed/evals"
 import { wilsonInterval } from "@xandreed/evals/stats"
 import { formatRegion } from "../../format.ts"
 import { applyExperiment } from "../../lesson.ts"
@@ -248,12 +248,32 @@ describe("lesson 13's displayed program", () => {
     expect(run.heard).toHaveLength(160)
     expect([run.passes("echo"), run.passes("broken")]).toEqual([20, 0])
     expect(run.gates).toEqual([["echo", "answer@1", true, 1, "Passed"], ["broken", "answer@1", false, 0, "Outside threshold"]])
+    expect(run.outcome.comparison.map((one) => [one.pairs, one.missingPairs])).toEqual([[20, 0], [20, 0]])
+    expect(run.outcome.runs.flatMap((one) => one.gates.map((gate) => [String(gate.suiteId), gate.requiresReviewedReference]))).toEqual([["lesson", true], ["lesson", true]])
     expect<unknown>(run.comparison).toEqual([["echo", 20, 20, []], ["broken", 0, 20, ["sum", "product", "meeting", "keys"]]])
     expect(run.reasons("echo", "sum")).toEqual(['answer: the answer holds "5"', 'tool: it called calculator({"a":2,"op":"+","b":3})'])
     expect(run.reasons("broken", "sum")).toEqual(['answer: the answer does not hold "5"', 'tool: it called no tool, not calculator({"a":2,"op":"+","b":3})'])
     expect(run.reasons("broken", "meeting")).toEqual(['answer: the answer does not hold "Tuesday"', "tool: it called no tool"])
     // Five of five, and none of five, leave these intervals: the eval package's statistics.
     expect([wilsonInterval(5, 5), wilsonInterval(0, 5)].map(({ low, high }) => [Number(low.toFixed(2)), high === 1 ? 1 : Number(high.toFixed(2))])).toEqual([[0.57, 1], [0, 0.43]])
+  }, 60_000)
+
+  test("sum sample 2 pairs only once and only within its suite", async () => {
+    const at = write("pairs")
+    const { rowOf }: { readonly rowOf: (trial: Trial) => Option.Option<DecisionTrial> } = await import(new URL("./runnable.ts", at).href)
+    const run = await ran(at, { echo: ECHO_LIKE, broken: [says("I cannot say.")] })
+    const rows = run.outcome.runs.flatMap((one) => one.trials.flatMap((trial) => Option.toArray(rowOf(trial))))
+    const sum = rows.filter((one) => one.caseId === "sum" && one.sample === 2)
+    expect(sum.map((one) => [one.candidate, one.suiteId])).toEqual([["echo", "lesson"], ["broken", "lesson"]])
+    const result = (other: ReadonlyArray<DecisionTrial>) => {
+      const compared = compareDecisionTrials([sum[0]!, ...other], "echo")[1]!
+      return [compared.pairs, compared.missingPairs, compared.regressions.map(String)]
+    }
+    const broken = sum[1]!
+    expect(result([broken])).toEqual([1, 0, ["sum"]])
+    expect(result([{ ...broken, suiteId: EvalId.make("other") }])).toEqual([0, 2, []])
+    expect(result([{ ...broken, sample: 3 }])).toEqual([0, 2, []])
+    expect(result([broken, broken])).toEqual([0, 2, []])
   }, 60_000)
 
   test("a script that repeats the message fails the text tasks, whose message holds the answer: the grader of the answer refuses a copy", async () => {

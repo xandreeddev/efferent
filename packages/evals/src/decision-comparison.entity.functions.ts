@@ -25,22 +25,32 @@ export const selectionMetrics = (rows: ReadonlyArray<SelectionObservation>) => {
     brier: mean(categorical.map((r) => Object.entries(r.probabilities).reduce((sum, [id, probability]) => sum + (probability - Number(id === (r.acceptable[0] ?? "abstain"))) ** 2, 0))),
   }
 }
-/** Matching keys include repetition. Missing pairs are counted, never treated as ties.
+const pairKey = (row: DecisionTrial) => JSON.stringify([row.suiteId, row.caseId, row.sample])
+
+/** Match by suite, case and repetition. A duplicate on either side makes the key ambiguous.
+ * Count missing and ambiguous pairs by key, including cases found on only one side.
  * Bootstrap units are scenario groups, so translations and repetitions stay together.
  *
  * @public
  */
 export const compareDecisionTrials = (rows: ReadonlyArray<DecisionTrial>, baseline: string): ReadonlyArray<DecisionComparison> => {
-  const base = rows.filter((r) => r.candidate === baseline)
-  return [...new Set(rows.map((r) => r.candidate))].map((candidate) => {
-    const current = rows.filter((r) => r.candidate === candidate)
-    const pairs = current.flatMap((r) => {
-      const b = base.find((v) => v.caseId === r.caseId && v.sample === r.sample)
-      return b ? [{ b, r }] : []
-    })
+  const candidates = Map.groupBy(rows, (row) => row.candidate)
+  const base = Map.groupBy(candidates.get(baseline) ?? [], pairKey)
+  const multiSuite = new Set(rows.map((row) => row.suiteId)).size > 1
+  return Array.from(candidates, ([candidate, current]) => {
+    const compared = Map.groupBy(current, pairKey)
+    const pairs: Array<{ b: DecisionTrial; r: DecisionTrial }> = []
+    let missingPairs = 0
+    for (const key of new Set([...compared.keys(), ...base.keys()])) {
+      const observed = compared.get(key) ?? []
+      const reference = base.get(key) ?? []
+      if (observed.length === 1 && reference.length === 1) pairs.push({ b: reference[0]!, r: observed[0]! })
+      else missingPairs += Math.max(observed.length, reference.length)
+    }
     const deltas = (field: "quality" | "latencyMs" | "costUsd"): DecisionDelta => {
       const valid = pairs.filter(({ b, r }) => b.status !== "infrastructure" && r.status !== "infrastructure" && b[field] !== null && r[field] !== null)
-      const groups = [...new Set(valid.map(({ r }) => r.group))].map((group) => mean(valid.filter(({ r }) => r.group === group).map(({ b, r }) => (r[field] ?? 0) - (b[field] ?? 0))) ?? 0)
+      const groups = Array.from(Map.groupBy(valid, ({ r }) => r.group).values(), (group) =>
+        mean(group.map(({ b, r }) => (r[field] ?? 0) - (b[field] ?? 0))) ?? 0)
       const draws = groups.length < 2 ? [] : Array.from({ length: 1000 }, (_, n) => mean(Array.from({ length: groups.length }, (_, k) => groups[sampleIndex(n, k, groups.length)] ?? 0)) ?? 0)
       return { pairs: valid.length, groups: groups.length, mean: mean(groups), low: quantile(draws, .025), high: quantile(draws, .975) }
     }
@@ -48,19 +58,20 @@ export const compareDecisionTrials = (rows: ReadonlyArray<DecisionTrial>, baseli
     const successes = current.filter((r) => r.status === "completed" && r.passed).length
     return {
       candidate, attempts: current.length, successes, infrastructure: current.filter((r) => r.status === "infrastructure").length,
-      pairs: pairs.length, missingPairs: Math.max(base.length, current.length) - pairs.length,
+      pairs: pairs.length, missingPairs,
       measuredCostCalls: costs.length,
       costPerSuccess: costs.length === current.length && successes > 0 ? costs.reduce((a, b) => a + b, 0) / successes : null,
       p50Ms: quantile(current.flatMap((r) => r.latencyMs === null ? [] : [r.latencyMs]), .5),
       p95Ms: quantile(current.flatMap((r) => r.latencyMs === null ? [] : [r.latencyMs]), .95),
       quality: deltas("quality"), latency: deltas("latencyMs"), cost: deltas("costUsd"),
-      regressions: pairs.filter(({ b, r }) => b.passed && !r.passed && r.status !== "infrastructure").map(({ r }) => r.caseId),
+      regressions: pairs.filter(({ b, r }) => b.status !== "infrastructure" && b.passed && !r.passed && r.status !== "infrastructure")
+        .map(({ r }) => multiSuite && r.suiteId !== undefined ? DecisionCaseId.make(`${r.suiteId}/${r.caseId}`) : r.caseId),
     }
   })
 }
 
 /**
- * A trial as `compareDecisionTrials` reads it: its candidate, its task (the case) and the task's family (the group),
+ * A trial as `compareDecisionTrials` reads it: its candidate, suite, task (the case) and task family (the group),
  * its sample, how it ended, whether it passed, how long it took and what it settled. Whether it passed is the
  * caller's to say (`passed`): which grade decides is a suite's choice, not the trial's. A trial that completed is
  * `completed`; one that ended in an error, was cancelled or was skipped by the run's spend budget measured nothing
@@ -76,6 +87,7 @@ export const compareDecisionTrials = (rows: ReadonlyArray<DecisionTrial>, baseli
 export const decisionTrialOf = (trial: Trial, options: { readonly passed: boolean; readonly quality?: number }): Option.Option<DecisionTrial> =>
   trial.status === "running" ? Option.none() : Option.some({
     candidate: trial.candidate.id,
+    suiteId: trial.suiteId,
     caseId: DecisionCaseId.make(trial.task.id),
     group: trial.task.family,
     sample: trial.sample,

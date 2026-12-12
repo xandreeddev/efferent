@@ -8,7 +8,7 @@ import { kernel, Sessions } from "@xandreed/core"
 import { callTool, inProcessJournal, sessions } from "@xandreed/sdk"
 import { cacheKeyOf, DEFAULT_GATEWAY_MODEL, failureOf, gatewayChoice, loadGateway } from "./gateway.ts"
 import type { Fetch } from "./gateway.ts"
-import { chunkOf, endReading, GATEWAY_URL, readChunk, startReading, wireMessages, wireTools } from "./gateway-wire.ts"
+import { chunkOf, costOf, endReading, GATEWAY_URL, readChunk, startReading, wireMessages, wireTools } from "./gateway-wire.ts"
 
 const sse = (chunks: ReadonlyArray<unknown>) => `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`
 const delta = (d: unknown, finish: string | null = null) => ({ choices: [{ delta: d, finish_reason: finish }] })
@@ -118,6 +118,27 @@ describe("the gateway model", () => {
     expect(parts.flatMap((part) => (part.type === "tool-call" ? [[part.id, part.params]] : []))).toEqual([["call-a", { a: 2, op: "+", b: 3 }], ["call-b", { a: 4, op: "*", b: 5 }]])
   })
 
+  test("a bill sent as text keeps the last words, finish and counts", async () => {
+    const chunk = { ...delta({ content: "Done." }, "stop"), usage: { ...usage, cost: "0.0002205" } }
+    const parts = await partsOf(fakeFetch(200, sse([chunk])).fetchFn)
+    expect(parts.flatMap((part) => part.type === "text-delta" ? [part.delta] : [])).toEqual(["Done."])
+    expect(parts.at(-1)).toMatchObject({ type: "finish", reason: "stop", usage: { inputTokens: { total: 411 }, outputTokens: { total: 81 } } })
+    const read = readChunk(startReading, Option.getOrThrow(chunkOf(JSON.stringify(chunk))))
+    expect(costOf(read.reading)).toEqual(Option.some(0.0002205))
+  })
+
+  test("an invalid final report clears partial counts and keeps the answer", async () => {
+    for (const invalid of [
+      { cost: "-1" }, { cost: -1 }, { cost: "1e9999" }, { cost: "" }, { completion_tokens: -1 }, { prompt_tokens: 0.5 },
+      { prompt_tokens_details: { cached_tokens: 412 } }, { completion_tokens_details: { reasoning_tokens: 82 } },
+    ]) {
+      const last = { ...delta({ content: "Done." }, "stop"), usage: { ...usage, ...invalid } }
+      const parts = await partsOf(fakeFetch(200, sse([{ choices: [], usage }, last])).fetchFn)
+      expect(parts.flatMap((part) => part.type === "text-delta" ? [part.delta] : [])).toEqual(["Done."])
+      expect(parts.flatMap((part) => part.type === "finish" ? [part.usage] : [])).toEqual([{ inputTokens: {}, outputTokens: {} }])
+    }
+  })
+
   test("the requests of one conversation share a cache key, and another conversation's differs", () => {
     const one = { messages: [{ role: "system", content: "s" }, { role: "user", content: "first" }] }
     expect(cacheKeyOf({ messages: [...one.messages, { role: "assistant", content: "later" }] })).toBe(cacheKeyOf(one))
@@ -144,6 +165,34 @@ describe("the gateway model", () => {
     const error = exit._tag === "Failure" ? exit.cause.reasons.find((reason) => reason._tag === "Fail") : undefined
     return error !== undefined && error._tag === "Fail" && AiError.isAiError(error.error) ? [error.error.reason._tag, error.error.isRetryable, error.error.message] : ["none"]
   }
+
+  test("a stalled rate limit or oversized server error cancels its body and keeps its status", async () => {
+    for (const status of [429, 503]) {
+      let cancelled = false
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("partial"))
+          if (status === 503) controller.enqueue(new Uint8Array(16 * 1024))
+        },
+        // A reader without a byte limit would finish the 503 body and use its text.
+        pull(controller) { if (status === 503) controller.close() },
+        cancel() { cancelled = true },
+      }, { highWaterMark: 0 })
+      const failure = await endedWith(async () => new Response(body, { status }))
+      const expected = failureOf(status, "")
+      expect(failure).toEqual([expected.reason._tag, expected.isRetryable, expected.message])
+      expect(cancelled).toBe(true)
+      expect(body.locked).toBe(false)
+    }
+  })
+
+  test("a short explanation is kept, a broken error stream falls back to the HTTP status", async () => {
+    expect((await endedWith(fakeFetch(503, "busy").fetchFn))[2]).toBe(failureOf(503, "busy").message)
+    const full = "x".repeat(16 * 1024)
+    expect((await endedWith(fakeFetch(503, full).fetchFn))[2]).toBe(failureOf(503, full).message)
+    const broken = new ReadableStream({ start(controller) { controller.error(new Error("lost")) } })
+    expect((await endedWith(async () => new Response(broken, { status: 401 })))[2]).toBe(failureOf(401, "").message)
+  })
 
   test("a provider that fails part way, a connection that ends early, and an answer cut before any word each fail in words", async () => {
     const partWay = `data: ${JSON.stringify(delta({ content: "12" }))}\n\ndata: {"error":{"message":"upstream reset"}}\n\n`

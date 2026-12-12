@@ -1,5 +1,5 @@
-import { Effect, Layer, Match } from "effect"
-import type { Option } from "effect"
+import { Effect, Layer, Match, Option } from "effect"
+import { checkpoints } from "../../contracts/checkpoint.usecase.js"
 import { messageOf, readJournal } from "@xandreed/core"
 import type { Message, OpenSession, StoredEvent } from "@xandreed/core"
 import { budgetOf, estimateTokens, paired, promptMessage } from "../../contracts/memory/memory.entity.functions.js"
@@ -11,7 +11,7 @@ import { SummaryFailed } from "../../contracts/summary/summarizer.entity.js"
 import { Summarizer } from "../../contracts/summary/summarizer.port.js"
 import { CurrentTurn } from "../../contracts/turn/current-turn.port.js"
 import { runningTurn } from "../../contracts/turn/running-turn.entity.functions.js"
-import { plan, SUMMARY_VOCABULARY, summarized, summaryNote } from "./summary.entity.functions.js"
+import { latestSummary, plan, SUMMARY_VOCABULARY, summarized, summaryNote } from "./summary.entity.functions.js"
 import type { SummaryOptions } from "./summary.entity.js"
 
 /**
@@ -47,10 +47,21 @@ const summaryMemoryOver = (options: SummaryOptions, sent: (record: StoredEvent) 
   const budget = yield* Effect.fromResult(budgetOf(options.budgetTokens))
   const keepTurns = options.keepTurns ?? 1
 
-  const planned = (session: OpenSession) => Effect.map(
-    Effect.flatMap(session.journal, (journal) => Effect.fromResult(readJournal(SUMMARY_VOCABULARY)(journal))),
-    (known) => plan(known, session.turn, budget, keepTurns, sent),
-  )
+  const read = yield* checkpoints<void>()
+  const decode = readJournal(SUMMARY_VOCABULARY)
+  const planned = Effect.fnUntraced(function* (session: OpenSession) {
+    const full = Effect.flatMap(session.journal, (journal) => Effect.fromResult(decode(journal)))
+    if (session.journal.readFrom === undefined) return plan(yield* full, session.turn, budget, keepTurns, sent)
+    const { journal, prefix, remember } = yield* read(session.id, session.journal.readFrom)
+    const known = yield* Effect.fromResult(decode(journal.events))
+    const latest = latestSummary(known)
+    // A hand-written summary can move the cut backwards. Rebuild before using earlier messages.
+    if (Option.isSome(prefix) && (Option.isNone(latest) || latest.value.through < prefix.value.through)) {
+      return plan(yield* full, session.turn, budget, keepTurns, sent)
+    }
+    if (Option.isSome(latest) && latest.value.through < latest.value.seq) yield* remember(latest.value.through, undefined)
+    return plan(known, session.turn, budget, keepTurns, sent, latest)
+  })
   const over = (estimatedTokens: number, why = "with nothing more to fold") => new OverBudget({
     estimatedTokens: OverBudget.fields.estimatedTokens.make(estimatedTokens),
     budgetTokens: budget,

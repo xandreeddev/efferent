@@ -277,7 +277,7 @@ describe("lesson 19 on the page (the kernel, Echo, the stand-in for Jev)", () =>
     const { check } = await page(twice)
     const { ran, last } = await check(twice)
     expect(Result.isSuccess(ran) && Exit.isSuccess(ran.success)).toBe(true)
-    expect(last?.status).toBe('The check did not run to the end: Evaluation app refused (3 violations): duplicate-id at runnables.1.definition.id: runnable id "text.subject" is used more than once; duplicate-id at graders.1.definition.id: grader id "text.agreement" is used more than once; duplicate-id at projections.1.definition.id: projection id "text.agreement" is used more than once')
+    expect(last?.status).toBe('The check did not run to the end: Evaluation app refused (5 violations): duplicate-id at calibrations.1.suite.id: suite id "text" is used more than once; duplicate-id at calibrations.1.id: calibration id "text" is used more than once; duplicate-id at runnables.1.definition.id: runnable id "text.subject" is used more than once; duplicate-id at graders.1.definition.id: grader id "text.agreement" is used more than once; duplicate-id at projections.1.definition.id: projection id "text.agreement" is used more than once')
   })
 
   test("the lesson's files, experiments and buttons", () => {

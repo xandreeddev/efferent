@@ -25,6 +25,9 @@ const capless = changed((ledger) => ({ reserve: (request) => ledger.reserve({ ..
 /** A ledger whose settlement counts nothing: a settled hold is released. */
 const unsettled = changed((ledger) => ({ settle: (hold) => ledger.release(hold) }))
 
+/** A ledger that silently treats an invalid bill as a free call. */
+const freeOnError = changed((ledger) => ({ settle: (hold, cost) => ledger.settle(hold, cost >= 0 ? cost : 0) }))
+
 /** A ledger with a ceiling of its own: it refuses any reservation over 100, whatever the request's caps say. */
 const ceiling = changed((ledger) => ({ reserve: (request) => ledger.reserve({ ...request, caps: { total: Math.min(request.caps.total ?? 100, 100) } }) }))
 
@@ -108,7 +111,7 @@ const failedChecks = (subject: ModelSpendSubject) => Effect.runPromise(Effect.fo
 
 describe("the model spend kit", () => {
   test("its checks have the ids its doc comment lists, in that order", () => {
-    expect(modelSpendConformance(honest).map((check) => check.id)).toEqual(["reserve", "total-cap", "settle", "release", "repeat", "concurrent", "uncapped"])
+    expect(modelSpendConformance(honest).map((check) => check.id)).toEqual(["reserve", "total-cap", "settle", "release", "repeat", "concurrent", "uncapped", "invalid-amount"])
   })
 
   test("the ledger kept in memory passes every check", async () => {
@@ -123,8 +126,12 @@ describe("the model spend kit", () => {
     expect(await failedChecks(ceiling)).toEqual(["uncapped"])
   })
 
-  test("a ledger whose settlement counts nothing fails the checks of a settlement and of a repeat", async () => {
-    expect(await failedChecks(unsettled)).toEqual(["repeat", "settle"])
+  test("a ledger whose settlement counts nothing also accepts invalid bills", async () => {
+    expect(await failedChecks(unsettled)).toEqual(["invalid-amount", "repeat", "settle"])
+  })
+
+  test("an invalid bill cannot close a hold as if the call were free", async () => {
+    expect(await failedChecks(freeOnError)).toEqual(["invalid-amount"])
   })
 
   test("a ledger whose release settles what was held fails the checks of a release and of a repeat", async () => {
@@ -135,12 +142,37 @@ describe("the model spend kit", () => {
     expect(await failedChecks(repeating)).toEqual(["repeat"])
   })
 
-  test("a ledger whose reservation is no single step fails the check of reservations made at once", async () => {
-    expect(await failedChecks(racy)).toEqual(["concurrent"])
+  test("a racy ledger also accepts invalid amounts", async () => {
+    expect(await failedChecks(racy)).toEqual(["concurrent", "invalid-amount"])
   })
 
   // Its repeat check passes: closing either of its two holds of one amount closes both, which leaves the same totals.
-  test("a ledger whose holds of one amount share an id fails the checks of a reservation and of reservations made at once", async () => {
-    expect(await failedChecks(byAmount)).toEqual(["concurrent", "reserve"])
+  test("a ledger naming holds by their amount accepts invalid amounts and collides on equal ones", async () => {
+    expect(await failedChecks(byAmount)).toEqual(["concurrent", "invalid-amount", "reserve"])
   })
+})
+
+test("the ledger refuses invalid caps and arithmetic overflow without poisoning later reservations", async () => {
+  const result = await Effect.runPromise(Effect.gen(function* () {
+    const ledger = yield* makeModelSpendMemory
+    for (const total of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect((yield* Effect.result(ledger.reserve({ amount: 1, caps: { total } })))._tag).toBe("Failure")
+    }
+    const large = yield* ledger.reserve({ amount: Number.MAX_VALUE, caps: {} })
+    expect((yield* Effect.result(ledger.reserve({ amount: Number.MAX_VALUE, caps: {} })))._tag).toBe("Failure")
+    yield* ledger.settle(large, Number.MAX_VALUE)
+    const small = yield* ledger.reserve({ amount: 1, caps: {} })
+    expect((yield* Effect.result(ledger.settle(small, Number.MAX_VALUE)))._tag).toBe("Failure")
+    return yield* ledger.totals
+  }))
+  expect(result).toEqual({ settled: Number.MAX_VALUE, reserved: 1 })
+})
+
+test("mutating a returned hold cannot increase the ledger's available budget", async () => {
+  const ledger = await Effect.runPromise(makeModelSpendMemory)
+  const caps = { total: 1 }
+  const hold = await Effect.runPromise(ledger.reserve({ amount: 1, caps }))
+  Object.assign(hold, { amount: -1 })
+  expect(await Effect.runPromise(ledger.totals)).toEqual({ settled: 0, reserved: 1 })
+  expect((await Effect.runPromise(Effect.result(ledger.reserve({ amount: 1, caps }))))._tag).toBe("Failure")
 })

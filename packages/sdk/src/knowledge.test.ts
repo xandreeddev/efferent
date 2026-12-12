@@ -329,6 +329,84 @@ describe("knowledge kept by a curator", () => {
     expect(tries.states).toEqual(["Curated"])
   })
 
+  test.each(["reply", "failure"])("a retry in another process takes over the same failed attempt, rejecting an earlier worker's %s", async (finish) => {
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const session = yield* knowledgeSession
+      const source = SourceId.make("s1")
+      const fail = Effect.fail(new CurationFailed({ message: "offline" }))
+      const reply = Effect.succeed(REPLIES.s1 ?? "{}")
+      yield* curate(session, { said: [{ by: "user", text: "My friend Ana Silva lives in Porto." }], at: MONDAY })
+        .pipe(Effect.provideService(Curator, { curate: () => fail }))
+      const retry = (answer: Effect.Effect<string, CurationFailed>) => Effect.gen(function* () {
+        const asked = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const call = Effect.andThen(Deferred.succeed(asked, undefined), Effect.andThen(Deferred.await(release), answer))
+        const fiber = yield* Effect.forkChild(curateAgain(session, source, { review: false }).pipe(
+          Effect.provideService(Curator, { curate: () => call }),
+          Effect.provide(sessions()),
+        ))
+        yield* Deferred.await(asked)
+        return Effect.andThen(Deferred.succeed(release, undefined), Fiber.join(fiber))
+      })
+      const older = yield* retry(finish === "reply" ? reply : fail)
+      const newer = yield* retry(reply)
+      // The superseded worker finishes first, while no completion record exists yet.
+      const lost = yield* older
+      const interim = yield* knowledgeJournal
+      const won = yield* newer
+      const events = yield* knowledgeJournal
+      return {
+        lost: Option.map(lost, (one) => [one.attempt, one._tag === "Failed" ? one.reason : one._tag]),
+        interim: knowledgeOf(interim).sources.map((one) => one.state),
+        won: Option.map(won, (one) => [one.attempt, one._tag]),
+        memories: knowledgeOf(events).memories.map((one) => one.text),
+        completions: events.filter((one) => one.name === curatedEvent.name).length,
+      }
+    }).pipe(Effect.provide(store()), Effect.timeout("5 seconds"), Effect.orDie))
+    expect(result).toEqual({
+      lost: Option.some([2, NOT_CURATED.superseded]),
+      interim: [{ _tag: "Failed", attempts: 1, reason: NOT_CURATED.call }],
+      won: Option.some([2, "Curated"]),
+      memories: ["Ana Silva lives in Porto.", "Ana Silva is the user's friend."],
+      completions: 1,
+    })
+  })
+
+  test("a retry that finishes while the original is running and another retry is screening is the only one to commit", async () => {
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const session = yield* knowledgeSession
+      const source = SourceId.make("s1")
+      const asked = yield* Deferred.make<void>()
+      const screening = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const hold = (started: Deferred.Deferred<void>) => Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(release))
+      const original = yield* Effect.forkChild(curate(session, { said: [{ by: "user", text: "My friend Ana Silva lives in Porto." }], at: MONDAY }, { review: false })
+        .pipe(Effect.provideService(Curator, { curate: () => Effect.as(hold(asked), REPLIES.s1 ?? "{}") })))
+      yield* Deferred.await(asked)
+      const slow = yield* Effect.forkChild(curateAgain(session, source, { screen: (given) => Effect.as(hold(screening), Option.some(given)) })
+        .pipe(Effect.provideService(Curator, { curate: () => Effect.die("a stale screen asked the curator") })))
+      yield* Deferred.await(screening)
+      const winner = yield* curateAgain(session, source, { review: false })
+      yield* Deferred.succeed(release, undefined)
+      const first = yield* Fiber.join(original)
+      const screened = yield* Fiber.join(slow)
+      const events = yield* knowledgeJournal
+      return {
+        winner: Option.map(winner, (one) => one._tag),
+        first: first._tag === "Failed" ? first.reason : first._tag,
+        screened: Option.map(screened, (one) => one._tag === "Failed" ? one.reason : one._tag),
+        records: events.filter((event) => event.name.startsWith("plugin.knowledge.")).map((event) => String(event.name)),
+      }
+    }).pipe(Effect.provide(scripted().layer.pipe(Layer.provideMerge(store()))), Effect.timeout("5 seconds"), Effect.orDie))
+    expect(result).toEqual({
+      winner: Option.some("Curated"),
+      first: NOT_CURATED.superseded,
+      screened: Option.some(NOT_CURATED.superseded),
+      records: ["plugin.knowledge.source", "plugin.knowledge.retried", "plugin.knowledge.entity", "plugin.knowledge.entity",
+        "plugin.knowledge.memory", "plugin.knowledge.memory", "plugin.knowledge.curated"],
+    })
+  })
+
   test("a curation waits while another turn holds the knowledge session, and keeps the source once it is free", async () => {
     const curator = scripted()
     const outcome = await Effect.runPromise(Effect.gen(function* () {

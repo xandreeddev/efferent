@@ -9,7 +9,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Context, Deferred, Effect, Fiber, Layer, Ref } from "effect"
 import type { LanguageModel } from "effect/ai"
-import { JournalStorage, journalStorageConformance } from "@xandreed/core"
+import { JournalStorage, journalStorageConformance, Seq } from "@xandreed/core"
 import type { ConformanceCheck } from "@xandreed/core"
 import { scriptedModel, webStorageJournal } from "@xandreed/sdk"
 import type { KeyValueStore } from "@xandreed/sdk"
@@ -187,7 +187,13 @@ describe("lesson 7's displayed program", () => {
     const read = (make: Layer.Layer<JournalStorage>) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const journals = Context.get(yield* Layer.build(make), JournalStorage)
       const [header] = yield* journals.list
-      return header === undefined ? [] : (yield* journals.read(header.id)).events
+      if (header === undefined) return []
+      const all = yield* journals.read(header.id)
+      const fromTwo = yield* journals.read(header.id, Seq.make(2), { limit: 1, checkpoint: true })
+      expect(fromTwo.events.map((event) => Number(event.seq))).toEqual([2, 3, 4])
+      expect(fromTwo.last).toBeUndefined()
+      expect(fromTwo.revision).toBeUndefined()
+      return all.events
     })))
     const mine = await read(store(storage, { prefix: "agent:" }))
     expect(mine).toHaveLength(4)

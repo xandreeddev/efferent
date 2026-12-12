@@ -172,20 +172,62 @@ describe("feed", () => {
     expect(got).toEqual({ atEnd: ["FeedReady"], past: ["FeedReady", 6] })
   })
 
+  test("a changed header or a truncated continuation stops catch-up before replacement records or ready", async () => {
+    const observed = await run(Effect.gen(function* () {
+      const base = yield* Layer.build(stackOf(quick))
+      const all = Context.get(base, Sessions)
+      const inner = Context.get(base, JournalStorage)
+      const session = yield* all.create({ owner })
+      yield* withNotes(all, session, [1])
+      return yield* Effect.forEach(["replaced", "truncated"], (change) => Effect.gen(function* () {
+        const watched = JournalStorage.of({
+          ...inner,
+          read: (id, from) => Effect.map(inner.read(id, from, { limit: 1 }), (page) => {
+            if (from === 1) return page
+            return change === "replaced"
+              ? { ...page, header: { ...page.header, createdAt: page.header.createdAt + 1 } }
+              : { ...page, events: [], last: Seq.make(1) }
+          }),
+        })
+        const built = yield* Layer.build(feed(quick).pipe(Layer.provide(Layer.succeed(JournalStorage, watched)), Layer.provide(Layer.succeed(Core, Context.get(base, Core)))))
+        const seen: Array<FeedFrame> = []
+        const failure = yield* Context.get(built, Feed).frames(session, owner, Seq.make(0), everything).pipe(
+          Stream.takeUntil((frame) => frame._tag === "FeedReady"),
+          Stream.runForEach((frame) => Effect.sync(() => { seen.push(frame) })),
+          Effect.flip,
+        )
+        return [tags(seen), failure._tag]
+      }), { concurrency: 1 })
+    }))
+    expect(observed).toEqual([[[1], "JournalStorageError"], [[1], "JournalStorageError"]])
+  })
+
   test("a long journal is projected and sent a page at a time", async () => {
     const got = await run(Effect.gen(function* () {
-      const { feed, sessions: all } = yield* opened(quick)
+      const base = yield* Layer.build(stackOf(quick))
+      const all = Context.get(base, Sessions)
+      const inner = Context.get(base, JournalStorage)
+      const pages = yield* Ref.make<ReadonlyArray<number>>([])
+      const watched = JournalStorage.of({
+        ...inner,
+        read: (...args) => Effect.tap(inner.read(...args), (read) => Ref.update(pages, (sizes) => [...sizes, read.events.length])),
+      })
+      const built = yield* Layer.build(feed(quick).pipe(Layer.provide(Layer.succeed(JournalStorage, watched)), Layer.provide(Layer.succeed(Core, Context.get(base, Core)))))
+      const following = Context.get(built, Feed)
       const session = yield* all.create({ owner })
       yield* withNotes(all, session, Array.from({ length: 1_200 }, (_, n) => n))
       const projected = yield* Ref.make(0)
       const counting: FeedProjection = (record) => Effect.andThen(Ref.update(projected, (n) => n + 1), everything(record))
       // The first frame is out once its page was projected, not the whole journal.
-      yield* Stream.runHead(feed.frames(session, owner, Seq.make(0), counting))
+      yield* Stream.runHead(following.frames(session, owner, Seq.make(0), counting))
       const atFirst = yield* Ref.get(projected)
-      const whole = yield* until(feed.frames(session, owner, Seq.make(0), everything), (frame) => frame._tag === "FeedReady")
-      return { atFirst, seqs: seqs(whole), last: tags(whole).at(-1) }
+      const firstRead = yield* Ref.getAndSet(pages, [])
+      const whole = yield* until(following.frames(session, owner, Seq.make(0), everything), (frame) => frame._tag === "FeedReady")
+      return { atFirst, firstRead, pages: yield* Ref.get(pages), seqs: seqs(whole), last: tags(whole).at(-1) }
     }))
     expect(got.atFirst).toBe(FEED_PAGE)
+    expect(got.firstRead).toEqual([500])
+    expect(got.pages).toEqual([500, 500, 202])
     expect(got.seqs).toEqual(Array.from({ length: 1_202 }, (_, n) => n + 1))
     expect(got.last).toBe("FeedReady")
   })

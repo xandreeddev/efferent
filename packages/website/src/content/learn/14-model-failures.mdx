@@ -85,6 +85,7 @@ In failures.ts, `retryable: true` makes a provider's own error. An entry without
 
 - **A model that reports an error inside its stream**, before any word, has failed that try too. `retryable` refuses it, so the spare answers at once.
 - **The models that run in this page** report every failure of their own as an unknown error. So a model of yours that fails here before its first word goes straight to the spare; one that fails after it is cut, as the last step said.
+- **The AI Gateway** can send a number that tells the browser what went wrong. For example, 429 means a rate limit. The page waits up to one second for a short explanation. If it takes longer or is too large, the plan can still act on the number. If a valid answer arrives with impossible token counts, the page keeps the answer and drops those counts.
 - **A rate limit's own wait is not read.** A rate limit that asks for a minute is tried again after the step's one second.
 
 </Step>

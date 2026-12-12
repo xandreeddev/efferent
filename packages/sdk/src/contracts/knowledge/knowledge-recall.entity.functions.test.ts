@@ -178,6 +178,46 @@ describe("recall", () => {
 })
 
 describe("what a memory replaced", () => {
+  test("a long chain is resolved in a linear number of end reads, with its oldest wording still ranking the newest memory", () => {
+    const count = 500
+    const history = knowledgeOf(journalOf(
+      source("s1"),
+      ...Array.from({ length: count }, (_, at) =>
+        memory(`m${at + 1}`, at === 0 ? "Original address." : `Town ${at}.`, ["n1"], at === 0 ? {} : { replaces: [`m${at}`] })),
+    ))
+    let reads = 0
+    const tracked = { ...history, memories: history.memories.map((entry) => ({
+      ...entry,
+      get ended() { reads++; return entry.ended },
+    })) }
+    expect<unknown>(sentOf(tracked, asked("Original"))).toEqual([["m500", "ranked", ["m499", "m498", "m497"]]])
+    expect(meaningTexts(tracked)).toHaveLength(count)
+    expect(reads).toBeLessThan(10 * count)
+  })
+
+  test("a merge orders each generation by end time and then record order, even when the previous generation was reversed", () => {
+    const history = knowledgeOf(journalOf(
+      source("s1", undefined, { at: 1 }), source("s2", undefined, { at: 2 }),
+      memory("m1", "First.", ["n1"]), memory("m2", "Second.", ["n1"]),
+      memory("m3", "Third.", ["n1"], { replaces: ["m1"] }),
+      memory("m4", "Fourth.", ["n1"], { replaces: ["m2"] }),
+      memory("m5", "Current.", ["n1"]),
+      ended("m3", "changed", { by: "m5" }), ended("m4", "changed", { by: "m5", from: "s2" }),
+    ))
+    expect<unknown>(sentOf(history, asked("First"))).toEqual([["m5", "ranked", ["m4", "m3", "m1"]]])
+  })
+
+  test("a cycle and a chain ending in a forgotten memory are absent from both keyword and meaning candidates", () => {
+    const history = knowledgeOf(journalOf(
+      source("s1"), memory("m1", "Hidden one.", ["n1"]), memory("m2", "Hidden two.", ["n1"]),
+      ended("m1", "changed", { by: "m2" }), ended("m2", "changed", { by: "m1" }),
+      memory("m3", "Hidden three.", ["n1"]), memory("m4", "Hidden four.", ["n1"], { replaces: ["m3"] }),
+      ended("m4", "asked"), memory("m5", "Visible.", ["n1"]),
+    ))
+    expect(meaningTexts(history)).toEqual(["Visible."])
+    expect(sentOf(history, asked("Hidden"))).toEqual([])
+  })
+
   test("a memory sent carries at most three it replaced, the newest first: a fact that changes often does not grow every note", () => {
     const days = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]
     const changes = knowledgeOf(journalOf(

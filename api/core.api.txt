@@ -87,6 +87,7 @@ const noteTurn
 const originOf
 const outcomeOf
 const readJournal
+const resumeSessionState
 const sessionStateOf
 const sessionsConformance
 const stopOf
@@ -109,6 +110,7 @@ interface AppendOptions
 interface CancelOptions
 interface ConformanceCheck
 interface Decided
+interface JournalRead
 interface JournalStorageSubject
 interface KernelOptions
 interface ListenOptions

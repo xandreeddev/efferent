@@ -79,7 +79,14 @@ describe("lesson 5 on the page (the kernel, Echo)", () => {
     expect(view.steps.find((step) => step.kind === "compacted")?.seqs).toEqual([summary.seq])
     const memory = Option.getOrThrow(view.calls[0]!.memory)
     expect(memory[0]?.seq).toEqual(Option.some(summary.seq))
-    expect(view.calls[0]!.journal.find((row) => row.seq === summary.seq)?.use).toBe("in-context")
+    const journal = view.calls[0]!.journal
+    const row = journal.find((one) => one.seq === summary.seq)!
+    expect(row.use).toBe("in-context")
+    const payload = JSON.parse(row.payload)
+    expect(payload.message.text).toBe(memory[0]!.text)
+    const covered = journal.find((one) => one.seq === payload.data.through)!
+    expect(covered.use).toBe("left-out")
+    expect(covered.role).toEqual(Option.some("assistant"))
     expect(view.calls[0]!.journal.some((row) => row.use === "left-out")).toBe(true)
     // The prompt after the compaction shares only the system text with the one before it: the cache starts again after it.
     const prompt = Option.getOrThrow(view.calls[0]!.prompt)

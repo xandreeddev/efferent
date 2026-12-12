@@ -58,3 +58,4 @@ record it amends or supersedes. The guide,
 | [0049](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0049-what-a-host-of-many-owners-needs-of-the-kernel.md) | What a host of many owners needs of the kernel | accepted |
 | [0050](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0050-composition-and-erasure-parity-across-the-kernel.md) | Composition and erasure parity across the kernel | accepted |
 | [0051](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md) | Child session indexing, model call span cost and reasoning counts, and standalone recall by meaning | accepted |
+| [0052](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0052-consistent-reads-for-journals-and-passages.md) | Consistent reads for journals and passages | proposed |

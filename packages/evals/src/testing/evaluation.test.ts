@@ -106,7 +106,7 @@ test("a failed execution preserves partial events and releases its environment",
 })
 
 test("each transcript event is appended in order, and the trial is written only when it starts, settles and is graded", async () => {
-  const writes = { trials: 0 }
+  const writes: Trial[] = []
   const appended: TranscriptEvent[] = []
   // Ten records at a time: the writer still numbers and stores them one by one.
   const app = fixture((_, __, ___, recorder) =>
@@ -121,7 +121,7 @@ test("each transcript event is appended in order, and the trial is written only 
       Effect.provide(EvaluationServicesLive(app)),
       Effect.provide(
         Layer.succeed(EvaluationRunStore, {
-          writeTrial: () => Effect.sync(() => { writes.trials++ }),
+          writeTrial: (trial) => Effect.sync(() => { writes.push(trial) }),
           appendTranscript: (_, event) => Effect.sync(() => { appended.push(event) }),
           writeRun: () => Effect.void
         })
@@ -129,8 +129,26 @@ test("each transcript event is appended in order, and the trial is written only 
     )
   )
   expect(appended.map((event) => event.sequence)).toEqual(Array.from({ length: 100 }, (_, index) => index))
-  expect(writes.trials).toBe(3)
+  expect(writes.map((trial) => [trial.status, trial.transcript.length])).toEqual([["running", 0], ["completed", 100], ["completed", 100]])
   expect(report.trials[0]?.transcript).toEqual(appended)
+})
+
+test("a failed transcript append leaves only the durable prefix in the settled trial", async () => {
+  const app = fixture((_, __, ___, recorder) => Effect.gen(function* () {
+    yield* recorder.record("started", {})
+    yield* recorder.record("failed", {})
+    return { output: "answer", evidence: {} }
+  }))
+  const run = await Effect.runPromise(runEvaluation(app, "run", { ids: [], split: "validation", executeOnly: true }).pipe(
+    Effect.provide(EvaluationServicesLive(app)),
+    Effect.provideService(EvaluationRunStore, {
+      writeTrial: () => Effect.void,
+      appendTranscript: (_, event) => event.sequence === 0 ? Effect.void : Effect.fail(new EvaluationError({ code: "persistence", message: "full" })),
+      writeRun: () => Effect.void,
+    })
+  ))
+  expect(run.trials[0]?.status).toBe("error")
+  expect(run.trials[0]?.transcript.map((event) => [event.sequence, event.kind])).toEqual([[0, "started"]])
 })
 
 test("a failed trial or grade keeps its error's code and message as its reason, never a stack frame or a path", async () => {
@@ -461,6 +479,31 @@ test("a timed-out or cancelled execution keeps the outcome its environment showe
   expect(Option.getOrNull(saved.at(-1)!.outcome)?.state).toEqual({ state: "half-written" })
 })
 
+test("comparisons flag different datasets, splits, families and review requirements with equal input and reference", async () => {
+  const app = fixture()
+  const baseline = await Effect.runPromise(run(app))
+  const suite = app.suites[0]!
+  const task = suite.tasks[0]!
+  for (const change of [{ dataset: "different" }, { split: "test" }, { family: "other" }, { review: "provisional" }] as const) {
+    const candidate = { ...baseline, trials: baseline.trials.map((trial) => ({ ...trial, task: { ...task, ...change } })) }
+    expect(comparisonIssues(baseline, candidate)).toEqual(["Task, dataset or repetition coverage differs"])
+  }
+  for (const change of [{ minimum: Option.some(0.1) }, { requiresReviewedReference: false }]) {
+    const candidate = await Effect.runPromise(run({ ...app, suites: [{ ...suite, gates: [{ ...suite.gates[0]!, ...change }] }] }))
+    expect(comparisonIssues(baseline, candidate)).toEqual(["Gate policy differs"])
+  }
+  expect(baseline.gates[0]?.suiteId).toBe(suite.id)
+})
+
+test("a gate reports the pass rate of measured trials and fails on missing coverage", async () => {
+  const app = fixture()
+  const baseline = await Effect.runPromise(run(app))
+  const measured = baseline.trials[0]!
+  const suites = app.suites.map((suite) => ({ ...suite, gates: suite.gates.map((gate) => ({ ...gate, aggregate: "passRate" as const })) }))
+  const [gate] = runGates(suites, [measured, { ...measured, sample: 2, status: "skipped", grades: [] }])
+  expect([gate?.value, gate?.measured, gate?.passed]).toEqual([Option.some(1), 1, false])
+})
+
 test("comparisons ignore the order trials ran in and still see changed grader coverage", async () => {
   const report = await Effect.runPromise(run(fixture()))
   const first = report.trials[0]!
@@ -540,6 +583,44 @@ test("a grader is selected by its key or its id, and an unknown one is refused",
   expect((await Effect.runPromise(regrade(["judge"]).pipe(Effect.flip))).code).toBe("invalid")
 })
 
+test("grader selection is checked against every captured task before any revised trial is written", async () => {
+  const app = fixture()
+  const saved = await Effect.runPromise(run(app))
+  const suite = app.suites[0]!
+  const task = suite.tasks[0]!
+  const extra = app.graders[0]!
+  const other = { ...task, id: EvalId.make("other-task"), graders: [{ ...task.graders[0]!, grader: "other@1" }] }
+  const configured = {
+    ...app,
+    graders: [...app.graders, { ...extra, definition: { ...extra.definition, id: EvalId.make("other") } }],
+    suites: [{ ...suite, tasks: [task, other] }],
+  }
+  const writes: string[] = []
+  const regrade = (source: EvaluationRun, graders: ReadonlyArray<string>) =>
+    Effect.runPromise(gradeEvaluation(configured, source, "revision", { graders }).pipe(
+      Effect.provide(EvaluationServicesLive(configured)),
+      Effect.provideService(EvaluationRunStore, {
+        writeTrial: (trial) => Effect.sync(() => { writes.push(trial.id) }),
+        appendTranscript: () => Effect.void,
+        writeRun: (run) => Effect.sync(() => { writes.push(run.id) }),
+      }),
+      Effect.result
+    ))
+  for (const names of [["other"], ["grader", "other@1"]]) {
+    expect(Result.isFailure(await regrade(saved, names))).toBe(true)
+  }
+  const first = saved.trials[0]!
+  const skipped = { ...first, task: other, status: "skipped" as const }
+  expect(Result.isFailure(await regrade({ ...saved, trials: [first, skipped] }, ["other"]))).toBe(true)
+  expect(Result.isFailure(await regrade({ ...saved, trials: [skipped] }, []))).toBe(true)
+  const missing = { ...first, task: { ...task, id: EvalId.make("missing") } }
+  expect(Result.isFailure(await regrade({ ...saved, trials: [first, missing] }, ["grader"]))).toBe(true)
+  expect(writes).toEqual([])
+  const subset = await regrade({ ...saved, trials: [first, { ...first, task: other }] }, ["grader"])
+  expect(Result.map(subset, (run) => run.trials.map((trial) => trial.grades.length))).toEqual(Result.succeed([1, 0]))
+  expect(writes).toEqual(["revision/suite/candidate/task/1", "revision/suite/candidate/other-task/1", "revision"])
+})
+
 test("a gate needs a bound, and a finding keeps its gate's mode", async () => {
   const app = fixture()
   const unbounded = {
@@ -585,6 +666,18 @@ test("a finding holds the aggregate and the bounds its gate held it to, and a re
 const breaks = (app: EvaluationApp) => evaluationAppViolations(app).map((entry) => [entry.rule, entry.path])
 const refusedBy = async (value: unknown) =>
   (await Effect.runPromise(parseEvaluationApp(value).pipe(Effect.flip))).violations?.map((entry) => [entry.rule, entry.path])
+
+test("a dataset family cannot cross splits in another suite or a calibration", async () => {
+  const app = fixture()
+  const suite = app.suites[0]!
+  const task = suite.tasks[0]!
+  const other = { ...suite, id: EvalId.make("other"), tasks: [{ ...task, split: "calibration" }] }
+  const first = ["split-mixed" as const, ["suites", 0, "tasks", 0, "split"]]
+  expect(await refusedBy({ ...app, suites: [suite, other] })).toEqual([first, ["split-mixed", ["suites", 1, "tasks", 0, "split"]]])
+  const calibration = { id: EvalId.make("calibration"), version: "1", grader: app.graders[0]!.definition, suite: other }
+  expect(await refusedBy({ ...app, calibrations: [calibration] })).toEqual([first, ["split-mixed", ["calibrations", 0, "suite", "tasks", 0, "split"]]])
+  expect(breaks({ ...app, suites: [suite, { ...other, tasks: [{ ...other.tasks[0]!, dataset: "different" }] }] })).toEqual([])
+})
 
 test("each broken cross-reference names its rule and the path to the value", () => {
   const app = fixture()

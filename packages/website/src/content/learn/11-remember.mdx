@@ -102,14 +102,13 @@ A reload of the page is different. This page keeps its journals in the page itse
 
 Press **Forget my name.** Echo calls `forgetFact({"id":"f1"})`, and the tool's result reads "Forgot f1: The user's name is Ana."
 
-Press **What is my name?** Echo no longer knows: *You said: "What is my name?". I can also see 7 earlier messages.* The request was sent one fact, `f2`.
+Press **What is my name?** Echo answers *You said: "What is my name?". I can also see 7 earlier messages.* The facts' note lists only `f2`.
 
 Open **Context** and press **Memory**. Turn 3 stored one record, `plugin.facts.forgotten`, with the id `f1`. Record 2, which learned the fact, is still there. A journal only grows: a fact stands when a record learned it and no later record forgot it.
 
-Forgetting takes the fact out of every later request. It does not take the text out of the journals that hold it:
+Now switch to **Chat** and look for Ana in the latest prompt. The name is still there. `forgetFact` takes `f1` out of future notes, but `flatMemory` still sends earlier messages. In this chat, Echo's earlier answers and the tool's result both repeat the name. The first chat also keeps the call that learned it.
 
-- the conversation that learned the fact holds its text in the call the model made;
-- the conversation that forgot it holds the text in `forgetFact`'s result, which repeats it so the model can say what it forgot.
+Echo looks only in the note for facts. A model that reads the rest of the prompt can still answer with your name. **Erasure** means removing the stored text wherever the program kept it. [Lesson 18](/learn/connected-memory/) shows why that takes a separate step when a program keeps memories across chats.
 
 Press **My name is Ana.** again. The fact comes back as `f3`, not `f1`: an id is not given twice.
 

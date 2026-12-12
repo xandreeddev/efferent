@@ -141,7 +141,7 @@ export const openAiCompatibleModel = (options: OpenAiCompatibleOptions): Layer.L
     // sets no wait of its own, and `whole` bounds all of it, from the request sent to the body read.
     const clients: Readonly<Record<Method, HttpClient.HttpClient>> = {
       streamText: reaching(options.timeouts ?? {})(http),
-      generateText: reaching({ response: Duration.infinity })(http),
+      generateText: reaching({ response: Duration.infinity, idle: Duration.infinity })(http),
     }
     const charging: Charging = { spend, options: options.spend, model: options.model, operation: "chat", module: OPENAI_COMPATIBLE }
     const url = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`

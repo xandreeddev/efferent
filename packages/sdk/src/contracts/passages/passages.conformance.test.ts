@@ -34,12 +34,15 @@ const bruno = OwnerId.make("kit-bruno")
 describe("the passage store kit", () => {
   test("has the checks its doc comment lists, and passes on the store in memory", async () => {
     const stock = careless(() => ({}))
-    expect(passageStoreConformance(stock).map((check) => check.id)).toEqual(["replace", "nearest", "words", "limit", "sources", "owners", "models", "dimension", "erase", "refused", "generation", "places"])
+    expect(passageStoreConformance(stock).map((check) => check.id)).toEqual(["replace", "nearest", "words", "limit", "sources", "owners", "models", "dimension", "erase", "refused", "generation", "places", "hybrid"])
     expect(await failedChecks(passageStoreConformance(stock))).toEqual([])
   })
 
   test("each careless store fails the check of what it is careless about, and between them every check", async () => {
     const failed = {
+      copied: await failedChecks(passageStoreConformance(careless((stock) => ({
+        hybrid: (...args) => Effect.map(stock.hybrid(...args), ({ meaning }) => ({ meaning, words: meaning })),
+      })))),
       // A source put again by the kit's own model keeps what it had, once the put is one the store takes.
       keeping: await failedChecks(passageStoreConformance(careless((stock) => ({
         put: (owner, source, model, entries, at) => Effect.gen(function* () {
@@ -115,6 +118,7 @@ describe("the passage store kit", () => {
     }
     // A store that takes a text that is no passage takes one that sits nowhere too.
     expect(failed).toEqual({
+      copied: ["hybrid"],
       placeless: ["places"],
       measuring: ["places"],
       overflowing: ["places"],

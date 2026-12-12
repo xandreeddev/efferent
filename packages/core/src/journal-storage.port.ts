@@ -16,6 +16,21 @@ export interface AppendOptions {
 }
 
 /**
+ * Optional read optimizations. A store can always return the complete suffix.
+ * A bounded page carries the journal's last sequence at that read, including
+ * records past the page. A revision identifies an immutable prefix by source
+ * identity and version. Change either before a record can be rewritten or an
+ * id reused, across all handles. Omit it when that guarantee is unavailable.
+ * These fields are transient and never stored in the journal.
+ *
+ * @public
+ */
+export interface JournalRead extends Journal {
+  readonly last?: Seq
+  readonly revision?: { readonly source: object; readonly version: number }
+}
+
+/**
  * Where journals are kept: a header and its events per session, in order.
  * The store sees every event as an envelope and never decodes its data. Every
  * refusal is a `JournalStorageError`: a session created twice (`SessionExists`),
@@ -53,8 +68,8 @@ export class JournalStorage extends Context.Service<JournalStorage, {
    * (`PastDeadline`) and stores nothing.
    */
   readonly append: (id: SessionId, expectedSeq: Seq, turn: TurnNumber, event: StoredDraft, options?: AppendOptions) => Effect.Effect<StoredEvent, JournalStorageError>
-  /** The header and the stored events, in order; with `from`, the events from that place on. */
-  readonly read: (id: SessionId, from?: Seq) => Effect.Effect<Journal, JournalStorageError>
+  /** From the given place inclusive. A positive integer limit requests a page, checkpoint asks for a revision. */
+  readonly read: (id: SessionId, from?: Seq, options?: { readonly limit?: number; readonly checkpoint?: boolean }) => Effect.Effect<JournalRead, JournalStorageError>
   /**
    * The header of every session the store holds, in the order of `byCreation`: by `createdAt`, then by id. The
    * order is a function of the headers alone, so a store keeps no index of its own, and a host finds its

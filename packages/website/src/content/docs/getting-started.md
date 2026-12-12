@@ -25,9 +25,10 @@ This guide follows version `0.26.0`.
 
 ## A first program
 
-An agent that keeps its conversation in a folder, asks a model that charges a
-ledger capped at ten cents, sends it the whole conversation, and runs a
-tool when the model asks for one:
+This agent keeps its conversation in a folder, sends the whole conversation
+to the model, and runs tools on request. Each reservation must fit within
+ten cents of total spend for this run. A provider bill above the estimate
+can take the final spend over that limit.
 
 ```ts
 import { Config, Effect, Layer, Schema } from "effect"
@@ -46,8 +47,8 @@ const Add = Tool.make("add", {
 const tools = Toolkit.make(Add)
 const toolsLive = tools.toLayer({ add: ({ a, b }) => Effect.succeed(a + b) })
 
-// The model, over any OpenAI-compatible endpoint, its key read from the environment. Each call holds its worst
-// case in the ledger before it is sent and is settled at what it cost: together they stay under ten cents.
+// The provider reserves each call's estimated maximum before sending it.
+// A sent call with no usable bill or token counts settles at that reservation.
 const MODEL = "gpt-5-mini"
 const model = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey) => openAiCompatibleModel({
   model: MODEL,

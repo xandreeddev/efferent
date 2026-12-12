@@ -1,10 +1,11 @@
 // A host's model, as `docs/kernel.md` shows it: the gateway's model, its key from the host's configuration, every
 // call charging one ledger capped at five cents. Run here over a fake `fetch` shaped like the gateway's stream.
 import { describe, expect, test } from "bun:test"
-import { Config, ConfigProvider, Effect, Layer } from "effect"
+import { Config, ConfigProvider, Effect, ExecutionPlan, Layer, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { ModelSpend, modelSpendMemory } from "@xandreed/core"
+import { planned, retryable } from "../index.js"
 import { isSpendRefusal, openAiCompatibleModel } from "./index.js"
 
 // #region gateway
@@ -66,4 +67,38 @@ describe("a host's model through the gateway", () => {
     expect(run).toEqual({ first: "It keeps what was spent.", second: "The budget is spent.", totals: { settled: 0.0495, reserved: 0 } })
     expect(gate.sent()).toBe(1)
   })
+})
+
+// #region local-model
+const localLlama = openAiCompatibleModel({
+  model: "llama3.2",
+  baseUrl: "http://127.0.0.1:11434/v1",
+  maxOutputTokens: 2048,
+  spend: { prices: {}, uncapped: ["llama3.2"] },
+})
+// #endregion local-model
+
+test("the README's local model can take over after a rate limit whose error body never finishes", async () => {
+  const source = await Bun.file(import.meta.path).text()
+  const example = source.split("// #region local-model\n")[1]!.split("\n// #endregion local-model")[0]!
+  expect(await Bun.file(`${import.meta.dir}/../../../../README.md`).text()).toContain(example)
+
+  const remote = openAiCompatibleModel({
+    model: "remote", baseUrl: "https://gateway.test/v1", maxOutputTokens: 10,
+    spend: { prices: { remote: { input: 1, output: 1 } } }, timeouts: { idle: "20 millis" },
+  })
+  const plan = ExecutionPlan.make({ provide: remote, attempts: 1, while: retryable }, { provide: localLlama })
+  const urls: Array<string> = []
+  const fetch = Object.assign(async (url: RequestInfo | URL) => {
+    urls.push(String(url))
+    if (urls.length === 1) return new Response(new ReadableStream(), { status: 429 })
+    const chunk = { choices: [{ delta: { content: "Local answer." }, finish_reason: "stop" }] }
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
+  }, { preconnect: () => {} })
+  const run = await Effect.runPromise(Effect.gen(function* () {
+    const parts = yield* LanguageModel.streamText({ prompt: "Hello" }).pipe(planned(plan), Stream.runCollect)
+    return { text: parts.flatMap((part) => part.type === "text-delta" ? [part.delta] : []), totals: yield* (yield* ModelSpend).totals }
+  }).pipe(Effect.timeout("2 seconds"), Effect.provide(modelSpendMemory), Effect.provideService(FetchHttpClient.Fetch, fetch)))
+  expect(run).toEqual({ text: ["Local answer."], totals: { settled: 0, reserved: 0 } })
+  expect(urls).toEqual(["https://gateway.test/v1/chat/completions", "http://127.0.0.1:11434/v1/chat/completions"])
 })

@@ -1,7 +1,7 @@
 import { Array as Arr, Effect, Option, Result } from "effect"
 import { Embedder } from "../embedder/embedder.port.js"
 import type { OwnerId } from "../erasure/erasure.entity.js"
-import type { FindPassagesOptions, FoundPassage, FoundPassages, PassageSource, PassageSplit } from "./passages.entity.js"
+import type { FindPassagesOptions, FoundPassages, PassageSource, PassageSplit } from "./passages.entity.js"
 import { checkedFind, fusedPassages, passagesOf } from "./passages.entity.functions.js"
 import { PassageStore } from "./passages.port.js"
 
@@ -17,15 +17,18 @@ const unavailable = { PassagesUnavailable: Effect.die } as const
  * source had. A failure before the put (`EmbedFailed`, an embedder that gives another count of vectors) leaves the
  * source as it was. A text of white space alone leaves the source with no passage. Each passage is put with where it
  * sits in `text` (ADR 0049), which a search gives back. It gives how many passages it put.
+ * Pass an Effect that reads the document for work queued or retried later. Its read takes place after the
+ * generation check. A string is a fresh document supplied by the caller when indexing starts.
  * The owner's generation is read before anything is embedded and the put carries it: an erasure of the owner's
  * passages while the text is embedded has the put refused (`PassagesRefused`, `erased`), so the erased is not put back.
  *
  * @public
  */
-export const indexPassages = Effect.fn("passages.index")(function* (owner: OwnerId, source: PassageSource, text: string, split: PassageSplit = {}) {
+export const indexPassages = Effect.fn("passages.index")(function* <E = never, R = never>(owner: OwnerId, source: PassageSource, document: string | Effect.Effect<string, E, R>, split: PassageSplit = {}) {
   const embedder = yield* Embedder
   const store = yield* PassageStore
   const at = yield* store.generation(owner).pipe(Effect.catchTags(unavailable))
+  const text = typeof document === "string" ? document : yield* document
   const pieces = yield* Result.match(passagesOf(text, split), { onFailure: (problem) => Effect.die(new Error(problem)), onSuccess: Effect.succeed })
   const vectors = yield* Effect.forEach(Arr.chunksOf(pieces.map((piece) => piece.text), EMBED_CHUNK), (chunk) => Effect.flatMap(embedder.embed(chunk, "passage"), (made) => made.length === chunk.length
     ? Effect.succeed(made)
@@ -50,13 +53,11 @@ export const findPassages = Effect.fn("passages.find")(function* (owner: OwnerId
   const embedder = yield* Embedder
   const store = yield* PassageStore
   const search = { limit: checked.pool, ...(checked.sources === undefined ? {} : { sources: checked.sources }) }
-  const meaning = yield* embedder.embed([query], "query").pipe(
-    Effect.flatMap((vectors) => store.nearest(owner, embedder.model, vectors[0] ?? [], search)),
-    Effect.map((found) => ({ found, skipped: Option.none<string>() })),
-    Effect.catchTag("EmbedFailed", (failed) => Effect.succeed({ found: [] as ReadonlyArray<FoundPassage>, skipped: Option.some(failed.message) })),
-    Effect.catchTags(unavailable),
-  )
-  const words = yield* store.matching(owner, query, search).pipe(Effect.catchTags(unavailable))
-  const found: FoundPassages = { found: fusedPassages(meaning.found, words, checked.limit), skipped: meaning.skipped }
-  return found
+  const embedded = yield* Effect.result(embedder.embed([query], "query"))
+  if (Result.isFailure(embedded)) {
+    const words = yield* store.matching(owner, query, search).pipe(Effect.catchTags(unavailable))
+    return { found: fusedPassages([], words, checked.limit), skipped: Option.some(embedded.failure.message) } satisfies FoundPassages
+  }
+  const { meaning, words } = yield* store.hybrid(owner, embedder.model, embedded.success[0] ?? [], query, search).pipe(Effect.catchTags(unavailable))
+  return { found: fusedPassages(meaning, words, checked.limit), skipped: Option.none<string>() } satisfies FoundPassages
 })

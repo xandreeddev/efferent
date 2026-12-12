@@ -1,4 +1,5 @@
 import { Cause, Clock, Effect, Exit, Option, Ref, Schema, Semaphore } from "effect"
+import { selectGrading, suitesRun } from "./grade-selection.usecase.functions.js"
 import { ModelSpend } from "@xandreed/core"
 import { isUnavailable, reasonOf } from "../domain/identity.entity.functions.js"
 import type {
@@ -9,7 +10,6 @@ import type {
 import { parseEvaluationApp } from "../contracts/evaluation-app.contract.functions.js"
 import { EvaluationError, EvalId, EvalPath } from "../domain/identity.entity.js"
 import type { Trial } from "../domain/trial.entity.js"
-import type { TranscriptEvent } from "../domain/transcript.entity.js"
 import type { Grade } from "../domain/grader.entity.js"
 import type { Suite } from "../domain/suite.entity.js"
 import type { Task } from "../domain/task.entity.js"
@@ -23,7 +23,7 @@ import { runSpendOf } from "../domain/spend.entity.functions.js"
 import { TrialExecution } from "../ports/trial-execution.port.js"
 import { EvidenceProjector } from "../ports/evidence-projector.port.js"
 import { GraderAssessment } from "../ports/grader-assessment.port.js"
-import type { TrialRecorder } from "../ports/trial-recorder.port.js"
+import { trialRecorder } from "./trial-recorder.usecase.functions.js"
 import { unknownEvaluationUsage } from "../assessment.usecase.functions.js"
 import { validateMetrics } from "../assessment.entity.functions.js"
 import { fingerprint } from "../domain/grading-context.entity.functions.js"
@@ -240,35 +240,9 @@ const runTrial = Effect.fn("eval.trial")(
           reason: "",
           grades: []
         }
-        const state = yield* Ref.make(initial)
-        const writer = yield* Semaphore.make(1)
+        const outcome = yield* Ref.make(initial.outcome)
+        const { recorder, finish } = yield* trialRecorder(initial.id, store)
         yield* store.writeTrial(initial)
-        // Each event is appended to the store; the trial keeps them all for its settled write.
-        const recorder: TrialRecorder["Service"] = {
-          record: (kind, data) =>
-            Effect.uninterruptible(
-              writer.withPermits(1)(
-                Effect.gen(function* () {
-                  const current = yield* Ref.get(state)
-                  if (current.status !== "running") return
-                  const at = yield* Clock.currentTimeMillis
-                  const event = yield* Ref.modify(state, (trial): readonly [TranscriptEvent, Trial] => {
-                    const next: TranscriptEvent = {
-                      id: EvalPath.make(
-                        `${trial.id}/event/${trial.transcript.length}`
-                      ),
-                      sequence: trial.transcript.length,
-                      at,
-                      kind,
-                      data
-                    }
-                    return [next, { ...trial, transcript: [...trial.transcript, next] }]
-                  })
-                  yield* store.appendTranscript(current.id, event)
-                })
-              )
-            )
-        }
         const runnable = app.runnables.find(
           (entry) => entry.definition.id === task.runnable
         )
@@ -297,10 +271,7 @@ const runTrial = Effect.fn("eval.trial")(
                 const runner = yield* TrialExecution
                 return yield* runner.execute(task.input, candidate, {
                   timeoutMs: suite.timeoutMs,
-                  record: (outcome) => Ref.update(state, (trial) => ({
-                    ...trial,
-                    outcome: Option.some(outcome)
-                  }))
+                  record: (observed) => Ref.set(outcome, Option.some(observed))
                 }).pipe(Effect.provideService(ModelSpend, spend.ledger))
               }).pipe(Effect.provide(context))
             })
@@ -317,41 +288,40 @@ const runTrial = Effect.fn("eval.trial")(
             })
           )
         ).pipe(Effect.exit)
-        return yield* writer.withPermits(1)(Effect.gen(function* () {
-          const recorded = yield* Ref.get(state)
-          // A failure after a send the run's budget refused is the budget's, not the candidate's.
-          const refusal = Exit.isFailure(execution) && !Cause.hasInterruptsOnly(execution.cause)
-            ? yield* spend.refusal
-            : Option.none<string>()
-          const spent = yield* spend.spend
-          const completed: Trial = {
-            ...recorded,
-            endedAt: yield* Clock.currentTimeMillis,
-            status: Exit.isSuccess(execution)
-              ? "completed"
-              : Cause.hasInterruptsOnly(execution.cause)
-                ? "cancelled"
-                : Option.isSome(refusal)
-                  ? "skipped"
-                  : "error",
-            output: Exit.isSuccess(execution)
-              ? Option.some(execution.value.output)
-              : Option.none(),
-            evidence: Exit.isSuccess(execution)
-              ? Option.some(execution.value.evidence)
-              : Option.none(),
-            reason: Exit.isSuccess(execution)
-              ? ""
-              : Option.match(refusal, {
-                  onNone: () => reasonOf(execution.cause),
-                  onSome: (message) => `budget: ${message}`
-                }),
-            ...Option.match(spent, { onNone: () => ({}), onSome: (value) => ({ spend: value }) })
-          }
-          yield* Ref.set(state, completed)
-          yield* store.writeTrial(completed)
-          return completed
-        }))
+        const transcript = yield* finish
+        // A failure after a send the run's budget refused is the budget's, not the candidate's.
+        const refusal = Exit.isFailure(execution) && !Cause.hasInterruptsOnly(execution.cause)
+          ? yield* spend.refusal
+          : Option.none<string>()
+        const spent = yield* spend.spend
+        const completed: Trial = {
+          ...initial,
+          outcome: yield* Ref.get(outcome),
+          transcript,
+          endedAt: yield* Clock.currentTimeMillis,
+          status: Exit.isSuccess(execution)
+            ? "completed"
+            : Cause.hasInterruptsOnly(execution.cause)
+              ? "cancelled"
+              : Option.isSome(refusal)
+                ? "skipped"
+                : "error",
+          output: Exit.isSuccess(execution)
+            ? Option.some(execution.value.output)
+            : Option.none(),
+          evidence: Exit.isSuccess(execution)
+            ? Option.some(execution.value.evidence)
+            : Option.none(),
+          reason: Exit.isSuccess(execution)
+            ? ""
+            : Option.match(refusal, {
+                onNone: () => reasonOf(execution.cause),
+                onSome: (message) => `budget: ${message}`
+              }),
+          ...Option.match(spent, { onNone: () => ({}), onSome: (value) => ({ spend: value }) })
+        }
+        yield* store.writeTrial(completed)
+        return completed
       })
     )
   },
@@ -511,18 +481,6 @@ const gradedRunOf = Effect.fnUntraced(function* (
   return run
 })
 
-/** The suites a run's trials ran, each with the candidates that ran it, as a graded run's gates are decided over. */
-const suitesRun = (suites: ReadonlyArray<Suite>, trials: ReadonlyArray<Trial>): ReadonlyArray<Suite> =>
-  suites
-    .filter((suite) => trials.some((trial) => trial.suiteId === suite.id))
-    .map((suite) => ({
-      ...suite,
-      candidates: trials
-        .filter((trial) => trial.suiteId === suite.id)
-        .map((trial) => trial.candidate)
-        .filter((candidate, index, entries) => entries.findIndex((entry) => entry.id === candidate.id) === index)
-    }))
-
 /** Regrades captured work. This use case never opens an environment or invokes a runnable. */
 export const gradeEvaluation = Effect.fn("eval.regrade")(
   function* (
@@ -544,68 +502,19 @@ export const gradeEvaluation = Effect.fn("eval.regrade")(
           message: "Captured execution belongs to a different application"
         })
       )
-    const allSuites = app.suites.concat(
-      app.calibrations.map((entry) => entry.suite)
-    )
-    const suites = suitesRun(allSuites, source.trials)
-    const requested = selection.graders ?? []
-    // A grader key is `<id>@<version>`; a selection names a key or a registered id.
-    const selects = (key: string, selected: string) =>
-      key === selected ||
-      app.graders.some(
-        ({ definition }) =>
-          definition.id === selected &&
-          `${definition.id}@${definition.version}` === key
-      )
-    const matches = (grader: string) =>
-      !requested.length || requested.some((selected) => selects(grader, selected))
-    if (
-      source.trials.some(
-        (trial) => !suites.some((suite) => suite.id === trial.suiteId)
-      ) ||
-      requested.some(
-        (selected) =>
-          !allSuites.some((suite) =>
-            suite.tasks.some((task) =>
-              task.graders.some((binding) => selects(binding.grader, selected))
-            )
-          )
-      )
-    )
-      return yield* Effect.fail(
-        new EvaluationError({
-          code: "invalid",
-          message: "Saved suite or selected grader is not registered"
-        })
-      )
+    const { suites, matches, work } = yield* Effect.fromResult(selectGrading(app, source.trials, selection.graders ?? []))
     const startedAt = yield* Clock.currentTimeMillis
-    const trials = yield* Effect.forEach(source.trials, (trial) =>
+    const trials = yield* Effect.forEach(work, ({ trial, graders, timeoutMs }) =>
       Effect.gen(function* () {
-        const suite = suites.find((entry) => entry.id === trial.suiteId)
-        const configured = suite?.tasks.find(
-          (entry) => entry.id === trial.task.id
-        )
-        if (!configured)
-          return yield* Effect.fail(
-            new EvaluationError({
-              code: "invalid",
-              message: `Saved task ${trial.task.id} is not registered`
-            })
-          )
         const revised: Trial = {
           ...trial,
           id: trialPath(id, trial.suiteId, trial.candidate.id, trial.task.id, trial.sample),
           runId: id,
-          task: {
-            ...trial.task,
-            graders: configured.graders.filter((binding) =>
-              matches(binding.grader)
-            )
-          },
+          task: { ...trial.task, graders },
           grades: []
         }
-        // A trial the budget skipped has nothing measured to grade.
-        if (revised.status === "skipped") {
+        // A skipped or unselected trial still gets a file under the new revision.
+        if (revised.status === "skipped" || graders.length === 0) {
           const store = yield* EvaluationRunStore
           yield* store.writeTrial(revised)
           return revised
@@ -614,7 +523,7 @@ export const gradeEvaluation = Effect.fn("eval.regrade")(
           app,
           revised,
           () => Effect.void,
-          suite!.timeoutMs
+          timeoutMs
         )
       }),
       { concurrency: 1 }
@@ -803,6 +712,8 @@ export const calibrateGrader = Effect.fn("eval.calibrate")(
     runId: string,
     selection: EvaluationSelection
   ) {
+    // Validate split isolation across the whole app before narrowing to one calibration suite.
+    yield* parseEvaluationApp(app)
     const calibration = app.calibrations.find((entry) => entry.id === id)
     if (!calibration)
       return yield* Effect.fail(

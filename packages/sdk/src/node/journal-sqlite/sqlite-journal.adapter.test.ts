@@ -3,8 +3,9 @@ import { Database } from "bun:sqlite"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Context, Effect, Layer, Schema } from "effect"
-import { JOURNAL_FORMAT, JournalStorage, journalStorageConformance, Owner, Seq, SessionId, sessionsConformance, stored, storedEvent, TurnNumber } from "@xandreed/core"
-import { JournalErasure, journalErasureConformance, SessionIndex, sessionIndexConformance } from "../../index.js"
+import { JOURNAL_FORMAT, JournalStorage, journalStorageConformance, kernel, Owner, Seq, SessionId, Sessions, sessionsConformance, stored, storedEvent, TurnNumber, userMessage } from "@xandreed/core"
+import { JournalErasure, journalErasureConformance, Memory, SessionIndex, sessionIndexConformance, sessions, Summarizer, summaryMemory } from "../../index.js"
+import { summarized } from "../../plugins/memory-summary/summary.entity.functions.js"
 import { failedChecks, killed, scratch, sessionsSubject, storageAt, storageSubject } from "../testing.js"
 import { erasableSqliteJournal, sqliteJournal } from "./sqlite-journal.adapter.js"
 import { SQLITE_APPLICATION_ID, SQLITE_SCHEMA } from "./sqlite-journal.entity.js"
@@ -21,6 +22,51 @@ const noted = storedEvent("kit", "noted", { data: Schema.Json, skippable: true, 
 const turn = TurnNumber.make(1)
 
 describe("the SQLite journal", () => {
+  test("a verified summary skips the covered prefix until another handle redacts it, and id reuse resets the phase", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const path = join(yield* scratch, "journal.db")
+      const raw = yield* storageAt(store, path)
+      const other = yield* Layer.build(erasableSqliteJournal({ path }))
+      const erasure = Context.get(other, JournalErasure)
+      const reads: Array<number> = []
+      const watched = JournalStorage.of({
+        ...raw,
+        read: (...args) => Effect.tap(raw.read(...args), (read) => Effect.sync(() => reads.push(read.events.length))),
+      })
+      const built = yield* Layer.build(sessions().pipe(Layer.provide(Layer.succeed(JournalStorage, watched)), Layer.provide(kernel())))
+      const all = Context.get(built, Sessions)
+      const memory = Context.get(yield* Layer.build(summaryMemory({ budgetTokens: 200 }).pipe(
+        Layer.provide(Layer.succeed(Summarizer, { summarize: () => Effect.die("unexpected compaction") })),
+      )), Memory)
+      yield* raw.create(header)
+      const first = yield* all.turn(header.id, (open) => open.append(userMessage("original")))
+      const observed = yield* all.turn(header.id, (open) => Effect.gen(function* () {
+        yield* open.append(summarized(first.seq, "summary"))
+        yield* open.append(userMessage("tail"))
+        reads.length = 0
+        const cold = yield* memory.context(open)
+        const warm = yield* memory.context(open)
+        const volumes = reads.splice(0)
+        // A wrapper that hides the tail replaces the whole journal view, even after a warm read.
+        const filtered = yield* memory.context({ ...open, journal: Effect.map(open.journal, (all) => all.slice(0, -1)) })
+        const future = storedEvent("summary", "future", { data: Schema.String, skippable: false, tags: ["memory"] })
+        yield* erasure.redact(header.id, [{ place: first.seq, was: first, draft: stored(future, "must understand") }])
+        const error = yield* Effect.flip(memory.context(open))
+        return { cold, warm, filtered, volumes, error: error._tag }
+      }))
+      yield* erasure.erase(header.id)
+      yield* raw.create(header)
+      const reopened = yield* all.turn(header.id, (open) => Effect.succeed(Number(open.turn)))
+      return { ...observed, reopened }
+    })))
+    expect(result.cold).toEqual(result.warm)
+    expect(result.cold).toHaveLength(2)
+    expect(result.volumes).toEqual([6, 4])
+    expect(result.filtered).toEqual(result.cold.slice(0, 1))
+    expect(result.error).toBe("UnknownRecord")
+    expect(result.reopened).toBe(1)
+  })
+
   test("passes the storage kit, a second handle of the process on the same database included", async () => {
     const checks = journalStorageConformance(storageSubject(store, "journal.db"))
     expect(checks.map((check) => check.id)).toContain("reopens")

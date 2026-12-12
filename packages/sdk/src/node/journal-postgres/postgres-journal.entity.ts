@@ -86,6 +86,8 @@ export const StoreColumns = Schema.Struct({ columns: Schema.Int, ours: Schema.In
 
 /** A `sessions` row as it is read. */
 export const SessionRow = Schema.Struct({ header: Schema.String })
+/** The header row at the start of a journal read, with the last place for a paged read. */
+export const ReadHeaderRow = Schema.Struct({ ...SessionRow.fields, last: Schema.NullOr(Schema.Int) })
 /** An `events` row as it is read. */
 export const EventRow = Schema.Struct({ seq: Schema.Int, event: Schema.String })
 /** Where a session's journal is: whether the session is there, and the place of its last event (none for no events). */

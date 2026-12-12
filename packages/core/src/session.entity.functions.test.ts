@@ -4,7 +4,7 @@ import { stored, storedEvent } from "./event.entity.functions.js"
 import type { StoredDraft, StoredEvent } from "./event.entity.js"
 import { EventName, Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
 import {
-  abandonedTurn, beginTurn, branchable, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, isReservedOwner, newSession, noteTurn, sessionStateOf,
+  abandonedTurn, beginTurn, branchable, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, isReservedOwner, newSession, noteTurn, resumeSessionState, sessionStateOf,
   stopOf, stopOfOutcome,
 } from "./session.entity.functions.js"
 import { JOURNAL_FORMAT, SessionHeader as SessionHeaderSchema, SessionRefused } from "./session.entity.js"
@@ -144,8 +144,19 @@ describe("the fold of a journal to a session's state", () => {
 
   table.forEach(([name, drafts, state]) => {
     test(name, () => {
-      expect(told(sessionStateOf(journal(...drafts)))).toEqual(state)
+      const records = journal(...drafts)
+      expect(told(sessionStateOf(records))).toEqual(state)
+      for (let split = 0; split <= records.length; split++) {
+        const first = sessionStateOf(records.slice(0, split))
+        const resumed = Result.flatMap(first, (at) => resumeSessionState(at, records.slice(split)))
+        expect(told(resumed)).toEqual(state)
+      }
     })
+  })
+
+  test("a full replay can be mapped across journals without taking the array index for an initial state", () => {
+    const states = [journal(), journal(turnStarted(turn(1)))].map(sessionStateOf)
+    expect(states.map(told)).toEqual([free(0), open(1)])
   })
 
   test("equals the transitions applied in order, for every run of turns up to six", () => {

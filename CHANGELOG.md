@@ -8,8 +8,56 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Breaking
+
+- `@xandreed/sdk` now requires `PassageStore.hybrid(owner, model, vector, words, search)`.
+
+### Migration
+
+- `@xandreed/sdk` custom passage stores must implement `hybrid`.
+  Return `{ meaning, words }` from a single snapshot, applying the limit and
+  source filter to both lists. Update wrappers that restrict access through
+  `nearest` and `matching` to enforce the same restrictions in `hybrid`.
+  Run `passageStoreConformance` against custom stores (ADR 0052).
+
+### Fixed
+
+- `@xandreed/sdk` masks earlier failed-turn reasons immediately after a
+  tombstone. Concurrent curation attempts can no longer store duplicate
+  memories. An older worker returns `NOT_CURATED.superseded`. Correction
+  history now uses an index and stops at the requested depth.
+- `@xandreed/sdk` and `@xandreed/sdk/node` keep hybrid passage rankings
+  consistent through source replacement and erasure. For queued work,
+  `indexPassages` accepts a document-reading Effect that runs after sampling
+  the erasure generation.
+- `@xandreed/core` and `@xandreed/sdk/node` reject invalid spend amounts and
+  caps. Malformed provider usage on a sent request settles at the hold.
+  HTTP error bodies have a size bound and streamed error reads have a time
+  bound. An unavailable body preserves the response status.
+- `@xandreed/core` and `@xandreed/sdk` add optional paging and prefix
+  revisions to journal reads. Use `resumeSessionState` to fold the suffix of
+  a verified prefix. Feeds read bounded pages on in-process, SQLite
+  and Postgres journals. Session state and summary memory can resume from
+  validated positions on append-only in-process and SQLite journals.
+- `@xandreed/evals` matches trials by suite, task and sample, counts
+  ambiguous and missing pairs, checks dataset splits across suites and
+  reports reference and gate policy changes. Duplicate hits get no extra
+  credit and invalid retrieval grades produce unavailable scores.
+  Transcript recording avoids copying earlier events on every append.
+- `@xandreed/evals` and `@xandreed/evals-cli` reject a regrade if any
+  requested grader has no eligible captured trial.
+
 ### Repository
 
+- Enforce dependencies between individual SDK contract folders. Exercise
+  local model fallback, compare recorded memory retrieval modes, and add
+  offline blinding and scoring for full reviewer reports with independent
+  judgments and uncertainty grouped by pull request.
+- Update the learn track for journal paging and summary replay, forgetting
+  and erasure, curation retries, retrieval quality, eval coverage and trial
+  pairing. Keep valid answers when the browser gateway sends malformed usage
+  and bound error reads for chat and grading requests.
+- Show one icon at a time for the site's theme switch and mobile menu.
 - Docs and website: document `aroundTools`, upfront `callTool` refusal of incomplete or non-object JSON arguments (`IncompleteArguments`, `ArgumentsNotAnObject`), `SessionIndex.children` and `childrenPageOf`, standalone `recallKnowledgeByMeaning` and `recallOwnedKnowledgeByMeaning`, `anthropicModel({ effort })`, and settled `efferent.model.cost` / `efferent.cost.basis` and reasoning token call-span attributes in `docs/kernel.md`, `README.md` and `/docs/`; decode `/learn` gateway tool arguments with `Schema.JsonObject` and align lessons 7, 8, 18 and 20 with ADRs 0043, 0044 and 0049; document `packages/review/src/evals` and `withEvidence` on `/review/`; and add mobile primary navigation, distinct `--ember` theme contrast, light-mode selection styling, `robots.txt` and `og.png` to `packages/website`.
 
 ## 0.26.0 — 2026-12-04

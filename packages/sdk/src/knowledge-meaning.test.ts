@@ -1,33 +1,21 @@
 import { describe, expect, test } from "bun:test"
-import { join } from "node:path"
-import { Cause, Effect, Exit, Layer, Option, Result, Schema } from "effect"
+import { Cause, Effect, Exit, Layer, Option, Result } from "effect"
 import type { Prompt } from "effect/ai"
 import { Core, kernel, Sessions, userMessage } from "@xandreed/core"
 import type { StoredDraft } from "@xandreed/core"
 import {
-  cosine, EmbedFailed, Embedder, flatMemory, inMemoryVectors, inProcessJournal, knowledgeRecalledEvent, knowledgeSession, meaningKey, Memory, memoryWrapperConformance, recallKnowledgeByMeaning,
+  cosine, EmbedFailed, Embedder, flatMemory, inMemoryVectors, inProcessJournal, knowledgeRecalledEvent, meaningKey, Memory, memoryWrapperConformance, recallKnowledgeByMeaning,
   recordedEmbedder, sessions, VectorStore, VectorsUnavailable, withKnowledge, withKnowledgeByMeaning,
 } from "./index.js"
 import type { EmbedAs, KnowledgeRecalledData, MeaningOptions, VectorEntry } from "./index.js"
-import { ended, entity, memory, noon, parts, source } from "./contracts/knowledge/knowledge.testing.js"
+import { recording, KEPT, keep } from "./knowledge-meaning.testing.js"
+import { entity, memory, noon, parts, source } from "./contracts/knowledge/knowledge.testing.js"
 
 /*
  * Recall by meaning (ADR 0025): the knowledge's memories found by an embedder as well as by their seeds and words,
  * three lists fused by rank. The vectors are e5-small-v2's, recorded by `scripts/record-knowledge-vectors.mjs`, so no
  * test loads a model. `docs/kernel.md` quotes the memory and the first test.
  */
-
-const Recording = Schema.Struct({
-  model: Schema.String,
-  note: Schema.String,
-  vectors: Schema.Struct({
-    query: Schema.Record(Schema.String, Schema.Array(Schema.Number)),
-    passage: Schema.Record(Schema.String, Schema.Array(Schema.Number)),
-  }),
-})
-const recording = await Effect.runPromise(Effect.tryPromise(() => Bun.file(join(import.meta.dir, "../fixtures/knowledge-vectors.json")).text()).pipe(
-  Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Recording))),
-))
 
 // #region meaning-memory
 // The vectors of an embedding model, recorded: a host gives its own embedder (a model in the page, a service) and its
@@ -39,41 +27,8 @@ const english = { speaker: ["i", "me", "my"], stopWords: ["who", "a", "where", "
 const memory3 = withKnowledgeByMeaning({ limit: 3, walk: 0, ...english })(flatMemory)
 // #endregion meaning-memory
 
-/**
- * What is kept: Ana Silva works at Acme in Lisbon, keeps a parrot and drinks tea; Bruno Reis lives in Porto, plays
- * chess and cannot eat peanuts; Carla Mendes taught piano and now runs a bakery.
- */
-const KEPT: ReadonlyArray<StoredDraft> = [
-  source("s1", parts(["user", "Day one."]), { at: noon("2026-11-10") }),
-  source("s2", parts(["user", "Day two."]), { at: noon("2026-11-12") }),
-  entity("n2", "Ana Silva"),
-  entity("n3", "Acme", "organization"),
-  entity("n4", "Lisbon", "place"),
-  entity("n5", "Pip", "pet"),
-  entity("n6", "Bruno Reis"),
-  entity("n7", "Porto", "place"),
-  entity("n8", "Carla Mendes"),
-  memory("m1", "Ana Silva works at Acme.", ["n2", "n3"]),
-  memory("m2", "Acme is in Lisbon.", ["n3", "n4"]),
-  memory("m3", "Ana Silva has parrot Pip.", ["n2", "n5"]),
-  memory("m4", "Ana Silva drinks green tea every morning.", ["n2"]),
-  memory("m5", "Bruno Reis lives in Porto.", ["n6", "n7"]),
-  memory("m6", "Bruno Reis plays chess on Sundays.", ["n6"]),
-  memory("m7", "Bruno Reis is allergic to peanuts.", ["n6"]),
-  memory("m8", "Carla Mendes teaches piano.", ["n8"]),
-  memory("m9", "Carla Mendes runs a bakery in Porto.", ["n8", "n7"], { from: "s2" }),
-  ended("m8", "changed", { by: "m9", from: "s2" }),
-]
-
 /** A store kept in the process. */
 const store = () => sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))
-
-/** Records appended to the knowledge session, in one turn, as a curation would have stored them. */
-const keep = (records: ReadonlyArray<StoredDraft>) => Effect.gen(function* () {
-  const all = yield* Sessions
-  const session = yield* knowledgeSession
-  yield* all.turn(session, (open) => Effect.forEach(records, (record) => open.append(record), { concurrency: 1, discard: true }))
-})
 
 const promptText = (message: Prompt.MessageEncoded): string =>
   typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("")

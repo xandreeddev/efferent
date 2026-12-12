@@ -67,10 +67,17 @@ export const noteTurn = (state: SessionState): TurnNumber =>
  * transitions do not allow (a turn ended that never started) is refused as
  * they refuse it.
  */
-export const sessionStateOf = (events: ReadonlyArray<StoredEvent>): Result.Result<SessionState, UnknownRecord | SessionRefused> => {
+export const sessionStateOf = (events: ReadonlyArray<StoredEvent>): Result.Result<SessionState, UnknownRecord | SessionRefused> =>
+  resumeSessionState(newSession, events)
+
+/**
+ * Continue the same fold after a prefix the caller has verified is unchanged (ADR 0052).
+ * A missing or changed journal revision requires a full replay with `sessionStateOf`.
+ */
+export const resumeSessionState = (initial: SessionState, events: ReadonlyArray<StoredEvent>): Result.Result<SessionState, UnknownRecord | SessionRefused> => {
   const read = readJournal(KERNEL_VOCABULARY)(events)
   if (Result.isFailure(read)) return Result.fail(read.failure)
-  let state: SessionState = newSession
+  let state: SessionState = initial
   for (const event of read.success) {
     const moved: Result.Result<SessionState, SessionRefused> =
       event.name === turnStartedEvent.name ? beginTurn(state) : event.name === turnEndedEvent.name ? endTurn(state) : Result.succeed(state)

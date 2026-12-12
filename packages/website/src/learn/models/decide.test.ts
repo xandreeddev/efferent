@@ -67,6 +67,21 @@ describe("a decision", () => {
     expect(answers.correct.probability).toBe(1)
   })
 
+  test("the decision model keeps a refusal even when its explanation exceeds the gateway's byte limit", async () => {
+    let cancelled = false
+    const fetchFn: Fetch = async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(16 * 1024))
+        controller.enqueue(new Uint8Array(1))
+      },
+      cancel() { cancelled = true },
+    }), { status: 401 })
+    const client = gatewayDecider(() => Option.some("k"), "typesafe-ai/jev", fetchFn)
+    const result = await Effect.runPromise(Effect.result(decide(client, "x", questions)))
+    expect(result).toMatchObject({ _tag: "Failure", failure: { reason: { _tag: "AuthenticationError" }, isRetryable: false } })
+    expect(cancelled).toBe(true)
+  })
+
   test("type-level: a choice's answer has the question's values, a predicate's has no choice", () => {
     const check = (answers: Answers<typeof questions>) => {
       // @ts-expect-error "rude" is not one of the values the question listed.

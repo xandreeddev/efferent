@@ -9,6 +9,8 @@ import type { ModelSpendExceeded, ModelSpendUnavailable, SpendAmount, SpendHold,
  * journal (ADR 0020). Whoever sends a model call reserves; the kernel itself calls no model.
  *
  * A caller runs `reserve` uninterruptibly with what it does with the hold, so a hold the ledger took is always closed.
+ * An invalid amount or cap fails with `ModelSpendUnavailable` and leaves the ledger unchanged. A failed settlement
+ * leaves its hold open for a corrected bill.
  *
  * @public
  */

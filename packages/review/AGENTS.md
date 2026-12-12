@@ -37,6 +37,7 @@
 - **The recorded draws** (`evals/recorded.json.gz`, `Recorded`): two runs of Claude Haiku 5.5 at high effort through the reviewer (`review-prompt-9`, `review-tools-5`, a read limit of 88,000 counted at 3 characters a token), on the gold groups only with the checks off: every finding with the known defect a judge (Sol, blind to the run) matched it to, or none; and the diffs of the files the findings and the defects cite, a removed line's text left out. The judge was checked by hand: 2 of its 31 matches are another mechanism near the defect's lines (false passes), and of 15 unmatched findings on a defect's lines drawn at random, none or one was a miss (and line overlap is no stand-in for it, below). Only the public repository's text; no home path.
 - **The suite `replay`**: one task a known defect of `tuning` and `tuning-544` (its pull request its `family`), each recorded draw a candidate; a trial replays the draw's findings for the defect's review through the reviewer's own `mergeFindings` (the vote off) and the report's order (`FINDING_ORDER`), the first `FINDINGS_SHOWN` kept buckets shown (`replayed`). The gold grader (`gold@1`, code) scores `found` (some finding matched the defect) and `shown` (a shown bucket's best finding, the one the report prints, was matched to it; over the gold groups' findings alone, so an upper bound of what a whole review shows). Its gates are floors at the worse draw on the split run: `found` 7/27 and `shown` 4/27 on `tuning`, so the better draw may lose up to three shown defects and pass; the tests pin each draw's counts exactly. `shown` moves with the merge, a bucket's best and the order, so a change there that drops a shown defect fails the tests (a control in the tests: every finding made low shows other defects); `found` cannot move without a new recording. It pins the recorded draws: it is not the evaluation the package's publication waits on, which runs the reviewer itself on the held-out defects.
 - **Not a matcher:** a finding on a defect's file within three lines of its lines matches 116 of the draws' 284 findings where the judge matches 31: by lines alone about 20 of 27 defects would count found. Line overlap is only a filter before a judge.
+- **Independent scoring** uses a separate configuration, `src/evals/quality.adapter.ts`. Its `blind` and `score` commands consume operator-supplied full reports and independent adjudication only. They never load the recorded draws or mined cases. Exclude every tuning pull request, including other commits of the same pull request. Keep held-out evidence out of the checkout and all tuning runs. See [the scoring procedure](evals/quality.md).
 
 ## The sandbox
 
@@ -139,9 +140,12 @@ None.
 | `src/review-prompt.testing.ts` | a prepared review by hand, for the prompt's and the report's pins |
 | `src/git-fixture.testing.ts` | the fixture repository the tests clone |
 | `src/evals/review-eval.entity.ts`, `src/evals/review-eval.entity.functions.ts`, `src/evals/review-eval.adapter.ts` | the review eval: the known defects and recorded draws, the replay, the app of `@xandreed/evals` |
+| `src/evals/quality.entity.ts`, `src/evals/quality.entity.functions.ts`, `src/evals/quality.adapter.ts` | independent review batches, blinded findings, judgments and scoring by pull request |
 | `evals/cases.json`, `evals/recorded.json.gz`, `eval.config.ts` | the eval's known defects, its recorded draws with the diffs they cite, and the configuration `efferent-eval` loads |
 
 ## Tests
+
+- `src/evals/quality.entity.functions.test.ts` checks the offline scoring config, blinding, displayed claims, missing and duplicate evidence, disjoint pull requests and repeated draws using synthetic reports.
 
 - `src/*.entity.functions.test.ts`: each pure function as a table; the model-facing texts pinned whole.
 - `src/host-shell.adapter.test.ts`: an argument with a quote, `$(` and a backtick reaching the command as written; an output over 8 KiB read whole; 5 MiB cut under the `tool` bound and read under the whole one; a cut one failing with `OutputCut`; exits and timeouts.

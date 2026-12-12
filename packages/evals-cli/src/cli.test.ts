@@ -177,6 +177,32 @@ test("run defaults to validation and summary inspection excludes captured conten
   expect(JSON.stringify(values)).not.toContain("hello")
 })
 
+test("grade refuses a grader bound only in another suite before creating an empty report", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "evaluation-regrade-"))
+  const suite = app.suites[0]!
+  const task = suite.tasks[0]!
+  const extra = app.graders[0]!
+  const config = {
+    ...app,
+    graders: [...app.graders, { ...extra, definition: { ...extra.definition, id: EvalId.make("other") } }],
+    suites: [suite, {
+      ...suite, id: EvalId.make("second"),
+      tasks: [{ ...task, graders: [{ ...task.graders[0]!, grader: "other@1" }] }],
+      gates: [{ ...suite.gates[0]!, grader: "other@1" }],
+    }],
+  }
+  const source = join(directory, "source")
+  const revision = join(directory, "revision")
+  await mkdir(revision)
+  expect(await Effect.runPromise(evaluationCli(["run", "suite", "--execute-only", "--directory", source], { config, output }))).toBe(0)
+  const failure = await Effect.runPromise(evaluationCli([
+    "grade", "--from", join(source, "execution.json"), "--grader", "other", "--directory", revision,
+  ], { config, output }).pipe(Effect.flip))
+  expect(failure.code).toBe("invalid")
+  expect(failure.message).toContain("other")
+  expect(await readdir(revision)).toEqual([])
+})
+
 test("comparisons require the same grading policy and all bound grades", async () => {
   const directory = await mkdtemp(join(tmpdir(), "evaluation-comparison-"))
   await Effect.runPromise(
