@@ -871,7 +871,14 @@ project, options?)` is a stream of frames over Server-Sent Events:
   a client that reconnects gets only what the journal kept.
 
 The stock plugin, `feed(options)`, reads with `JournalStorage.read(id,
-from)` from the cursor on, and wakes on `Core`'s announcement of a record of
+from, { limit: FEED_PAGE })`. The in-process, SQLite and Postgres journals
+return at most 500 records and the last sequence at that read. The first
+read fixes the end of catch-up, so later writes cannot delay `FeedReady`.
+Each page checks the owner and session header. A shorter journal that can
+no longer supply the promised records ends the feed. A store that ignores
+the limit returns the entire suffix, which the feed walks by offset.
+
+The feed wakes on `Core`'s announcement of a record of
 the session, which it follows before its first read, so a record stored
 while it reads is not missed. Between announcements it polls (`pollMs`,
 backing off to `maxPollMs`, which may not be more than `heartbeatMs`), so a
@@ -1152,8 +1159,13 @@ nothing is stored, since old journals are not migrated. `read` and `list`
 still give such a journal, so a host can say what it found and start a new
 session.
 
-The state is also the fold of the journal (`sessionStateOf`), and the store
-is the truth. The session plugin begins every turn by reading the journal,
+The state is also the fold of the journal (`sessionStateOf`). The sessions
+layer can resume from a validated position, phase and claim deadline when
+the store guarantees an unchanged prefix. It still checks the header on
+every read. A changed revision or an evicted position costs a full replay
+([ADR 0052](adr/0052-consistent-reads-for-journals-and-passages.md)).
+
+The session plugin begins every turn by reading the journal,
 folding it to the phase and appending `core.session.turn.started` at the
 next place. That append is its claim: the store refuses an append at a
 place that is taken, so of two writers that begin a turn of one session at
@@ -1384,6 +1396,14 @@ cannot close. No kernel plugin calls a model: the summary comes from a
 beside the turns that stay is not stored, and the context fails with
 `OverBudget`, so the next one asks again; when even folding every closed
 turn would not fit, it fails so without asking for one.
+
+On `inProcessJournal` and `sqliteJournal`, repeated requests can skip the
+records covered by a validated summary. The layer remembers up to 128
+positions and reads the summary and remaining messages again. On SQLite,
+a commit through another connection invalidates those positions at the
+next read. A journal without a revision gets a full replay. A host that
+filters the journal by replacing its Effect also discards the original
+view's optional `readFrom` method.
 
 <!-- pinned: packages/sdk/src/plugins/memory-summary/summary.adapter.ts -->
 
@@ -1736,7 +1756,9 @@ curator was shown, the prompts and replies, what the checks dropped and
 what was stored (`KeptRecords`, which `keptFrom(journal, source)` also reads
 back from the journal), or `Failed`, with the reason. An interruption stores
 nothing after the source, which stays `Pending`; `curateAgain(session, id)`
-takes up a source no curation kept. A host that must keep something out
+takes up a source no curation kept. Only the latest attempt may commit.
+An earlier attempt that finishes after a retry writes nothing and returns
+`Failed` with `NOT_CURATED.superseded`. A host that must keep something out
 of its knowledge (a card's number, a password) passes a screen,
 `curate(session, source, { screen })`, run before anything is journaled:
 the source it gives back is the one stored and sent to the curator, and
@@ -2081,7 +2103,9 @@ one it was made from, so an erasure cut short never writes back what a
 later one took out. An erasure whose turn is stopped (a cancel, an expiry,
 the plugin closing) fails with the stop, which `stopOf` reads, and so does a
 curation: never a defect, never a success. A failure is stored in the kernel's words, never the
-curator's, and every erasure leaves each failed turn's reason as `erased`.
+curator's. As soon as a tombstone commits, `visibleRecords` replaces
+earlier failed turns' reasons with `erased`, even if physical redaction
+must be retried. Later failures keep their reasons until another erasure.
 The tombstones count the knowledge's generation: a curation that overlaps
 any erasure stores nothing and waits for `curateAgain`
 (`NOT_CURATED.stale`), since what its curator was shown may hold the erased
@@ -2113,6 +2137,20 @@ row's lock, so a drop, or another length, is seen even inside a host's
 REPEATABLE READ transaction; a drop or an erasure there is refused
 (`ErasureRefused`), since its delete could not see a row put since the
 snapshot.
+
+`findPassages` asks `PassageStore.hybrid(owner, model, vector, words, search)`
+for both rankings from one snapshot. A custom store returns `{ meaning, words }`
+with the limit and source filter applied to each list. A replacement can
+reuse a passage's position without changing the generation, so even an
+ordinary put must be excluded between the reads. The stock plugins read
+one in-memory snapshot or hold one shared owner lock in Postgres. If the
+embedder fails, search falls back to `matching` alone.
+
+For a queued indexing job, pass an Effect that reads the current document
+to `indexPassages(owner, source, readDocument)`. It runs after the generation
+is sampled. A concurrent erasure then prevents the put. Pass a string
+only for fresh input. A captured string queued before deletion could
+otherwise reintroduce the old text.
 
 ## The inbox: queueing messages for a turn
 
@@ -3070,6 +3108,13 @@ goes out it holds the call's worst-case cost, and is refused, with nothing held,
 when that would take the ledger past its cap; once the call ends it settles
 the hold at what the call cost, or releases it. An evaluation run gives each
 trial an account in one ledger, under the run's budget.
+
+The ledger refuses negative and nonfinite amounts and caps. An invalid
+settlement leaves the hold open. Providers require finite nonnegative
+bills and whole nonnegative token counts. A sent request with unusable
+usage settles at its hold. Error bodies are limited to 16 KiB, and a
+streamed request limits the error read to its idle timeout. A missing
+diagnostic body preserves the HTTP status.
 
 The ledger is no store beside the journal: it holds no conversation, and no
 part reads it to rebuild an agent. A part that charges it declares

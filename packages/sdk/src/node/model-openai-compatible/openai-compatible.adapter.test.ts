@@ -6,8 +6,9 @@ import { Deferred, Effect, ExecutionPlan, Fiber, Layer, Match, Metric, Option, P
 import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { kernel, ModelSpend, modelSpendMemory, Sessions, userMessage } from "@xandreed/core"
-import { callTool, flatMemory, inProcessJournal, Memory, modelAnswer, planned, retryable, sessions } from "../../index.js"
+import { callTool, Embedder, flatMemory, inProcessJournal, Memory, modelAnswer, planned, retryable, sessions } from "../../index.js"
 import type { ToolParamsPiece } from "../../index.js"
+import { openAiCompatibleEmbedder } from "../embedder-openai-compatible/openai-compatible-embedder.adapter.js"
 import { isSpendRefusal } from "../model-spend/model-spend.entity.functions.js"
 import { modelCalls, modelCost, modelTokens } from "../model-spend/model-spend.entity.js"
 import type { SpendOptions } from "../model-spend/model-spend.entity.js"
@@ -121,6 +122,55 @@ describe("the OpenAI-compatible provider", () => {
     expect(run.totals).toEqual({ settled: (200 * 1 + 800 * 0.25 + 10 * 4) / 1_000_000, reserved: 0 })
   })
 
+  test("invalid bills and token counts preserve the answer and settle at the hold for whole and streamed calls", async () => {
+    const invalid = [
+      { cost: "-1" }, { cost: -1 }, { cost: "1e9999" }, { cost: " " }, { prompt_tokens: -1 }, { completion_tokens: 0.25 },
+      { prompt_tokens_details: { cached_tokens: -1 } }, { completion_tokens_details: { reasoning_tokens: 0.5 } },
+      { prompt_tokens_details: { cached_tokens: 4, cache_write_tokens: 2 } }, { completion_tokens_details: { reasoning_tokens: 2 } },
+    ]
+    for (const fields of invalid) {
+      const bad = { prompt_tokens: 5, completion_tokens: 1, ...fields }
+      const single = fakeFetch(whole({ choices: [{ message: { content: "Hi." }, finish_reason: "stop" }], usage: bad }))
+      const generated = await over(single.fetch, options(priced), Effect.map(LanguageModel.generateText({ prompt }), (response) => response.text))
+      expect(generated.outcome).toMatchObject({ _tag: "Success", success: "Hi." })
+      const pieces = fakeFetch(stream(sse([
+        { choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } },
+        { ...delta({ content: "Hi." }, "stop"), usage: bad },
+      ])))
+      const read = await over(pieces.fetch, options(priced), streamed)
+      expect(read.outcome._tag).toBe("Success")
+      for (const [sent, totals] of [[single.sent, generated.totals], [pieces.sent, read.totals]] as const) {
+        const bytes = new TextEncoder().encode(JSON.stringify(sent[0]!.body)).length
+        expect(totals).toEqual({ settled: (bytes * price.input + 1000 * price.output) / 1_000_000, reserved: 0 })
+      }
+    }
+  })
+
+  test("invalid bills from a whole answer, a stream and an embedding cannot buy another call under a shared cap", async () => {
+    // Each chat call holds 25 cents. The embedding consumes part of the last 25 cents.
+    const spend = { prices: { [MODEL]: { input: 0, output: 250_000 }, embedding: { input: 1, output: 0 } }, caps: { total: 0.75 } }
+    const stack = Layer.merge(
+      openAiCompatibleModel(options(spend, { maxOutputTokens: 1 })),
+      openAiCompatibleEmbedder({ model: "embedding", baseUrl: BASE, spend }),
+    ).pipe(Layer.provideMerge(modelSpendMemory))
+    const usage = { cost: "-1" }
+    const { fetch, sent } = fakeFetch(({ url, body }) => {
+      if (url.endsWith("/embeddings")) return Response.json({ data: [{ index: 0, embedding: [1, 0] }], usage })
+      if (body["stream"] === true) return stream(sse([{ ...delta({ content: "Hi." }, "stop"), usage }]))()
+      return whole({ choices: [{ message: { content: "Hi." }, finish_reason: "stop" }], usage })()
+    })
+    const run = await Effect.runPromise(Effect.gen(function* () {
+      yield* LanguageModel.generateText({ prompt })
+      yield* streamed
+      yield* (yield* Embedder).embed(["hello"], "query")
+      const last = yield* Effect.result(LanguageModel.generateText({ prompt }))
+      return { refused: Result.isFailure(last) && isSpendRefusal(last.failure), totals: yield* (yield* ModelSpend).totals }
+    }).pipe(Effect.provide(stack), Effect.provideService(FetchHttpClient.Fetch, fetch)))
+    expect(sent).toHaveLength(3)
+    const bytes = new TextEncoder().encode(JSON.stringify(sent[2]!.body)).length
+    expect(run).toEqual({ refused: true, totals: { settled: 0.5 + bytes / 1_000_000, reserved: 0 } })
+  })
+
   test("says in each failure's reason whether another try is worth it; a refusal releases its hold, a 5xx settles at it", async () => {
     const statuses = [401, 403, 402, 400, 429, 503]
     const runs = await Promise.all(statuses.map((status) => over(fakeFetch(stream("{\"error\":{\"message\":\"no\"}}", status)).fetch, options(priced), streamed)))
@@ -129,6 +179,25 @@ describe("the OpenAI-compatible provider", () => {
     ])
     expect(runs.map((run) => run.totals.settled > 0)).toEqual([false, false, false, false, false, true])
     expect(runs.every((run) => run.totals.reserved === 0)).toBe(true)
+  })
+
+  test("a stalled or oversized streamed error body is cancelled, preserving the status and the hold decision", async () => {
+    for (const status of [429, 503]) {
+      let cancelled = false
+      const { fetch } = fakeFetch(() => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(1))
+          if (status === 503) controller.enqueue(new Uint8Array(16 * 1024))
+        },
+        cancel() { cancelled = true },
+      }), { status }))
+      const idle = status === 429 ? "20 millis" : "10 seconds"
+      const run = await over(fetch, options(priced, { timeouts: { idle } }), streamed.pipe(Effect.timeout("2 seconds")))
+      expect(failureOf(run.outcome)).toEqual([status === 429 ? "RateLimitError" : "InternalProviderError", true])
+      expect(cancelled).toBe(true)
+      expect(run.totals.reserved).toBe(0)
+      expect(run.totals.settled > 0).toBe(status === 503)
+    }
   })
 
   test("a provider that fails part way and a connection that ends early fail, worth another try, settled at the hold", async () => {

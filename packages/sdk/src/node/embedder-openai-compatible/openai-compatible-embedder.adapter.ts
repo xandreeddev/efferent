@@ -67,10 +67,10 @@ export const openAiCompatibleEmbedder = (options: OpenAiCompatibleEmbedderOption
     const problem = optionsProblem(options)
     if (Option.isSome(problem)) return yield* Effect.die(new Error(`openAiCompatibleEmbedder: ${problem.value}`))
     const spend = yield* ModelSpend
-    const client = reaching({ response: options.timeouts?.response ?? EMBEDDING_TIMEOUTS.response })(yield* HttpClient.HttpClient)
+    const idle = Duration.fromInputUnsafe(options.timeouts?.idle ?? EMBEDDING_TIMEOUTS.idle)
+    const client = reaching({ response: options.timeouts?.response ?? EMBEDDING_TIMEOUTS.response, idle })(yield* HttpClient.HttpClient)
     const charging: Charging = { spend, options: options.spend, model: options.model, operation: "embeddings", module: OPENAI_COMPATIBLE_EMBEDDER }
     const url = `${options.baseUrl.replace(/\/+$/, "")}/embeddings`
-    const idle = Duration.fromInputUnsafe(options.timeouts?.idle ?? EMBEDDING_TIMEOUTS.idle)
     const headers = options.apiKey === undefined ? {} : { authorization: `Bearer ${Redacted.value(options.apiKey)}` }
     const name = embedderNameOf(options)
     const failed = embedFailedOf(name)
@@ -97,8 +97,8 @@ export const openAiCompatibleEmbedder = (options: OpenAiCompatibleEmbedderOption
     ).pipe(
       Effect.mapError(transportFailure(url)),
       Effect.flatMap((response) => response.status >= 400
-        ? Effect.flatMap(Effect.option(Effect.timeoutOption(response.text, idle)), (read) =>
-          Effect.fail(answeredWith(response.status, Option.getOrElse(Option.flatten(read), () => ""))))
+        ? Effect.flatMap(Effect.option(response.text), (read) =>
+          Effect.fail(answeredWith(response.status, Option.getOrElse(read, () => ""))))
         : response.text.pipe(
           Effect.mapError(() => lost(url, "the connection was lost while the answer was read")),
           Effect.timeoutOrElse({ duration: idle, orElse: () => Effect.fail(lost(url, `the whole answer did not come within ${Duration.format(idle)}`)) }),

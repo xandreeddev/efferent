@@ -212,6 +212,11 @@ describe("lesson 19's displayed program", () => {
     expect(run.graders).toEqual(STARTER)
     // Three graders, eight cases: twenty-four checks, each written as it starts, as it ends, and once it is graded.
     expect(run.runs.map((one) => one.trials.length)).toEqual([8, 8, 8])
+    for (const { trials } of run.runs) {
+      expect(trials.map(({ task }) => [task.family, task.split])).toEqual(
+        Array.from({ length: 8 }, (_, i) => [String(i + 1), "calibration"]),
+      )
+    }
     expect(run.heard).toHaveLength(72)
     // The calibration's own gates: full agreement, no false pass and no false fail. No grader passes all three.
     expect(run.runs.map((one) => one.gates.map((gate) => [gate.metric, gate.passed]))).toEqual([

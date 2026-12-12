@@ -55,9 +55,10 @@ your application and every package share a single copy of each; all published
 
 ## A first program
 
-An agent that keeps its conversation in a folder, asks a model that charges a
-ledger capped at ten cents, sends it the whole conversation, and runs a
-tool when the model asks for one:
+This agent keeps its conversation in a folder, sends the whole conversation
+to the model, and runs tools on request. Each reservation must fit within
+ten cents of total spend for this run. A provider bill above the estimate
+can take the final spend over that limit.
 
 ```ts
 import { Config, Effect, Layer, Schema } from "effect"
@@ -76,8 +77,8 @@ const Add = Tool.make("add", {
 const tools = Toolkit.make(Add)
 const toolsLive = tools.toLayer({ add: ({ a, b }) => Effect.succeed(a + b) })
 
-// The model, over any OpenAI-compatible endpoint, its key read from the environment. Each call holds its worst
-// case in the ledger before it is sent and is settled at what it cost: together they stay under ten cents.
+// The provider reserves each call's estimated maximum before sending it.
+// A sent call with no usable bill or token counts settles at that reservation.
 const MODEL = "gpt-5-mini"
 const model = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey) => openAiCompatibleModel({
   model: MODEL,
@@ -167,11 +168,13 @@ const claude = Layer.unwrap(Effect.map(Config.Redacted("ANTHROPIC_API_KEY"), (ap
     },
   })))
 
-// Local Ollama / vLLM endpoint (no API key needed; omit `spend` when calls are unpriced).
+// Local Ollama / vLLM endpoint. Mark this unpriced model as uncapped and
+// provide the same ModelSpend ledger to the plan and the embedder.
 const localLlama = openAiCompatibleModel({
   model: "llama3.2",
   baseUrl: "http://127.0.0.1:11434/v1",
   maxOutputTokens: 2048,
+  spend: { prices: {}, uncapped: ["llama3.2"] },
 })
 
 // Remote embeddings charging the same ModelSpend ledger.
@@ -316,7 +319,7 @@ API**, or **AI Gateway**:
 - **[The kernel guide](docs/kernel.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/guide/)) — complete reference for every contract, event, fold, and stock plugin, with test-pinned snippets.
 - **[Architecture decision records](docs/adr/)** ([on the site](https://xandreeddev.github.io/efferent/docs/decisions/)) — one immutable ADR per kernel decision, context, and trade-off.
 - **[Foundry — the factory](https://xandreeddev.github.io/efferent/docs/concepts/foundry/)** — zero-baseline AST/type-checker gates, boundary layers, and the forge loop.
-- **[Composable evaluations](docs/composable-evaluations.md)** & **[Evaluation domain](docs/evaluation-domain.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/concepts/evals/)) — tasks, trials, Wilson gates, grader calibrations, CLI, and exporters.
+- **[Composable evaluations](docs/composable-evaluations.md)** & **[Evaluation domain](docs/evaluation-domain.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/concepts/evals/)) — tasks, trials, threshold gates, Wilson intervals, grader calibrations, CLI, and exporters.
 - **[The pull request reviewer](https://xandreeddev.github.io/efferent/review/)** — case study of `@xandreed/review`, a multi-turn PR reviewer with bubblewrap sandboxes built on the kernel.
 - **[Upgrading from 0.22.0](https://xandreeddev.github.io/efferent/docs/no-longer-published/)** & **[Changelog](CHANGELOG.md)** — what replaced `Agent.define` and the retired `@xandreed/plugin-*` packages.
 - **[Writing (`xandreed.dev`)](https://xandreed.dev)** — essays and engineering notes on composable agent design.

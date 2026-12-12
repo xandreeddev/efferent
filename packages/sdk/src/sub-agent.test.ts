@@ -5,6 +5,7 @@ import { kernel, Sessions, userMessage } from "@xandreed/core"
 import type { JournalStorageError, OpenSession, SessionId } from "@xandreed/core"
 import { callTool, CurrentTurn, flatMemory, inProcessJournal, Memory, modelAnswer, scriptedModel, sessions } from "./index.js"
 import type { OwnTools } from "./index.js"
+import { runningTurn } from "./contracts/turn/running-turn.entity.functions.js"
 import { Helper } from "./testing.port.js"
 
 /*
@@ -151,7 +152,7 @@ describe("a sub-agent: a session of its own", () => {
         const sessionsOf = yield* Sessions
         const helper = yield* Helper
         // Ask from inside a session's open turn, as a delegate call made in it would.
-        const askFrom = (id: SessionId, task: string) => Effect.scoped(Effect.flatMap(sessionsOf.open(id), (turn) => helper.ask(task).pipe(Effect.provideService(CurrentTurn, turn))))
+        const askFrom = (id: SessionId, task: string) => Effect.scoped(Effect.flatMap(sessionsOf.open(id), (turn) => helper.ask(task).pipe(Effect.provideService(CurrentTurn, runningTurn(turn)))))
         const chat = yield* sessionsOf.create({ owner: "learner" })
         const firstSession = (yield* askFrom(chat, "a task")).session as SessionId
         const secondSession = (yield* askFrom(firstSession, "a smaller task")).session as SessionId

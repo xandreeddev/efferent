@@ -36,6 +36,10 @@ Each case of labels.ts is a question, the reference answer written beside it, an
 
 A grader never sees a label. calibration.ts hands it the question, the reference and the answer (`Case`), and the package puts the label beside its verdict afterwards. A grader that could read the label would agree with every one, and the check would say nothing.
 
+Look at `labelled` in calibration.ts. A **split** names the part of a dataset you use for one purpose. All eight answers here belong to `"calibration"`, where you check and adjust the graders. Save other answers for `"validation"` to see how the rule you chose works on fresh cases.
+
+A **family** groups related cases so they stay in the same split. Here each case starts in a family of its own (`family: one.id`). If you write several versions of the same question, give them the same family. The eval package checks each dataset across all the suites and calibrations in an app. In [lesson 13](/learn/evals/), `sum` and `product` share the family `"tool"`. Moving only `sum` to calibration leaves its family in two splits, so the package refuses the run before the first trial.
+
 </Step>
 
 <Step n={3} id="text" title="The text grader" focus="code" file="graders">
@@ -103,6 +107,8 @@ A model grader is a model too, and lesson 13 compared models. There, DeepSeek th
 Each experiment edits the starter's text, so two in a row add up: press **Reset** in the Code pane before each one.
 
 <Experiments />
+
+Lowering the bar for committing to one answer to 0.25 gives asked-thrice **8 of 8** on the recorded answers. Case 4 helped you choose that number. Keep the bar fixed and try it on fresh labelled answers before you trust it. A new answer needs the real Jev for a model verdict.
 
 A calibration is the eval package's: its cases, its agreement, and the gates a grader must pass, all in [calibrations and journeys](https://github.com/xandreeddev/efferent/blob/main/docs/composable-evaluations.md).
 

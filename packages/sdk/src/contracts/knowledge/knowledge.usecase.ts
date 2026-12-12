@@ -286,13 +286,13 @@ const isKnowledge = (event: StoredEvent): boolean => event.name.startsWith(`${KN
  * passed over. Knowledge stored by another writer, and a place taken every time once some are stored, are defects,
  * never stored past, since the records stored so far are not taken back.
  */
-const storeMade = (open: OpenSession, make: (knowledge: Knowledge) => ReadonlyArray<StoredDraft>) => Effect.gen(function* () {
+const storeMade = (open: OpenSession, make: (knowledge: Knowledge, events: ReadonlyArray<StoredEvent>) => ReadonlyArray<StoredDraft>) => Effect.gen(function* () {
   const first = yield* open.transact((events) => {
-    const made = make(knowledgeOf(events))
-    return Effect.succeed({ draft: Option.fromNullishOr(made[0]), result: { made, read: events } })
+    const made = make(knowledgeOf(events), events)
+    return Effect.succeed({ draft: Option.fromNullishOr(made[0]), result: made })
   })
   const kept: Array<StoredEvent> = [...Option.toArray(first.stored)]
-  for (const draft of first.result.made.slice(1)) {
+  for (const draft of first.result.slice(1)) {
     const ours = new Set(kept.map((event) => event.seq))
     const since = Option.match(Option.fromNullishOr(kept[0]), { onNone: () => Number.POSITIVE_INFINITY, onSome: (event) => event.seq })
     const next = yield* open.transact((events) => events.some((event) => event.seq > since && isKnowledge(event) && !ours.has(event.seq))
@@ -306,17 +306,33 @@ const storeMade = (open: OpenSession, make: (knowledge: Knowledge) => ReadonlyAr
 })
 
 /**
- * Whether a curation may still store: its source is held, is no turn an erasure took out, and no erasure came since it
- * read the knowledge (ADR 0048).
+ * A curation may still store while its source is held, its turn survived erasure, the knowledge's generation
+ * has stayed the same (ADR 0048) and no later worker has taken over the source.
  */
-type Standing = "current" | "erased" | "stale" | "tombstoned" | "otherOwner"
+type Standing = "current" | "erased" | "stale" | "tombstoned" | "otherOwner" | "superseded"
 
 /** The reason a curation that may not store answers with. */
 const NOT_STORED: Record<Exclude<Standing, "current">, string> = {
   erased: NOT_CURATED.erased,
   stale: NOT_CURATED.stale,
+  superseded: NOT_CURATED.superseded,
   tombstoned: NOT_CURATED.tombstoned,
   otherOwner: NOT_CURATED.otherOwner,
+}
+
+/**
+ * Two workers can retry the same failed attempt. Its number and timestamp can be identical for both. The place
+ * of the source or retry is unique, so any later start or settlement of this source rules this worker out.
+ */
+const superseded = (events: ReadonlyArray<StoredEvent>, source: SourceId, after: number): boolean => {
+  for (let at = events.length - 1; at >= 0; at--) {
+    const event = events[at]
+    if (event === undefined || event.seq <= after) break
+    if (Option.exists(dataOf(curationRetriedEvent, event), (data) => data.source === source)
+      || Option.exists(dataOf(curationFailedEvent, event), (data) => data.source === source)
+      || Option.exists(dataOf(curatedEvent, event), (data) => data.source === source)) return true
+  }
+  return false
 }
 
 /**
@@ -388,16 +404,19 @@ const behind = (session: SessionId, id: SourceId, inFlight: Duration.Input) => E
  * each record is stored, stores nothing (`NOT_CURATED.otherOwner`). A failure is stored in the kernel's fixed words
  * (`NOT_CURATED.call`, `.reply`, `.review`), never the curator's.
  */
-const curateStored = (session: SessionId, id: SourceId, attempt: number, options: CurateOptions, retried: boolean) => Effect.gen(function* () {
+const curateStored = (session: SessionId, id: SourceId, options: CurateOptions, start: { readonly attempt: number; readonly after: number; readonly retry: boolean }) => Effect.gen(function* () {
   const sessions = yield* Sessions
   const curator = yield* Curator
+  const { attempt } = start
+  let after = start.after
   // A curation under way of a source stored before this one is waited for: what it keeps is in view of this one, and a
   // correction ends it (ADR 0049).
   yield* behind(session, id, options.inFlight ?? CURATION_IN_FLIGHT)
   const prompts: Array<string> = []
   const replies: Array<string> = []
   const calls = () => ({ prompts: [...prompts], replies: [...replies] })
-  const knowledge = knowledgeOf((yield* sessions.read(session)).events)
+  const snapshot = (yield* sessions.read(session)).events
+  const knowledge = knowledgeOf(snapshot)
   const known = knowledge.sources.find((one) => one.source.id === id)
   if (known === undefined) return Option.none<CurationOutcome>()
   // A source taken up again is screened as `curate` screens a new one (ADR 0049): what the screen keeps of what was
@@ -429,27 +448,41 @@ const curateStored = (session: SessionId, id: SourceId, attempt: number, options
     )
   }
   /** Whether the curation may store over the knowledge as it stands now, its conversation's owner read as it is now. */
-  const standingIn = (now: Knowledge, owners: boolean): Standing =>
+  const standingIn = (now: Knowledge, events: ReadonlyArray<StoredEvent>, owners: boolean): Standing =>
     !owners
       ? "otherOwner"
       : !now.sources.some((one) => one.source.id === source.id)
       ? "erased"
       : tombstonedIn(session, now, from)
       ? "tombstoned"
-      : now.erasures.generation === generation
-      ? "current"
-      : "stale"
+      : now.erasures.generation !== generation
+      ? "stale"
+      : superseded(events, source.id, after)
+      ? "superseded"
+      : "current"
   const refused = (standing: Exclude<Standing, "current">): CurationOutcome => ({ _tag: "Failed", source, attempt, calls: calls(), reason: NOT_STORED[standing] })
   // A turn an erasure took out, or another person's, is never curated, whatever source id it came under (ADR 0048).
-  const before = standingIn(knowledge, yield* ownersOwn(session, from))
+  const before = standingIn(knowledge, snapshot, yield* ownersOwn(session, from))
   if (before !== "current") return Option.some(refused(before))
   // A try again says it is under way before its curator is asked (ADR 0049): a later curation of the knowledge, in any
   // process, waits for it as for a source just stored. Its `curated` or `failed` settles it.
-  if (retried) yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => open.append(stored(curationRetriedEvent, { source: source.id, attempt })))))
+  if (start.retry) {
+    // Recheck the selection where its mark is stored. Screening or waiting for the turn may have let another
+    // worker retry, settle or erase this source. A crashed worker's mark can be taken over immediately.
+    const claim = yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.flatMap(ownersOwn(session, from), (owners) =>
+      open.transact((events) => {
+        const standing = standingIn(knowledgeOf(events), events, owners)
+        const draft = standing === "current" ? Option.some(stored(curationRetriedEvent, { source: source.id, attempt })) : Option.none()
+        return Effect.succeed({ draft, result: standing })
+      })))))
+    if (claim.result !== "current") return Option.some(refused(claim.result))
+    if (Option.isNone(claim.stored)) return yield* Effect.die(new Error("a curation retry was accepted without its start record"))
+    after = claim.stored.value.seq
+  }
   /** The try's failure stored in the kernel's words (`stored`), answered with its own (`said`, the curator's for a call). */
   const failed = (code: string, said: string) => Effect.map(
     whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.flatMap(ownersOwn(session, from), (owners) => open.transact((events) => {
-      const standing = standingIn(knowledgeOf(events), owners)
+      const standing = standingIn(knowledgeOf(events), events, owners)
       return Effect.succeed({ draft: standing === "current" ? Option.some(stored(curationFailedEvent, { source: source.id, attempt, reason: code })) : Option.none(), result: standing })
     }))))),
     (noted): CurationOutcome => (noted.result === "current" ? { _tag: "Failed", source, attempt, calls: calls(), reason: said } : refused(noted.result)),
@@ -476,13 +509,13 @@ const curateStored = (session: SessionId, id: SourceId, attempt: number, options
   // made over the knowledge as it stands when they are stored, which no longer holds the source or is a generation on.
   const kept = yield* whenFree(Effect.uninterruptible(sessions.turn(session, (open) => Effect.gen(function* () {
     const owners = yield* ownersOwn(session, from)
-    const made = yield* storeMade(open, (now) => {
-      if (standingIn(now, owners) !== "current") return []
+    const made = yield* storeMade(open, (now, events) => {
+      if (standingIn(now, events, owners) !== "current") return []
       const drafts = draftsOf(stage, now, source)
       return [...drafts, stored(curatedEvent, { source: source.id, calls: prompts.length, kept: drafts.length, dropped: stage.dropped.slice(0, DROPPED_SHOWN) })]
     })
     const events = yield* open.journal
-    return made.length === 0 ? Result.fail(standingIn(knowledgeOf(events), owners)) : Result.succeed(keptFrom(events, source.id))
+    return made.length === 0 ? Result.fail(standingIn(knowledgeOf(events), events, owners)) : Result.succeed(keptFrom(events, source.id))
   }))))
   if (Result.isFailure(kept)) return Option.some(refused(kept.failure === "current" ? "stale" : kept.failure))
   const outcome: CurationOutcome = { _tag: "Curated", source, attempt, calls: calls(), shown, malformed: read.malformed, dropped: stage.dropped, kept: kept.success }
@@ -566,14 +599,15 @@ export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId
     const context = held ? undefined : source.context
     const data: SourceData = { ...sourceFieldsOf(source, context), id: nextIds(knowledge).source }
     return Effect.succeed({ draft: Option.isNone(refusal) ? Option.some(stored(sourceEvent, data)) : Option.none(), result: { data, refusal } })
-  }), (done) => done.result))))
+  }), (done) => ({ ...done.result, stored: done.stored })))))
   if (Option.isSome(made.refusal)) {
     const refused: CurationOutcome = { _tag: "Failed", source: made.data, attempt: 1, calls: { prompts: [], replies: [] }, reason: made.refusal.value }
     return refused
   }
   // Screened already: the source stored is the screen's.
   const { screen: _screened, ...unscreened } = options
-  return yield* Effect.flatMap(curateStored(session, made.data.id, 1, unscreened, false), Option.match({
+  if (Option.isNone(made.stored)) return yield* Effect.die(new Error("a curation source was accepted without its record"))
+  return yield* Effect.flatMap(curateStored(session, made.data.id, unscreened, { attempt: 1, after: made.stored.value.seq, retry: false }), Option.match({
     onSome: Effect.succeed,
     onNone: () => Effect.succeed<CurationOutcome>({ _tag: "Failed", source: made.data, attempt: 1, calls: { prompts: [], replies: [] }, reason: NOT_CURATED.erased }),
   }))
@@ -587,19 +621,22 @@ export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId
  * stored source (`options.screen`: what it keeps is what the curator is shown, none asks no curator and answers
  * `NOT_CURATED.screened`); and, once the source is still to be curated, stores `plugin.knowledge.retried` in a turn of
  * the session before it asks its curator (ADR 0049), so a later curation in any process waits for it.
+ * The latest such mark takes over the source immediately. An older worker can finish its call, but stores neither
+ * a result nor a failure and answers `Failed` with `NOT_CURATED.superseded`.
  *
  * @public
  */
 export const curateAgain = Effect.fn("knowledge.curate_again")(function* (session: SessionId, source: SourceId, options: CurateOptions = {}) {
   const sessions = yield* Sessions
-  const known = knowledgeOf((yield* sessions.read(session)).events).sources.find((one) => one.source.id === source)
+  const events = (yield* sessions.read(session)).events
+  const known = knowledgeOf(events).sources.find((one) => one.source.id === source)
   const attempt = Option.flatMap(Option.fromNullishOr(known), (one) => SourceState.match(one.state, {
     Pending: () => Option.some(1),
     Curated: () => Option.none<number>(),
     Failed: ({ attempts }) => Option.some(attempts + 1),
   }))
   if (known === undefined || Option.isNone(attempt)) return Option.none<CurationOutcome>()
-  return yield* curateStored(session, known.source.id, attempt.value, options, true)
+  return yield* curateStored(session, known.source.id, options, { attempt: attempt.value, after: events.at(-1)?.seq ?? 0, retry: true })
 })
 
 /**

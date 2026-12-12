@@ -7,9 +7,10 @@
 // chunk is `{ choices: [{ delta, finish_reason }], usage? }`; a delta holds `content` (text), `tool_calls` (a call's
 // id and name in its first piece, its arguments as text across pieces, by `index`), and `reasoning` (the model's own
 // thinking, which the page does not show); the last chunk holds `usage` with `cost` and the cached input tokens.
-import { Option, Predicate, Schema } from "effect"
+import { Effect, Option, Predicate, Schema } from "effect"
 import type { Prompt, Response, Tool } from "effect/ai"
 import { Tool as Tools } from "effect/ai"
+import { SpendAmount } from "@xandreed/core"
 
 /** The gateway's base address. Fixed in code: never taken from what a page or a person types. */
 export const GATEWAY_URL = "https://ai-gateway.vercel.sh/v1"
@@ -106,20 +107,27 @@ const Delta = Schema.Struct({
     }))),
   })))),
 })
+const Count = Schema.optional(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))))
+const AmountText = Schema.Trimmed.check(Schema.isNonEmpty()).pipe(Schema.decodeTo(Schema.FiniteFromString), Schema.decodeTo(SpendAmount))
 const WireUsage = Schema.Struct({
-  prompt_tokens: Schema.optional(Schema.Number),
-  completion_tokens: Schema.optional(Schema.Number),
-  cost: Schema.optional(Schema.NullOr(Schema.Number)),
-  prompt_tokens_details: Schema.optional(Schema.NullOr(Schema.Struct({ cached_tokens: Schema.optional(Schema.NullOr(Schema.Number)) }))),
-  completion_tokens_details: Schema.optional(Schema.NullOr(Schema.Struct({ reasoning_tokens: Schema.optional(Schema.NullOr(Schema.Number)) }))),
-})
+  prompt_tokens: Count,
+  completion_tokens: Count,
+  cost: Schema.optional(Schema.NullOr(Schema.Union([SpendAmount, AmountText]))),
+  prompt_tokens_details: Schema.optional(Schema.NullOr(Schema.Struct({ cached_tokens: Count }))),
+  completion_tokens_details: Schema.optional(Schema.NullOr(Schema.Struct({ reasoning_tokens: Count }))),
+}).check(Schema.makeFilter((usage) => {
+  if (usage.prompt_tokens != null && (usage.prompt_tokens_details?.cached_tokens ?? 0) > usage.prompt_tokens) return "cached tokens exceed the input"
+  if (usage.completion_tokens != null && (usage.completion_tokens_details?.reasoning_tokens ?? 0) > usage.completion_tokens) return "reasoning tokens exceed the output"
+  return true
+}))
 /** One chunk of the stream, the fields read; anything else in it is passed over. */
 export const WireChunk = Schema.Struct({
   choices: Schema.optional(Schema.Array(Schema.Struct({
     delta: Schema.optional(Schema.NullOr(Delta)),
     finish_reason: Schema.optional(Schema.NullOr(Schema.String)),
   }))),
-  usage: Schema.optional(Schema.NullOr(WireUsage)),
+  // Keep the text, calls and finish even when the final report is bad. Clear earlier partial counts.
+  usage: Schema.optional(Schema.NullOr(WireUsage.pipe(Schema.catchDecoding(() => Effect.succeed(Option.some({})))))),
 })
 export type WireChunk = typeof WireChunk.Type
 
@@ -184,12 +192,12 @@ export const usageOf = (usage: Option.Option<typeof WireUsage.Type>) => Option.m
     const cached = one.prompt_tokens_details?.cached_tokens ?? undefined
     return {
       inputTokens: {
-        ...(one.prompt_tokens !== undefined ? { total: one.prompt_tokens } : {}),
+        ...(one.prompt_tokens != null ? { total: one.prompt_tokens } : {}),
         ...(cached !== undefined ? { cacheRead: cached } : {}),
-        ...(one.prompt_tokens !== undefined && cached !== undefined ? { uncached: one.prompt_tokens - cached } : {}),
+        ...(one.prompt_tokens != null && cached !== undefined ? { uncached: one.prompt_tokens - cached } : {}),
       },
       outputTokens: {
-        ...(one.completion_tokens !== undefined ? { total: one.completion_tokens } : {}),
+        ...(one.completion_tokens != null ? { total: one.completion_tokens } : {}),
         ...(one.completion_tokens_details?.reasoning_tokens !== undefined && one.completion_tokens_details.reasoning_tokens !== null ? { reasoning: one.completion_tokens_details.reasoning_tokens } : {}),
       },
     }

@@ -866,7 +866,7 @@ describe("an erased turn stays erased (ADR 0048)", () => {
   test("a waiting listener of an erasure's tombstone that fails with the erased words: no turn's end keeps them, and finishErasures carries the erasure out", async () => {
     // A host's audit listener that fails, quoting what it was told about.
     const audit = Layer.effectDiscard(Effect.flatMap(Core, (core) => core.on(knowledgeTombstoneEvent, () => Effect.fail(new Error("audit could not file: My friend Person A lives in Porto.")), { name: "audit", wait: true })))
-    const { failed, ends, finished, journal } = await Effect.runPromise(Effect.gen(function* () {
+    const { failed, ends, visible, finished, journal } = await Effect.runPromise(Effect.gen(function* () {
       const as = yield* talk(ownerA, "My friend Person A lives in Porto.", "Person A has a parrot called Pip.")
       yield* keepTurn(as, 1)
       const session = yield* ownedKnowledgeSession(ownerA)
@@ -874,13 +874,16 @@ describe("an erased turn stays erased (ADR 0048)", () => {
       yield* Effect.exit((yield* Sessions).turn(session, () => Effect.fail(new Error("could not keep: Person A lives in Porto"))))
       const failed = Exit.isFailure(yield* Effect.exit(eraseSources(session, [SourceId.make("s1")])))
       const ended = (events: ReadonlyArray<StoredEvent>) => events.filter((event) => event.name === "core.session.turn.ended").map((event) => JSON.stringify(event.data)).join("\n")
-      const ends = ended(yield* ownedKnowledgeJournal(ownerA))
+      const before = yield* ownedKnowledgeJournal(ownerA)
       const finished = yield* finishErasures(session)
-      return { failed, ends, finished, journal: JSON.stringify(yield* ownedKnowledgeJournal(ownerA)) }
+      return { failed, ends: ended(before), visible: JSON.stringify(visibleRecords(before)), finished, journal: JSON.stringify(yield* ownedKnowledgeJournal(ownerA)) }
     }).pipe(Effect.provide(Layer.mergeAll(scripted(), audit).pipe(Layer.provideMerge(store()))), Effect.orDie))
     expect(failed).toBe(true)
     // The erasure's own turn ended with no words of how it failed; the earlier turn's failure still says Porto.
     expect(ends.split("\n").filter((one) => one.includes("audit"))).toEqual([])
+    expect(ends).toContain("Porto")
+    expect(visible).not.toContain("Porto")
+    expect(visible).toContain('"reason":"erased"')
     expect(finished).toBeGreaterThan(0)
     expect(journal).not.toContain("Porto")
     expect(journal).not.toContain("audit")

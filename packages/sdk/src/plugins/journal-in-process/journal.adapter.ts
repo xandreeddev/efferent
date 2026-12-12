@@ -15,7 +15,7 @@ const missing = (id: SessionId) => new JournalStorageError({ reason: "SessionMis
 const pastDeadline = (at: number, before: number) => new JournalStorageError({ reason: "PastDeadline", message: `an append at ${at} was to be stored before ${before}` })
 
 /** The storage over a map of journals in a `Ref`: every write one change of it. */
-const storageOver = (journals: Ref.Ref<Journals>) => JournalStorage.of({
+const storageOver = (journals: Ref.Ref<Journals>, source?: object) => JournalStorage.of({
   create: (header) => Ref.modify(journals, (all): Decided<void> => all.has(header.id)
     ? [Effect.fail(new JournalStorageError({ reason: "SessionExists", message: `session ${header.id} exists` })), all]
     : [Effect.void, new Map([...all, [header.id, { header, events: [] }]])]).pipe(Effect.flatten),
@@ -29,10 +29,19 @@ const storageOver = (journals: Ref.Ref<Journals>) => JournalStorage.of({
     const stored: StoredEvent = { seq: Seq.make(expectedSeq + 1), at, turn, ...event }
     return [Effect.succeed(stored), new Map([...all, [id, { header: journal.header, events: [...journal.events, stored] }]])]
   })).pipe(Effect.flatten),
-  read: (id, from) => Effect.flatMap(Ref.get(journals), (all) => {
+  read: (id, from, options) => Effect.flatMap(Ref.get(journals), (all) => {
     const journal = all.get(id)
-    return journal === undefined ? Effect.fail(missing(id))
-      : Effect.succeed(from === undefined ? journal : { header: journal.header, events: journal.events.filter((event) => event.seq >= from) })
+    if (journal === undefined) return Effect.fail(missing(id))
+    if (from === undefined && options === undefined) return Effect.succeed(journal)
+    const start = Math.max(0, (from ?? 1) - 1)
+    const limit = options?.limit
+    const bounded = limit !== undefined && Number.isSafeInteger(limit) && limit > 0
+    return Effect.succeed({
+      header: journal.header,
+      events: journal.events.slice(start, bounded ? start + limit : undefined),
+      ...(bounded ? { last: Seq.make(journal.events.length) } : {}),
+      ...(source !== undefined && options?.checkpoint ? { revision: { source, version: 0 } } : {}),
+    })
   }),
   list: Effect.map(Ref.get(journals), (all) => Arr.sort(Array.from(all.values(), (journal) => journal.header), byCreation)),
   // A branch: the events it is cut from, as they were stored, under a new header, in one change of the map.
@@ -90,7 +99,7 @@ const indexOver = (journals: Ref.Ref<Journals>) => SessionIndex.of({
  *
  * @public
  */
-export const inProcessJournal = (): Layer.Layer<JournalStorage> => Layer.effect(JournalStorage, Effect.map(Ref.make<Journals>(new Map()), storageOver))
+export const inProcessJournal = (): Layer.Layer<JournalStorage> => Layer.effect(JournalStorage, Effect.map(Ref.make<Journals>(new Map()), (journals) => storageOver(journals, {})))
 
 /**
  * Journals kept in the process, as `inProcessJournal` keeps them, that can also be erased (ADR 0046): its

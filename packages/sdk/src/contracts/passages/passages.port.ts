@@ -25,6 +25,8 @@ import type { FoundPassage, PassageEntry, PassageSearch, PassageSource, Passages
  *   read with the passages it measures, never across a put.
  * - `matching(owner, words, { limit, sources? })`: the passages that hold any of `words`, compared without case, by
  *   the store's own score, one that holds more of the words before one that holds fewer, none that holds none.
+ * - `hybrid`: nearest and matching together from one snapshot. Neither a replacement nor an erase may fall
+ *   between the two rankings. The limit and source filter apply independently to each.
  * - `sources(owner)`: the owner's sources that have passages, in code-unit order.
  * - `erase(owner, source?)`: the source's passages removed, or, with no source, every passage of the owner, and the
  *   owner's generation one more, in one step no put of the owner is decided across.
@@ -41,6 +43,10 @@ export class PassageStore extends Context.Service<PassageStore, {
   readonly put: (owner: OwnerId, source: PassageSource, model: string, entries: ReadonlyArray<PassageEntry>, at: Generation) => Effect.Effect<void, PassagesRefused | PassagesUnavailable>
   readonly nearest: (owner: OwnerId, model: string, vector: Vector, search: PassageSearch) => Effect.Effect<ReadonlyArray<FoundPassage>, PassagesRefused | PassagesUnavailable>
   readonly matching: (owner: OwnerId, words: string, search: PassageSearch) => Effect.Effect<ReadonlyArray<FoundPassage>, PassagesRefused | PassagesUnavailable>
+  readonly hybrid: (owner: OwnerId, model: string, vector: Vector, words: string, search: PassageSearch) => Effect.Effect<{
+    readonly meaning: ReadonlyArray<FoundPassage>
+    readonly words: ReadonlyArray<FoundPassage>
+  }, PassagesRefused | PassagesUnavailable>
   readonly sources: (owner: OwnerId) => Effect.Effect<ReadonlyArray<PassageSource>, PassagesUnavailable>
   readonly erase: (owner: OwnerId, source?: PassageSource) => Effect.Effect<void, PassagesUnavailable | ErasureRefused>
 }>()("@xandreed/sdk/PassageStore") {}

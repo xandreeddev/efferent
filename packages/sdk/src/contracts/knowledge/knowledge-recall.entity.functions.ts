@@ -235,33 +235,42 @@ const FUSION_K = 10
 /** How many of the best memories about a seed the walk by subject starts from. */
 const WALK_FROM = 3
 
-/**
- * The standing memory a memory stands for: itself when it stands; for one that ended as `changed`, what replaced it,
- * followed until one stands. None for a memory that was wrong, was forgotten, or whose replacement no longer stands
- * by a change.
- */
-const standsFor = (byId: ReadonlyMap<MemoryId, KnownMemory>, memory: KnownMemory): Option.Option<KnownMemory> => {
-  const seen = new Set<MemoryId>()
-  let at = memory
-  while (!seen.has(at.id)) {
-    seen.add(at.id)
-    if (Option.isNone(at.ended)) return Option.some(at)
-    const { why, by } = at.ended.value
-    const next = why === "changed" ? Option.flatMap(by, (id) => Option.fromNullishOr(byId.get(id))) : Option.none<KnownMemory>()
-    if (Option.isNone(next)) return Option.none()
-    at = next.value
-  }
-  return Option.none()
+interface Previous {
+  readonly memory: KnownMemory
+  readonly at: number
+  readonly order: number
 }
 
 /**
- * The memories recall can rank (ADR 0023): those that stand, and those that ended as `changed` with a standing memory,
- * followed through, as what came in their place, each with the standing memory it stands for, in the order the
- * knowledge holds them.
+ * Walk back from every standing memory through its changes (ADR 0023). Each memory has at most one successor,
+ * so a single traversal resolves every chain. Cycles, missing replacements and histories that end in a wrong
+ * or forgotten memory have no standing root and stay out of both rankings.
  */
-const candidatesOf = (knowledge: Knowledge): ReadonlyArray<{ readonly memory: KnownMemory; readonly stands: KnownMemory }> => {
-  const byId = new Map<MemoryId, KnownMemory>(knowledge.memories.map((memory) => [memory.id, memory]))
-  return knowledge.memories.flatMap((memory) => Option.match(standsFor(byId, memory), { onNone: () => [], onSome: (stands) => [{ memory, stands }] }))
+const candidatesOf = (knowledge: Knowledge): {
+  readonly candidates: ReadonlyArray<KnownMemory>
+  readonly standsOf: ReadonlyMap<MemoryId, KnownMemory>
+  readonly previous: ReadonlyMap<MemoryId, ReadonlyArray<Previous>>
+} => {
+  const previous = new Map<MemoryId, Array<Previous>>()
+  const standsOf = new Map<MemoryId, KnownMemory>()
+  for (const [order, memory] of knowledge.memories.entries()) {
+    if (Option.isNone(memory.ended)) {
+      standsOf.set(memory.id, memory)
+      continue
+    }
+    const { why, by, at } = memory.ended.value
+    if (why !== "changed" || Option.isNone(by)) continue
+    const list = previous.get(by.value) ?? []
+    list.push({ memory, at, order })
+    previous.set(by.value, list)
+  }
+  // Map iteration visits each newly inserted predecessor too, in insertion order. Each id enters at most once.
+  for (const [id, root] of standsOf) {
+    for (const { memory } of previous.get(id) ?? []) {
+      if (!standsOf.has(memory.id)) standsOf.set(memory.id, root)
+    }
+  }
+  return { candidates: knowledge.memories.filter((memory) => standsOf.has(memory.id)), standsOf, previous }
 }
 
 /**
@@ -271,24 +280,23 @@ const candidatesOf = (knowledge: Knowledge): ReadonlyArray<{ readonly memory: Kn
  *
  * @public
  */
-export const meaningTexts = (knowledge: Knowledge): ReadonlyArray<string> => [...new Set(candidatesOf(knowledge).map(({ memory }) => memory.text))]
+export const meaningTexts = (knowledge: Knowledge): ReadonlyArray<string> => [...new Set(candidatesOf(knowledge).candidates.map((memory) => memory.text))]
 
 /**
  * The memories a memory replaced, newest first: those that ended as `changed` with it as what came in their place,
  * then those they replaced, and so on, at most `BEFORE_SHOWN`. A memory that was wrong, or forgotten, is no "before".
  */
-const replacedBy = (knowledge: Knowledge, id: MemoryId): ReadonlyArray<KnownMemory> => {
-  const seen = new Set<MemoryId>([id])
+const replacedBy = (previous: ReadonlyMap<MemoryId, ReadonlyArray<Previous>>, id: MemoryId): ReadonlyArray<KnownMemory> => {
   const found: Array<KnownMemory> = []
   let wave: ReadonlyArray<MemoryId> = [id]
-  while (wave.length > 0) {
-    const next = knowledge.memories.filter((memory) =>
-      !seen.has(memory.id) && Option.exists(memory.ended, (ended) => ended.why === "changed" && Option.exists(ended.by, (by) => wave.includes(by))))
-    for (const memory of next) seen.add(memory.id)
-    found.push(...next.toSorted((a, b) => Option.match(b.ended, { onNone: () => 0, onSome: (ended) => ended.at }) - Option.match(a.ended, { onNone: () => 0, onSome: (ended) => ended.at })))
-    wave = next.map((memory) => memory.id)
+  while (wave.length > 0 && found.length < BEFORE_SHOWN) {
+    const next = wave.flatMap((by) => previous.get(by) ?? [])
+      .sort((a, b) => b.at - a.at || a.order - b.order)
+      .slice(0, BEFORE_SHOWN - found.length)
+    for (const { memory } of next) found.push(memory)
+    wave = next.map(({ memory }) => memory.id)
   }
-  return found.slice(0, BEFORE_SHOWN)
+  return found
 }
 
 /**
@@ -323,9 +331,8 @@ export const recallKnowledge = (knowledge: Knowledge, asked: Asked, options: Kno
   const seedIds = new Set<EntityId>(seeds.map((seed) => seed.id))
   const named = new Set<EntityId>(seeds.filter((seed) => seed.by !== "before").map((seed) => seed.id))
   // The candidates: the memories that stand, and those a standing one replaced, each of which ranks in its stead.
-  const candidates = candidatesOf(knowledge)
-  const pooled = keywordScores(candidates.map((one) => one.memory), asked.last, options.stopWords)
-  const standsOf = new Map<MemoryId, KnownMemory>(candidates.map((one) => [one.memory.id, one.stands]))
+  const { candidates, standsOf, previous } = candidatesOf(knowledge)
+  const pooled = keywordScores(candidates, asked.last, options.stopWords)
   const scored = pooled.filter((one) => Option.isNone(one.memory.ended))
   const own = new Map<MemoryId, ScoredMemory>(scored.map((one) => [one.memory.id, one]))
   /** A list of candidates as the standing memories they stand for, each at the first place one of them took. */
@@ -342,8 +349,12 @@ export const recallKnowledge = (knowledge: Knowledge, asked: Asked, options: Kno
   const about = placed(pooled.filter((one) => one.memory.about.some((id) => seedIds.has(id))).toSorted(byWords))
   const reached = weights.words > 0 ? placed(pooled.filter((one) => one.score > 0).toSorted(byWords)) : []
   // The texts found, nearest first, each as every candidate that holds it.
-  const byText = new Map<string, ReadonlyArray<KnownMemory>>()
-  for (const { memory } of candidates) byText.set(memory.text, [...(byText.get(memory.text) ?? []), memory])
+  const byText = new Map<string, Array<KnownMemory>>()
+  if (weights.meaning > 0) for (const memory of candidates) {
+    const list = byText.get(memory.text) ?? []
+    list.push(memory)
+    byText.set(memory.text, list)
+  }
   const near = weights.meaning > 0
     ? placed(Option.match(meaning, { onNone: () => [], onSome: (by) => by.found.filter(({ cosine }) => Option.match(by.floor, { onNone: () => true, onSome: (floor) => cosine >= floor })) })
       .flatMap(({ text, cosine }) => (byText.get(text) ?? []).map((memory) => ({ memory, cosine }))))
@@ -381,8 +392,8 @@ export const recallKnowledge = (knowledge: Knowledge, asked: Asked, options: Kno
     })
     .toSorted(byWords)
   const sent: ReadonlyArray<SentMemory> = [
-    ...direct.map((one): SentMemory => ({ memory: one.memory, why: "ranked", before: replacedBy(knowledge, one.memory.id) })),
-    ...walked.slice(0, options.walk).map((one): SentMemory => ({ memory: one.memory, why: "walked", before: replacedBy(knowledge, one.memory.id) })),
+    ...direct.map((one): SentMemory => ({ memory: one.memory, why: "ranked", before: replacedBy(previous, one.memory.id) })),
+    ...walked.slice(0, options.walk).map((one): SentMemory => ({ memory: one.memory, why: "walked", before: replacedBy(previous, one.memory.id) })),
   ]
   return { asked, weights, meaning: Option.map(meaning, ({ model, pool, floor, skipped }) => ({ model, pool, floor, skipped })), seeds, ranked, bridges, walked, sent }
 }

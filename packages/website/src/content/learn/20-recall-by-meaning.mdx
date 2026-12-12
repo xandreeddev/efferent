@@ -14,7 +14,7 @@ import World from '../../components/learn/connected-memory/World.astro'
 
 [Lesson 18](/learn/connected-memory/) ended on a limit. Its recall makes two lists of memories, those about what your message names and those your words reach, and puts them in one order. Asked **Who keeps a bird?**, it could not reach *Ana Silva has parrot Pip.*: the question names nobody, and "bird" is not "parrot" to a comparison of letters.
 
-This lesson adds a third list: the memories nearest your message in **meaning**. A model turns your message, and each memory, into numbers made so that texts that mean nearly the same get numbers that are nearly the same, and the nearest are ranked first. The three lists are put in one order, and what comes first is sent, as in lesson 18.
+This lesson adds a third list, the memories nearest your message in **meaning**. A model turns your message and each memory into numbers so that texts with similar meanings tend to come close together. Combining several ways to find memories is called **hybrid recall**. Here the three lists are put in one order, and what comes first is sent, as in lesson 18.
 
 The program is lesson 18's: curator.ts, tools.ts and the loop of agent.ts are as they were. **memory.ts** wraps the flat memory with the kernel's `withKnowledgeByMeaning` in place of `withKnowledge`:
 
@@ -65,7 +65,7 @@ It is lesson 18's world of 654 sentences, kept the same way, and one thing more.
 Press **Who keeps a bird?** Echo answers *From what I know: Ana Silva has parrot Pip.* Open the Graph tab's recall, step 2, *Memories about the seeds, those your words reach, and those nearest your message in meaning, fused*, fused meaning put in one order:
 
 - The message names nobody, no turn came before it, and no memory holds its words: the first two lists are empty.
-- The list by meaning compares your message with every memory that stands, and ranks the 50 nearest (`pool`) by their cosines. *Ana Silva has parrot Pip.* is *1st by meaning (cosine 0.787)*, then four more parrots, from 0.781 to 0.775, then *Marco Alves leads Project Sparrow II.*, a sparrow being a bird too, a hamster, and a goal to learn the piano.
+- The list by meaning considers the memories that stand and the earlier versions they replaced (step 6). It ranks the 50 nearest (`pool`) by their cosines. *Ana Silva has parrot Pip.* is *1st by meaning (cosine 0.787)*, then four more parrots, from 0.781 to 0.775, then *Marco Alves leads Project Sparrow II.*, a sparrow being a bird too, a hamster, and a goal to learn the piano.
 - The first 8 are sent: *Sent 8 memories, in a note of about 179 tokens.* Sending all 554 that stand would take about 7,374.
 
 Only your message was turned into numbers for it, the memories' vectors being in the store already: on the machine this page was tried on, Echo's answer was there under half a second after the press, and Load the world took about half a second, the vectors included.
@@ -81,6 +81,8 @@ Press **Who keeps a bird?** again. Now the turn before named Porto, João Reis a
 The three lists are put in one order by their places: a memory first in a list adds that list's weight / 10, second its weight / 11, and so on, and its score is what its lists add. *Ana Silva has parrot Pip.*, 1st by meaning, scores 1.5 / 10 = 0.150; *Carla Novak lives in Porto.*, 1st about a seed, 1 / 10 = 0.100. So the five parrots come first; Carla Novak's 0.100 ties with the sixth by meaning, *Marco Alves leads Project Sparrow II.* (1.5 / 15 = 0.100), and the panel lists her first. Echo answers *From what I know: Ana Silva has parrot Pip.*
 
 The weight 1.5 was measured, and is written down with what was not, in [ADR 0025](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0025-what-is-recalled-can-also-be-found-by-meaning.md). At 0.5, this question, asked straight after the Orchid one, is sent no parrot (step 8 lets you try it).
+
+The same idea works for documents. Imagine a handbook changes while you search it. If the words list finds paragraph 3 in the old copy and the meaning list finds paragraph 3 in the new one, adding their scores could reward a paragraph for words it never contained. For documents, the kernel's `PassageStore.hybrid` reads both lists from one **snapshot**, the same version of the stored passages. This page searches memories in the knowledge session.
 
 </Step>
 
@@ -117,7 +119,11 @@ Your message names nothing, and no memory holds its word. The list by meaning st
 
 Echo answers *You're welcome.*, by the new rule of step 2. Lesson 18's rule answers a question from the note, and "Thanks!" is none; but a greeting that ends with a question mark, such as "Hi, are you there?", is, and without the new rule it would be answered from the note's first memory.
 
-Could recall tell that nothing fits? The seed and words lists cannot: they only add to a memory's score, and never take a memory out, so they cannot stop the list by meaning from filling the note. A least cosine could: `withKnowledgeByMeaning` takes a `floor`, and leaves out of the list by meaning every memory less like your message than it. But compare the numbers. The greeting's best is 0.761. The parrot was 0.787 for the bird question, and that is high enough. The memory step 6 was after was at 0.755: lower than eight memories that have nothing to do with "Thanks!". No floor keeps the greeting's memories out and step 6's memory in. The last experiment shows it. A floor is a number of one embedder's: another embedder's cosines are of other sizes, and the kernel sets none.
+When nothing fits, recall should be able to **abstain**, meaning it sends no memories. Check the note as well as the reply. Echo gave a sensible answer to "Thanks!" even though recall sent eight unrelated memories.
+
+`withKnowledgeByMeaning` takes a `floor`, the lowest cosine allowed on the meaning list. A memory below it can still reach the note through a seed or a shared word. The kernel sets no floor by default.
+
+Try to pick a floor that keeps the parrot (0.787) and Bruno Reis's old home (0.755) but leaves out every memory for "Thanks!" (up to 0.761). No single number works. The last experiment uses 0.77. It keeps the parrots and sends nothing for the greeting, but loses Bruno Reis. When you test recall, include questions with an answer and messages that need no memory. Count how often you get the right memory and how often the note stays empty when it should.
 
 </Step>
 

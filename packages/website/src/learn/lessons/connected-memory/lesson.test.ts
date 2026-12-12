@@ -161,6 +161,16 @@ describe("lesson 18 on the page", () => {
     expect(labels(1).slice(3)).toEqual(["Curator asked", "Curator failed", "Curator asked (extract)", "Curator answered"])
   })
 
+  test("keep stops retrying a source after three recorded failures and still tries newer sources", async () => {
+    const down = AiError.make({ module: "echo", method: "streamText", reason: new AiError.UnknownError({ description: "curator unavailable" }) })
+    const { say, knowledge, statuses } = await page(SOURCES, curatingWith(() => Stream.fail(down)))
+    await say(ANA, "Thanks.", "Thanks.", "Thanks.")
+    expect(statuses().filter((line) => line === "Curating s1 again…")).toHaveLength(2)
+    expect((await knowledge()).sources.map(({ source, state }) => [String(source.id), state._tag === "Failed" && state.attempts])).toEqual([
+      ["s1", 3], ["s2", 3], ["s3", 2], ["s4", 1],
+    ])
+  })
+
   test("the page's steps 3 to 8 on Echo, on one runtime: each answered turn is kept by the curator, a question is sent what is kept with no tool call, a change ends the old memory, \"I\" is the user, Clear context keeps it all, the world's questions, and the guess the checks drop; the Graph tab draws the memory at each step", async () => {
     const { runtime, heard, result, say, replies, statuses, failures, prompts, knowledge, labels, tabs, clear, board, tab } = await page()
     expect(result).toEqual({ _tag: "Built" })
@@ -404,6 +414,21 @@ describe("lesson 18 on the page", () => {
       "1st about a seed (Acme), for what replaced it (Ana Silva works at Acme. ranked there)", "1st by your words (works, acme), for what replaced it (Ana Silva works at Acme. ranked there)",
     ])
     expect(replies().at(-1)).toStartWith("From what I know: ")
+  })
+
+  test("an old employer leads to the current job and three earlier ones, and forgetting the current job leaves none in the note", async () => {
+    const { say, tab, clear } = await page()
+    await say("Ana Silva works at Acme.", CHANGE, "Ana Silva now works at Initech.", "Ana Silva now works at Umbrella.", "Ana Silva now works at Hooli.")
+    await clear()
+    await say("Who works at Acme?")
+    const ranked = Option.getOrThrow(tab().recall).ranked
+    expect(ranked.map(({ text, before }) => [text, before])).toEqual([
+      ["Ana Silva works at Hooli.", ["Ana Silva works at Umbrella.", "Ana Silva works at Initech.", "Ana Silva works at Globex."]],
+    ])
+    await say("Forget Ana Silva.")
+    await clear()
+    await say("Who works at Acme?")
+    expect(Option.getOrThrow(tab().recall).ranked).toEqual([])
   })
 
   test("the Graph tab after Load the world, before any message: never an empty picture, the entities said about most often", async () => {

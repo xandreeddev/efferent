@@ -935,7 +935,8 @@ export interface CurationCalls {
  * items of the reply it read had the wrong shape, what the checks dropped (all of it; the stored record keeps the
  * first `DROPPED_SHOWN`) and what was stored; or `Failed`, a `plugin.knowledge.failed` stored with the try and the
  * reason, but for a source erased while the curator was asked (ADR 0046), which stores nothing and answers the
- * reason `NOT_CURATED.erased`. Either way the source, the try and the calls made. A source whose curation was interrupted gets neither,
+ * reason `NOT_CURATED.erased`, or a try another worker took over (`NOT_CURATED.superseded`). Either way the
+ * source, the try and the calls made. A source whose curation was interrupted gets neither,
  * and stays `Pending`.
  *
  * @public
@@ -990,7 +991,7 @@ export interface FinishedErasures {
  * meanwhile (`stale`: the source stays, and a later `curateAgain` takes it up); the source is a turn an erasure took
  * out, or a turn of a conversation one took out (`tombstoned`: it was not stored); the source's conversation is not the owned knowledge's owner's, or cannot be
  * told (`otherOwner`: it was not stored); the host's screen kept nothing of it (`screened`, ADR 0049: nothing was
- * journaled). A failed call's own words, the curator's, are in the outcome it answers
+ * journaled), or another worker took up or finished this source (`superseded`). A failed call's own words, the curator's, are in the outcome it answers
  * (`CurationOutcome`), never stored.
  *
  * @public
@@ -1001,6 +1002,7 @@ export const NOT_CURATED = {
   review: "The review's reply holds no JSON object.",
   erased: "The source was erased while the curator was asked, so nothing was stored.",
   stale: "Something of this knowledge was erased while the curator was asked, so nothing was stored: the source waits to be curated again.",
+  superseded: "Another curation took over this source, so this try stored no result.",
   tombstoned: "The source is a turn that was erased, or a turn of a conversation that was, so it is not kept again.",
   otherOwner: "The source is a turn of a conversation that is not this knowledge's owner's, so it is not kept here.",
   screened: "The host's screen kept nothing of the source, so nothing was stored.",

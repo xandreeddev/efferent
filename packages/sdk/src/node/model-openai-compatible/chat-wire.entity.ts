@@ -11,7 +11,8 @@
 // when it holds a file, a list of parts: `text`, `image_url` (`{ url }`: the image's address, or its bytes as a
 // `data:` URL) and `file` (`{ filename, file_data }`: a PDF's bytes as a `data:` URL, the one file type chat
 // completions take).
-import { Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
+import { WireCost, WireCount } from "../model-spend/model-spend.entity.js"
 
 /** One part of a user's message that holds a file. */
 export type WireContentPart =
@@ -39,10 +40,6 @@ export interface WireTool {
   readonly function: { readonly name: string; readonly description: string; readonly parameters: unknown }
 }
 
-/** A number a provider may send as a number or as text (the gateway's `cost`). */
-const Amount = Schema.Union([Schema.Finite, Schema.FiniteFromString])
-const Count = Schema.optional(Schema.NullOr(Schema.Finite))
-
 /** A tool call's id as the provider gave it: the id the call's result answers. */
 export const WireCallId = Schema.String.pipe(Schema.brand("WireCallId"))
 
@@ -62,13 +59,23 @@ const Delta = Schema.Struct({
 
 /** What a provider counted for one answer, and what it billed when it says (the gateway's `cost`, in USD). */
 export const WireUsage = Schema.Struct({
-  prompt_tokens: Count,
-  completion_tokens: Count,
-  cost: Schema.optional(Schema.NullOr(Amount)),
-  prompt_tokens_details: Schema.optional(Schema.NullOr(Schema.Struct({ cached_tokens: Count, cache_write_tokens: Count }))),
-  completion_tokens_details: Schema.optional(Schema.NullOr(Schema.Struct({ reasoning_tokens: Count }))),
-})
+  prompt_tokens: WireCount,
+  completion_tokens: WireCount,
+  cost: WireCost,
+  prompt_tokens_details: Schema.optional(Schema.NullOr(Schema.Struct({ cached_tokens: WireCount, cache_write_tokens: WireCount }))),
+  completion_tokens_details: Schema.optional(Schema.NullOr(Schema.Struct({ reasoning_tokens: WireCount }))),
+}).check(Schema.makeFilter((usage) => {
+  const cached = (usage.prompt_tokens_details?.cached_tokens ?? 0) + (usage.prompt_tokens_details?.cache_write_tokens ?? 0)
+  const reasoning = usage.completion_tokens_details?.reasoning_tokens ?? 0
+  if (usage.prompt_tokens != null && cached > usage.prompt_tokens) return "cached tokens exceed the input"
+  if (usage.completion_tokens != null && reasoning > usage.completion_tokens) return "reasoning tokens exceed the output"
+  return true
+}))
 export type WireUsage = typeof WireUsage.Type
+
+// Keep a valid answer when its usage is malformed. An empty report replaces any earlier partial counts so that
+// the charge settles at the hold, even when the last chunk carries both the finish and the invalid usage.
+const Usage = Schema.optional(Schema.NullOr(WireUsage.pipe(Schema.catchDecoding(() => Effect.succeed(Option.some({}))))))
 
 /** One chunk of the stream, the fields read; anything else in it is passed over. */
 export const WireChunk = Schema.Struct({
@@ -76,7 +83,7 @@ export const WireChunk = Schema.Struct({
     delta: Schema.optional(Schema.NullOr(Delta)),
     finish_reason: Schema.optional(Schema.NullOr(Schema.String)),
   })))),
-  usage: Schema.optional(Schema.NullOr(WireUsage)),
+  usage: Usage,
 })
 export type WireChunk = typeof WireChunk.Type
 
@@ -96,7 +103,7 @@ export const WireCompletion = Schema.Struct({
     }))),
     finish_reason: Schema.optional(Schema.NullOr(Schema.String)),
   })))),
-  usage: Schema.optional(Schema.NullOr(WireUsage)),
+  usage: Usage,
 })
 export type WireCompletion = typeof WireCompletion.Type
 

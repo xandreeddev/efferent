@@ -63,7 +63,8 @@ const refused = (id: string, what: string, reason: JournalStorageError["reason"]
  * their envelopes as they were given (`append`); an append that expects
  * another place than the last stored one, behind it or ahead of it, is
  * refused and writes nothing (`conflict`); a read from a place gives the
- * events from there on, none past the end (`read-from`); a session never
+ * events from there on, none past the end, and a bounded read gives the requested page with
+ * the last place or the full suffix (`read-from`); a session never
  * created is missing to a read and to an append, beside one that reads
  * (`missing`); the header of every session is listed as it was given, by
  * creation time and then by id, and an empty store lists none (`list`);
@@ -135,6 +136,10 @@ export const journalStorageConformance = (subject: JournalStorageSubject): Reado
         `a read from 2 gave ${show(tail.events)}`)
       const past = yield* storage.read(session, Seq.make(4))
       yield* expect("read-from", past.events.length === 0, `a read past the end gave ${show(past.events)}`)
+      const page = yield* storage.read(session, Seq.make(2), { limit: 1 })
+      const expected = page.last === undefined ? tail.events : tail.events.slice(0, 1)
+      yield* expect("read-from", page.header.id === session && (page.last === undefined || page.last === 3) && show(page.events) === show(expected),
+        `a page from 2 gave ${show(page.events)} through ${page.last ?? "the end"}`)
     })),
     check("a session never created is missing, beside one that reads", "missing", (storage) => Effect.gen(function* () {
       yield* storage.create(header)

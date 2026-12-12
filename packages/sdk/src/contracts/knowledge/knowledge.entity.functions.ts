@@ -405,6 +405,8 @@ export const paidBy = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<Redac
 
 /** What the tombstones of a journal decided (ADR 0048), read once for every reader and every redaction. */
 interface Decided {
+  /** Failures before this tombstone may quote erased text, even when it named no stored sources. */
+  readonly latest: number
   /** The places of the records the tombstones take out. */
   readonly hidden: ReadonlySet<number>
   /** The sources whose context a tombstone takes out. */
@@ -415,7 +417,7 @@ interface Decided {
   readonly goneMemories: ReadonlySet<MemoryId>
 }
 
-const NOTHING_DECIDED: Decided = { hidden: new Set(), contextless: new Set(), erased: new Set(), goneMemories: new Set() }
+const NOTHING_DECIDED: Decided = { latest: 0, hidden: new Set(), contextless: new Set(), erased: new Set(), goneMemories: new Set() }
 
 /**
  * What the tombstones of a journal decided: the records they take out and the contexts. Every record of an erased
@@ -428,15 +430,17 @@ const decidedOf = (journal: ReadonlyArray<StoredEvent>): Decided => {
   // An entity an earlier erasure's source made is erased with the last memory about it too.
   const erased = new Set<SourceId>(stubbedOf(journal))
   const resetBefore = new Map<SourceId, number>()
+  let latest = 0
   let whole = 0
   for (const event of journal) {
     Option.map(dataOf(knowledgeTombstoneEvent, event), (data) => {
+      latest = event.seq
       for (const source of data.sources) erased.add(source)
       for (const source of data.reset) resetBefore.set(source, event.seq)
       if (data.whole) whole = event.seq
     })
   }
-  if (erased.size === 0 && resetBefore.size === 0 && whole === 0) return NOTHING_DECIDED
+  if (erased.size === 0 && resetBefore.size === 0 && whole === 0) return latest === 0 ? NOTHING_DECIDED : { ...NOTHING_DECIDED, latest }
   const named = (source: SourceId, at: number) => erased.has(source) || (resetBefore.get(source) ?? 0) > at
   const goneMemories = new Set<MemoryId>()
   const keptAbout = new Set<EntityId>()
@@ -466,12 +470,8 @@ const decidedOf = (journal: ReadonlyArray<StoredEvent>): Decided => {
     || Option.exists(dataOf(curationFailedEvent, event), (data) => named(data.source, event.seq))
     || Option.exists(dataOf(curationRetriedEvent, event), (data) => named(data.source, event.seq))
   const hidden = new Set(journal.filter(holds).map((event) => event.seq))
-  return { hidden, contextless: new Set(resetBefore.keys()), erased, goneMemories }
+  return { latest, hidden, contextless: new Set(resetBefore.keys()), erased, goneMemories }
 }
-
-/** A source's record without its context, at its place. */
-const withoutContextAt = (event: StoredEvent): Option.Option<StoredEvent> =>
-  Option.flatMap(dataOf(sourceEvent, event), ({ context, ...rest }) => (context === undefined ? Option.none() : Option.some(redactedEvent(event, stored(sourceEvent, rest)))))
 
 /**
  * A kept memory's record without the memories taken out among what it replaces (ADR 0049), as an end naming one is
@@ -485,28 +485,41 @@ const withoutGoneReplaced = (event: StoredEvent, gone: ReadonlySet<MemoryId>): O
     return Option.some(stored(memoryEvent, first === undefined ? rest : { ...rest, replaces: { ids: [first, ...more], why: replaces.why } }))
   })
 
+const ERASED_REASON = "erased"
+
+/**
+ * The replacement for a record a reader keeps. A tombstone covers earlier failed turns immediately, including when
+ * the store could not redact them. Physical redaction also clears all failures present when it runs (ADR 0048).
+ */
+const rewritten = (event: StoredEvent, decided: Decided, failuresBefore: number): Option.Option<StoredDraft> => {
+  if (event.name === sourceEvent.name) return Option.flatMap(dataOf(sourceEvent, event), ({ context, ...rest }) =>
+    context !== undefined && decided.contextless.has(rest.id) ? Option.some(stored(sourceEvent, rest)) : Option.none())
+  if (event.name === turnEndedEvent.name && event.seq < failuresBefore) return Option.flatMap(dataOf(turnEndedEvent, event), ({ turn, outcome }) =>
+    outcome._tag === "Failed" && outcome.reason !== ERASED_REASON
+      ? Option.some(turnEnded(turn, { _tag: "Failed", reason: ERASED_REASON }))
+      : Option.none())
+  return withoutGoneReplaced(event, decided.goneMemories)
+}
+
 /** The records of `journal` as `decided` leaves them. */
 const visibleOf = (journal: ReadonlyArray<StoredEvent>, decided: Decided): ReadonlyArray<StoredEvent> =>
   decided === NOTHING_DECIDED
     ? journal
     : journal.flatMap((event) => {
       if (decided.hidden.has(event.seq)) return []
-      if (Option.exists(dataOf(sourceEvent, event), (data) => decided.contextless.has(data.id))) return [Option.getOrElse(withoutContextAt(event), () => event)]
-      return [Option.match(withoutGoneReplaced(event, decided.goneMemories), { onNone: () => event, onSome: (draft) => redactedEvent(event, draft) })]
+      return [Option.match(rewritten(event, decided, decided.latest), { onNone: () => event, onSome: (draft) => redactedEvent(event, draft) })]
     })
 
 /**
  * The records of a knowledge session's journal that a reader may show (ADR 0048): every record a tombstone takes out
- * left out, and each source a tombstone resets without its context, whether the redaction has run yet or not. What
+ * left out, each reset source without its context and earlier failed turns with their reasons erased, even when
+ * the redaction has yet to run. What
  * `knowledgeOf` folds and `keptFrom` reads, and what a client that reads the records itself reads, never the journal as
  * stored. Pure.
  *
  * @public
  */
 export const visibleRecords = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<StoredEvent> => visibleOf(journal, decidedOf(journal))
-
-/** The reason a failed turn of a knowledge session is left with once an erasure ran: no words of what failed. */
-const ERASED_REASON = "erased"
 
 /**
  * What a redaction changes in a knowledge session's journal to carry out what its tombstones decided and its records
@@ -536,15 +549,7 @@ export const erasureOf = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<Re
   const stub = stubOf(decided.erased)
   return journal.flatMap((event): ReadonlyArray<Redaction> => {
     if (decided.hidden.has(event.seq)) return [{ place: event.seq, was: event, draft: stub(event) }]
-    const context = Option.flatMap(Option.filter(dataOf(sourceEvent, event), (data) => decided.contextless.has(data.id)), (data): Option.Option<Redaction> => {
-      const { context: held, ...rest } = data
-      return held === undefined ? Option.none() : Option.some({ place: event.seq, was: event, draft: stored(sourceEvent, rest) })
-    })
-    const reason = Option.flatMap(dataOf(turnEndedEvent, event), (data): Option.Option<Redaction> => (data.outcome._tag === "Failed" && data.outcome.reason !== ERASED_REASON
-      ? Option.some({ place: event.seq, was: event, draft: turnEnded(data.turn, { _tag: "Failed", reason: ERASED_REASON }) })
-      : Option.none()))
-    const replaced = Option.map(withoutGoneReplaced(event, decided.goneMemories), (draft): Redaction => ({ place: event.seq, was: event, draft }))
-    return Option.toArray(Option.orElse(context, () => Option.orElse(replaced, () => reason)))
+    return Option.toArray(Option.map(rewritten(event, decided, Number.POSITIVE_INFINITY), (draft) => ({ place: event.seq, was: event, draft })))
   })
 }
 

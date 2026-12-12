@@ -1,6 +1,7 @@
 import { Schema } from "effect"
+import { EvalId } from "./domain/identity.entity.js"
 /**
- * Names one case of a decision comparison: a candidate's trial pairs with the baseline's of the same case and sample.
+ * Names one case within a suite. A direct caller with a single set of cases may omit the suite.
  *
  * @public
  */
@@ -9,7 +10,7 @@ export type DecisionCaseId = typeof DecisionCaseId.Type
 const Measurement = Schema.NullOr(Schema.Number.pipe(Schema.check(Schema.isFinite()), Schema.check(Schema.isGreaterThanOrEqualTo(0))))
 /** @public */
 export const DecisionTrial = Schema.Struct({
-  candidate: Schema.String, caseId: DecisionCaseId, group: Schema.String, sample: Schema.Int,
+  candidate: Schema.String, suiteId: Schema.optionalKey(EvalId), caseId: DecisionCaseId, group: Schema.String, sample: Schema.Int,
   status: Schema.Literals(["completed", "failed", "infrastructure"]),
   passed: Schema.Boolean, quality: Measurement, latencyMs: Measurement, costUsd: Measurement,
 })

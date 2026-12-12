@@ -28,11 +28,12 @@ import {
   taggedWith,
   turnEnded,
   turnEndedEvent,
-  turnStarted,
   turnStartedEvent,
   waitingDelivery,
 } from "@xandreed/core"
-import type { Admit, AnnouncedEvent, CancelOptions, Decide, KernelEvent, ListenerFailed, LiveDefinition, Noted, OpenSession, Owner, SessionClaim, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome, TurnStop } from "@xandreed/core"
+import type { Admit, AnnouncedEvent, CancelOptions, Decide, KernelEvent, ListenerFailed, LiveDefinition, Noted, OpenSession, SessionClaim, StoredDraft, StoredEvent, TurnFailure, TurnNumber, TurnOutcome, TurnStop } from "@xandreed/core"
+import { startWithAdmission } from "./admission.adapter.js"
+import { sessionStateReader } from "./session-state.adapter.js"
 import { CONVERSATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, SESSION_ATTRIBUTE, TURN_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 
 /**
@@ -371,6 +372,7 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    * is tolerated: the next write reads the place from the store.
    */
   const storage = yield* JournalStorage
+  const readState = yield* sessionStateReader(storage)
   /**
    * Claim a session for this plugin: the claim's own token, which alone releases it, so a late release frees no later
    * claim. Refused once the plugin's scope is closing, in the step the close takes its holds in.
@@ -765,15 +767,13 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
   const claimTurn = Effect.fnUntraced(function* (token: Claim) {
     const id = token.id
     for (let retried = 0; ; retried++) {
-      const journal = yield* storage.read(id)
-      yield* Effect.fromResult(currentFormat(journal.header))        // a journal of another format is not written to, or migrated
-      const state = yield* Effect.fromResult(sessionStateOf(journal.events))
+      const { header, state, place } = yield* readState(id)
       const begun = beginTurn(state)                                // Free → TurnOpen, or SessionBusy
       if (Result.isFailure(begun)) return yield* Effect.fail(retried === 0 ? begun.failure : busy(id, "another writer opened a turn"))
       const { turn } = begun.success
       // Let in, its store, the turn made and its start in line are one step: a start the close's drain admitted is
       // stored, put in line and announced whole; one it did not is refused before the store is asked.
-      const opened = yield* admitted(Effect.flatMap(admittedStart(id, journal.header.owner, placeOf(journal.events), turn), (stored) => Option.match(stored, {
+      const opened = yield* admitted(Effect.flatMap(admittedStart(id, header.owner, place, turn), (stored) => Option.match(stored, {
         onNone: () => Effect.succeed(Option.none<Opened>()),
         onSome: (started) => Effect.map(opening(token, turn, started), Option.some),
       })))
@@ -781,31 +781,6 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
       if (retried >= RETRIES) return yield* Effect.fail(contended(id, "the start of a turn"))
     }
   })
-
-  /**
-   * A turn's start stored at `place`, inside the host's admission (ADR 0045) when it gave one, or none when another
-   * writer took the place. The admission is around the store's own append, before a conflict is read as none: a start
-   * that lost its place fails inside it, so a host's transaction around it rolls back, and the next try is admitted
-   * again. An admission that refuses or breaks after the store kept the start leaves a start no turn holds: on a store
-   * outside the host's transaction it is still in the journal, and is closed (`unadmitted`); a start the host's
-   * transaction rolled back is not, and nothing is done. Under a claim (ADR 0044) the start records the hold. The
-   * admission is told the session's owner as its header names it, and a host's `NotAdmitted` refuses the turn as
-   * `SessionRefused` `NotAdmitted` in the host's words (ADR 0049).
-   */
-  const admittedStart = (id: SessionId, owner: Owner, place: Seq, turn: TurnNumber): Effect.Effect<Option.Option<StoredEvent>, JournalStorageError | SessionRefused> => {
-    const draft = turnStarted(turn, Option.getOrUndefined(holdFor))
-    const conflict = (stored: Effect.Effect<StoredEvent, JournalStorageError | SessionRefused>) => stored.pipe(
-      Effect.map(Option.some),
-      Effect.catchTag("JournalStorageError", (error) => error.reason === "SeqConflict" ? Effect.succeed(Option.none<StoredEvent>()) : Effect.fail(error)),
-    )
-    const admit = options.admit
-    if (admit === undefined) return conflict(storage.append(id, place, turn, draft))
-    return Effect.flatMap(Ref.make(Option.none<StoredEvent>()), (kept) => conflict(
-      admit(Effect.tap(storage.append(id, place, turn, draft), (started) => Ref.set(kept, Option.some(started))), { id, turn, owner }).pipe(
-        Effect.onError(() => Effect.flatMap(Ref.get(kept), Option.match({ onNone: () => Effect.void, onSome: (started) => unadmitted(id, started) }))),
-        Effect.catchTag("NotAdmitted", (refused) => Effect.fail(new SessionRefused({ reason: "NotAdmitted", message: refused.message }))),
-      )))
-  }
 
   /**
    * A start the store reported kept, whose admission then refused or broke (ADR 0045): read back from the journal, since
@@ -821,6 +796,8 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     yield* enqueue(id, announced({ id }, started), told(true), yield* Deferred.make<Exit.Exit<void, ListenerFailed>>())
     yield* closeOpen(id, started.turn, RECOVERED, { report: true, closing: true, after: Effect.void, step: Effect.void, settle: Effect.void })
   }).pipe(Effect.ignore({ log: "Warn", message: "a start whose admission failed could not be closed" }))
+
+  const admittedStart = startWithAdmission(storage, holdFor, options.admit, unadmitted)
 
   /** A turn whose start is stored: made, registered, and its start put in line to be announced, its failure the opener's. */
   const opening = Effect.fnUntraced(function* (token: Claim, turn: TurnNumber, started: StoredEvent) {
@@ -843,7 +820,10 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     const session: OpenSession = {
       id,
       turn,
-      journal: Effect.map(storage.read(id), (now) => now.events),
+      // Attach the shortcut to this view. A wrapper filtering the journal must also filter any incremental read.
+      journal: Object.assign(Effect.map(storage.read(id), (now) => now.events), {
+        readFrom: (from?: Seq) => storage.read(id, from, { checkpoint: true }),
+      }),
       append: append(open),
       transact: transact(open),
       publish: publish(open),
@@ -943,12 +923,10 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     // The claim and the release that gives it back, the end's store and its place in line, are steps no interrupt comes
     // between: only the reads and the wait for the announcement are interruptible.
     return yield* Effect.uninterruptibleMask((restore) => Effect.flatMap(claim(id), (token) => Effect.gen(function* () {
-      const journal = yield* restore(storage.read(id))
-      yield* Effect.fromResult(currentFormat(journal.header))
-      const state = yield* Effect.fromResult(sessionStateOf(journal.events))
+      const { state, place } = yield* restore(readState(id))
       const abandoned = abandonedTurn(state)
       if (Option.isNone(abandoned)) return Option.none<readonly [TurnNumber, Announcement]>()
-      return Option.some([abandoned.value, yield* closeAbandoned(id, abandoned.value, placeOf(journal.events), closing(token))] as const)
+      return Option.some([abandoned.value, yield* closeAbandoned(id, abandoned.value, place, closing(token))] as const)
     }).pipe(
       // Given back here only when no end is in line: once one is, its announcement gives it back.
       Effect.onExit((exit) => Exit.isFailure(exit) || Option.isNone(exit.value) ? release(token) : Effect.void),
@@ -967,11 +945,9 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
    */
   const closeOpen = Effect.fnUntraced(function* (id: SessionId, turn: TurnNumber, outcome: TurnOutcome, how: Announce, marked: Effect.Effect<void> = Effect.void) {
     for (let retried = 0; ; retried++) {
-      const journal = yield* storage.read(id)
-      yield* Effect.fromResult(currentFormat(journal.header))       // a journal of another format is not written to
-      const state = yield* Effect.fromResult(sessionStateOf(journal.events))
+      const { state, place } = yield* readState(id)
       if (!(state._tag === "TurnOpen" && state.turn === turn)) return Option.none<Announcement>()
-      const ended = yield* appendAndEnqueue(id, placeOf(journal.events), turn, turnEnded(turn, outcome), (kept) => announced({ id }, kept), how, marked)
+      const ended = yield* appendAndEnqueue(id, place, turn, turnEnded(turn, outcome), (kept) => announced({ id }, kept), how, marked)
       if (Option.isSome(ended)) return Option.some(ended.value.announcement)
       if (retried >= RETRIES) return yield* Effect.fail(contended(id, `the ${outcome === ABANDONED ? "expiry" : "cancel"} of turn ${turn}`))
     }
@@ -1125,26 +1101,6 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
   const closeExpired = closeTurn("session.expire", ABANDONED)
 
   /**
-   * The turn the journal holds open and the time its claim runs out by (ADR 0044): its start's `at` and the hold that
-   * start records. None for a free session, and for a turn whose start records no hold, which never expires.
-   */
-  const claimedTurnOf = (events: ReadonlyArray<StoredEvent>) => {
-    const state = sessionStateOf(events)
-    if (!(Result.isSuccess(state) && state.success._tag === "TurnOpen")) return Option.none<{ readonly turn: TurnNumber; readonly deadline: number }>()
-    const turn = state.success.turn
-    return Option.flatMap(Arr.findLast(events, (event) => event.name === turnStartedEvent.name && event.turn === turn), (started) => Option.flatMap(
-      dataOf(turnStartedEvent, started),
-      (data) => data.holdFor === undefined ? Option.none() : Option.some({ turn, deadline: started.at + data.holdFor }),
-    ))
-  }
-
-  /** Whether the journal holds turn `turn` open. */
-  const holdsOpen = (events: ReadonlyArray<StoredEvent>, turn: TurnNumber) => {
-    const state = sessionStateOf(events)
-    return Result.isSuccess(state) && state.success._tag === "TurnOpen" && state.success.turn === turn
-  }
-
-  /**
    * Wait for the end of a turn of this plugin that a cancel or an expiry put in line to be announced, which frees its
    * session: the next turn of the session then opens, rather than finding it busy.
    */
@@ -1168,12 +1124,11 @@ export const sessions = (options: SessionsOptions = {}): Layer.Layer<Sessions, n
     // This plugin's turn first, the journal after: a turn is registered once its start is stored, so the journal read
     // next holds that start, and a turn it does not hold open was closed, never one that opened after a stale read.
     const mine = Option.flatMap(Option.fromNullishOr((yield* Ref.get(life)).held.get(id)), (hold) => hold.opened)
-    const journal = yield* storage.read(id)
-    if (Option.isSome(mine) && !holdsOpen(journal.events, mine.value.turn.turn) && !(yield* Ref.get(mine.value.turn.closed))) {
+    const { state, deadline } = yield* readState(id)
+    if (Option.isSome(mine) && (state._tag !== "TurnOpen" || state.turn !== mine.value.turn.turn) && !(yield* Ref.get(mine.value.turn.closed))) {
       yield* closeExpired(id, mine.value.turn.turn, fromListener)
     }
-    const due = claimedTurnOf(journal.events)
-    if (Option.isSome(due) && (yield* storage.now) >= due.value.deadline) yield* closeExpired(id, due.value.turn, fromListener)
+    if (state._tag === "TurnOpen" && Option.isSome(deadline) && (yield* storage.now) >= deadline.value) yield* closeExpired(id, state.turn, fromListener)
   })
 
   /**

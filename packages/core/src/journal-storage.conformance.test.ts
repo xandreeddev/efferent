@@ -233,6 +233,15 @@ const failedChecks = (subject: JournalStorageSubject) => Effect.runPromise(Effec
 const everyCheck = ["append", "clock", "conflict", "create", "deadline", "fork", "list", "missing", "read-from"]
 
 describe("the storage kit", () => {
+  test("a store that truncates its answer without returning the last place fails read-from", async () => {
+    expect(await failedChecks({
+      open: Effect.map(honest.open, (store) => JournalStorage.of({
+        ...store,
+        read: (id, from, options) => Effect.map(store.read(id, from), (journal) => ({ ...journal, events: journal.events.slice(0, options?.limit) })),
+      })),
+    })).toEqual(["read-from"])
+  })
+
   test("its checks have the ids its doc comment lists, in that order", () => {
     expect(journalStorageConformance(honest).map((check) => check.id)).toEqual(["create", "append", "conflict", "read-from", "missing", "list", "fork", "clock", "deadline", "reopens"])
     // A store with no medium beside its handle gives no pair, and is not asked what a second handle reads.

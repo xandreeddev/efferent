@@ -10,13 +10,16 @@ the goldens and its journals) is gone (ADR 0036).
 
 `@xandreed/sdk`, the package's root entry, is the agent over `@xandreed/core`
 (`docs/kernel.md`): every workflow contract and the stock plugins (ADRs 0002
-and 0003). Its layers: `sdk-kernel-contracts` (`contracts/**`), one
-`sdk-kernel-plugin-<name>` per plugin folder, `sdk-kernel` (the entry) and
-`sdk-kernel-tests` (every test glob the build leaves out, wherever it sits
-under the kernel, a contract's or a plugin's folder included, placed
-before them all). It imports core's kernel and
-`effect/ai` and nothing else of the workspace and, its Node entry aside
-(`src/node`, below), no runtime module:
+and 0003). In `foundry.config.ts`, `SDK_BROWSER` lists one
+`sdk-kernel-contract-<name>` per contract folder and one
+`sdk-kernel-plugin-<name>` per plugin folder. Declare each direct dependency
+by its contract name or `core`. The shared conformance and checkpoint helpers
+have separate layers. Contracts can reach only earlier contracts and core.
+Plugins cannot import each other. Only the memory, skill and turn contracts
+use `effect/ai`. The entry (`sdk-kernel`) reaches all registered browser folders.
+The `sdk-kernel-tests` layer comes first and covers every test glob the
+build leaves out, including tests beside a contract or plugin. Core is the
+SDK's only workspace dependency. The browser entry imports no runtime module.
 `browser-bundle.test.ts` builds its entry for a browser and records every
 specifier the bundler resolves, none of which may name one (`node:`,
 `bun:`, or a bare builtin name); its control, `fixtures/kernel-node-import.ts`,
@@ -313,6 +316,8 @@ imports `node:path` and must be caught.
   `nearest(owner, model, vector, { limit, sources? })` by cosine, ties by
   source then place; `matching(owner, words, …)`, the passages holding any
   of the words without case, more of them first, none holding none;
+  `hybrid(owner, model, vector, words, search)` returning both lists from
+  one snapshot across replacements and erasures (ADR 0052);
   `sources(owner)`; `erase(owner, source?)`, with one more generation in the
   same step), `PassageText` (1 to
   `PASSAGE_LIMIT`, 4,000), `PassageSource`, `PassageEntry`, `FoundPassage`
@@ -329,13 +334,14 @@ imports `node:path` and must be caught.
   half a character; options that are none a `Result` failure in words),
   `wordsOf`, `passageOrder`, `fusedPassages` (`1 / (10 + p)` each list),
   `checkedFind`, the use cases (`passages.usecase.ts`: `indexPassages(owner,
-  source, text, split?)`, the owner's generation read first, embedded 32 a
+  source, text, split?)`, the owner's generation read first, then the
+  document (an Effect for queued work, a string for fresh text), embedded 32 a
   call, then put in one step at that generation;
   `findPassages(owner, query, { limit?, pool?, sources? })`, by meaning and
   by words fused, an `EmbedFailed` skipping the list by meaning and saying
   why, a blank query finding nothing) and its kit
   (`passageStoreConformance`, `PassageStoreSubject`: `replace`, `nearest`,
-  `words`, `limit`, `sources`, `owners`, `models`, `dimension`, `erase`,
+  `words`, `hybrid`, `limit`, `sources`, `owners`, `models`, `dimension`, `erase`,
   `refused`, `generation`, `places`; it pins no words' score past more before fewer, so Postgres's
   `ts_rank` and the store in memory pass alike);
   `contracts/knowledge` holds memory kept by a curator
@@ -378,7 +384,8 @@ imports `node:path` and must be caught.
   conversation's id), its sources, the later sources it resets (`reset`)
   and whether it is `whole`, `KnowledgeTombstoneData`; it decides at once:
   every reader reads `visibleRecords(journal)`, the records less what the
-  tombstones take out and each reset source without its context, whether
+  tombstones take out, earlier failed turn reasons masked and each reset
+  source without its context, whether
   the redaction ran or not (`knowledgeOf` folds it, `keptFrom` reads it, the
   fold of the journal as stored is not exported), and their count is the
   knowledge's generation); `KNOWLEDGE_VOCABULARY` reads them.
@@ -458,7 +465,8 @@ imports `node:path` and must be caught.
   and a new source of a later turn of a conversation an erased turn of
   which came before without its context; a failure is stored in the
   kernel's words (`NOT_CURATED.call`, `.reply`, `.review`), the host
-  answered with the curator's;
+  answered with the curator's. Only the latest attempt may finish. An
+  older worker writes nothing and returns `NOT_CURATED.superseded`;
   `eraseOwnedKnowledge(owner)`, `eraseOwnedConversation(owner,
   conversation)` (which makes the owner's session first, so the tombstone is
   held before anything of the conversation was curated) and
@@ -680,7 +688,8 @@ imports `node:path` and must be caught.
   response ended once after the frames or a later failure, never for a
   client that left; span `feed.serve_sse`), with `statusOf`, `nextWaitMs`
   (the poll's wait cut short by a heartbeat due or the end) and
-  `FEED_PAGE` (500, the records projected and sent at a time); and
+  `FEED_PAGE` (500, the records requested, projected and sent at a time,
+  with the first page fixing the catch-up boundary, ADR 0052); and
   its kit (`feedConformance`, `FeedSubject`: a feed and the sessions over
   its store, `waitMs`; `resume`, `order`, `names`, `live`, `owner`,
   `heartbeat`, `later`). A contract imports core's kernel and other contracts, never a
@@ -1447,17 +1456,16 @@ that does). Each folder is a layer of its own, before `sdk-kernel`:
 `sdk-kernel-node-model-spend` (`model-spend/`, the charge the model
 providers share), one per port (`journal-directory/`, `journal-sqlite/`,
 `journal-postgres/`, `vectors-postgres/`, `model-openai-compatible/`, `model-anthropic/`, `embedder-openai-compatible/`, `media-directory/`, the feed's `feed-sse/`, and the workspace's
-`files-disk/` and `shell-process/`, which import the contract they implement
-from `sdk-kernel-contracts`), which imports core's kernel
-and the folder it shares and never another port's folder, and
-`sdk-kernel-node`, the entry. `./node` is a `restricted` subpath of the `sdk-kernel` layer, which holds the
-package's root entry: the browser entry cannot import it by the package's name, and only the eval tests are granted it.
+`files-disk/` and `shell-process/`), and `sdk-kernel-node`, the entry.
+Each port lists the contracts and shared folders it imports. A port
+cannot import another port's implementation. The `sdk-kernel` layer marks
+`./node` as a `restricted` subpath. Only the eval tests, the reviewer and
+its tests may import that subpath.
 A new port is a folder
 here with its layer, its name in the entry's `canImport` and in
 `SDK_KERNEL_TESTS`, its exports in `node/index.ts` and, when it has a kit, the
 kit run over it in its tests and in `scripts/kernel-consumer.fixture.mjs` on
-Node and Bun. The entry becomes `@xandreed/sdk/node` when the kernel moves to
-the package roots.
+Node and Bun.
 
 - `directoryJournal({ directory })` (`journal-directory/`): one file per
   session under `sessions/`, the header on line 1 and an event a line, each

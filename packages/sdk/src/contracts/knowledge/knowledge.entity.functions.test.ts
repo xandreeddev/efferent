@@ -563,6 +563,21 @@ describe("what an erasure of sources takes out (ADRs 0046 and 0048)", () => {
     expect(erasureOf(after)).toEqual([])
   })
 
+  test("a tombstone hides prior failure reasons at once, including a conversation with no stored source", () => {
+    const failure = (reason: string) => turnEnded(TurnNumber.make(1), { _tag: "Failed", reason })
+    const prior = journalOf(failure("private words"))
+    const tombstones = [conversationTombstoneOf(KNOWLEDGE, prior, c1), wholeTombstoneOf(KNOWLEDGE, prior)]
+    expect(JSON.stringify(visibleRecords(prior))).toContain("private words")
+    for (const tombstone of tombstones) {
+      const before = marked(prior, tombstone)
+      expect(visibleRecords(before)).toEqual(finished(before))
+      expect(JSON.stringify(visibleRecords(before))).not.toContain("private words")
+      const later = withRecords(before, failure("later failure"))
+      expect(JSON.stringify(visibleRecords(later))).toContain("later failure")
+      expect(JSON.stringify(visibleRecords(marked(later, tombstone)))).not.toContain("later failure")
+    }
+  })
+
   test("an erasure of many sources names each once, at its own record: what it stores grows with the journal, not with its square", () => {
     const many = journalOf(...Array.from({ length: 300 }, (_, at) => [
       source(`s${at + 1}`, parts(["user", `Day ${at + 1}: Person A was here.`])),

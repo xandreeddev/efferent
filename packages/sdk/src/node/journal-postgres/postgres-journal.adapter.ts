@@ -2,7 +2,7 @@ import { Array as Arr, Clock, Duration, Effect, Layer, Option, Result, Schema } 
 import { SqlClient } from "effect/sql"
 import type { SqlError } from "effect/sql"
 import { byCreation, JournalStorage, JournalStorageError, Seq, SessionHeader, StoredEvent } from "@xandreed/core"
-import type { Journal, SessionId } from "@xandreed/core"
+import type { JournalRead, SessionId } from "@xandreed/core"
 import { JournalOpenFailed } from "../writer/writer.entity.js"
 import {
   ClockRow,
@@ -14,6 +14,7 @@ import {
   POSTGRES_LAYOUT,
   POSTGRES_STORE,
   PostgresMarker,
+  ReadHeaderRow,
   SESSION_KEY,
   SessionRow,
   StoreColumns,
@@ -73,6 +74,7 @@ export const journalMarked = Effect.fnUntraced(function* (sql: SqlClient.SqlClie
 const decodeColumns = Schema.decodeUnknownResult(StoreColumns)
 const decodeMarker = Schema.decodeUnknownResult(PostgresMarker)
 const decodeSessionRow = Schema.decodeUnknownResult(SessionRow)
+const decodeReadHeader = Schema.decodeUnknownResult(ReadHeaderRow)
 const decodeEventRow = Schema.decodeUnknownResult(EventRow)
 const decodePlace = Schema.decodeUnknownResult(PlaceRow)
 const decodeClock = Schema.decodeUnknownResult(ClockRow)
@@ -240,15 +242,23 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
         return stored
       })))
     }),
-    read: Effect.fn("journal_postgres.read")(function* (id, from) {
+    read: Effect.fn("journal_postgres.read")(function* (id, from, request) {
       return yield* refused(`session ${id} could not be read`)(own(Effect.gen(function* () {
-        const header = Arr.head(yield* sql`SELECT header FROM ${sessions} WHERE id = ${id}`)
-        if (Option.isNone(header)) return yield* Effect.fail(missing(id))
-        const sessionHeader = yield* Effect.fromResult(Result.flatMap(
-          Result.mapError(decodeSessionRow(header.value), () => unreadable(`the session row of ${id}`)),
-          (row) => Result.mapError(decodeHeader(row.header), () => unreadable(`the header of ${id}`)),
-        ))
-        const rows = yield* sql`SELECT seq, event FROM ${events} WHERE session = ${id} AND seq >= ${from ?? 1} ORDER BY seq`
+        const limit = request?.limit
+        const bounded = limit !== undefined && Number.isSafeInteger(limit) && limit > 0
+        // READ COMMITTED gives each statement its own snapshot. Reading these separately could
+        // pair an erased session's owner with records of its replacement. Place zero carries the
+        // header once, even for an empty page. Limit the event scan before combining the rows.
+        const last = bounded ? sql`(SELECT max(seq) FROM ${events} WHERE session = ${id})` : sql.literal("NULL::integer")
+        const [first, ...rows] = yield* sql`
+          SELECT 0 AS seq, header, ${last} AS last, NULL::text AS event FROM ${sessions} WHERE id = ${id}
+          UNION ALL
+          (SELECT seq, NULL, NULL, event FROM ${events} WHERE session = ${id} AND seq >= ${from ?? 1}
+           ORDER BY seq LIMIT ${bounded ? limit : null})
+          ORDER BY seq`
+        if (first === undefined) return yield* Effect.fail(missing(id))
+        const row = yield* Effect.fromResult(Result.mapError(decodeReadHeader(first), () => unreadable(`the session row of ${id}`)))
+        const header = yield* Effect.fromResult(Result.mapError(decodeHeader(row.header), () => unreadable(`the header of ${id}`)))
         return yield* Effect.fromResult(Result.flatMap(
           decodedRows(rows, decodeEventRow, `an event row of ${id}`),
           (read) => Result.map(
@@ -256,7 +266,7 @@ export const postgresJournal = (options: PostgresJournalOptions = {}): Layer.Lay
               Result.filterOrFail(decodeEvent(row.event), (one) => one.seq === row.seq, () => undefined),
               () => unreadable(`the event at place ${row.seq} of ${id}`),
             ))),
-            (stored): Journal => ({ header: sessionHeader, events: stored }),
+            (stored): JournalRead => ({ header, events: stored, ...(bounded ? { last: Seq.make(row.last ?? 0) } : {}) }),
           ),
         ))
       })))

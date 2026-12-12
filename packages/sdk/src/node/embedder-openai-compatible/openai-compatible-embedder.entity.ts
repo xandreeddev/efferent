@@ -1,5 +1,6 @@
-import { Duration, Schema } from "effect"
+import { Duration, Effect, Option, Schema } from "effect"
 import type { Redacted } from "effect"
+import { WireCost, WireCount } from "../model-spend/model-spend.entity.js"
 import type { SpendOptions, Timeouts } from "../model-spend/model-spend.entity.js"
 
 /**
@@ -73,15 +74,11 @@ export const EMBEDDER_NAME_LIMIT = 99
 /** The `AiError` module this embedder's failures name. */
 export const OPENAI_COMPATIBLE_EMBEDDER = "OpenAiCompatibleEmbedder"
 
-/** A number a provider may send as a number or as text (the gateway's `cost`). */
-const Amount = Schema.Union([Schema.Finite, Schema.FiniteFromString])
-const Count = Schema.optional(Schema.NullOr(Schema.Finite))
-
 /** What a provider counted for one request, and what it billed when it says (the gateway's `cost`, in USD). */
 export const EmbeddingsUsage = Schema.Struct({
-  prompt_tokens: Count,
-  total_tokens: Count,
-  cost: Schema.optional(Schema.NullOr(Amount)),
+  prompt_tokens: WireCount,
+  total_tokens: WireCount,
+  cost: WireCost,
 })
 export type EmbeddingsUsage = typeof EmbeddingsUsage.Type
 
@@ -91,7 +88,8 @@ export const EmbeddingsResponse = Schema.Struct({
     index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     embedding: Schema.Array(Schema.Number),
   })),
-  usage: Schema.optional(Schema.NullOr(EmbeddingsUsage)),
+  // Invalid usage is unknown. The charge settles at the hold while valid vectors remain usable.
+  usage: Schema.optional(Schema.NullOr(EmbeddingsUsage.pipe(Schema.catchDecoding(() => Effect.succeed(Option.some({})))))),
 })
 export type EmbeddingsResponse = typeof EmbeddingsResponse.Type
 

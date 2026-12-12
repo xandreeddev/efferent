@@ -46,8 +46,10 @@ The eval package uses the words of [Anthropic's definitions](https://www.anthrop
 - A **trial** is one run of one task by one candidate. `repetitions` is how many trials each task gets for each candidate: five.
 - A **grader** is one of `evaluators`: an `id`, a `version`, the `metrics` it measures (such as whether the answer holds the reference), and `run`, which returns them with a `reason`. `graderFromEvaluator` in runnable.ts puts each behind a grader. They are code here; a grader can also be a model, or a person.
 - A **suite** is the tasks, the candidates, the repetitions and the gates, in runnable.ts's `app`.
-- A **gate** is one of `gates`: a grader's metric and the least it may be (`minimum`), or the most. runnable.ts passes each to the package's `gate`, which fills in the rest: the gate reads the metric's pass rate over a candidate's trials, does not pass while any of their references is `provisional` (no one has reviewed it yet), and is `blocking`, one the suite must pass (`mode: "diagnostic"` makes one that is reported and fails nothing). A gate with no number for its bound is refused when the program is built.
+- A **gate** sets a limit on a grader's metric. The one in `gates` asks that at least 80% of a candidate's answers pass (`minimum: 0.8`). A gate can also set a maximum. The program refuses a gate with neither. In runnable.ts the package's `gate` makes it `blocking` by default, so the suite must pass it. With `mode: "diagnostic"` the suite reports the result without blocking.
 - A **candidate** is a model compared: in runnable.ts, one for each model the page gives.
+
+Read the number beside the gate together with its reason. Suppose each task runs once and the answer grader gives Echo three passes but no score for `keys`. The table counts **3 of 4 passed**. The gate says *measured 1* because all three scores passed. It still fails with *Incomplete trial or measurement coverage*. The gate needs a score for every trial it checks, and by default it also fails if any reference is `provisional`, meaning no one has reviewed it yet.
 
 runnable.ts adds three more. The **runnable** is the program agent.ts exports, run on one task's message: its output is the answer, and its evidence the turns, read with the kernel's `turnsOf` as in lesson 12. The **projection** is what a grader is handed: the turns, and the task's reference beside them. The program never sees a reference. The **transcript** is each record the trial's turn stored. Open a task in the table, then a trial: its grades' reasons, and its transcript.
 
@@ -69,7 +71,7 @@ echo-no-tools is Echo told to use no tool. It answers both questions, and repeat
 
 A check passes or fails. An eval gives a **rate**: how many of a candidate's trials passed. Five passes of five is not a promise that the next run passes: it says the rate is likely between **0.57 and 1**. That range is the **Wilson interval**, from the package's statistics (`@xandreed/evals/stats`), and it is in brackets after each count. Twenty passes of twenty narrow it to **0.84 to 1**; ten of twenty leave **0.3 to 0.7**.
 
-A rate needs many trials: a model need not answer the same way each time.
+Running the same task five times helps you see how often a model changes its answer. The twenty trials here still cover only four tasks. To learn how well the model handles other questions, add different tasks.
 
 In that run Qwen's five trials agreed on three tasks and not on the sum: it answered *5* twice and *4* three times, so sum read 2 of 5 (0.12 to 0.77). It worked out *12 * 3 = 36* itself, five times of five, with no tool: the answer's grader passed it, and the tool's grader said each time that it called no tool.
 
@@ -77,11 +79,13 @@ In that run Qwen's five trials agreed on three tasks and not on the sum: it answ
 
 <Step n={6} id="compare" title="Compare models with Echo" focus="code" file="runnable">
 
-runnable.ts runs the suite once for each candidate, one after the other, so a candidate's gates are decided as soon as its trials have all run (each trial is graded as it ends). Then it compares every trial with Echo's, with the package's `compareDecisionTrials(rows, "echo")`. A **regression** is a task and repetition Echo passed and the candidate failed. Under the table, echo-no-tools reads *10 of 20 passed; regressions against Echo: sum, product*.
+runnable.ts runs the suite once for each candidate, one after the other. Each candidate gets its gate results as soon as its trials finish. Then `compareDecisionTrials(rows, "echo")` pairs trials by suite, task and repetition. For example, the second try at `sum` by echo-no-tools goes with Echo's second try at `sum` in the same suite. If either side has no such trial, or has two, the package counts missing pairs in `missingPairs`. It skips those trials when calculating differences between candidates.
+
+A **regression** is a pair where Echo passed and the candidate failed. The table lists each task with a regression once. Under the table, echo-no-tools reads *10 of 20 passed; regressions against Echo: sum, product*.
 
 The package's `decisionTrialOf` makes the row it compares from a trial, and runnable.ts's `rowOf` is one call of it: how the trial ended, whether it passed (every gate's grader said yes, which runnable.ts decides), and how long it took. The table counts the same rows, so the two never disagree.
 
-This is how a model is chosen: the same tasks, the same graders, the same program, and a rate for each model with its interval. A model is better than another on these tasks when its interval sits above the other's, not when it passed one run more.
+When comparing runs, keep the tasks, graders, program and gates the same. Lowering the gate from 0.8 to 0.5 would let echo-no-tools through with the very same ten passes. To see what changed in a model's answers, open the same task and sample number under each candidate and read the graders' reasons.
 
 Against Echo, Qwen's regressions were sum and keys. On keys it answered *Under the mat.* five times of five, and the answer's grader failed each one: the reference is *under the mat*, and the grader compares the letters exactly, a capital U included. That is a grader too narrow, the second kind the next step names, found by a real model.
 

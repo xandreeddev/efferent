@@ -9,7 +9,7 @@ import { Effect, Option, Predicate, Schema } from "effect"
 import { AiError } from "effect/ai"
 import { GATEWAY_URL } from "./gateway-wire.ts"
 import type { Fetch } from "./gateway.ts"
-import { failureOf } from "./gateway.ts"
+import { gatewayFailure } from "./gateway.ts"
 
 /** The decision model the page uses: Jev, TypeSafe AI's, through the gateway. */
 export const DEFAULT_DECISION_MODEL = "typesafe-ai/jev"
@@ -85,9 +85,8 @@ export const gatewayDecider = (keyOf: () => Option.Option<string>, model: string
           body: JSON.stringify({ model, input, questions }),
           signal,
         })
-        const text = await response.text()
-        if (!response.ok) throw failureOf(response.status, text)
-        return text
+        if (!response.ok) throw await gatewayFailure(response, signal)
+        return response.text()
       },
       catch: (error) => (AiError.isAiError(error) ? error : AiError.make({ module: "decide", method: "decide", reason: new AiError.InternalProviderError({ description: `The gateway could not be reached, or refused the request (${error instanceof Error ? error.message : String(error)}). It answers a wrong key, a key past its spending limit, an unknown model and a busy provider without the headers a page needs to read why: check your connection, then the key and its limit in your Vercel dashboard, then the model.` }) })),
     }).pipe(Effect.flatMap((text) => Option.match(Schema.decodeUnknownOption(Schema.fromJsonString(Response))(text), {

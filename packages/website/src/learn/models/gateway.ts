@@ -13,7 +13,7 @@ import type { LoadedModel, ModelChoice } from "./types.ts"
 /** The model the gateway entry starts on: cheap, quick, and it calls tools. */
 export const DEFAULT_GATEWAY_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 
-/** The longest answer one request may write: enough for a tool call or a few paragraphs, and a cap on what it costs. */
+/** The most output tokens one request may write, enough for a tool call or a few paragraphs. */
 const MAX_TOKENS = 4096
 
 /** The gateway's entry for one model. Its id names the model in every answer stored: `gateway:creator/model`. */
@@ -49,6 +49,44 @@ export const failureOf = (status: number, said: string): AiError.AiError => {
             : status >= 500 ? new AiError.InternalProviderError({ description: `The model's provider failed: ${description}` })
               : new AiError.InvalidRequestError({ description })
   return AiError.make({ module: "gateway", method: "streamText", reason })
+}
+
+/** A gateway failure is known from the status. Give any explanation at most one second and 16 KiB in total. */
+export const gatewayFailure = async (response: globalThis.Response, signal: AbortSignal): Promise<AiError.AiError> => {
+  const body = response.body
+  const statusOnly = () => failureOf(response.status, "")
+  if (body === null || body.locked) return statusOnly()
+  const reader = body.getReader()
+  const bytes = new Uint8Array(16 * 1024)
+  let length = 0
+  let stopped = false
+  const stop = () => {
+    stopped = true
+    // Cancel the pending read without waiting on the provider's cleanup.
+    void reader.cancel().catch(() => undefined)
+  }
+  const timer = setTimeout(stop, 1000)
+  signal.addEventListener("abort", stop, { once: true })
+  try {
+    if (signal.aborted) stop()
+    while (!stopped) {
+      const { done, value } = await reader.read()
+      if (done) return stopped ? statusOnly() : failureOf(response.status, new TextDecoder().decode(bytes.subarray(0, length)))
+      if (length + value.byteLength > bytes.length) {
+        stop()
+        break
+      }
+      bytes.set(value, length)
+      length += value.byteLength
+    }
+    return statusOnly()
+  } catch {
+    return statusOnly()
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener("abort", stop)
+    reader.releaseLock()
+  }
 }
 
 /** A streamed answer's parts as one answer's: the text joined into one part, every other part as it came. */
@@ -92,7 +130,8 @@ const answer = (fetchFn: Fetch, key: string, body: string, active: Set<AbortCont
         signal: abort.signal,
       })
       if (!response.ok || response.body === null) {
-        fail(failureOf(response.status, await response.text().catch(() => "")))
+        const error = await gatewayFailure(response, abort.signal)
+        if (!abort.signal.aborted) fail(error)
         return
       }
       const reader = response.body.getReader()

@@ -69,34 +69,80 @@ const TEST_SCAFFOLDING: Arr.NonEmptyReadonlyArray<string> = [
  */
 const ENVIRONMENT_EDGES = ["**/main.ts"]
 
+// Keep these direct dependencies explicit. An import of "core" reaches the
+// kernel. Every other name is one SDK contract folder or shared helper.
+const sdkImports = (...dependencies: ReadonlyArray<string>) =>
+  dependencies.map((name) => name === "core" ? "core-kernel" : `sdk-kernel-contract-${name}`)
+
+const sdkFolder = (
+  kind: "contract" | "plugin",
+  folder: string,
+  dependencies: ReadonlyArray<string>,
+  externals: ReadonlyArray<string> = ["effect"],
+) => ({
+  name: `sdk-kernel-${kind}-${folder}`,
+  path: `packages/sdk/src/${kind}s/${folder}/**`,
+  canImport: sdkImports(...dependencies),
+  externals: [...externals],
+})
+
+// Contracts in dependency order. A contract may only reach earlier contracts
+// and core. Plugins can reach their contracts, never another plugin.
+const SDK_BROWSER = [
+  sdkFolder("contract", "embedder", ["core", "conformance"]),
+  sdkFolder("contract", "feed", ["core", "conformance"]),
+  sdkFolder("contract", "inbox", ["core"]),
+  sdkFolder("contract", "media", ["core", "conformance"]),
+  sdkFolder("contract", "memory", ["core", "conformance"], ["effect", "effect/ai"]),
+  sdkFolder("contract", "render", ["core"]),
+  sdkFolder("contract", "session-index", ["core", "conformance"]),
+  sdkFolder("contract", "shell", ["core", "conformance"]),
+  sdkFolder("contract", "summary", ["core", "conformance"]),
+  sdkFolder("contract", "erasure", ["core", "conformance", "media"]),
+  sdkFolder("contract", "facts", ["core", "memory"]),
+  sdkFolder("contract", "files", ["core", "conformance", "memory"]),
+  sdkFolder("contract", "queue", ["core", "memory"]),
+  sdkFolder("contract", "skill", ["core", "memory"], ["effect", "effect/ai"]),
+  sdkFolder("contract", "task", ["core", "memory"]),
+  sdkFolder("contract", "turn", ["core", "memory"], ["effect", "effect/ai"]),
+  sdkFolder("contract", "approval", ["core", "turn"]),
+  sdkFolder("contract", "passages", ["core", "conformance", "embedder", "erasure"]),
+  sdkFolder("contract", "search", ["core", "conformance", "files"]),
+  sdkFolder("contract", "vector-store", ["core", "conformance", "embedder", "erasure", "session-index"]),
+  sdkFolder("contract", "knowledge", ["core", "conformance", "embedder", "erasure", "media", "memory", "turn", "vector-store"]),
+
+  sdkFolder("plugin", "approval-auto", ["approval"]),
+  sdkFolder("plugin", "embedder-recorded", ["embedder"]),
+  sdkFolder("plugin", "facts", ["core", "facts", "memory", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "feed", ["core", "feed"]),
+  sdkFolder("plugin", "files-in-memory", ["files"]),
+  sdkFolder("plugin", "inbox", ["core", "inbox", "turn"]),
+  sdkFolder("plugin", "journal-in-process", ["core", "erasure", "session-index"]),
+  sdkFolder("plugin", "journal-web-storage", ["core"]),
+  sdkFolder("plugin", "knowledge", ["core", "embedder", "erasure", "knowledge", "media", "memory", "vector-store"]),
+  sdkFolder("plugin", "media-in-memory", ["media"]),
+  sdkFolder("plugin", "memory-flat", ["core", "memory"]),
+  sdkFolder("plugin", "memory-summary", ["core", "checkpoint", "memory", "summary", "turn"]),
+  sdkFolder("plugin", "model-scripted", [], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "passages-in-memory", ["embedder", "erasure", "passages"]),
+  sdkFolder("plugin", "search-files", ["files", "search"]),
+  sdkFolder("plugin", "session", ["core", "checkpoint", "turn"]),
+  sdkFolder("plugin", "shell-scripted", ["shell"]),
+  sdkFolder("plugin", "skills", ["core", "memory", "skill", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tasks", ["core", "task", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tool-files", ["files", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tool-read-result", ["memory", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tool-search", ["files", "search"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tool-shell", ["shell"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "vectors-in-memory", ["embedder", "erasure", "vector-store"]),
+]
+const SDK_BROWSER_IMPORTS = SDK_BROWSER.map((layer) => layer.name)
+
 /** What the sdk kernel's test code may import: every layer of the kernel, and core's. */
 const SDK_KERNEL_TESTS = [
   "sdk-kernel",
-  "sdk-kernel-contracts",
-  "sdk-kernel-plugin-inbox",
-  "sdk-kernel-plugin-journal-in-process",
-  "sdk-kernel-plugin-journal-web-storage",
-  "sdk-kernel-plugin-model-scripted",
-  "sdk-kernel-plugin-memory-flat",
-  "sdk-kernel-plugin-memory-summary",
-  "sdk-kernel-plugin-session",
-  "sdk-kernel-plugin-tool-read-result",
-  "sdk-kernel-plugin-approval-auto",
-  "sdk-kernel-plugin-files-in-memory",
-  "sdk-kernel-plugin-tool-files",
-  "sdk-kernel-plugin-tasks",
-  "sdk-kernel-plugin-skills",
-  "sdk-kernel-plugin-facts",
-  "sdk-kernel-plugin-embedder-recorded",
-  "sdk-kernel-plugin-vectors-in-memory",
-  "sdk-kernel-plugin-passages-in-memory",
-  "sdk-kernel-plugin-media-in-memory",
-  "sdk-kernel-plugin-knowledge",
-  "sdk-kernel-plugin-shell-scripted",
-  "sdk-kernel-plugin-tool-shell",
-  "sdk-kernel-plugin-search-files",
-  "sdk-kernel-plugin-tool-search",
-  "sdk-kernel-plugin-feed",
+  ...SDK_BROWSER_IMPORTS,
+  ...sdkImports("conformance", "checkpoint"),
   "sdk-kernel-node",
   "sdk-kernel-node-writer",
   "sdk-kernel-node-journal-directory",
@@ -338,16 +384,9 @@ const config: typeof GateSuiteConfig.Encoded = {
       // Node entry `./node`, a restricted subpath of `sdk-kernel`, so the
       // browser entry cannot reach it by the package's name). The layers keep
       // their `sdk-kernel-*` names. It imports core's kernel and nothing else of the workspace.
-      // Inside it the import graph is
-      // the one ADR 0002 records: the contracts (`contracts/**`) import core's
-      // kernel and one another, never a plugin; each plugin folder is a layer
-      // of its own that imports the contracts and core's kernel, never another
-      // plugin's folder; the entry (`index.ts`) and the test code reach them
-      // all. The test code is every TEST_SCAFFOLDING glob under the kernel,
-      // placed first, so test code inside a contract or a plugin folder is
-      // not that folder's source. A new plugin folder gets its layer here,
-      // before `sdk-kernel`, and its name in `sdk-kernel`'s `canImport` and
-      // in `SDK_KERNEL_TESTS`.
+      // SDK_BROWSER declares a layer per contract and plugin folder (ADR 0002).
+      // The entry can import those folders. Tests come first so a fixture
+      // beside a contract, plugin or Node adapter stays in the test layer.
       ...Arr.map(TEST_SCAFFOLDING, (glob) => ({
         name: "sdk-kernel-tests",
         path: `packages/sdk/src/${glob}`,
@@ -361,67 +400,48 @@ const config: typeof GateSuiteConfig.Encoded = {
       // `canImport`, so the browser entry cannot import one. `bun:sqlite` is imported only when the SQLite journal
       // is built on Bun (`node:sqlite` on Node), so the entry loads on both. A new port's folder gets its layer
       // here, its name in the entry's `canImport` and in `SDK_KERNEL_TESTS`.
-      { name: "sdk-kernel-node-writer", path: "packages/sdk/src/node/writer/**", canImport: ["core-kernel"], externals: ["effect", "node:"] },
-      { name: "sdk-kernel-node-journal-directory", path: "packages/sdk/src/node/journal-directory/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-contracts", "core-kernel"], externals: ["effect", "node:"] },
-      { name: "sdk-kernel-node-journal-sqlite", path: "packages/sdk/src/node/journal-sqlite/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-contracts", "core-kernel"], externals: ["effect", "node:", "bun:sqlite"] },
+      { name: "sdk-kernel-node-writer", path: "packages/sdk/src/node/writer/**", canImport: [], externals: ["effect", "node:"] },
+      { name: "sdk-kernel-node-journal-directory", path: "packages/sdk/src/node/journal-directory/**", canImport: ["sdk-kernel-node-writer", ...sdkImports("core", "erasure", "session-index")], externals: ["effect", "node:"] },
+      { name: "sdk-kernel-node-journal-sqlite", path: "packages/sdk/src/node/journal-sqlite/**", canImport: ["sdk-kernel-node-writer", ...sdkImports("core", "erasure", "session-index")], externals: ["effect", "node:", "bun:sqlite"] },
       // A journal in a Postgres schema (ADR 0038), over the `SqlClient` the host provides (`effect/sql`): it names no
       // driver, and takes no writer lock, since a Postgres store has many writers; it imports the lock's folder for
       // `JournalOpenFailed` alone. The tests run it over `@effect/sql-pg`.
-      { name: "sdk-kernel-node-journal-postgres", path: "packages/sdk/src/node/journal-postgres/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/sql"] },
+      { name: "sdk-kernel-node-journal-postgres", path: "packages/sdk/src/node/journal-postgres/**", canImport: ["sdk-kernel-node-writer", ...sdkImports("core", "erasure", "session-index")], externals: ["effect", "effect/sql"] },
       // Vectors and passages in Postgres schemas of their own (ADR 0047), over the host's `SqlClient` and pgvector:
       // the `VectorSpaces`, `VectorStore` and `PassageStore` contracts. The tests run them over `@effect/sql-pg`.
-      { name: "sdk-kernel-node-vectors-postgres", path: "packages/sdk/src/node/vectors-postgres/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/sql"] },
+      { name: "sdk-kernel-node-vectors-postgres", path: "packages/sdk/src/node/vectors-postgres/**", canImport: sdkImports("embedder", "erasure", "passages", "vector-store"), externals: ["effect", "effect/sql"] },
       // The model providers (ADR 0026): the spend charge both share (`model-spend/`, as the stores share the lock), and
       // a folder per provider. The Anthropic one is the only layer that names a provider
       // package (`@effect/ai-anthropic`); the OpenAI-compatible one speaks its wire itself.
-      { name: "sdk-kernel-node-model-spend", path: "packages/sdk/src/node/model-spend/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai", "effect/http"] },
+      { name: "sdk-kernel-node-model-spend", path: "packages/sdk/src/node/model-spend/**", canImport: sdkImports("core", "turn"), externals: ["effect", "effect/ai", "effect/http"] },
       // `effect/encoding` for a user's file, sent as base64 in a `data:` URL.
       { name: "sdk-kernel-node-model-openai-compatible", path: "packages/sdk/src/node/model-openai-compatible/**", canImport: ["sdk-kernel-node-model-spend", "core-kernel"], externals: ["effect", "effect/ai", "effect/encoding", "effect/http"] },
       { name: "sdk-kernel-node-model-anthropic", path: "packages/sdk/src/node/model-anthropic/**", canImport: ["sdk-kernel-node-model-spend", "core-kernel"], externals: ["effect", "effect/ai", "effect/http", "@effect/ai-anthropic"] },
       // An embedder over the OpenAI-compatible `/embeddings` wire (ADR 0032): the contract it implements, and the charge the
       // model providers share, since its requests charge the ledger as theirs do.
-      { name: "sdk-kernel-node-embedder-openai-compatible", path: "packages/sdk/src/node/embedder-openai-compatible/**", canImport: ["sdk-kernel-node-model-spend", "sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai", "effect/http"] },
+      { name: "sdk-kernel-node-embedder-openai-compatible", path: "packages/sdk/src/node/embedder-openai-compatible/**", canImport: ["sdk-kernel-node-model-spend", ...sdkImports("core", "embedder", "turn")], externals: ["effect", "effect/ai", "effect/http"] },
       // The workspace's ports (ADR 0028): a shell over `node:child_process`, and files in a folder of the disk. Each imports the contract it implements
-      // from `sdk-kernel-contracts` and nothing of another port's folder; it holds no store, so it takes no lock.
-      { name: "sdk-kernel-node-shell-process", path: "packages/sdk/src/node/shell-process/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "node:"] },
+      // and nothing of another port's folder; it holds no store, so it takes no lock.
+      { name: "sdk-kernel-node-shell-process", path: "packages/sdk/src/node/shell-process/**", canImport: sdkImports("shell"), externals: ["effect", "node:"] },
       // A media store in a folder (ADR 0034): the contract it implements, nothing of another port's folder, and no lock,
       // since a blob never changes once kept.
-      { name: "sdk-kernel-node-media-directory", path: "packages/sdk/src/node/media-directory/**", canImport: ["sdk-kernel-contracts"], externals: ["effect", "node:"] },
-      { name: "sdk-kernel-node-files-disk", path: "packages/sdk/src/node/files-disk/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "node:"] },
+      { name: "sdk-kernel-node-media-directory", path: "packages/sdk/src/node/media-directory/**", canImport: sdkImports("media"), externals: ["effect", "node:"] },
+      { name: "sdk-kernel-node-files-disk", path: "packages/sdk/src/node/files-disk/**", canImport: sdkImports("files"), externals: ["effect", "node:"] },
       // The export of a host's traces and metrics over OTLP/HTTP (ADR 0030): Effect's own exporters behind a span policy,
       // a layer around the host's program. It imports nothing of the kernel: the spans and metrics it sends are the
       // program's, whoever made them.
       { name: "sdk-kernel-node-telemetry-otlp", path: "packages/sdk/src/node/telemetry-otlp/**", canImport: [], externals: ["effect", "effect/ai", "effect/http", "effect/observability"] },
       // A feed's SSE peer over a `node:http` response (ADR 0039): the contract's peer it implements, and `node:zlib` to
       // compress what it writes.
-      { name: "sdk-kernel-node-feed-sse", path: "packages/sdk/src/node/feed-sse/**", canImport: ["sdk-kernel-contracts"], externals: ["effect", "node:"] },
+      { name: "sdk-kernel-node-feed-sse", path: "packages/sdk/src/node/feed-sse/**", canImport: sdkImports("feed"), externals: ["effect", "node:"] },
       { name: "sdk-kernel-node", path: "packages/sdk/src/node/**", canImport: ["sdk-kernel-node-writer", "sdk-kernel-node-journal-directory", "sdk-kernel-node-journal-sqlite", "sdk-kernel-node-journal-postgres", "sdk-kernel-node-vectors-postgres", "sdk-kernel-node-model-spend", "sdk-kernel-node-model-openai-compatible", "sdk-kernel-node-model-anthropic", "sdk-kernel-node-embedder-openai-compatible", "sdk-kernel-node-media-directory", "sdk-kernel-node-shell-process", "sdk-kernel-node-files-disk", "sdk-kernel-node-telemetry-otlp", "sdk-kernel-node-feed-sse"], externals: [] },
-      { name: "sdk-kernel-contracts", path: "packages/sdk/src/contracts/**", canImport: ["core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-inbox", path: "packages/sdk/src/plugins/inbox/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-journal-in-process", path: "packages/sdk/src/plugins/journal-in-process/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-journal-web-storage", path: "packages/sdk/src/plugins/journal-web-storage/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-model-scripted", path: "packages/sdk/src/plugins/model-scripted/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-memory-flat", path: "packages/sdk/src/plugins/memory-flat/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-memory-summary", path: "packages/sdk/src/plugins/memory-summary/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-session", path: "packages/sdk/src/plugins/session/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-approval-auto", path: "packages/sdk/src/plugins/approval-auto/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-facts", path: "packages/sdk/src/plugins/facts/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-skills", path: "packages/sdk/src/plugins/skills/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-tool-read-result", path: "packages/sdk/src/plugins/tool-read-result/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-files-in-memory", path: "packages/sdk/src/plugins/files-in-memory/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-tool-files", path: "packages/sdk/src/plugins/tool-files/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-tasks", path: "packages/sdk/src/plugins/tasks/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-embedder-recorded", path: "packages/sdk/src/plugins/embedder-recorded/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-vectors-in-memory", path: "packages/sdk/src/plugins/vectors-in-memory/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-passages-in-memory", path: "packages/sdk/src/plugins/passages-in-memory/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-media-in-memory", path: "packages/sdk/src/plugins/media-in-memory/**", canImport: ["sdk-kernel-contracts"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-knowledge", path: "packages/sdk/src/plugins/knowledge/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-shell-scripted", path: "packages/sdk/src/plugins/shell-scripted/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-tool-shell", path: "packages/sdk/src/plugins/tool-shell/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-search-files", path: "packages/sdk/src/plugins/search-files/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel-plugin-tool-search", path: "packages/sdk/src/plugins/tool-search/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect", "effect/ai"] },
-      { name: "sdk-kernel-plugin-feed", path: "packages/sdk/src/plugins/feed/**", canImport: ["sdk-kernel-contracts", "core-kernel"], externals: ["effect"] },
-      { name: "sdk-kernel", path: "packages/sdk/src/**", canImport: ["sdk-kernel-contracts", "sdk-kernel-plugin-inbox", "sdk-kernel-plugin-journal-in-process", "sdk-kernel-plugin-journal-web-storage", "sdk-kernel-plugin-memory-flat", "sdk-kernel-plugin-memory-summary", "sdk-kernel-plugin-model-scripted", "sdk-kernel-plugin-session", "sdk-kernel-plugin-tool-read-result", "sdk-kernel-plugin-approval-auto", "sdk-kernel-plugin-skills", "sdk-kernel-plugin-facts", "sdk-kernel-plugin-files-in-memory", "sdk-kernel-plugin-tool-files", "sdk-kernel-plugin-tasks", "sdk-kernel-plugin-embedder-recorded", "sdk-kernel-plugin-vectors-in-memory", "sdk-kernel-plugin-passages-in-memory", "sdk-kernel-plugin-media-in-memory", "sdk-kernel-plugin-knowledge", "sdk-kernel-plugin-shell-scripted", "sdk-kernel-plugin-tool-shell", "sdk-kernel-plugin-search-files", "sdk-kernel-plugin-tool-search", "sdk-kernel-plugin-feed"], externals: [], restricted: ["node"] },
+      { name: "sdk-kernel-contract-conformance", path: "packages/sdk/src/contracts/conformance.entity.functions.ts", canImport: ["core-kernel"], externals: ["effect"] },
+      { name: "sdk-kernel-contract-checkpoint", path: "packages/sdk/src/contracts/checkpoint.usecase.ts", canImport: ["core-kernel"], externals: ["effect"] },
+      ...SDK_BROWSER,
+      // Unregistered folders cannot inherit the entry's access to every plugin.
+      { name: "sdk-kernel-contracts", path: "packages/sdk/src/contracts/**", canImport: [], externals: [] },
+      { name: "sdk-kernel-plugins", path: "packages/sdk/src/plugins/**", canImport: [], externals: [] },
+      { name: "sdk-kernel", path: "packages/sdk/src/**", canImport: SDK_BROWSER_IMPORTS, externals: [], restricted: ["node"] },
     ],
   },
 }

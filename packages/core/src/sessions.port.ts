@@ -1,8 +1,9 @@
 import { Context } from "effect"
 import type { Duration, Effect, Option, Schema, Scope } from "effect"
 import type { ListenerFailed, LiveDefinition, StoredDraft, StoredEvent } from "./event.entity.js"
-import type { Owner, SessionId, TurnNumber } from "./ids.entity.js"
+import type { Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
 import type { Journal, JournalStorageError, UnknownRecord } from "./journal.entity.js"
+import type { JournalRead } from "./journal-storage.port.js"
 import type { InvalidSession, NewSessionInput, NotAdmitted, SessionHeader, SessionRefused, TurnStop } from "./session.entity.js"
 
 /**
@@ -79,7 +80,10 @@ export interface OpenSession {
   /** The open turn. */
   readonly turn: TurnNumber
   /** The stored events, in order, those this turn appended included. */
-  readonly journal: Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError>
+  readonly journal: Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError> & {
+    /** The same view from a place inclusive. Replacing the journal Effect also replaces this optional reader. */
+    readonly readFrom?: (from?: Seq) => Effect.Effect<JournalRead, JournalStorageError>
+  }
   /**
    * Store the event at the next place of the journal, then announce it on
    * `Core` under the same name, and return it as stored. A waiting listener

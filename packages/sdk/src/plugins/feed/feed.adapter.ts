@@ -1,7 +1,7 @@
 import { Clock, Deferred, Duration, Effect, Layer, Option, Predicate, Queue, Ref, Schema, Stream } from "effect"
 import type { Cause } from "effect"
-import { Core, JournalStorage, Seq } from "@xandreed/core"
-import type { EventName, Journal, Owner, SessionId, StoredEvent } from "@xandreed/core"
+import { Core, JournalStorage, JournalStorageError, Seq, SessionHeader } from "@xandreed/core"
+import type { EventName, JournalRead, Owner, SessionId, StoredEvent } from "@xandreed/core"
 import { FEED_PAGE, FeedHeartbeat, FeedLive, FeedPayload, FeedPayloadInvalid, FeedReady, FeedRecord, LIVE_HELD } from "../../contracts/feed/feed.entity.js"
 import type { FeedFrame } from "../../contracts/feed/feed.entity.js"
 import { nextPollMs, nextWaitMs, ownedBy, refusalOf } from "../../contracts/feed/feed.entity.functions.js"
@@ -40,10 +40,14 @@ type Timing = { readonly [K in keyof typeof FEED_TIMING]: number }
 interface Cursor {
   readonly after: number
   readonly pending: ReadonlyArray<StoredEvent>
+  readonly offset: number
+  /** Last record at the start of this batch. New writes belong to the next poll. */
+  readonly through: number
   readonly ready: boolean
   readonly delayMs: number
 }
 
+const sameSession = Schema.toEquivalence(SessionHeader)
 const decodePayload = Schema.decodeUnknownEffect(FeedPayload)
 const decodeLive = Schema.decodeUnknownEffect(FeedLive)
 
@@ -58,10 +62,10 @@ const checkedLive = (frame: FeedLive) => decodeLive(frame).pipe(
 const isBound = (value: number): boolean => Number.isSafeInteger(value) && value >= 1
 
 /** One read of the journal from the place after `after`, held to its owner: the check every read makes. */
-const readAfter = (storage: typeof JournalStorage.Service, session: SessionId, owner: Owner, after: number): Effect.Effect<Journal, FeedFailure> =>
-  storage.read(session, Seq.make(after + 1)).pipe(
+const readAfter = (storage: typeof JournalStorage.Service, session: SessionId, owner: Owner, after: number): Effect.Effect<JournalRead, FeedFailure> =>
+  storage.read(session, Seq.make(after + 1), { limit: FEED_PAGE }).pipe(
     Effect.mapError(refusalOf(session)),
-    Effect.flatMap((read) => Effect.fromResult(ownedBy(read, owner))),
+    Effect.tap((read) => Effect.fromResult(ownedBy(read, owner))),
   )
 
 /**
@@ -76,12 +80,20 @@ const journalFrames = <E, R>(
   wake: Queue.Dequeue<void>,
   lastSent: Ref.Ref<number>,
   endsAt: number,
-  session: SessionId,
-  owner: Owner,
+  header: SessionHeader,
   first: Cursor,
   project: FeedProjection<E, R>,
   names: Option.Option<ReadonlyArray<EventName>>,
 ): Stream.Stream<FeedFrame, FeedFailure | E, R> => {
+  // A later read must still describe the session we started following. A changed header or
+  // a truncated batch means the original journal disappeared during catch-up.
+  const nextRead = (after: number, through?: number) => Effect.flatMap(readAfter(storage, header.id, header.owner, after), (journal) => {
+    const last = journal.last ?? journal.events.at(-1)?.seq ?? after
+    if (!sameSession(header, journal.header) || (through !== undefined && (last < through || journal.events[0]?.seq !== after + 1))) {
+      return Effect.fail(new JournalStorageError({ reason: "SessionMissing", message: `session ${header.id} changed while following its journal` }))
+    }
+    return Effect.succeed(journal)
+  })
   const wanted = (record: StoredEvent) => Option.match(names, { onNone: () => true, onSome: (only) => only.includes(record.name) })
   const frameOf = (record: StoredEvent) => project(record).pipe(
     Effect.flatMap(Option.match({
@@ -93,13 +105,20 @@ const journalFrames = <E, R>(
   const sending = (frames: ReadonlyArray<FeedFrame>, next: Option.Option<Cursor>) =>
     Effect.as(frames.length === 0 ? Effect.void : Effect.flatMap(Clock.currentTimeMillis, (at) => Ref.set(lastSent, at)), [frames, next] as const)
   const step = (cursor: Cursor) => Effect.gen(function* () {
-    if (cursor.pending.length > 0 || !cursor.ready) {
-      // A page of what was read: the cursor passes every record of it, sent or not.
-      const page = cursor.pending.slice(0, FEED_PAGE)
-      const pending = cursor.pending.slice(FEED_PAGE)
+    if (cursor.offset < cursor.pending.length || cursor.after < cursor.through || !cursor.ready) {
+      // Only pull the next page once the consumer has taken this one. Older stores may give
+      // the entire suffix, so advance an offset instead of copying the remainder on every pull.
+      const more = cursor.offset >= cursor.pending.length && cursor.after < cursor.through
+      const pending = more ? (yield* nextRead(cursor.after, cursor.through)).events : cursor.pending
+      const offset = more ? 0 : cursor.offset
+      const page = pending.slice(offset, offset + FEED_PAGE).filter((record) => record.seq > cursor.after && record.seq <= cursor.through)
       const records = (yield* Effect.forEach(page.filter(wanted), frameOf, { concurrency: 1 })).flatMap(Option.toArray)
-      const caughtUp = !cursor.ready && pending.length === 0
-      const next: Cursor = { ...cursor, after: page.reduce((last, record) => Math.max(last, record.seq), cursor.after), pending, ready: cursor.ready || caughtUp }
+      const after = page.at(-1)?.seq ?? cursor.after
+      const done = page.length === 0 || after >= cursor.through
+      const caughtUp = !cursor.ready && done
+      const next: Cursor = done
+        ? { after, pending: [], offset: 0, through: after, ready: true, delayMs: cursor.delayMs }
+        : { ...cursor, after, pending, offset: offset + page.length }
       return yield* sending(caughtUp ? [...records, FeedReady.make({})] : records, Option.some(next))
     }
     const now = yield* Clock.currentTimeMillis
@@ -108,8 +127,11 @@ const journalFrames = <E, R>(
     yield* Effect.race(Effect.sleep(Duration.millis(wait)), Queue.take(wake))
     const at = yield* Clock.currentTimeMillis
     if (at >= endsAt) return [[], Option.none<Cursor>()] as const
-    const fresh = (yield* readAfter(storage, session, owner, cursor.after)).events.filter((record) => record.seq > cursor.after)
-    if (fresh.length > 0) return [[], Option.some<Cursor>({ ...cursor, pending: fresh, delayMs: nextPollMs(cursor.delayMs, timing, true) })] as const
+    const fresh = yield* nextRead(cursor.after)
+    if (fresh.events.length > 0) return [[], Option.some<Cursor>({
+      ...cursor, pending: fresh.events, offset: 0, through: fresh.last ?? fresh.events.at(-1)?.seq ?? cursor.after,
+      delayMs: nextPollMs(cursor.delayMs, timing, true),
+    })] as const
     const quiet = at - (yield* Ref.get(lastSent)) >= timing.heartbeatMs
     return yield* sending(quiet ? [FeedHeartbeat.make({})] : [], Option.some<Cursor>({ ...cursor, delayMs: nextPollMs(cursor.delayMs, timing, false) }))
   })
@@ -178,8 +200,10 @@ export const feed = (options: FeedOptions = {}): Layer.Layer<Feed, never, Journa
         const startedAt = yield* Clock.currentTimeMillis
         const lastSent = yield* Ref.make(startedAt)
         const names = Option.filter(Option.fromNullishOr(framesOptions.names), (only) => only.length > 0)
-        const first: Cursor = { after, pending: journal.events.filter((record) => record.seq > after), ready: false, delayMs: 0 }
-        const frames = journalFrames(storage, timing, wake, lastSent, startedAt + timing.maxDurationMs, session, owner, first, project, names)
+        const first: Cursor = {
+          after, pending: journal.events, offset: 0, through: journal.last ?? journal.events.at(-1)?.seq ?? after, ready: false, delayMs: 0,
+        }
+        const frames = journalFrames(storage, timing, wake, lastSent, startedAt + timing.maxDurationMs, journal.header, first, project, names)
         const live = framesOptions.live
         const merged: Stream.Stream<FeedFrame, FeedFailure | E | EL, R | RL> = live === undefined ? frames : yield* withLive(frames, live, lastSent)
         return merged

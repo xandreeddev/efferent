@@ -1,13 +1,13 @@
 import { Duration, Effect, Exit, Match, Metric, Option, Ref, Scope, Stream } from "effect"
 import type { Tracer } from "effect"
 import type { AiError } from "effect/ai"
-import { HttpClient, HttpClientError } from "effect/http"
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http"
 import type { HttpClientRequest } from "effect/http"
 import type { ModelSpend, ModelSpendExceeded, ModelSpendUnavailable } from "@xandreed/core"
 import { CallReach } from "./call-reach.port.js"
 import { DEFAULT_TIMEOUTS, modelCalls, modelCost, modelTokens } from "./model-spend.entity.js"
 import type { Charge, Reach, Reported, SpendOptions, Timeouts } from "./model-spend.entity.js"
-import { callOutcomeOf, heldBy, isRefusalStatus, ledgerUnavailable, metredCostOf, neverConnected, settlementOf, spendRefused, tokensOf } from "./model-spend.entity.functions.js"
+import { callOutcomeOf, checkedReport, heldBy, isRefusalStatus, ledgerUnavailable, metredCostOf, neverConnected, settlementOf, spendRefused, tokensOf } from "./model-spend.entity.functions.js"
 import type { MetredCost } from "./model-spend.entity.functions.js"
 import { COST_ATTRIBUTE, COST_BASIS_ATTRIBUTE, MODEL_ATTRIBUTE, OPERATION_ATTRIBUTE, OUTCOME_ATTRIBUTE, TOKEN_KIND_ATTRIBUTE } from "../../contracts/turn/telemetry.entity.js"
 import type { CallOperation, CallOutcome } from "../../contracts/turn/telemetry.entity.js"
@@ -91,7 +91,7 @@ export const holdIn = Effect.fnUntraced(function* (
       Effect.ignore({ log: "Warn", message: "a model call's spend hold could not be closed in the ledger" }),
     ),
   )
-  return { report: (usage: Reported) => Ref.set(reported, Option.some(usage)), reach }
+  return { report: (usage: Reported) => Ref.set(reported, checkedReport(charge, usage)), reach }
 })
 
 /**
@@ -151,6 +151,27 @@ const timedOut = (request: HttpClientRequest.HttpClientRequest, wait: Duration.D
   new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, description: `no response came within ${Duration.format(wait)}` }) })
 
 /**
+ * An error body is optional diagnostic information. Limit the whole read, even when a server trickles bytes, and
+ * close the stream as soon as it exceeds 16 KiB. Preserve the status and headers for each client's error mapping.
+ */
+const boundedError = Effect.fnUntraced(function* (response: HttpClientResponse.HttpClientResponse, wait: Duration.Duration) {
+  const buffer = new Uint8Array(16 * 1024)
+  let length = 0
+  const complete = yield* response.stream.pipe(
+    Stream.runForEachWhile((chunk) => {
+      length += chunk.byteLength
+      if (length > buffer.byteLength) return Effect.succeed(false)
+      buffer.set(chunk, length - chunk.byteLength)
+      return Effect.succeed(true)
+    }),
+    Effect.timeoutOption(wait),
+    Effect.match({ onFailure: () => false, onSuccess: Option.isSome }),
+  )
+  const body = complete && length <= buffer.byteLength ? buffer.subarray(0, length) : null
+  return HttpClientResponse.fromWeb(response.request, new Response(body, { status: response.status, headers: response.headers }))
+})
+
+/**
  * A provider's HTTP client that marks, for the call being charged (`CallReach`), how far each request got: `Sent` as
  * it is handed to the transport, `Refused` when the provider answers with a refusal status (`isRefusalStatus`), and
  * `Unsent` again when the connection never opened (`neverConnected`). It gives up on a response whose headers do not
@@ -158,11 +179,13 @@ const timedOut = (request: HttpClientRequest.HttpClientRequest, wait: Duration.D
  */
 export const reaching = (timeouts: Timeouts) => (client: HttpClient.HttpClient): HttpClient.HttpClient => {
   const wait = Duration.fromInputUnsafe(timeouts.response ?? DEFAULT_TIMEOUTS.response)
+  const idle = Duration.fromInputUnsafe(timeouts.idle ?? DEFAULT_TIMEOUTS.idle)
   const mark = (reach: Reach) => Effect.flatMap(Effect.serviceOption(CallReach), Option.match({ onNone: () => Effect.void, onSome: (cell) => Ref.set(cell, reach) }))
   return client.pipe(HttpClient.transform((effect, request) => mark("Sent").pipe(
     Effect.andThen(effect),
     Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.fail(timedOut(request, wait)) }),
     Effect.tap((response) => (isRefusalStatus(response.status) ? mark("Refused") : Effect.void)),
+    Effect.flatMap((response) => response.status >= 400 ? boundedError(response, idle) : Effect.succeed(response)),
     Effect.tapError((error) => (error.reason._tag === "TransportError" && neverConnected(error.reason.cause) ? mark("Unsent") : Effect.void)),
   )))
 }

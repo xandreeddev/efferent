@@ -16,7 +16,7 @@ const TEXT = "The boiler is serviced every October. The spare key is under the b
 const embedder = recordedEmbedder({
   model: "passages-model",
   vectors: {
-    query: { "Where is the key hidden?": [0.2, 1] },
+    query: { "Where is the key hidden?": [0.2, 1], key: [0.2, 1] },
     passage: { "The boiler is serviced every October.": [1, 0], "The spare key is under the blue pot.": [0, 1] },
   },
 })
@@ -81,6 +81,38 @@ describe("a document's passages", () => {
     expect(listed).toEqual([])
   })
 
+  test.each(["replace", "erase and replace"])("both rankings use one snapshot across a concurrent %s", async (change) => {
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const store = yield* PassageStore
+      const old = "The boiler is serviced every October."
+      const next = "The spare key is under the blue pot."
+      yield* indexPassages(ana, manual, old)
+      // Replace immediately after the first read, before the use case can make any second read.
+      const replace = Effect.gen(function* () {
+        if (change === "erase and replace") yield* store.erase(ana, manual)
+        yield* indexPassages(ana, manual, next)
+      }).pipe(Effect.orDie)
+      const during = yield* findPassages(ana, "key").pipe(Effect.provideService(PassageStore, {
+        ...store,
+        nearest: (...args) => store.nearest(...args).pipe(Effect.tap(() => replace)),
+        hybrid: (...args) => store.hybrid(...args).pipe(Effect.tap(() => replace)),
+      }))
+      const after = yield* findPassages(ana, "key")
+      return [during, after].map((answer) => answer.found.map((row) => [row.text, Option.isSome(row.words)]))
+    }).pipe(Effect.provide(stack), Effect.orDie))
+    expect<unknown>(result).toEqual([[["The boiler is serviced every October.", false]], [["The spare key is under the blue pot.", true]]])
+  })
+
+  test("a queued document read is covered by the generation check before embedding", async () => {
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const store = yield* PassageStore
+      const read = Effect.as(store.erase(ana, manual), TEXT)
+      const attempted = yield* Effect.result(indexPassages(ana, manual, read, { size: 40, overlap: 0 }))
+      return [attempted, yield* store.sources(ana)]
+    }).pipe(Effect.provide(stack), Effect.orDie))
+    expect(result).toMatchObject([{ _tag: "Failure", failure: { reason: "erased" } }, []])
+  })
+
   test("type-level: every call that keeps or finds an owner's passages takes an OwnerId, never a session's owner", () => {
     type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
     type Store = Context.Service.Shape<typeof PassageStore>
@@ -88,6 +120,7 @@ describe("a document's passages", () => {
       true satisfies Same<Parameters<Store["generation"]>[0], OwnerId>,
       true satisfies Same<Parameters<Store["put"]>[0], OwnerId>,
       true satisfies Same<Parameters<Store["nearest"]>[0], OwnerId>,
+      true satisfies Same<Parameters<Store["hybrid"]>[0], OwnerId>,
       true satisfies Same<Parameters<Store["matching"]>[0], OwnerId>,
       true satisfies Same<Parameters<Store["sources"]>[0], OwnerId>,
       true satisfies Same<Parameters<Store["erase"]>[0], OwnerId>,
@@ -98,6 +131,6 @@ describe("a document's passages", () => {
     // Every OwnerId, however, is trimmed and non-empty, and is an Owner where Sessions, Feed or SessionIndex asks for one.
     const notTaken: Same<Owner extends OwnerId ? true : false, false> = true
     const isOwner: Same<OwnerId extends Owner ? true : false, true> = true
-    expect([...owners, notTaken, isOwner]).toEqual(Array.from({ length: 10 }, () => true))
+    expect([...owners, notTaken, isOwner]).toEqual(Array.from({ length: 11 }, () => true))
   })
 })

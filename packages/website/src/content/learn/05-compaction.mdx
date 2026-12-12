@@ -34,12 +34,14 @@ At the starting budget of 200, pressing the button in step 6 (five messages, one
 
 While the conversation fits `budgetTokens`, it sends every message, as lesson 2's memory did. When it does not:
 
-1. it takes every finished turn but the last `keepTurns`, whole, with the summary so far;
+1. it takes the oldest finished turns, whole, with the summary so far. It tries to keep the last `keepTurns` in full and folds more if it needs the room;
 2. it asks the summarizer for a new summary;
 3. it stores it once: `plugin.summary.summarized`, tagged `memory`, the summary its message, `through` the last message it replaces;
 4. it sends the summary first, then every message after `through`.
 
-It never folds the turn being answered, and never part of a turn, so a tool call stays with its result. It asks for one summary per context. If the context is still over the budget after it, the turn fails with `OverBudget`.
+It never folds the turn being answered, and never part of a turn, so a tool call stays with its result. It asks for at most one summary per context. If the context is still over the budget after it, the turn fails with `OverBudget`.
+
+The old messages stay in the journal. Once memory has checked them, it can remember the place marked by `through`. On the next request, if the store can confirm that those records are unchanged, memory starts reading just after that place. It reads the stored summary again along with the newer messages. If the store cannot confirm that, memory reads from the beginning.
 
 </Step>
 
@@ -71,7 +73,7 @@ In the turn that passed the budget, a step reads **Memory compacted**: memory as
 
 - **Memory** starts with the summary, *from* its record, and lists the folded turns as *left out*.
 - **Prompt** starts with the system text and the summary. The cache bar falls to the system text alone: the prompt's start changed.
-- **Journal**: the summary's record is tagged `memory`. Its payload, the data the record carries, holds the summary and `through`.
+- In **Journal**, open the record tagged `memory`. Find the summary in `message.text` and the last place it covers in `data.through`. Look up that number in the journal. The message is still there, marked *left out*.
 
 Go to the next turn. The summary is the same, so the prompt starts as the one before did, and the cache bar climbs again until the next compaction.
 

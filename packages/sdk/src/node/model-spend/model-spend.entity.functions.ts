@@ -1,10 +1,10 @@
 import { Cause, Exit, Match, Option, Predicate, Result, Schema } from "effect"
 import type { CallOutcome, CostBasis, TokenKind } from "../../contracts/turn/telemetry.entity.js"
 import { AiError } from "effect/ai"
-import { ModelSpendExceeded } from "@xandreed/core"
+import { ModelSpendExceeded, SpendAmount } from "@xandreed/core"
 import type { ModelSpendUnavailable } from "@xandreed/core"
-import { CarriedRefusal, REFUSAL_KEY } from "./model-spend.entity.js"
-import type { Charge, ModelPrice, Reach, Reported, SpendOptions } from "./model-spend.entity.js"
+import { CarriedRefusal, REFUSAL_KEY, Reported, SpendOptions, TokenCount } from "./model-spend.entity.js"
+import type { Charge, ModelPrice, Reach } from "./model-spend.entity.js"
 
 /** The price the host gave for `model`, if it gave one. */
 export const priceOf = (options: SpendOptions, model: string): Option.Option<ModelPrice> =>
@@ -33,22 +33,36 @@ export const costOf = (reported: Reported, price: ModelPrice): number => {
   return (uncached * price.input + reported.cacheRead * (price.cacheRead ?? price.input) + reported.cacheWrite * (price.cacheWrite ?? price.input) + reported.output * price.output) / 1_000_000
 }
 
-/** Why a call is refused before it is sent, with nothing held: it names no model the host priced, or has no output bound. */
-export type Unchargeable = "unpriced" | "unbounded"
+const validOptions = Schema.is(SpendOptions)
+const validCount = Schema.is(TokenCount)
+const validAmount = Schema.is(SpendAmount)
+const validUsage = Schema.is(Reported)
+
+/** A malformed report, including one whose total overflows, leaves the call at its hold and adds no token metrics. */
+export const checkedReport = (charge: Charge, usage: Reported): Option.Option<Reported> =>
+  validUsage(usage) && (usage.billed !== undefined || charge._tag === "Unheld" || validAmount(costOf(usage, charge.price))) ? Option.some(usage) : Option.none()
+
+/** Why a call is refused before it is sent with nothing held. */
+export type Unchargeable = "unpriced" | "unbounded" | "invalid"
 
 /**
  * What a call to `model` holds before it is sent, from its request body's size and its output bound: its worst case
  * at the model's price; nothing, for a model the host marked uncapped; or a refusal, for a model with no price, or a
  * priced call with no output bound. A bound of 0 is one: an embedding's call holds its input alone (ADR 0032).
  */
-export const chargeOf = (options: SpendOptions, model: string, bodyBytes: number, output: Option.Option<number>): Result.Result<Charge, Unchargeable> =>
-  Option.match(priceOf(options, model), {
+export const chargeOf = (options: SpendOptions, model: string, bodyBytes: number, output: Option.Option<number>): Result.Result<Charge, Unchargeable> => {
+  if (!validOptions(options) || !validCount(bodyBytes) || Option.exists(output, (bound) => !validCount(bound))) return Result.fail("invalid")
+  return Option.match(priceOf(options, model), {
     onNone: () => (options.uncapped ?? []).includes(model) ? Result.succeed<Charge>({ _tag: "Unheld" }) : Result.fail<Unchargeable>("unpriced"),
     onSome: (price) => Option.match(output, {
       onNone: () => Result.fail<Unchargeable>("unbounded"),
-      onSome: (bound) => Result.succeed<Charge>({ _tag: "Held", price, amount: worstCaseOf(price, inputTokenBound(bodyBytes, options.bytesPerToken ?? 1), bound) }),
+      onSome: (bound) => {
+        const amount = worstCaseOf(price, inputTokenBound(bodyBytes, options.bytesPerToken ?? 1), bound)
+        return validAmount(amount) ? Result.succeed<Charge>({ _tag: "Held", price, amount }) : Result.fail<Unchargeable>("invalid")
+      },
     }),
   })
+}
 
 /** The amount a charge holds: its worst case, or 0 for an uncapped model. */
 export const heldBy = (charge: Charge): number => (charge._tag === "Held" ? charge.amount : 0)
@@ -138,10 +152,12 @@ export const spendRefused = (refusal: ModelSpendExceeded, module: string, method
   })
 
 /** The words for a call refused before it is sent because it cannot be charged. */
-const unchargeableWords = (why: Unchargeable, model: string): string =>
-  why === "unpriced"
-    ? `the model ${model} has no price, so what a call to it costs cannot be held; give it a price, or mark it uncapped`
-    : `a call to ${model} names no output bound, so its worst case cannot be held; give the provider maxOutputTokens, or the price a maxOutput`
+const unchargeableWords = (why: Unchargeable, model: string): string => Match.value(why).pipe(
+  Match.when("invalid", () => `the spend options or calculated hold for ${model} are invalid`),
+  Match.when("unpriced", () => `the model ${model} has no price, so what a call to it costs cannot be held; give it a price, or mark it uncapped`),
+  Match.when("unbounded", () => `a call to ${model} names no output bound, so its worst case cannot be held; give the provider maxOutputTokens, or the price a maxOutput`),
+  Match.exhaustive,
+)
 
 /** The failure of a call refused before it is sent because it cannot be charged: non-retryable, nothing held. */
 export const unchargeable = (why: Unchargeable, model: string, module: string, method: string): AiError.AiError =>

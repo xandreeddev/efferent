@@ -84,6 +84,35 @@ describe("passages in Postgres", () => {
     })
   }, 30_000)
 
+  test.skipIf(postgresOff)("a hybrid search sees a concurrent replacement or erasure in both rankings together", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.forEach(["replace", "erase"], (change) => Effect.gen(function* () {
+      const schema = yield* freshSchema
+      const host = yield* hostClient
+      const mine = yield* storeOn(schema, host)
+      const other = yield* storeIn(schema)
+      const put = (text: string) => mine.put(ana, manual, "model", [
+        { offset: 0, length: text.length, text: PassageText.make(text), vector: [1, 0] },
+      ], Generation.make(0))
+      yield* put("earlier")
+      const written = yield* Deferred.make<void>()
+      const commit = yield* Deferred.make<void>()
+      const holding = yield* Effect.forkScoped(host.withTransaction(Effect.gen(function* () {
+        if (change === "erase") yield* mine.erase(ana, manual)
+        else yield* put("replacement")
+        yield* Deferred.succeed(written, undefined)
+        yield* Deferred.await(commit)
+      })))
+      yield* Deferred.await(written)
+      const searching = yield* Effect.forkScoped(other.hybrid(ana, "model", [1, 0], "replacement", { limit: 1 }))
+      yield* waitsOnLock(POSTGRES_PASSAGES_STORE, schema, ownerKeyOf(ana))
+      yield* Deferred.succeed(commit, undefined)
+      yield* Fiber.join(holding)
+      const { meaning, words } = yield* Fiber.join(searching)
+      return [meaning.map((one) => one.text), words.map((one) => one.text)]
+    }), { concurrency: 1 })))
+    expect<unknown>(result).toEqual([[["replacement"], ["replacement"]], [[], []]])
+  }, 30_000)
+
   test.skipIf(postgresOff)("an erasure while a host's transaction holds a put of the owner, not yet committed, waits for it, and erases what it put", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const schema = yield* freshSchema

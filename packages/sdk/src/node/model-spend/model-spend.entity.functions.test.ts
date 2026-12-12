@@ -3,7 +3,7 @@ import { Exit, Option, Result } from "effect"
 import { AiError } from "effect/ai"
 import { ModelSpendExceeded } from "@xandreed/core"
 import { EmbedFailed } from "../../contracts/embedder/embedder.entity.js"
-import { callOutcomeOf, chargeOf, costOf, isRefusalStatus, isSpendRefusal, metredCostOf, neverConnected, settlementOf, spendRefusalOf, spendRefused, tokensOf, unchargeable, worstCaseOf } from "./model-spend.entity.functions.js"
+import { callOutcomeOf, chargeOf, checkedReport, costOf, isRefusalStatus, isSpendRefusal, metredCostOf, neverConnected, settlementOf, spendRefusalOf, spendRefused, tokensOf, unchargeable, worstCaseOf } from "./model-spend.entity.functions.js"
 import type { Charge, Reported } from "./model-spend.entity.js"
 
 const price = { input: 2, output: 10, cacheRead: 0.5, cacheWrite: 4, maxOutput: 1000 }
@@ -31,9 +31,30 @@ describe("what a call holds", () => {
     expect(chargeOf({ prices: {} }, "m", 10, Option.some(5))).toEqual(Result.fail("unpriced"))
     expect(chargeOf({ prices: { m: { input: 1, output: 1 } } }, "m", 10, Option.none())).toEqual(Result.fail("unbounded"))
   })
+
+  test("invalid pricing, output bounds and overflowing holds are refused before a reservation", () => {
+    for (const options of [
+      { prices: { m: { input: 1, output: -1 } } },
+      { prices: { m: price }, bytesPerToken: Number.POSITIVE_INFINITY },
+      { prices: { m: price }, caps: { total: Number.NaN } },
+      { prices: { m: { input: Number.MAX_VALUE, output: 1 } } },
+    ]) expect(chargeOf(options, "m", 100, Option.some(1))).toEqual(Result.fail("invalid"))
+    expect(chargeOf({ prices: { m: price } }, "m", 100, Option.some(-1))).toEqual(Result.fail("invalid"))
+    expect(chargeOf({ prices: { m: price } }, "m", 100, Option.some(2.5))).toEqual(Result.fail("invalid"))
+  })
 })
 
 describe("what a call costs", () => {
+  test("the shared charge drops invalid reports before metering and keeps an explicit zero bill", () => {
+    for (const usage of [used(-1, 0), used(3, -1), used(3, 0.1), used(1, 1, 2), used(1, 1, 0, 0, -1)]) {
+      expect(checkedReport(held, usage)).toEqual(Option.none())
+    }
+    const costly: Charge = { _tag: "Held", amount: 1, price: { input: Number.MAX_VALUE, output: 0 } }
+    expect(checkedReport(costly, used(10, 0))).toEqual(Option.none())
+    const free = used(1, 1, 0, 0, 0)
+    expect(checkedReport(held, free)).toEqual(Option.some(free))
+  })
+
   test("the uncached input, the cache's reads and writes at their own prices, the output at its own", () => {
     expect(costOf(used(1_000, 100, 600, 200), price)).toBe((200 * 2 + 600 * 0.5 + 200 * 4 + 100 * 10) / 1_000_000)
     expect(costOf(used(1_000, 0, 1_000), { input: 3, output: 1 })).toBe(0.003)

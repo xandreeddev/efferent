@@ -22,8 +22,8 @@ const Add = Tool.make("add", {
 const tools = Toolkit.make(Add)
 const toolsLive = tools.toLayer({ add: ({ a, b }) => Effect.succeed(a + b) })
 
-// The model, over any OpenAI-compatible endpoint, its key read from the environment. Each call holds its worst
-// case in the ledger before it is sent and is settled at what it cost: together they stay under ten cents.
+// The provider reserves each call's estimated maximum before sending it.
+// A sent call with no usable bill or token counts settles at that reservation.
 const MODEL = "gpt-5-mini"
 const model = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey) => openAiCompatibleModel({
   model: MODEL,

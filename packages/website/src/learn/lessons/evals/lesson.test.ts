@@ -137,6 +137,27 @@ describe("lesson 13 on the page (the kernel, Echo)", () => {
     expect([last?.verdict, last?.comparison]).toEqual(["", []])
   })
 
+  test("moving sum alone to calibration leaves its family in two splits and stops the run before the first trial", async () => {
+    const evals = SOURCES.evals?.replace('split: "validation"', 'split: "calibration"') ?? ""
+    const { run } = await page({ ...SOURCES, evals })
+    const { last } = await run()
+    expect(last?.status).toContain('split-mixed at suites.0.tasks.0.split: family "tool" of dataset "lesson" is in more than one split')
+    expect(last?.status).toContain("split-mixed at suites.0.tasks.1.split")
+    expect(last?.candidates.map((candidate) => candidate.line)).toEqual(["ran 0 of 20, not graded", "ran 0 of 20, not graded"])
+  })
+
+  test("the gate measures the trials with an answer grade and fails when the grade for keys is missing", async () => {
+    const sources = applied("once")
+    const evals = sources.evals?.replace("const message = messageOf(turns)", 'if (reference.holds === "under the mat") return Effect.succeed({ metrics: [], reason: "missing" })\n      const message = messageOf(turns)') ?? ""
+    const { run } = await page({ ...sources, evals })
+    const { last } = await run()
+    expect(last?.candidates[0]?.line).toBe("3 of 4 passed (0.3 to 0.95)")
+    expect(table(last).map((candidate) => candidate.gates)).toEqual([
+      ["✗ answer@1 holds at least 0.8, blocking: measured 1 (Incomplete trial or measurement coverage)"],
+      ["✗ answer@1 holds at least 0.8, blocking: measured 0.33 (Incomplete trial or measurement coverage)"],
+    ])
+  })
+
   test("the run and the chat take turns: Run evals is refused while a turn runs, the page is told while a run runs, and the chat answers after it", async () => {
     const { runtime, run, say } = await page(applied("once"))
     const replied = say("What is 2 + 3?")

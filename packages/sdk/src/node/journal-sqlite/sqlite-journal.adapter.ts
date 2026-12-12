@@ -4,7 +4,7 @@ import { dirname } from "node:path"
 import type { DatabaseSync as NodeDatabaseSync } from "node:sqlite"
 import { Array as Arr, Clock, Context, Effect, Layer, Option, Predicate, Result, Schema, Semaphore } from "effect"
 import { byCreation, JournalStorage, JournalStorageError, Seq, SessionHeader, StoredEvent } from "@xandreed/core"
-import type { Journal, SessionId } from "@xandreed/core"
+import type { JournalRead, SessionId } from "@xandreed/core"
 import { draftsByPlace, redactedEvent, refusedChanged, refusedPlaces } from "../../contracts/erasure/erasure.entity.functions.js"
 import { JournalErasure } from "../../contracts/erasure/erasure.port.js"
 import { SESSION_PAGE_LIMIT } from "../../contracts/session-index/session-index.entity.js"
@@ -97,7 +97,11 @@ const decodedRows = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => 
 /** How many places a redaction reads in one SQLite statement, well under SQLite's 999 host-parameter floor. */
 const REDACT_CHUNK = 500
 
-const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions) {
+const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions, appendOnly: boolean) {
+  // A different connection can redact even a database we only append to. SQLite changes
+  // data_version for every external commit. Never reuse this token across connections.
+  const source = {}
+  const dataVersion = Schema.decodeUnknownOption(Schema.Struct({ data_version: Schema.Int }))
   const path = options.path
   const refused = (reason: JournalOpenFailed["reason"], what: string) => (cause: unknown) =>
     new JournalOpenFailed({ reason, store: path, message: `${what}: ${messageOf(cause)}`, cause })
@@ -156,17 +160,12 @@ const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions) {
   const connection = yield* Semaphore.make(1)
   const failed = (what: string) => (cause: unknown) =>
     new JournalStorageError({ reason: "Unavailable", message: `${what} in ${path}: ${messageOf(cause)}` })
-  /** Read in the connection's turn. */
-  const reading = <A>(what: string, work: () => Result.Result<A, JournalStorageError>) =>
-    connection.withPermits(1)(Effect.flatMap(Effect.try({ try: work, catch: failed(what) }), Effect.fromResult))
-  /**
-   * One transaction, in the process's write lane and the connection's turn, given what `prepare` gave in that turn
-   * (an append's stamp): committed when `work` succeeds, rolled back when it refuses or throws.
-   */
-  const transactionWith = <P, A>(prepare: Effect.Effect<P>, what: string, work: (prepared: P) => Result.Result<A, JournalStorageError>) => writer.lane.withPermits(1)(connection.withPermits(1)(
+  /** Keep a read's header, data version, last sequence and page in one snapshot, even across connections.
+   * Writes additionally take the process's write lane before the connection and its immediate transaction. */
+  const inTransaction = <P, A>(begin: "BEGIN" | "BEGIN IMMEDIATE", prepare: Effect.Effect<P>, what: string, work: (prepared: P) => Result.Result<A, JournalStorageError>) => connection.withPermits(1)(
     Effect.flatMap(prepare, (prepared) => Effect.try({
       try: () => {
-        db.exec("BEGIN IMMEDIATE")
+        db.exec(begin)
         const outcome = work(prepared)
         db.exec(Result.isSuccess(outcome) ? "COMMIT" : "ROLLBACK")
         return outcome
@@ -178,7 +177,10 @@ const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions) {
       )),
       Effect.flatMap(Effect.fromResult),
     )),
-  ))
+  )
+  const reading = <A>(what: string, work: () => Result.Result<A, JournalStorageError>) => inTransaction("BEGIN", Effect.void, what, work)
+  const transactionWith = <P, A>(prepare: Effect.Effect<P>, what: string, work: (prepared: P) => Result.Result<A, JournalStorageError>) =>
+    writer.lane.withPermits(1)(inTransaction("BEGIN IMMEDIATE", prepare, what, work))
   const transaction = <A>(what: string, work: () => Result.Result<A, JournalStorageError>) => transactionWith(Effect.void, what, work)
 
   const has = (id: SessionId) => db.all("SELECT id FROM sessions WHERE id = ?", [id]).length > 0
@@ -216,21 +218,30 @@ const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions) {
         })
       })
     }),
-    read: Effect.fn("journal_sqlite.read")(function* (id, from) {
-      return yield* reading("a session could not be read", (): Result.Result<Journal, JournalStorageError> => {
+    read: Effect.fn("journal_sqlite.read")(function* (id, from, request) {
+      return yield* reading("a session could not be read", (): Result.Result<JournalRead, JournalStorageError> => {
         const header = Arr.head(db.all("SELECT header FROM sessions WHERE id = ?", [id]))
         if (Option.isNone(header)) return Result.fail(missing(id))
         const decoded = Result.flatMap(Result.mapError(decodeSessionRow(header.value), () => unreadable(`the session row of ${id}`)), (row) =>
           Result.mapError(decodeHeader(row.header), () => unreadable(`the header of ${id}`)))
-        return Result.flatMap(decoded, (sessionHeader) => Result.flatMap(
-          decodedRows(db.all("SELECT seq, event FROM events WHERE session = ? AND seq >= ? ORDER BY seq", [id, from ?? 1]), decodeEventRow, `an event row of ${id}`),
-          (rows) => Result.map(
-            Result.all(rows.map((row) => Result.mapError(
-              Result.filterOrFail(decodeEvent(row.event), (event) => event.seq === row.seq, () => undefined),
-              () => unreadable(`the event at place ${row.seq} of ${id}`),
-            ))),
-            (events): Journal => ({ header: sessionHeader, events }),
-          ),
+        if (Result.isFailure(decoded)) return Result.fail(decoded.failure)
+        const limit = request?.limit
+        const bounded = limit !== undefined && Number.isSafeInteger(limit) && limit > 0
+        const last = bounded ? lastOf(id) : Result.succeed(0)
+        if (Result.isFailure(last)) return Result.fail(last.failure)
+        const version = appendOnly && request?.checkpoint ? dataVersion(db.all("PRAGMA data_version", [])[0]) : Option.none()
+        const rows = decodedRows(db.all("SELECT seq, event FROM events WHERE session = ? AND seq >= ? ORDER BY seq LIMIT ?",
+          [id, from ?? 1, bounded ? limit : -1]), decodeEventRow, `an event row of ${id}`)
+        return Result.flatMap(rows, (read) => Result.map(
+          Result.all(read.map((row) => Result.mapError(
+            Result.filterOrFail(decodeEvent(row.event), (event) => event.seq === row.seq, () => undefined),
+            () => unreadable(`the event at place ${row.seq} of ${id}`),
+          ))),
+          (events) => ({
+            header: decoded.success, events,
+            ...(bounded ? { last: Seq.make(last.success) } : {}),
+            ...(Option.isSome(version) ? { revision: { source, version: version.value.data_version } } : {}),
+          }),
         ))
       })
     }),
@@ -369,7 +380,7 @@ const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions) {
  * @public
  */
 export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<JournalStorage, JournalOpenFailed> =>
-  Layer.effect(JournalStorage, Effect.map(openSqlite(options), ({ storage }) => storage))
+  Layer.effect(JournalStorage, Effect.map(openSqlite(options, true), ({ storage }) => storage))
 
 /**
  * Journals in one SQLite file, as `sqliteJournal` keeps them, with `JournalErasure` and `SessionIndex` over the same
@@ -380,5 +391,5 @@ export const sqliteJournal = (options: SqliteJournalOptions): Layer.Layer<Journa
  * @public
  */
 export const erasableSqliteJournal = (options: SqliteJournalOptions): Layer.Layer<JournalStorage | JournalErasure | SessionIndex, JournalOpenFailed> =>
-  Layer.effectContext(Effect.map(openSqlite(options), ({ storage, erasure, index }) =>
+  Layer.effectContext(Effect.map(openSqlite(options, false), ({ storage, erasure, index }) =>
     Context.make(JournalStorage, storage).pipe(Context.add(JournalErasure, erasure), Context.add(SessionIndex, index))))

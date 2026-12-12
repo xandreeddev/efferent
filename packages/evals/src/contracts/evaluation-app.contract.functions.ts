@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Layer, Option, Predicate, Result, Schema, SchemaIssue } from "effect"
+import { Effect, Layer, Option, Predicate, Result, Schema, SchemaIssue } from "effect"
 import { AppViolation, EvaluationError, Fingerprints } from "../domain/identity.entity.js"
 import { Suite, type Gate } from "../domain/suite.entity.js"
 import type { Task } from "../domain/task.entity.js"
@@ -65,13 +65,14 @@ interface Registry {
   readonly runnables: ReadonlySet<string>
   readonly graders: ReadonlyMap<string, Grader>
   readonly projections: ReadonlySet<string>
+  readonly mixedFamilies: ReadonlySet<string>
 }
 
-const taskViolations = (registry: Registry, at: Path, task: Task, family: ReadonlyArray<Task>): ReadonlyArray<AppViolation> => [
+const taskViolations = (registry: Registry, at: Path, task: Task): ReadonlyArray<AppViolation> => [
   ...(task.graders.length === 0 ? [violation("task-ungraded", [...at, "graders"], `task "${task.id}" binds no grader`)] : []),
   ...repeated(task.graders, (binding) => `${binding.grader}/${binding.scope}`).map(([binding, index]) =>
     violation("binding-duplicate", [...at, "graders", index], `grader "${binding.grader}" is bound twice in scope "${binding.scope}"`)),
-  ...(family.some((other) => other.split !== task.split)
+  ...(registry.mixedFamilies.has(familyOf(task))
     ? [violation("split-mixed", [...at, "split"], `family "${task.family}" of dataset "${task.dataset}" is in more than one split`)]
     : []),
   ...(registry.runnables.has(task.runnable) ? [] : [violation("runnable-unknown", [...at, "runnable"], `runnable "${task.runnable}" is not registered`)]),
@@ -98,13 +99,12 @@ const gateViolations = (registry: Registry, at: Path, gate: Gate, suite: Suite):
 ]
 
 const suiteViolations = (registry: Registry, at: Path, suite: Suite): ReadonlyArray<AppViolation> => {
-  const families = Arr.groupBy(suite.tasks, familyOf)
   return [
     ...(suite.tasks.length === 0 ? [violation("suite-empty", [...at, "tasks"], `suite "${suite.id}" has no tasks`)] : []),
     ...(suite.candidates.length === 0 ? [violation("suite-empty", [...at, "candidates"], `suite "${suite.id}" has no candidates`)] : []),
     ...duplicateIds("task", suite.tasks.map((task, index) => [[...at, "tasks", index, "id"], task.id] as const)),
     ...duplicateIds("candidate", suite.candidates.map((candidate, index) => [[...at, "candidates", index, "id"], candidate.id] as const)),
-    ...suite.tasks.flatMap((task, index) => taskViolations(registry, [...at, "tasks", index], task, families[familyOf(task)] ?? [])),
+    ...suite.tasks.flatMap((task, index) => taskViolations(registry, [...at, "tasks", index], task)),
     ...suite.gates.flatMap((gate, index) => gateViolations(registry, [...at, "gates", index], gate, suite)),
   ]
 }
@@ -121,16 +121,22 @@ const suiteViolations = (registry: Registry, at: Path, suite: Suite): ReadonlyAr
  * @public
  */
 export const evaluationAppViolations = (app: EvaluationApp): ReadonlyArray<AppViolation> => {
-  const registry: Registry = {
-    runnables: new Set(app.runnables.map((entry) => entry.definition.id)),
-    graders: new Map(app.graders.map((entry) => [graderKey(entry.definition), entry.definition] as const)),
-    projections: new Set(app.projections.map((entry) => entry.definition.id)),
-  }
   const suites: ReadonlyArray<readonly [Path, Suite]> = [
     ...app.suites.map((suite, index) => [["suites", index], suite] as const),
     ...app.calibrations.map((calibration, index) => [["calibrations", index, "suite"], calibration.suite] as const),
   ]
-  const used = new Set(suites.flatMap(([, suite]) => suite.tasks.map((task) => task.runnable)))
+  const tasks = suites.flatMap(([, suite]) => suite.tasks)
+  const mixedFamilies = new Set<string>()
+  for (const [family, members] of Map.groupBy(tasks, familyOf)) {
+    if (members.some((task) => task.split !== members[0]!.split)) mixedFamilies.add(family)
+  }
+  const registry: Registry = {
+    runnables: new Set(app.runnables.map((entry) => entry.definition.id)),
+    graders: new Map(app.graders.map((entry) => [graderKey(entry.definition), entry.definition] as const)),
+    projections: new Set(app.projections.map((entry) => entry.definition.id)),
+    mixedFamilies,
+  }
+  const used = new Set(tasks.map((task) => task.runnable))
   return [
     ...(app.id.trim() === "" ? [violation("id-empty", ["id"], "the app id is blank")] : []),
     ...duplicateIds("suite", suites.map(([at, suite]) => [[...at, "id"], suite.id] as const)),
