@@ -57,6 +57,7 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   and erasure, curation retries, retrieval quality, eval coverage and trial
   pairing. Keep valid answers when the browser gateway sends malformed usage
   and bound error reads for chat and grading requests.
+- Show one icon at a time for the site's theme switch and mobile menu.
 - Docs and website: document `aroundTools`, upfront `callTool` refusal of incomplete or non-object JSON arguments (`IncompleteArguments`, `ArgumentsNotAnObject`), `SessionIndex.children` and `childrenPageOf`, standalone `recallKnowledgeByMeaning` and `recallOwnedKnowledgeByMeaning`, `anthropicModel({ effort })`, and settled `efferent.model.cost` / `efferent.cost.basis` and reasoning token call-span attributes in `docs/kernel.md`, `README.md` and `/docs/`; decode `/learn` gateway tool arguments with `Schema.JsonObject` and align lessons 7, 8, 18 and 20 with ADRs 0043, 0044 and 0049; document `packages/review/src/evals` and `withEvidence` on `/review/`; and add mobile primary navigation, distinct `--ember` theme contrast, light-mode selection styling, `robots.txt` and `og.png` to `packages/website`.
 
 ## 0.26.0 — 2026-12-04

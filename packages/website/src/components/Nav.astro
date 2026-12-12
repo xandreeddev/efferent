@@ -172,10 +172,10 @@ const isExternal = (h: string) => /^https?:/.test(h)
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  :global(:root[data-theme="dark"]) .i-sun {
+  :global(:root[data-theme="dark"]) [data-theme-toggle] :global(.i-sun) {
     display: none;
   }
-  :global(:root[data-theme="light"]) .i-moon {
+  :global(:root[data-theme="light"]) [data-theme-toggle] :global(.i-moon) {
     display: none;
   }
 
@@ -189,13 +189,13 @@ const isExternal = (h: string) => /^https?:/.test(h)
   .nav-mobile summary::-webkit-details-marker {
     display: none;
   }
-  .nav-mobile .i-close {
+  .nav-mobile :global(.i-close) {
     display: none;
   }
-  .nav-mobile[open] .i-menu {
+  .nav-mobile[open] :global(.i-menu) {
     display: none;
   }
-  .nav-mobile[open] .i-close {
+  .nav-mobile[open] :global(.i-close) {
     display: block;
   }
   .nav-mobile[open] summary {
