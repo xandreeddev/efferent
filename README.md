@@ -326,7 +326,7 @@ API**, or **AI Gateway**:
 
 ## Packages
 
-Workspace packages share version `0.26.0` on npm under `latest`:
+Workspace packages share version `0.27.0` on npm under `latest`:
 
 | Package | Published | What it is |
 | --- | --- | --- |
