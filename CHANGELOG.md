@@ -8,6 +8,28 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `bun run agents` starts Review desk in English or Swedish. Run a scripted
+  example, check a patch locally or import a saved report. An operator can
+  opt into paid reviews of a pull request. `bun run agents:eval` runs ten
+  offline scenarios.
+- The private reviewer exposes typed summaries with evidence, coverage
+  and verification status. Its CLI accepts `--all-findings` to print all
+  reported, unsettled and unchecked claims. The JSON output stays the
+  same. Recorded evaluations show which known defects survive filtering,
+  grouping and the default display limit.
+
+### Fixed
+
+- The reviewer keeps stage reservations open after failed settlements,
+  avoids allocating large line ranges, counts successful file reads and
+  recognises answers when the provider omits token usage.
+- Review desk shows interim candidates, flags conflicting verdicts and
+  quotes the verifier's evidence. It keeps serious issues visible when
+  the list is truncated. Local patch checks reject inconsistent headers
+  and recognise focused parameterised tests.
+
 ## 0.27.0 — 2026-12-12
 
 ### Breaking

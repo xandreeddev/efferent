@@ -178,3 +178,9 @@ describe("headerPath", () => {
     ])
   })
 })
+
+test("numbering a very large hunk never passes all its lines as function arguments", () => {
+  const count = 150_000
+  const files = parsed(`diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,${count} @@\n${"+x\n".repeat(count)}`)
+  expect(renderDiff(files).endsWith("150000 + x")).toBe(true)
+})

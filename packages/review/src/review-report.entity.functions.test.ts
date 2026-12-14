@@ -134,6 +134,33 @@ describe("the review's report", () => {
     ].join("\n"))
   })
 
+  test("reportText: allFindings expands each category in place without changing the report or its defaults", () => {
+    // Seven of each kind, plus the refutation. Only the seventh of each should replace the count.
+    const findings = [...FINDINGS]
+    const buckets = [...BUCKETS]
+    const verdicts = [...CHECKS]
+    for (let number = 11; number <= 22; number++) {
+      const unsure = number < 17
+      const best = finding(`more-${number}.ts`, 2, "high", number)
+      const member = { turn: best.turn, number }
+      const bucket = BucketNumber.make(number)
+      const check = CheckNumber.make(number)
+      findings.push(best)
+      buckets.push({ ...BUCKETS[8]!, number: bucket, path: best.path, best, members: [member] })
+      verdicts.push(unsure
+        ? { bucket, finding: member, check, verdict: Option.some({ check, outcome: "unsure", reason: "Needs context.", quote: "" }), quoteHolds: false, outcome: "unsure", why: "" }
+        : { ...CHECKS[9]!, bucket, finding: member, check })
+    }
+    const report = reviewReport({ ...INPUT, findings, buckets, verdicts })
+    const brief = reportText(report)
+    expect(brief.match(/^1 more .+$/gm)).toEqual(["1 more finding not shown.", "1 more unsettled not shown.", "1 more not checked."])
+    expect(reportText(report, { allFindings: true })).toBe(brief
+      .replace("1 more finding not shown.", "src/z.ts:9 low bug — Claim 1. (1/3 turns)\n    > line 9\n    > next\n    checked: Reason 1.")
+      .replace("1 more unsettled not shown.", "more-16.ts:2 high bug — Claim 16. (1/3 turns)\n    > line 2\n    > next\n    checked: Needs context.")
+      .replace("1 more not checked.", "Not checked (the spend cap refused a model call): more-22.ts:2 high bug — Claim 22."))
+    expect(reportText(report, { allFindings: false })).toBe(brief)
+  })
+
   test("reportText: no findings, and a turn that stopped before it answered says why; the turns it kept from starting are said", () => {
     const answered = { ...REPORT, reported: [], unsettled: [], verdicts: [], turnsAsked: 1, turns: REPORT.turns.slice(0, 1) }
     expect(reportText(answered).split("\n").filter((line) => line === "No findings." || line.includes("did not start"))).toEqual(["No findings."])
@@ -204,6 +231,15 @@ describe("the review's report", () => {
     ])
   })
 
+  test("reportText: allFindings with verification disabled keeps all ten claims in order and says no checks ran", () => {
+    const report = reviewReport({ ...INPUT, verify: false, checks: [], verdicts: [] })
+    expect(reportText(report)).toContain("4 more findings not shown.")
+    const expanded = reportText(report, { allFindings: true })
+    expect([...expanded.matchAll(/Claim (\d+)\./g)].map((match) => Number(match[1]))).toEqual([8, 9, 10, 2, 4, 3, 5, 6, 7, 1])
+    expect(expanded).toContain("Checks: none run")
+    expect(expanded).not.toContain("    checked:")
+  })
+
   test("reportText: the model's claim, evidence, reason and summary are printed plain, escape sequences and control characters stripped", () => {
     const sneaky = finding("src/a.ts", 3, "high", 1, { claim: "Bad\u001b[2J\u001b[31m red\u0007 claim.", evidence: "ok\u001b]8;;http://x\u0007link\u001b]8;;\u0007 line" })
     const report = { ...REPORT, verdicts: [], unsettled: [], reported: [{ ...sneaky, bucket: BucketNumber.make(1), votes: 1, checked: "Real\u001b[1A.", restatesCi: false }], turns: REPORT.turns.slice(0, 1).map((one) => ({ ...one, ended: { _tag: "Answered" as const, summary: "Done\u001b[1A\rover" } })) }
@@ -267,5 +303,11 @@ describe("the review's report", () => {
       restatesCi(finding("sum.ts", 40, "low", 1), PREPARED.failing),
       restatesCi(finding("src/other.ts", 4, "low", 1), PREPARED.failing),
     ]).toEqual([true, true, false, false, false])
+  })
+
+  test("a model-supplied span of billions of lines cannot exhaust the report builder", () => {
+    const span = { endLine: Number.MAX_SAFE_INTEGER }
+    expect(restatesCi(finding("src/sum.ts", 2, "low", 1, span), PREPARED.failing)).toBe(true)
+    expect(restatesCi(finding("src/sum.ts", 5, "low", 1, span), PREPARED.failing)).toBe(false)
   })
 })

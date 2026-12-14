@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
 import { cliLine, reviewCli } from "./cli.adapter.js"
+import { USAGE } from "./cli.entity.js"
 
 const host = { env: {}, cwd: "/", home: "/home/user" }
 
@@ -26,6 +27,12 @@ test("reads --skills as a switch, taking no value: the word after it stays a wor
   expect([line.words, [...line.switches]]).toEqual([["review", "1"], ["--skills"]])
 })
 
+test("--all-findings takes no value and appears only in review's usage", async () => {
+  const line = await Effect.runPromise(cliLine(["review", "--all-findings", "1", "--repo", "a/b"]))
+  expect([line.words, [...line.switches]]).toEqual([["review", "1"], ["--all-findings"]])
+  expect(USAGE.split("\n").map((command) => command.includes("[--all-findings]"))).toEqual([false, true])
+})
+
 test("reads --run whole and again for more, and --validate", async () => {
   const line = await Effect.runPromise(cliLine(["prepare", "1", "--run", "bun run typecheck", "--run=bun test packages/review", "--validate"]))
   expect([line.values.get("--run"), [...line.switches]]).toEqual([["bun run typecheck", "bun test packages/review"], ["--validate"]])
@@ -42,6 +49,10 @@ describe("reviewCli", () => {
     [["prepare"], "efferent-review takes the command prepare or review and a pull request's number"],
     [["merge", "1", "--repo", "a/b"], "efferent-review takes the command prepare or review and a pull request's number"],
     [["review", "1", "--repo", "a/b"], "review needs the model's key in the environment variable VERCEL_API_KEY"],
+    [["review", "1", "--repo", "a/b", "--all-findings"], "review needs the model's key in the environment variable VERCEL_API_KEY"],
+    [["review", "1", "--repo", "a/b", "--all-findings", "--json"], "review needs the model's key in the environment variable VERCEL_API_KEY"],
+    [["review", "1", "--repo", "a/b", "--all-findings=yes"], "--all-findings=yes is not a flag of efferent-review"],
+    [["prepare", "1", "--repo", "a/b", "--all-findings"], "--all-findings is a flag of review, not of prepare"],
     [["review", "1", "--repo", "a/b", "--max-cost", "-1"], "--max-cost must be a positive number of USD, not \"-1\""],
     [["prepare", "1", "--repo", "a/b", "--max-cost", "0.1"], "--max-cost is a flag of review, not of prepare"],
     [["prepare", "1", "--repo", "a/b", "--max-steps", "4"], "--max-steps is a flag of review, not of prepare"],

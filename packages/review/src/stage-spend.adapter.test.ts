@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Option, Ref } from "effect"
-import { ModelSpend, modelSpendMemory, ModelSpendUnavailable } from "@xandreed/core"
+import { makeModelSpendMemory, ModelSpend, modelSpendConformance, modelSpendMemory, ModelSpendUnavailable } from "@xandreed/core"
 import { stageSpend } from "./stage-spend.adapter.js"
 
 /** Run with the review's ledger in memory as the parent. */
 const run = <A, E>(body: Effect.Effect<A, E, ModelSpend>) => Effect.runPromise(body.pipe(Effect.provide(modelSpendMemory)))
 
 describe("stageSpend", () => {
+  for (const check of modelSpendConformance({ open: Effect.flatMap(makeModelSpendMemory, (parent) => stageSpend(parent, Option.none())) })) {
+    test(check.name, () => Effect.runPromise(check.run))
+  }
+
   test("a hold is the stage's and the parent's; settling closes both, at the cost", async () => {
     const totals = await run(Effect.gen(function* () {
       const parent = yield* ModelSpend
@@ -88,17 +92,42 @@ describe("stageSpend", () => {
     expect(held).toEqual([Option.some(0.31), 0.31])
   })
 
-  test("a parent that fails to settle never leaks the stage's hold; its failure is the caller's", async () => {
+  test("a failed parent settlement leaves the hold open in every stage until corrected", async () => {
     const ran = await run(Effect.gen(function* () {
       const memory = yield* ModelSpend
-      const failing = ModelSpend.of({ ...memory, settle: () => Effect.fail(new ModelSpendUnavailable({ message: "the ledger is gone" })) })
-      const stage = yield* stageSpend(failing, Option.some(1))
+      const failing = ModelSpend.of({ ...memory, settle: (hold, cost) => cost === 0.5 ? Effect.fail(new ModelSpendUnavailable({ message: "the ledger is gone" })) : memory.settle(hold, cost) })
+      const total = yield* stageSpend(failing, Option.some(1))
+      const stage = yield* stageSpend(total, Option.some(1))
       const hold = yield* stage.reserve({ amount: 0.75, caps: {} })
       const settled = yield* Effect.exit(stage.settle(hold, 0.5))
-      const next = yield* stage.reserve({ amount: 0.5, caps: {} }).pipe(Effect.timeoutOption("1 second"))
-      return [Exit.isFailure(settled), yield* stage.totals, Option.isSome(next)]
+      const held = [yield* stage.totals, yield* total.totals, yield* memory.totals]
+      yield* stage.settle(hold, 0.25)
+      return [Exit.isFailure(settled), held, [yield* stage.totals, yield* total.totals, yield* memory.totals]]
     }))
-    expect(ran).toEqual([true, { settled: 0.5, reserved: 0.5 }, true])
+    expect(ran).toEqual([true, Array(3).fill({ settled: 0, reserved: 0.75 }), Array(3).fill({ settled: 0.25, reserved: 0 })])
+  })
+
+  test("invalid amounts, caps and arithmetic overflow cannot poison an open hold, wait on it or drain a sibling", async () => {
+    await run(Effect.gen(function* () {
+      const parent = yield* ModelSpend
+      const stage = yield* stageSpend(parent, Option.some(1), { waitMs: 1 })
+      const sibling = yield* stageSpend(parent, Option.none())
+      const hold = yield* stage.reserve({ amount: 1, caps: {} })
+      for (const amount of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(yield* stage.keepBack(amount)).toEqual(Option.none())
+        for (const request of [{ amount, caps: {} }, { amount: 1, caps: { total: amount } }]) {
+          expect(yield* Effect.result(stage.reserve(request))).toMatchObject({ _tag: "Failure", failure: { _tag: "ModelSpendUnavailable" } })
+        }
+      }
+      yield* sibling.release(hold)
+      expect(yield* parent.totals).toEqual({ settled: 0, reserved: 1 })
+      expect(yield* stage.totals).toEqual({ settled: 0, reserved: 1 })
+      const large = yield* sibling.reserve({ amount: Number.MAX_VALUE, caps: {} })
+      expect(yield* Effect.result(sibling.reserve({ amount: Number.MAX_VALUE, caps: {} }))).toMatchObject({ _tag: "Failure" })
+      expect(yield* sibling.totals).toEqual({ settled: 0, reserved: Number.MAX_VALUE })
+      yield* sibling.release(large)
+      yield* stage.release(hold)
+    }))
   })
 
   test("a call that waits longer than the stage allows is refused, saying so, and holds nothing", async () => {
@@ -110,6 +139,41 @@ describe("stageSpend", () => {
       return [JSON.stringify(refused).includes("the stage's model spend cap of 1 was full for 50 ms of waiting"), yield* stage.totals]
     }))
     expect(ran).toEqual([true, { settled: 0, reserved: 0.75 }])
+  })
+
+  test("a release racing a parent settlement waits for the same winning close", async () => {
+    const totals = await run(Effect.gen(function* () {
+      const memory = yield* ModelSpend
+      const written = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const slow = ModelSpend.of({ ...memory, settle: (hold, cost) => memory.settle(hold, cost).pipe(
+        Effect.andThen(Deferred.succeed(written, undefined)), Effect.andThen(Deferred.await(gate)),
+      ) })
+      const stage = yield* stageSpend(slow, Option.some(1))
+      const hold = yield* stage.reserve({ amount: 1, caps: {} })
+      const settling = yield* Effect.forkChild(stage.settle(hold, 0.5))
+      yield* Deferred.await(written)
+      const releasing = yield* Effect.forkChild(stage.release(hold), { startImmediately: true })
+      yield* Deferred.succeed(gate, undefined)
+      yield* Fiber.join(settling)
+      yield* Fiber.join(releasing)
+      return [yield* stage.totals, yield* memory.totals]
+    }))
+    expect(totals).toEqual([{ settled: 0.5, reserved: 0 }, { settled: 0.5, reserved: 0 }])
+  })
+
+  test("a cancelled keep awaiting the parent frees the provisional amount", async () => {
+    const totals = await run(Effect.gen(function* () {
+      const memory = yield* ModelSpend
+      const waiting = yield* Deferred.make<void>()
+      const slow = ModelSpend.of({ ...memory, reserve: () => Effect.andThen(Deferred.succeed(waiting, undefined), Effect.never) })
+      const stage = yield* stageSpend(slow, Option.some(1))
+      const keeping = yield* Effect.forkChild(stage.keepBack(0.5))
+      yield* Deferred.await(waiting)
+      yield* Fiber.interrupt(keeping)
+      return yield* stage.totals
+    }))
+    expect(totals).toEqual({ settled: 0, reserved: 0 })
   })
 
   test("keepBack holds only what fits now, never waits, makes no call wait for it, and is freed by release", async () => {

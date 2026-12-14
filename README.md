@@ -35,6 +35,18 @@ functions that each store what they produce, `modelAnswer` and `callTool`.
   refusing `Tool.Any` erasure via `OwnTools<Tools>`), while stateful ports ship
   conformance kits proven against careless stubs.
 
+## Try Review desk
+
+From a checkout with Node 24 and Bun, run `bun install --frozen-lockfile`
+and `bun run agents`. Open [Review desk](http://127.0.0.1:4317/review) to
+try a scripted review, check a patch locally or inspect a saved
+`review.json`. Switch between English and Swedish without losing the
+report or its filters.
+
+The desk runs offline by default. See the [host guide](packages/agents/README.md)
+for optional paid pull request reviews and the ten checks you can run
+with `bun run agents:eval`.
+
 ## Install
 
 ```sh

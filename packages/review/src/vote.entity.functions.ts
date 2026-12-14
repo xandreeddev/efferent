@@ -51,6 +51,9 @@ export const evidenceMatches = (evidence: string, file: FileDiff | undefined): b
 /** Whether a normalized line stands for code: `QUOTE_LINE_CHARS` characters or more other than white space, a name of three or more among them. */
 const telling = (line: string): boolean => line.replace(/\s/g, "").length >= QUOTE_LINE_CHARS && /[A-Za-z_$][\w$]{2,}/.test(line)
 
+/** A necessary condition for quoteWithin that a report reader can check without access to the head's file. */
+export const hasCodeLine = (quote: string): boolean => quotedLines(quote).some(telling)
+
 /**
  * Whether a verdict's quote is in the head's file at the lines the check was shown. The finding's own lines are
  * `line` to `endLine`, at most `SPAN_COUNTED` whatever `endLine` says. The quote's lines, normalized (`normalizedLine`)

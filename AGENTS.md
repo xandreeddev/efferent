@@ -32,6 +32,7 @@ Human process: `CONTRIBUTING.md`. A package's own rules:
 - The kernel is each package's `src` and root entry: `@xandreed/core`, `@xandreed/sdk` and the sdk's Node entry `@xandreed/sdk/node` (ADR 0036).
 - `evals` ← `evals-cli`, `evals-langfuse`, `evals-langsmith`: tasks, trials, graders, suites; the CLI and exporters run on Node 24. `evals` → core's kernel for the `ModelSpend` ledger a run shares across its trials, nothing else.
 - `review` → sdk (and its Node entry), core: `efferent-review`, a pull request reviewer on Node 24 that prepares a pull request's diff, rules and CI, runs its commands in bubblewrap sandboxes when asked, and reviews it with a model in a host's loop on the kernel (`packages/review/AGENTS.md`); its eval, `packages/review/src/evals` (layer `review-evals`), is an app of `@xandreed/evals` that the reviewer itself never imports. Private until its evals pass: out of the build's `names`, `CURATED_ENTRIES` and the Changesets group.
+- `agents` → review, sdk, core. A private Node 24 host for Review desk. Only its `agents-evals` layer consumes `@xandreed/evals`. See `packages/agents/AGENTS.md`.
 - `foundry` runs the gates (development tooling); `website` is the docs site and the learn track. Neither is published.
 
 The `boundaries` layers in `foundry.config.ts` enforce the direction. Each

@@ -17,7 +17,7 @@ import {
 import type { EvaluationApp, Task, Trial } from "@xandreed/evals"
 import { GoldCases, GoldId, Recorded, Replayed } from "./review-eval.entity.js"
 import type { GoldCase } from "./review-eval.entity.js"
-import { goldScore, replayed, reviewKeyOf } from "./review-eval.entity.functions.js"
+import { goldScore, replayed, replayReason, reviewKeyOf } from "./review-eval.entity.functions.js"
 
 /** Where the eval's fixtures are: `packages/review/evals/`, beside the package's `src`. */
 const FIXTURES = fileURLToPath(new URL("../../evals/", import.meta.url))
@@ -46,7 +46,7 @@ const ReplayInput = Schema.Struct({ gold: GoldId, review: Schema.NonEmptyString 
 type ReplayInput = typeof ReplayInput.Type
 
 /** A replay's output as a trial keeps it: `Replayed` with its ids as plain text, since a runnable's output encodes to itself. */
-const ReplayOutput = Schema.Struct({ found: Schema.Array(Schema.String), shown: Schema.Array(Schema.String), findings: Schema.Int, kept: Schema.Int })
+const ReplayOutput = Schema.toEncoded(Replayed)
 type ReplayOutput = typeof ReplayOutput.Type
 
 /** A replay keeps no evidence and opens no world. */
@@ -69,7 +69,7 @@ const replayTrial = (data: Recorded) => Effect.fn("review_eval.replay")(function
  * model is called and nothing is read but the fixtures.
  */
 const replay = defineRunnable({
-  definition: { id: EvalId.make("replay"), version: "1", description: "a recorded draw's findings through the reviewer's merge and the report's order", fingerprints: {} },
+  definition: { id: EvalId.make("replay"), version: "2", description: "a recorded draw's findings through the reviewer's merge and the report's order", fingerprints: {} },
   input: ReplayInput,
   output: ReplayOutput,
   evidence: Nothing,
@@ -90,13 +90,13 @@ const goldProjection = Layer.succeed(EvidenceProjector, EvidenceProjector.of({
       onNone: () => Effect.fail(new EvaluationError({ code: "unavailable", message: "The replay gave no output" })),
       onSome: (value) => Schema.decodeUnknownEffect(Replayed)(value).pipe(Effect.mapError((error) => new EvaluationError({ code: "invalid", message: `A replay's output does not decode: ${error.message}`, cause: error }))),
     })
-    return yield* gradingContext({ projection: "gold", version: "1", input: { gold: input.gold, replay: output }, schema: GoldInput, budget: { maxBytes: 16_384, reservedBytes: 0 }, references: [trial.id], omissions: [] })
+    return yield* gradingContext({ projection: "gold", version: "2", input: { gold: input.gold, replay: output }, schema: GoldInput, budget: { maxBytes: 16_384, reservedBytes: 0 }, references: [trial.id], omissions: [] })
   }),
 }))
 
 /**
- * The gold grader, code: `found` when some finding of the replayed review was matched to the task's defect (the
- * recorded judge's match), `shown` when the finding the report prints for one of its six buckets was matched to it.
+ * Distinguish what the finder missed, the changed-line filter discarded, another claim displaced in a
+ * group, and the short report omitted. The original blocking gates still measure found and shown.
  */
 const goldGrader = Layer.succeed(GraderAssessment, GraderAssessment.of({
   assess: (context) => Schema.decodeUnknownEffect(GoldInput)(context.input).pipe(
@@ -105,8 +105,8 @@ const goldGrader = Layer.succeed(GraderAssessment, GraderAssessment.of({
       const score = goldScore(replay, gold)
       return {
         status: "scored" as const,
-        metrics: [{ kind: "boolean" as const, name: "found", value: score.found }, { kind: "boolean" as const, name: "shown", value: score.shown }],
-        reason: score.shown ? "printed among the six (of the gold groups' findings: an upper bound)" : score.found ? "found, not printed among the six" : "not found",
+        metrics: Object.entries(score).map(([name, value]) => ({ kind: "boolean" as const, name, value })),
+        reason: replayReason(score),
         usage: unknownEvaluationUsage,
         metadata: {},
       }
@@ -117,7 +117,7 @@ const goldGrader = Layer.succeed(GraderAssessment, GraderAssessment.of({
 /** A known defect as a task of the replay: the defect's id, its pull request as its family, its split. */
 const taskOf = (gold: GoldCase): Task => ({
   id: EvalId.make(gold.gold),
-  version: "1",
+  version: "2",
   runnable: "replay",
   dataset: "review-bugs",
   datasetVersion: "1",
@@ -126,13 +126,13 @@ const taskOf = (gold: GoldCase): Task => ({
   review: "provisional",
   input: { gold: gold.gold, review: reviewKeyOf(gold) },
   reference: gold.description,
-  graders: [{ grader: "gold@1", projection: "gold", scope: "trial" }],
+  graders: [{ grader: "gold@2", projection: "gold", scope: "trial" }],
   provenance: gold.source,
 })
 
 /** A blocking gate on the mean of one of the gold grader's metrics over the tasks run. */
 const floor = (metric: string, minimum: number) => ({
-  grader: "gold@1", metric, aggregate: "mean" as const, mode: "blocking" as const,
+  grader: "gold@2", metric, aggregate: "mean" as const, mode: "blocking" as const,
   minimum: Option.some(minimum), maximum: Option.none(), requiresReviewedReference: false,
 })
 
@@ -153,7 +153,7 @@ export const reviewEvalApp: Effect.Effect<EvaluationApp, EvaluationError> = Effe
   calibrations: [],
   suites: [{
     id: EvalId.make("replay"),
-    version: "1",
+    version: "2",
     purpose: "regression",
     description: "recorded findings through the reviewer's merge and the report's order, scored against the known defects",
     repetitions: 1,
@@ -168,6 +168,6 @@ export const reviewEvalApp: Effect.Effect<EvaluationApp, EvaluationError> = Effe
   }],
   runnables: [replay],
   environmentFor: { replay: "fixtures" },
-  projections: [{ definition: { id: EvalId.make("gold"), version: "1", budget: { maxBytes: 16_384, reservedBytes: 0 } }, layer: goldProjection }],
-  graders: [{ definition: { id: EvalId.make("gold"), version: "1", kind: "code", metrics: ["found", "shown"], fingerprints: {} }, layer: goldGrader }],
+  projections: [{ definition: { id: EvalId.make("gold"), version: "2", budget: { maxBytes: 16_384, reservedBytes: 0 } }, layer: goldProjection }],
+  graders: [{ definition: { id: EvalId.make("gold"), version: "2", kind: "code", metrics: ["found", "onChange", "inFullReport", "shown"], fingerprints: {} }, layer: goldGrader }],
 }))

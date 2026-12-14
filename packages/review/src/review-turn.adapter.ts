@@ -321,10 +321,11 @@ const runTurn = <Tools extends Record<string, Tool.Any>>(parts: Required<KernelT
           continue
         }
         const path = call.name === READ_LINES || call.name === READ_DIFF ? Schema.decodeUnknownOption(OpenedPath)(call.params) : Option.none()
-        if (Option.isSome(path)) opened.add(path.value.path)
         // A host's tool runs through the host's toolkit; any other name, one no toolkit has included, through the six's.
         const stored = yield* kept(Object.hasOwn(hostToolkit.tools, call.name) ? callTool(hostToolkit, call, session) : callTool(toolkit, call, session))
-        added += Option.match(messageOf(stored), { onNone: () => 0, onSome: (message) => JSON.stringify(message).length })
+        const result = messageOf(stored)
+        if (Option.isSome(path) && Option.exists(result, (message) => Predicate.isTagged(message, "ToolResult") && !message.isFailure)) opened.add(path.value.path)
+        added += Option.match(result, { onNone: () => 0, onSome: (message) => JSON.stringify(message).length })
       }
       if (yield* judged) return { _tag: "Judged" } satisfies TurnEnded
       if (cut) return { _tag: "OutputCut" } satisfies TurnEnded

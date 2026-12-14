@@ -1,29 +1,22 @@
 import { join } from "node:path"
 import { Config, ConfigProvider, Console, Effect, Layer, Option, Schema } from "effect"
-import { modelSpendMemory } from "@xandreed/core"
 import { bwrapSandboxes } from "./bwrap-shell.adapter.js"
-import { gitCheckout } from "./checkout-git.adapter.js"
 import { USAGE, UsageError } from "./cli.entity.js"
-import { ghForge } from "./forge-gh.adapter.js"
-import { hostShell } from "./host-shell.adapter.js"
 import { DIGEST_LIMITS } from "./log-digest.entity.js"
-import { findingsInMemory } from "./findings.adapter.js"
 import { DEFAULT_BUDGET_TOKENS, PreparedReview } from "./prepare-review.entity.js"
 import type { PrepareOptions, ReviewAt } from "./prepare-review.entity.js"
 import { summaryText } from "./prepare-review.entity.functions.js"
 import { prepareReview } from "./prepare-review.usecase.js"
 import { CommitSha, PullNumber, RepoName } from "./pull-request.entity.js"
 import { directoryCache } from "./review-cache.adapter.js"
-import { directoryLogs } from "./review-logs.adapter.js"
 import { DEFAULT_FOCUS, DEFAULT_GROUP_STEPS, Focus, GroupOrder } from "./file-group.entity.js"
 import { DEFAULT_BUDGET, DEFAULT_MAX_COST, DEFAULT_REVIEW_MODEL, Effort, KNOWN_REVIEW_MODELS } from "./review-model.entity.js"
-import { withEffort } from "./review-model.entity.functions.js"
 import type { Finder } from "./review-prompt.entity.js"
 import { DEFAULT_CLOSING_RESERVE, DEFAULT_GROUP_OPTIONS, DEFAULT_TURNS, DEFAULT_VERIFY_CONCURRENCY, DEFAULT_VERIFY_STEPS } from "./review.entity.js"
 import type { ReviewModel } from "./review-model.entity.js"
-import { reviewModel } from "./review-model.adapter.js"
-import { kernelTurns } from "./review-turn.adapter.js"
 import { DEFAULT_MAX_STEPS } from "./review-turn.entity.js"
+import { gatewayTurns, reviewLayers } from "./review-host.adapter.js"
+import type { ReviewOptions } from "./review.entity.js"
 import { ReviewReport } from "./review-report.entity.js"
 import { reportText } from "./review-report.entity.functions.js"
 import { reviewPullRequest } from "./review.usecase.js"
@@ -35,15 +28,6 @@ export interface CliHost {
   readonly env: Readonly<Record<string, string>>
   readonly cwd: string
   readonly home: string
-}
-
-/**
- * What the command line gives `prepareReview`: the forge through `gh`, the clone through `git`, both on the host's
- * shell, and the logs under the cache root. No `Validations` and no `Shell`: nothing of the pull request's runs.
- */
-export const reviewLayers = (repo: RepoName, roots: { readonly cache: string; readonly records: string }, host: CliHost) => {
-  const shell = hostShell({ cwd: host.cwd, env: { ...host.env, GIT_TERMINAL_PROMPT: "0" } })
-  return Layer.mergeAll(ghForge, gitCheckout({ cacheRoot: roots.cache }), directoryLogs(join(roots.records, ...repo.split("/")))).pipe(Layer.provide(shell))
 }
 
 /**
@@ -60,7 +44,8 @@ export const validationLayers = (repo: RepoName, roots: { readonly cache: string
 /** The flags that take a value; `--workflow` may be given more than once, the others once. */
 const VALUED = ["--repo", "--budget", "--workflow", "--cache", "--records", "--at", "--max-cost", "--find-cost", "--verify-cost", "--max-steps", "--verify-steps", "--turns", "--finder", "--model", "--price", "--run", "--focus", "--group-steps", "--group-order", "--effort-find", "--effort-check"]
 const REPEATED = ["--workflow", "--run"]
-const SWITCHES = ["--json", "--validate", "--vote", "--no-verify", "--config-turn", "--skills"]
+const REVIEW_SWITCHES = ["--vote", "--no-verify", "--config-turn", "--all-findings"]
+const SWITCHES = ["--json", "--validate", "--skills", ...REVIEW_SWITCHES]
 
 /** A parsed command line: the positional words, each valued flag's values in order, and the switches given. */
 interface Line {
@@ -118,9 +103,6 @@ const wholeNumber = (text: string, what: string) => {
 /** The flags only `review` reads. */
 const REVIEW_ONLY = ["--max-cost", "--find-cost", "--verify-cost", "--max-steps", "--verify-steps", "--turns", "--finder", "--model", "--price", "--focus", "--group-steps", "--group-order", "--effort-find", "--effort-check"]
 
-/** The switches only `review` reads. */
-const REVIEW_SWITCHES = ["--vote", "--no-verify", "--config-turn"]
-
 /** `--finder`: `strict` or `candidates`. */
 const finderOf = (text: string): Effect.Effect<Finder, UsageError> =>
   text === "strict" || text === "candidates" ? Effect.succeed(text) : Effect.fail(usage(`--finder must be strict or candidates, not ${JSON.stringify(text)}`))
@@ -167,7 +149,8 @@ const COMMANDS = ["prepare", "review"]
  * `--verify-steps` (`DEFAULT_VERIFY_STEPS`). The model is `DEFAULT_REVIEW_MODEL`, its key read from the environment
  * variable it names (another id of its endpoint with `--model` and its `--price`), every call charged to one ledger
  * capped at `--max-cost` (`DEFAULT_MAX_COST`), the finder turns within `--find-cost` and the checks within `--verify-cost`
- * (`DEFAULT_BUDGET`'s, at most the total); it prints the report, or the report as JSON with `--json`. `--at` reviews
+ * (`DEFAULT_BUDGET`'s, at most the total). `--all-findings` lifts the text report's limit per category.
+ * `--json` prints the full report regardless of that switch. `--at` reviews
  * the head (the default), the first head (`first`) or a commit by its sha. Clones and worktrees go under `--cache`
  * (`~/.efferent-review` by default; never inside a repository); logs and each review's records under `--records`
  * (`~/.efferent-review/records` by default), kept: nothing cleans them. `gh` and `git` run with the host's environment.
@@ -231,14 +214,7 @@ export const reviewCli = Effect.fn("review.cli")(function* (raw: ReadonlyArray<s
   const apiKey = yield* Config.Redacted(model.keyVariable).parse(ConfigProvider.fromEnv({ env: host.env })).pipe(
     Effect.mapError(() => usage(`review needs the model's key in the environment variable ${model.keyVariable}`)),
   )
-  const base = asked ? validationLayers(repo, roots, host) : reviewLayers(repo, roots, host)
-  const needs = Layer.mergeAll(base, findingsInMemory, modelSpendMemory)
-  const layers = kernelTurns({
-    model: reviewModel(withEffort(model, effortFind), apiKey, maxCost),
-    verifyModel: reviewModel(withEffort(model, effortCheck), apiKey, maxCost),
-    ...(model.readTokens === undefined ? {} : { readTokens: model.readTokens }),
-  }).pipe(Layer.provideMerge(needs))
-  const report = yield* reviewPullRequest(repo, number, {
+  const run: ReviewOptions = {
     prepare: options,
     focus,
     turns,
@@ -253,7 +229,12 @@ export const reviewCli = Effect.fn("review.cli")(function* (raw: ReadonlyArray<s
     budget: { total: maxCost, find: findCost, verify: verifyCost },
     model: model.model,
     price: { input: model.price.input, output: model.price.output, maxOutputTokens: model.maxOutputTokens, bytesPerToken: model.bytesPerToken },
-  }).pipe(Effect.provide(layers))
-  yield* Console.log(json ? JSON.stringify(yield* Schema.encodeEffect(ReviewReport)(report).pipe(Effect.orDie), null, 2) : reportText(report))
+  }
+  const base = asked ? validationLayers(repo, roots, host) : reviewLayers(repo, roots, host)
+  const layers = gatewayTurns(model, apiKey, run).pipe(Layer.provideMerge(base))
+  const report = yield* reviewPullRequest(repo, number, run).pipe(Effect.provide(layers))
+  yield* Console.log(json
+    ? JSON.stringify(yield* Schema.encodeEffect(ReviewReport)(report).pipe(Effect.orDie), null, 2)
+    : reportText(report, { allFindings: line.switches.has("--all-findings") }))
   return 0
 })

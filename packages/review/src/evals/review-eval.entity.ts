@@ -82,12 +82,14 @@ export const Recorded = Schema.Struct({
 export type Recorded = typeof Recorded.Type
 
 /**
- * What a replay of one review's recorded findings gives: the known defects some finding was matched to (`found`),
- * those a bucket among the findings a review with no check shows holds a finding matched to (`shown`, the first
- * `FINDINGS_SHOWN` kept buckets in the report's order), and how many findings and kept buckets there were.
+ * The known defects that survive each step of an unverified review. `onChange` includes every member of
+ * a kept bucket. Only its representative can appear in the full report, and only the first `FINDINGS_SHOWN`
+ * representatives appear by default. A defect with several matches counts once at each step.
  */
 export const Replayed = Schema.Struct({
   found: Schema.Array(GoldId),
+  onChange: Schema.Array(GoldId),
+  inFullReport: Schema.Array(GoldId),
   shown: Schema.Array(GoldId),
   findings: Count,
   kept: Count,

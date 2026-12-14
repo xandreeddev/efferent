@@ -42,6 +42,7 @@ const CHECKED = [
   "packages/evals-langsmith/src/**",
   "packages/sdk/src/**",
   "packages/review/src/**",
+  "packages/agents/src/**",
   // The factory judges itself by the same profile (the dogfood).
   "packages/foundry/src/**",
 ]
@@ -251,9 +252,8 @@ const privateText: NonNullable<typeof GateSuiteConfig.Encoded["privateText"]> = 
  * base tsconfig's `paths` and its root entry in CURATED_ENTRIES. The
  * registration gate fails on every package one of them misses, naming the
  * list. The docs site is not a TypeScript package of the framework, and
- * foundry is development tooling: never built or published. The reviewer
- * (`packages/review`) is gated but not yet built or published, so it is
- * out of `names` and CURATED_ENTRIES, as it is out of the Changesets group.
+ * foundry is development tooling. The reviewer and web host are private
+ * applications. The gates cover them and the distribution omits them.
  */
 const registration: NonNullable<typeof GateSuiteConfig.Encoded["registration"]> = {
   roots: ["packages"],
@@ -270,7 +270,7 @@ const registration: NonNullable<typeof GateSuiteConfig.Encoded["registration"]> 
       name: "names",
       entry: "{dir}",
       // The reviewer is not published yet: it joins the release group once its evals pass.
-      exclude: ["packages/foundry", "packages/review"],
+      exclude: ["packages/foundry", "packages/review", "packages/agents"],
       hint: 'add "{dir}" to `names` in scripts/build-packages.ts; an unlisted package is never built, verified or published',
     },
     {
@@ -278,7 +278,7 @@ const registration: NonNullable<typeof GateSuiteConfig.Encoded["registration"]> 
       file: "foundry.config.ts",
       name: "CURATED_ENTRIES",
       entry: "{path}/src/index.ts",
-      exclude: ["packages/foundry", "packages/review"],
+      exclude: ["packages/foundry", "packages/review", "packages/agents"],
       hint: 'add "{path}/src/index.ts", and each subpath entry of its package.json `exports`, to CURATED_ENTRIES in foundry.config.ts: each export is then imported by another package, a script or a doc code block, or tagged @public',
     },
     { source: "json-keys", file: "tsconfig.base.json", keys: ["compilerOptions", "paths"], entry: "{name}" },
@@ -378,6 +378,10 @@ const config: typeof GateSuiteConfig.Encoded = {
       // whose passes are a host's loop on the kernel: core's sessions and spend ledger, Effect AI's model and tools.
       ...testLayer("review", ["review", "sdk-kernel", "sdk-kernel/node", "core-kernel"], ["effect", "effect/ai", "effect/http", "node:", "bun:test"]),
       { name: "review", path: src("review"), canImport: ["core-kernel", "sdk-kernel", "sdk-kernel/node"], externals: ["effect", "effect/ai", "node:"] },
+      { name: "agents-evals-tests", path: "packages/agents/src/evals/**/*.test.ts", canImport: ["agents-evals", "evals"], externals: ["effect", "bun:test"] },
+      { name: "agents-evals", path: "packages/agents/src/evals/**", canImport: ["agents", "evals", "core-kernel"], externals: ["effect"] },
+      ...testLayer("agents", ["agents", "review", "core-kernel", "sdk-kernel"], ["effect", "node:", "bun:test"]),
+      { name: "agents", path: src("agents"), canImport: ["review", "core-kernel", "sdk-kernel"], externals: ["effect", "node:"] },
       ...testLayer("foundry", ["foundry"], ["effect", "effect/testing", "typescript", "node:", "bun:test"]),
       { name: "foundry", path: src("foundry"), canImport: [], externals: ["effect", "typescript", "node:"] },
       // The sdk's kernel (`packages/sdk/src`, the package's root entry; its
