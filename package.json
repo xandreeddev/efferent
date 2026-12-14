@@ -11,6 +11,8 @@
     "packages/*"
   ],
   "scripts": {
+    "agents": "bun run --cwd packages/agents start",
+    "agents:eval": "bun run --cwd packages/agents eval",
     "foundry": "bun packages/foundry/src/main.ts",
     "test": "bun test",
     "check": "bun run typecheck",

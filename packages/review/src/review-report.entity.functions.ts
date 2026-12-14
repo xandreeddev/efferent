@@ -15,17 +15,14 @@ import { EVIDENCE_SHOWN, FINDINGS_SHOWN, UNSETTLED_HEAD } from "./review-report.
 import type { BucketCheck, ReportedFinding, ReviewReport, ReviewUsage } from "./review-report.entity.js"
 import type { Bucket } from "./vote.entity.js"
 
-/** Whether `text` names `path` at `line`: `path:line` or `path(line,` with no digit after the number. */
-const names = (text: string, path: string, line: number): boolean =>
-  [`${path}:${line}`, `${path}(${line},`].some((place) => {
-    let at = text.indexOf(place)
-    while (at >= 0) {
-      const after = text[at + place.length] ?? ""
-      if (place.endsWith(",") || !/\d/.test(after)) return true
-      at = text.indexOf(place, at + 1)
-    }
-    return false
-  })
+/** Scan the bounded digest, never allocate a range from the model's line numbers. */
+const names = (text: string, path: string, first: number, last: number): boolean => {
+  for (const match of text.matchAll(/:(\d+)|\((\d+),/g)) {
+    const line = Number(match[1] ?? match[2])
+    if (line >= first && line <= last && text.endsWith(path, match.index)) return true
+  }
+  return false
+}
 
 /**
  * Whether a finding only restates a failure the CI's digest names: a failure's line or one of its location lines
@@ -38,7 +35,7 @@ export const restatesCi = (finding: Finding, failing: ReadonlyArray<FailingRun>)
     Unavailable: () => [],
   }))
   const last = finding.endLine ?? finding.line
-  return texts.some((text) => Arr.range(finding.line, Math.max(finding.line, last)).some((line) => names(text, finding.path, line)))
+  return texts.some((text) => names(text, finding.path, finding.line, Math.max(finding.line, last)))
 }
 
 /** The order findings are shown in: by severity, `high` first, then by path in code-unit order, then by line. */
@@ -260,17 +257,20 @@ const tallies = (report: ReviewReport): ReadonlyArray<string> => {
  * the finder turns that did not start because the first ended before its first call answered (`notStarted`); the turns
  * and how the buckets and checks came out; the files in the pack against those changed and the files the turns opened;
  * each stage's calls, tokens (the cached share) and cost, the total and the wall time.
+ * `allFindings` lifts the three display limits without changing the report or the order within each list.
  */
-export const reportText = (report: ReviewReport): string => {
-  const shown = report.reported.slice(0, FINDINGS_SHOWN)
+export const reportText = (report: ReviewReport, options: { readonly allFindings?: boolean } = {}): string => {
+  const visible = <A>(items: ReadonlyArray<A>) => options.allFindings ? items : items.slice(0, FINDINGS_SHOWN)
+  const shown = visible(report.reported)
   const more = report.reported.length - shown.length
-  const unsettled = report.unsettled.slice(0, FINDINGS_SHOWN)
+  const unsettled = visible(report.unsettled)
   const opened = Arr.dedupe(report.turns.flatMap((turn) => turn.opened))
   const byMember = new Map(report.findings.map((finding) => [`${finding.turn}/${finding.number}`, finding]))
   const unchecked = report.verdicts.flatMap((check) => {
     const finding = byMember.get(`${check.finding.turn}/${check.finding.number}`)
     return check.outcome === "unchecked" && finding !== undefined ? [`Not checked (${check.why}): ${shownPath(finding.path)}:${finding.line} ${finding.severity} ${finding.kind} — ${printable(finding.claim)}`] : []
   })
+  const shownUnchecked = visible(unchecked)
   return [
     `Review of #${report.number} in ${report.repo} at ${report.at.sha.slice(0, 12)}, ${AT_SOURCE_WORDS[report.at.source]}`,
     "",
@@ -280,8 +280,8 @@ export const reportText = (report: ReviewReport): string => {
     ...(more > 0 ? [`${more} more ${more === 1 ? "finding" : "findings"} not shown.`] : []),
     ...(unsettled.length > 0 ? ["", UNSETTLED_HEAD, ...unsettled.flatMap((finding) => findingLines(finding, report.turns.length))] : []),
     ...(report.unsettled.length > unsettled.length ? [`${report.unsettled.length - unsettled.length} more unsettled not shown.`] : []),
-    ...unchecked.slice(0, FINDINGS_SHOWN),
-    ...(unchecked.length > FINDINGS_SHOWN ? [`${unchecked.length - FINDINGS_SHOWN} more not checked.`] : []),
+    ...shownUnchecked,
+    ...(unchecked.length > shownUnchecked.length ? [`${unchecked.length - shownUnchecked.length} more not checked.`] : []),
     "",
     ...report.turns.map((turn, index) => Option.match(incompleteOf(turn.ended), {
       onSome: (why) => `Turn ${index + 1}: incomplete: ${why}`,

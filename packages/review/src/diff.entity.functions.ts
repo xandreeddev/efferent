@@ -79,13 +79,17 @@ interface Draft {
   hunks: Array<Hunk>
 }
 
+// A zero-length range starts after its header's line. Other ranges start on that line.
+const rangeStart = (line: number, count: number) => count === 0 ? line + 1 : line
+
 /**
  * Read a unified diff as git prints it (`git diff`, with or without renames found): each file with how it changed,
  * whether it is binary, and its hunks, each line with its number in the new file. A hunk is read by its counts, so a
  * removed line that starts with `--` or a line that is blank is read as what it is. Text before the first file is
- * passed over; a hunk whose counts its lines do not fill is `DiffUnreadable`.
+ * passed over; a hunk whose counts its lines do not fill is `DiffUnreadable`. Pasted patches may also start each
+ * file with just its two side headers, and must not silently lose extra lines outside the hunk counts.
  */
-export const parseUnifiedDiff = (text: string): Result.Result<ReadonlyArray<FileDiff>, DiffUnreadable> => {
+export const parseUnifiedDiff = (text: string, source: "git" | "paste" = "git"): Result.Result<ReadonlyArray<FileDiff>, DiffUnreadable> => {
   const lines = text.split("\n")
   if (lines.at(-1) === "") lines.pop()
   const files: Array<FileDiff> = []
@@ -105,14 +109,17 @@ export const parseUnifiedDiff = (text: string): Result.Result<ReadonlyArray<File
   }
   while (at < lines.length) {
     const header = lines[at] ?? ""
-    if (!header.startsWith("diff --git ")) {
+    const plain = source === "paste" && header.startsWith("--- ") && lines[at + 1]?.startsWith("+++ ")
+    if (!header.startsWith("diff --git ") && !plain) {
+      if (source === "paste" && header.trim() !== "") return Result.fail(new DiffUnreadable({ line: at + 1, message: "expected a file header" }))
       at += 1
       continue
     }
-    const draft: Draft = { path: headerPath(header), oldPath: Option.none(), change: "modified", oldMode: Option.none(), newMode: Option.none(), binary: false, hunks: [] }
+    const draft: Draft = { path: plain ? "" : headerPath(header), oldPath: Option.none(), change: "modified", oldMode: Option.none(), newMode: Option.none(), binary: false, hunks: [] }
     let minus: Option.Option<string> = Option.none()
     let plus: Option.Option<string> = Option.none()
-    at += 1
+    let hasSides = false
+    if (!plain) at += 1
     while (at < lines.length && !(lines[at] ?? "").startsWith("diff --git ") && !(lines[at] ?? "").startsWith("@@")) {
       const line = lines[at] ?? ""
       if (line.startsWith("old mode ")) draft.oldMode = Option.some(line.slice("old mode ".length))
@@ -124,8 +131,19 @@ export const parseUnifiedDiff = (text: string): Result.Result<ReadonlyArray<File
         draft.change = "renamed"
       } else if (line.startsWith("rename to ")) draft.path = unquoted(line.slice("rename to ".length))
       else if (line.startsWith("Binary files ") || line === "GIT binary patch") draft.binary = true
-      else if (line.startsWith("--- ")) minus = sidePath(line.slice(4))
-      else if (line.startsWith("+++ ")) plus = sidePath(line.slice(4))
+      else if (line.startsWith("--- ")) {
+        if (source === "paste" && !lines[at + 1]?.startsWith("+++ ")) return Result.fail(new DiffUnreadable({ line: at + 1, message: "expected the new side of the change" }))
+        hasSides = true
+        minus = sidePath(plain ? line.slice(4).split("\t")[0] ?? "" : line.slice(4))
+      } else if (line.startsWith("+++ ")) {
+        plus = sidePath(plain ? line.slice(4).split("\t")[0] ?? "" : line.slice(4))
+        if (source === "paste") {
+          if (!hasSides || (Option.isNone(minus) && Option.isNone(plus))) return Result.fail(new DiffUnreadable({ line: at + 1, message: "missing one or both sides of the change" }))
+          if (!lines[at + 1]?.startsWith("@@")) return Result.fail(new DiffUnreadable({ line: at + 1, message: "expected a hunk after the file headers" }))
+          if (Option.isNone(plus)) draft.change = "deleted"
+          if (Option.isNone(minus)) draft.change = "added"
+        }
+      }
       at += 1
     }
     draft.path = Option.getOrElse(Option.orElse(plus, () => minus), () => draft.path)
@@ -137,6 +155,19 @@ export const parseUnifiedDiff = (text: string): Result.Result<ReadonlyArray<File
       const oldCount = match[2] === undefined ? 1 : Number(match[2])
       const newStart = Number(match[3])
       const newCount = match[4] === undefined ? 1 : Number(match[4])
+      if (![oldStart + oldCount, newStart + newCount].every(Number.isSafeInteger) || oldStart === 0 && oldCount > 0 || newStart === 0 && newCount > 0) {
+        return Result.fail(new DiffUnreadable({ line: hunkAt + 1, message: "the hunk has an invalid line range" }))
+      }
+      if (source === "paste") {
+        if (draft.binary || (draft.change === "deleted" && newCount > 0) || (draft.change === "added" && oldCount > 0)) {
+          return Result.fail(new DiffUnreadable({ line: hunkAt + 1, message: "the hunk contradicts the file headers" }))
+        }
+        const previous = draft.hunks.at(-1)
+        if (previous !== undefined && (
+          rangeStart(oldStart, oldCount) < rangeStart(previous.oldStart, previous.oldCount) + previous.oldCount
+          || rangeStart(newStart, newCount) < rangeStart(previous.newStart, previous.newCount) + previous.newCount
+        )) return Result.fail(new DiffUnreadable({ line: hunkAt + 1, message: "hunks overlap or are out of order" }))
+      }
       let oldLeft = oldCount
       let newLeft = newCount
       let newLine = newStart
@@ -213,8 +244,11 @@ const fileHeader = (file: FileDiff): string => {
  */
 export const renderDiff = (files: ReadonlyArray<FileDiff>): string =>
   files.map((file) => {
-    const numbers = file.hunks.flatMap((hunk) => hunk.lines.flatMap((line) => (line._tag === "Added" || line._tag === "Context" ? [line.line] : [])))
-    const width = Math.max(1, ...numbers.map((number) => String(number).length))
+    // A generated change can hold more lines than the runtime allows as arguments to Math.max.
+    let width = 1
+    for (const hunk of file.hunks) for (const line of hunk.lines) {
+      if (line._tag === "Added" || line._tag === "Context") width = Math.max(width, String(line.line).length)
+    }
     const blank = " ".repeat(width)
     const hunks = file.hunks.map((hunk) => {
       const lines = hunk.lines.flatMap((line): ReadonlyArray<string> => Match.valueTags(line, {

@@ -7,6 +7,7 @@
  */
 import cliAdapter from "../../../review/src/cli.adapter.ts?raw"
 import prepareEntity from "../../../review/src/prepare-review.entity.ts?raw"
+import reviewHostAdapter from "../../../review/src/review-host.adapter.ts?raw"
 import reviewPromptEntity from "../../../review/src/review-prompt.entity.ts?raw"
 import reviewToolsAdapter from "../../../review/src/review-tools.adapter.ts?raw"
 import reviewTurnAdapter from "../../../review/src/review-turn.adapter.ts?raw"
@@ -19,6 +20,7 @@ import forgePort from "../../../review/src/forge.port.ts?raw"
 const SOURCES = {
   "cli.adapter.ts": cliAdapter,
   "prepare-review.entity.ts": prepareEntity,
+  "review-host.adapter.ts": reviewHostAdapter,
   "review-prompt.entity.ts": reviewPromptEntity,
   "review-tools.adapter.ts": reviewToolsAdapter,
   "review-turn.adapter.ts": reviewTurnAdapter,

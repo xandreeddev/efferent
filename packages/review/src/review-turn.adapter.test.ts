@@ -318,6 +318,13 @@ describe("a host's own tools", () => {
 })
 
 describe("a turn over the kernel", () => {
+  test("a failed read leaves a tool result but gives the file no coverage", async () => {
+    const ran = await turn([asks(["readLines", { path: "missing.ts" }], ["readDiff", { path: "src/sum.ts", page: 900 }]), says("Done."), says("None.")])
+    expect(ran.result.ended._tag).toBe("Answered")
+    expect(ran.result.opened).toEqual([])
+    expect(JSON.stringify(ran.kept[1]?.messages)).toContain("missing.ts")
+  })
+
   test("the model reads, reports, and answers: the finding recorded, each call's tokens and cost, the files opened, the journal kept", async () => {
     const ran = await turn([asks(["readLines", { path: "src/sum.ts" }], ["reportFinding", FINDING]), says("One bug: a multiplication by one."), says("none")])
     expect<unknown>(ran.result).toEqual({

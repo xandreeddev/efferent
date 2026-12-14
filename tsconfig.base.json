@@ -25,6 +25,9 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
+      "@xandreed/agents": [
+        "packages/agents/src/index.ts"
+      ],
       "@xandreed/core": [
         "packages/core/src/index.ts"
       ],

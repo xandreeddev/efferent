@@ -4,7 +4,7 @@ import type { FileDiff } from "../diff.entity.js"
 import { TurnNumber } from "../finding.entity.js"
 import { GoldId } from "./review-eval.entity.js"
 import type { RecordedFinding } from "./review-eval.entity.js"
-import { goldScore, replayed, reviewKeyOf } from "./review-eval.entity.functions.js"
+import { goldScore, replayed, replayReason, reviewKeyOf } from "./review-eval.entity.functions.js"
 
 /** A file of 100 lines whose every line the change adds, so every finding on it is on a changed line. */
 const added = (path: string): FileDiff => ({
@@ -33,8 +33,8 @@ describe("the review eval's replay", () => {
     const low = [finding(1, 1, "a.ts", 10, "high", null), finding(2, 1, "a.ts", 11, "low", "g1")]
     const high = [finding(1, 1, "a.ts", 10, "high", "g1"), finding(2, 1, "a.ts", 11, "low", null)]
     expect<unknown>([replayed(low, [added("a.ts")]), replayed(high, [added("a.ts")])]).toEqual([
-      { found: ["g1"], shown: [], findings: 2, kept: 1 },
-      { found: ["g1"], shown: ["g1"], findings: 2, kept: 1 },
+      { found: ["g1"], onChange: ["g1"], inFullReport: [], shown: [], findings: 2, kept: 1 },
+      { found: ["g1"], onChange: ["g1"], inFullReport: ["g1"], shown: ["g1"], findings: 2, kept: 1 },
     ])
   })
 
@@ -42,10 +42,25 @@ describe("the review eval's replay", () => {
     // Six high buckets come before the low one that holds g2.
     const highs = Array.from({ length: 6 }, (_, index) => finding(1, index + 1, "a.ts", 10 + index * 10, "high", null))
     const replay = replayed([...highs, finding(1, 7, "b.ts", 5, "low", "g2")], [added("a.ts"), added("b.ts")])
-    expect<unknown>([replay, goldScore(replay, GoldId.make("g2"))]).toEqual([{ found: ["g2"], shown: [], findings: 7, kept: 7 }, { found: true, shown: false }])
+    expect<unknown>(replay).toEqual({ found: ["g2"], onChange: ["g2"], inFullReport: ["g2"], shown: [], findings: 7, kept: 7 })
+    const score = goldScore(replay, GoldId.make("g2"))
+    expect(score).toEqual({ found: true, onChange: true, inFullReport: true, shown: false })
+    expect(replayReason(score)).toContain("--all-findings")
   })
 
   test("a finding on a file the diffs do not hold is off the changed lines: found, never kept or shown", () => {
-    expect<unknown>(replayed([finding(1, 1, "c.ts", 5, "high", "g3")], [added("a.ts")])).toEqual({ found: ["g3"], shown: [], findings: 1, kept: 0 })
+    expect<unknown>(replayed([finding(1, 1, "c.ts", 5, "high", "g3")], [added("a.ts")])).toEqual({ found: ["g3"], onChange: [], inFullReport: [], shown: [], findings: 1, kept: 0 })
+  })
+
+  test("several matches for one defect count once, at the furthest stage reached", () => {
+    const replay = replayed([
+      finding(1, 1, "other.ts", 10, "high", "g1"),
+      finding(1, 2, "a.ts", 10, "high", null),
+      finding(2, 1, "a.ts", 11, "low", "g1"),
+      finding(3, 1, "a.ts", 42, "medium", "g1"),
+    ], [added("a.ts")])
+    expect<unknown>(replay).toEqual({ found: ["g1"], onChange: ["g1"], inFullReport: ["g1"], shown: ["g1"], findings: 4, kept: 2 })
+    expect(replayReason(goldScore(replay, GoldId.make("g1")))).toContain("default report shows")
+    expect(replayReason(goldScore(replay, GoldId.make("unknown")))).toContain("No recorded finding")
   })
 })

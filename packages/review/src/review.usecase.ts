@@ -196,7 +196,10 @@ export const reviewPullRequest = Effect.fn("review.review")(function* (repo: Rep
       // A group's turn asks its first call once more after a failure worth another try, as the first whole turn does.
       const result = yield* find(found.length, prompt, runAs, { retryFirstCall: true })
       found.push(result)
-      const answered = result.calls.some((call) => Option.isSome(call.tokens))
+      // Usage is optional, even on a successful answer. A later step means a previous call answered. A retry
+      // alone does not count since it keeps the original step number.
+      const answered = result.ended._tag === "Answered" || result.ended._tag === "StepCap" || result.ended._tag === "OutputCut"
+        || result.opened.length > 0 || result.calls.some((call) => call.step > 1 || Option.isSome(call.tokens))
       groupRuns.push({ group, turn: Option.some(turn), notReviewed: answered ? "" : noCallWhy(result.ended), skills: skills.paths })
       // Only the stage's refusal stops the rest; a group whose turn failed otherwise is lost alone.
       if (!answered && result.ended._tag === "SpendRefused") stopped = NOT_REVIEWED_BECAUSE.stopped

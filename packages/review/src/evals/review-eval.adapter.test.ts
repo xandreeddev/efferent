@@ -33,6 +33,8 @@ describe("the review eval's replay suite", () => {
 
   test("on the tuning split: found 7/27 and 10/27 as the judge matched them, shown 4/27 and 7/27, every gate passed", async () => {
     const run = await runSplit("tuning")
+    expect(counts(run, "onChange")).toEqual(["7/27", "10/27"])
+    expect(counts(run, "inFullReport")).toEqual(["7/27", "10/27"])
     expect([counts(run, "found"), counts(run, "shown"), run.gates.map((gate) => [gate.candidate, gate.metric, gate.passed]), run.failures]).toEqual([
       ["7/27", "10/27"], ["4/27", "7/27"],
       [["haiku-5.5-high-d1", "found", true], ["haiku-5.5-high-d1", "shown", true], ["haiku-5.5-high-d2", "found", true], ["haiku-5.5-high-d2", "shown", true]],
@@ -42,7 +44,9 @@ describe("the review eval's replay suite", () => {
 
   test("on #544, reported apart: found 4/11 and 6/11, shown 2/11 and 3/11", async () => {
     const run = await runSplit("tuning-544")
-    expect([counts(run, "found"), counts(run, "shown")]).toEqual([["4/11", "6/11"], ["2/11", "3/11"]])
+    expect([counts(run, "found"), counts(run, "onChange"), counts(run, "inFullReport"), counts(run, "shown")]).toEqual([
+      ["4/11", "6/11"], ["4/11", "6/11"], ["3/11", "6/11"], ["2/11", "3/11"],
+    ])
   })
 
   test("the control: what is shown moves with the order, so the suite can fail on the reviewer's code", async () => {

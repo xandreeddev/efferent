@@ -36,8 +36,9 @@ const ports = [
 
 const reviewTurnsPort = excerpt("review-turn.port.ts", "export class ReviewTurns", "}>()(")
 const sandboxesPort = excerpt("sandboxes.port.ts", "export class Sandboxes", "}>()(")
-const layers = excerpt("cli.adapter.ts", "export const reviewLayers", "  )")
-const composition = excerpt("cli.adapter.ts", "const base = asked ? validationLayers", "}).pipe(Layer.provideMerge(needs))")
+const layers = excerpt("review-host.adapter.ts", "export const reviewLayers", "Layer.provideMerge(Layer.mergeAll(findingsInMemory, modelSpendMemory))")
+const validation = excerpt("cli.adapter.ts", "export const validationLayers", "  )")
+const composition = excerpt("cli.adapter.ts", "const base = asked ? validationLayers", "const report = yield* reviewPullRequest")
 const turnOptions = excerpt("review-turn.adapter.ts", "export interface KernelTurnsOptions", "}")
 const hostTools = excerpt("review-turn.adapter.ts", "export interface HostTools", "}")
 const policies = excerpt("prepare-review.entity.ts", "export interface ReviewPolicies", "}")
@@ -59,7 +60,7 @@ const policies = excerpt("prepare-review.entity.ts", "export interface ReviewPol
     The core is what every host runs the same. <span class="rv-tag core">core</span> It is small on purpose:
   </p>
   <ul>
-    <li><strong>Three use cases</strong>: <code>prepareReview</code> (fetch and prepare), <code>reviewPullRequest</code> (groups, find, merge, check, records) and <code>validate</code> (the pull request's own commands: the trusted base, the unchanged dependency files, the install and the snapshot). Each asks only for ports.</li>
+    <li><strong>Three pull request use cases</strong> cover preparation (<code>prepareReview</code>), finding, merging, checking and recording (<code>reviewPullRequest</code>), and sandboxed commands (<code>validate</code>). A separate <code>inspectDiff</code> checks added lines of a pasted patch for conflict markers and focused tests, without a forge, shell or model.</li>
     <li><strong>The pure functions</strong>: reading and rendering the diff, the file verdicts, packing, grouping, the prompts, merging into buckets, the quote check, the report. Each has table tests; the text the model reads is pinned word for word.</li>
     <li><strong>The six tools' declarations</strong> (<code>reviewTools</code>): their names, descriptions and parameters, which every turn is offered first, in one order, before any tools a host adds.</li>
     <li><strong>The turn's loop</strong>, inside the stock <code>kernelTurns</code>: steps, the closing call, the harvest. A host that replaces the whole <code>ReviewTurns</code> port brings its own loop instead.</li>
@@ -99,12 +100,13 @@ const policies = excerpt("prepare-review.entity.ts", "export interface ReviewPol
 
   <h2 id="composition">How the command line composes it</h2>
   <p>
-    <code>efferent-review</code> is one host. It plugs the stock plugin into every port: the forge, the clone and the
-    records over the host's shell; the sandboxed validations only when <code>--run</code> or <code>--validate</code>
-    asks for them, and never a plain <code>Shell</code>.
+    <code>efferent-review</code> and the library's <code>runSafeReview</code> share the forge, clone, records
+    and charged model layers. The command line adds sandboxed validations only for <code>--run</code> or
+    <code>--validate</code>. Neither host gives the pull request a plain <code>Shell</code>.
   </p>
-  <SourceFile file="cli.adapter.ts: the layers" code={layers} />
-  <SourceFile file="cli.adapter.ts: the turns" code={composition} />
+  <SourceFile file="review-host.adapter.ts" code={layers} />
+  <SourceFile file="cli.adapter.ts · sandboxed commands" code={validation} />
+  <SourceFile file="cli.adapter.ts · running the review" code={composition} />
 
   <h2 id="swap">What a host can swap</h2>
   <p>

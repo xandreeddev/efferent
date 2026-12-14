@@ -20,6 +20,7 @@ import { ReviewLogs } from "./review-logs.port.js"
 import type { HostToolsOffered, TurnInput } from "./review-turn.port.js"
 import { ReviewTurns } from "./review-turn.port.js"
 import { ReviewReport } from "./review-report.entity.js"
+import { decodeReviewSummary, summarizeReview } from "./review-summary.entity.functions.js"
 import { DEFAULT_GROUP_OPTIONS } from "./review.entity.js"
 import type { ReviewOptions } from "./review.entity.js"
 import { DEFAULT_GROUP_RESERVE, DEFAULT_GROUP_STEPS, NO_GROUP_NOTE, NOT_REVIEWED_BECAUSE, SKILLS_UNSHOWN_NOTE } from "./file-group.entity.js"
@@ -195,6 +196,8 @@ describe("reviewPullRequest", () => {
     expect([existsSync(join(folder, "turn-1")), existsSync(join(folder, "check-1"))]).toEqual([true, true])
     const kept = await Effect.runPromise(Schema.decodeUnknownEffect(Schema.fromJsonString(ReviewReport))(readFileSync(join(folder, "review.json"), "utf8")))
     expect(kept).toEqual(report)
+    const summary = await Effect.runPromise(decodeReviewSummary(readFileSync(join(folder, "review.json"), "utf8")))
+    expect(summary).toMatchObject({ repo, head: fixture.head, turns: 3, checks: 1, reported: report.reported, unsettled: [], coverageComplete: false })
     // What the turns were given beyond the model is kept, the read limit as a number on the wire.
     expect<unknown>([report.limits, JSON.parse(readFileSync(join(folder, "review.json"), "utf8")).limits]).toEqual([LIMITS, { replayThinking: true, readTokens: 88_000 }])
     expect(readFileSync(join(folder, "prepared.json"), "utf8").includes(`"source": "first-ci-run"`)).toBe(true)
@@ -231,6 +234,7 @@ describe("reviewPullRequest", () => {
       report.verdicts.map((check) => [check.check, check.finding.turn, check.outcome, check.quoteHolds]),
       report.reported.map((one) => [one.turn, one.claim, one.severity, one.votes, one.checked]),
     ]).toEqual([["A", "B"], [[1, 1, "refuted", true], [2, 2, "confirmed", true]], [[2, "Claim B.", "low", 2, "B holds."]]])
+    expect(summarizeReview(report).reported).toEqual(report.reported)
   })
 
   test("a confirmed verdict whose quote is not in the file near the cited lines counts as unsure, and is not reported", async () => {
@@ -381,6 +385,14 @@ describe("reviewPullRequest", () => {
     expect<unknown>([report.groups.length > 1, started.length, report.groups.map((run) => [Option.isSome(run.turn), run.notReviewed])]).toEqual([
       true, report.groups.length, report.groups.map(() => [true, `${NOT_REVIEWED_BECAUSE.noCall}: the provider is overloaded`]),
     ])
+  })
+
+  test("focused: an answer with no provider usage still counts as an answer", async () => {
+    const { layer } = charging(0, { _tag: "Answered", summary: "Done." }, false)
+    const report = await reviewWith(layer, { ...REVIEW_OPTIONS, focus: "groups", verify: false, groups: ONE_A_GROUP })
+    expect(report.groups.length).toBeGreaterThan(0)
+    expect(report.groups.every((run) => Option.isSome(run.turn) && run.notReviewed === "")).toBe(true)
+    expect(report.usage.input).toBe(0)
   })
 
   test("focused: a turn the stage refused after a call answered does not stop the next group's", async () => {

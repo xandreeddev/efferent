@@ -117,7 +117,7 @@ export type TurnOptions = typeof TurnOptions.Type
 /**
  * One turn of a review, a finder's or a check's: its stage (the finder turn's or the check's number), the session its
  * journal keeps it under (none when the journal failed before one was made), how it ended, the model calls it made with
- * what each used, and the files it opened (each path given to `readLines` or `readDiff`, once, in code-unit order).
+ * what each used, and the files it opened (each successful `readLines` or `readDiff` path once, in code-unit order).
  */
 export const TurnResult = Schema.Struct({
   stage: ReviewStage,

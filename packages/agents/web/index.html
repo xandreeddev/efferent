@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>Review desk · Efferent</title>
+    <link rel="icon" href="/mark.svg">
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body class="review">
+    <a id="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <h1 id="brand"><img src="/mark.svg" width="35" height="35" alt=""><span>Review desk</span></h1>
+        <div id="options"></div>
+        <select id="language" aria-label="Language">
+          <option value="sv" lang="sv">Svenska</option>
+          <option value="en" lang="en">English</option>
+        </select>
+      </div>
+    </header>
+    <div id="notice" role="alert"></div>
+    <div id="busy" role="status"></div>
+    <main id="main" class="wrap" tabindex="-1"></main>
+    <dialog aria-labelledby="modal-title"></dialog>
+    <noscript>Enable JavaScript to continue. <span lang="sv">Slå på JavaScript för att fortsätta.</span></noscript>
+  </body>
+</html>
