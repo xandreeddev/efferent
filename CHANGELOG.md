@@ -8,6 +8,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+## 0.27.1 — 2026-12-21
+
 ### Added
 
 - `bun run agents` starts Review desk in English or Swedish. Run a scripted
@@ -91,6 +93,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 - Fix `README.md` setup recipes and pin all four recipes in
   `packages/sdk/src/node/first-program.test.ts`; align ADR counts and flags
   across `README.md`, `docs/` and `packages/website`.
+
+### Changes
+
+- Harden prefix checkpoints, tool-call pairing, curated knowledge erasure parity, Postgres vector and passage stores, session, feed and provider edge cases, and eval CLI validation.
 
 ## 0.27.0 — 2026-12-12
 
