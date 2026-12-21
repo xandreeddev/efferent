@@ -1,8 +1,8 @@
-import { Option } from "effect"
+import { Match, Option } from "effect"
 import { CONVERSATION_VOCABULARY, dataOf, messageOf, vocabularyOf, stored } from "@xandreed/core"
 import type { Message, Vocabulary, Seq, StoredDraft, StoredEvent } from "@xandreed/core"
 import { Tokens } from "../../contracts/memory/memory.entity.js"
-import { estimateTokens, framed, hostNote, messageText } from "../../contracts/memory/memory.entity.functions.js"
+import { callAt, estimateTokens, framed, hostNote, messageText, pairsOf } from "../../contracts/memory/memory.entity.functions.js"
 import { summarizedEvent } from "./summary.entity.js"
 
 /** What the summary memory reads of a journal: the conversation's records, whose vocabulary it extends, and its own. */
@@ -66,6 +66,31 @@ export const latestSummary = (known: ReadonlyArray<StoredEvent>) => {
  * the budget, nothing is folded: the plan is `Over`, and no summary is asked for. `sent` reads a record's message as
  * it is sent: `messageOf`, or `pointed`'s function, so a long result counts, and is folded, as its pointer.
  */
+/** Conversation messages after `through`, paired as `paired` pairs them, keeping each record's place and turn. */
+const pairedRecords = (
+  known: ReadonlyArray<StoredEvent>,
+  through: number,
+  sent: (record: StoredEvent) => Option.Option<Message>,
+): ReadonlyArray<{ readonly seq: Seq; readonly turn: number; readonly message: Message }> => {
+  const raw: Array<{ readonly seq: Seq; readonly turn: number; readonly message: Message }> = []
+  for (const event of known) {
+    if (event.seq <= through) continue
+    const said = sent(event)
+    if (Option.isSome(said)) raw.push({ seq: event.seq, turn: event.turn, message: said.value })
+  }
+  const pairs = pairsOf(raw.map((entry) => entry.message))
+  const answers = new Set(pairs.values())
+  return raw.flatMap((entry, at): ReadonlyArray<{ readonly seq: Seq; readonly turn: number; readonly message: Message }> =>
+    Match.valueTags(entry.message, {
+      User: () => [entry],
+      Assistant: (assistant) => {
+        const toolCalls = assistant.toolCalls.filter((_, index) => pairs.has(callAt(at, index)))
+        return assistant.text.length === 0 && toolCalls.length === 0 ? [] : [{ ...entry, message: { ...assistant, toolCalls } }]
+      },
+      ToolResult: () => (answers.has(at) ? [entry] : []),
+    }))
+}
+
 export const plan = (
   known: ReadonlyArray<StoredEvent>,
   openTurn: number,
@@ -79,14 +104,11 @@ export const plan = (
   const noteTokens = note.reduce((sum, message) => sum + estimateTokens(messageText(message)), 0)
 
   const turns: Array<{ turn: number; messages: Array<{ readonly seq: Seq; readonly message: Message }>; tokens: number }> = []
-  for (const event of known) {
-    if (event.seq <= through) continue
-    const said = sent(event)
-    if (Option.isNone(said)) continue
+  for (const entry of pairedRecords(known, through, sent)) {
     const last = turns.at(-1)
-    const turn = last !== undefined && last.turn === event.turn ? last : turns[turns.push({ turn: event.turn, messages: [], tokens: 0 }) - 1]!
-    turn.messages.push({ seq: event.seq, message: said.value })
-    turn.tokens += estimateTokens(messageText(said.value))
+    const turn = last !== undefined && last.turn === entry.turn ? last : turns[turns.push({ turn: entry.turn, messages: [], tokens: 0 }) - 1]!
+    turn.messages.push({ seq: entry.seq, message: entry.message })
+    turn.tokens += estimateTokens(messageText(entry.message))
   }
   const all: ReadonlyArray<Turn> = turns
   const cost = (kept: ReadonlyArray<Turn>) => kept.reduce((sum, turn) => sum + turn.tokens, 0)
@@ -95,12 +117,15 @@ export const plan = (
     return { _tag: "Fits", messages: [...note, ...all.flatMap((turn) => turn.messages.map((entry) => entry.message))], estimatedTokens: Tokens.make(total) }
   }
   const closed = all.filter((turn) => turn.turn < openTurn)
-  const reserve = Option.isSome(latest) ? noteTokens : estimateTokens(summaryNote(""))
+  const leastSummary = estimateTokens(summaryNote("x"))
+  if (closed.length === 0 || leastSummary + cost(all.slice(closed.length)) > budgetTokens) {
+    return { _tag: "Over", estimatedTokens: Tokens.make(total) }
+  }
+  const reserve = Option.isSome(latest) ? noteTokens : leastSummary
   const fits = (folded: number) => reserve + cost(all.slice(folded)) <= budgetTokens
-  if (closed.length === 0 || !fits(closed.length)) return { _tag: "Over", estimatedTokens: Tokens.make(total) }
   // Every closed turn but the latest `keepTurns`, at least one; then the kept ones too, while the rest does not fit.
   let folded = Math.max(1, closed.length - Math.max(0, keepTurns))
-  while (!fits(folded)) folded += 1
+  while (folded < closed.length && !fits(folded)) folded += 1
   const fold = closed.slice(0, folded)
   const last = fold.at(-1)?.messages.at(-1)?.seq
   if (last === undefined) return { _tag: "Over", estimatedTokens: Tokens.make(total) }

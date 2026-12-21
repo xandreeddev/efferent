@@ -389,7 +389,9 @@ export const draftsOf = (stage: Staged, knowledge: Knowledge, source: { readonly
       }),
     ]
   })
-  const restates = stage.restates.flatMap(({ id, quote }): ReadonlyArray<StoredDraft> => (stands.has(id) ? [stored(memoryRestatedEvent, { id, source: source.id, quote })] : []))
+  const byId = new Map<MemoryId, KnownMemory>(knowledge.memories.map((memory) => [memory.id, memory]))
+  const restates = stage.restates.flatMap(({ id, quote }): ReadonlyArray<StoredDraft> =>
+    stands.has(id) && byId.get(id)?.sources.includes(source.id) !== true ? [stored(memoryRestatedEvent, { id, source: source.id, quote })] : [])
   const forgotten = stage.forget.filter(taken).map((id) => stored(memoryEndedEvent, { id, why: "asked", source: source.id }))
   return [...entities, ...aliases, ...memories, ...restates, ...forgotten]
 }

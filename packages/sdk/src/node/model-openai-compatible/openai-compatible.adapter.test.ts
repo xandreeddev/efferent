@@ -385,16 +385,24 @@ describe("the OpenAI-compatible provider", () => {
   test("an answer asked for whole that the provider failed in, that is no answer or that holds no choice fails, worth another try; what it reported settles it", async () => {
     const bodies = [
       whole({ error: { message: "upstream reset" } }),
+      whole({ error: "upstream overloaded" }),
       () => new Response("not json", { status: 200 }),
       whole({ choices: [], usage }),
       whole({ error: { message: "down" } }, 503),
     ]
     const runs = await Promise.all(bodies.map((answer) => over(fakeFetch(answer).fetch, options(priced), LanguageModel.generateText({ prompt }))))
-    expect(runs.map((run) => failureOf(run.outcome))).toEqual([["InternalProviderError", true], ["InternalProviderError", true], ["InternalProviderError", true], ["InternalProviderError", true]])
-    expect(descriptionOf(runs[2]!.outcome)).toBe("the provider's answer held no choice")
+    expect(runs.map((run) => failureOf(run.outcome))).toEqual([
+      ["InternalProviderError", true],
+      ["InternalProviderError", true],
+      ["InternalProviderError", true],
+      ["InternalProviderError", true],
+      ["InternalProviderError", true],
+    ])
+    expect(descriptionOf(runs[1]!.outcome)).toBe("the provider failed in its answer: upstream overloaded")
+    expect(descriptionOf(runs[3]!.outcome)).toBe("the provider's answer held no choice")
     const hold = runs[0]!.totals.settled
     expect(hold).toBeGreaterThan(1000 * 4 / 1_000_000)
-    expect(runs.map((run) => run.totals)).toEqual([{ settled: hold, reserved: 0 }, { settled: hold, reserved: 0 }, { settled: 0.0002205, reserved: 0 }, { settled: hold, reserved: 0 }])
+    expect(runs.map((run) => run.totals)).toEqual([{ settled: hold, reserved: 0 }, { settled: hold, reserved: 0 }, { settled: hold, reserved: 0 }, { settled: 0.0002205, reserved: 0 }, { settled: hold, reserved: 0 }])
   })
 
   test("an answer asked for whole cut at its cap, refused by the model or stopped by a content filter fails, not worth another try, settled at what was billed, its span told how it finished", async () => {

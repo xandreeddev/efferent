@@ -126,6 +126,32 @@ describe("boundaries gate", () => {
     ])
     expect(Option.getOrElse(findings[0]!.fixHint, () => "")).toContain("the list only shrinks")
   })
+
+  test("effect/encoding is a barrel and directory/extensionless relative imports resolve to their target file's layer", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "foundry-relative-"))
+    await (async () => {
+      await mkdir(path.join(directory, "src/node"), { recursive: true })
+      await writeFile(path.join(directory, "src/node/index.ts"), 'import { Option } from "effect"\nimport { Base64 } from "effect/encoding"\nexport const encode = [Option.none(), Base64.encode]\n')
+      await writeFile(path.join(directory, "src/node/helper.test.ts"), "export const fixture = 1\n")
+      await writeFile(path.join(directory, "src/browser.ts"), 'import { encode } from "./node"\nimport { fixture } from "./node/helper.test"\nexport const out = [encode, fixture]\n')
+      await writeFile(path.join(directory, "tsconfig.json"), JSON.stringify({ compilerOptions: { moduleResolution: "bundler" }, include: ["src/**/*.ts"] }))
+      const cfg = Schema.decodeUnknownSync(LayerConfig)({
+        layers: [
+          { name: "tests", path: "src/**/*.test.ts", canImport: ["node", "browser"], externals: [] },
+          { name: "node", path: "src/node/**", canImport: [], externals: ["effect"] },
+          { name: "browser", path: "src/**", canImport: [], externals: [] },
+        ],
+      })
+      const findings = await Effect.runPromise(
+        makeBoundariesGate(cfg, "tsconfig.json").run({ rootDir: directory, files: [] }).pipe(Effect.provide(TsProjectCachedLive)),
+      )
+      expect(findings.map((f) => `${where(f)} ${String(f.rule)}`).toSorted()).toEqual([
+        "src/browser.ts:1 boundaries/illegal-import",
+        "src/browser.ts:2 boundaries/illegal-import",
+        "src/node/index.ts:2 boundaries/illegal-external",
+      ])
+    })().finally(() => rm(directory, { recursive: true, force: true }))
+  })
 })
 
 const workspace: Workspace = { rootDir: path.resolve(import.meta.dir, "../../fixtures/boundaries-workspace"), files: [] }

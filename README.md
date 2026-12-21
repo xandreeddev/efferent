@@ -25,7 +25,7 @@ functions that each store what they produce, `modelAnswer` and `callTool`.
   1. **Replace** a contract's `Layer` (`flatMemory` ↔ `summaryMemory`, `directoryJournal` ↔ `sqliteJournal` ↔ `postgresJournal`, `scriptedModel` ↔ `anthropicModel`).
   2. **Wrap** a contract with a higher-order `Layer` (`withFacts`, `withKnowledge`, `withOwnedKnowledgeByMeaning`, `autoApprove`).
   3. **Observe** events with `Core.on` (Neovim `autocmd`-style scoped listeners, background or `{ wait: true }`).
-  4. **Record** typed `storedEvent` entries in the journal (`mayBeSkipped`, folded purely by `turnsOf`, `viewsOf`, `loadedOf`, `grantsOf`, `knowledgeOf`).
+  4. **Record** typed `storedEvent` entries in the journal (`skippable`, folded purely by `turnsOf`, `viewsOf`, `loadedOf`, `grantsOf`, `knowledgeOf`).
 - **Prompt-cache stable by construction.** Transient per-request notes append at
   the tail without being stored (`memoryWrapperConformance`), long tool results
   clip statelessly via `pointed` + `ReadResult`, and `summaryMemory` folds old
@@ -244,6 +244,7 @@ token budget with `summaryMemory`, or wrap memory with cross-session facts
 (`withFacts`) and post-turn entity/BM25/vector recall (`withOwnedKnowledgeByMeaning`):
 
 ```ts
+import { Layer } from "effect"
 import { Toolkit } from "effect/ai"
 import {
   factHandlers, factTools, flatMemoryWith, ReadResult, readResult,
@@ -255,7 +256,7 @@ const pointerMemory = withFacts({ limit: 20 })(
   flatMemoryWith({ pointers: { overTokens: 400, previewTokens: 120 } }),
 )
 const memoryTools = Toolkit.merge(Toolkit.make(ReadResult), factTools)
-const memoryHandlers = { ...factHandlers, readResult }
+const memoryHandlers = Layer.merge(Toolkit.make(ReadResult).toLayer({ readResult }), factHandlers)
 
 // Or bound total conversation tokens with batch summaries + per-owner hybrid knowledge recall:
 const boundedKnowledgeMemory = withOwnedKnowledgeByMeaning({
@@ -285,7 +286,7 @@ import {
 import { diskFiles, otlpTelemetryFromEnv, processShell } from "@xandreed/sdk/node"
 
 const shellSkill = defineSkill({
-  name: "shell",
+  id: "shell",
   summary: "Run project checks in a child process.",
   instructions: "Run short, bounded commands and inspect exit codes.",
   tools: shellTools,
@@ -327,7 +328,7 @@ API**, or **AI Gateway**:
 
 - **[Getting started](https://xandreeddev.github.io/efferent/docs/getting-started/)** — install, first program, and how each layer fits.
 - **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** — the modal-editor kernel split, Effect 4 file roles, the 4 composition rules, and composition pitfalls to avoid.
-- **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** — nine design takeaways from ADRs 0001–0051.
+- **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** — nine design takeaways from ADRs 0001–0052.
 - **[The kernel guide](docs/kernel.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/guide/)) — complete reference for every contract, event, fold, and stock plugin, with test-pinned snippets.
 - **[Architecture decision records](docs/adr/)** ([on the site](https://xandreeddev.github.io/efferent/docs/decisions/)) — one immutable ADR per kernel decision, context, and trade-off.
 - **[Foundry — the factory](https://xandreeddev.github.io/efferent/docs/concepts/foundry/)** — zero-baseline AST/type-checker gates, boundary layers, and the forge loop.
@@ -348,6 +349,7 @@ Workspace packages share version `0.27.0` on npm under `latest`:
 | `@xandreed/evals-cli` | npm | `efferent-eval` Node 24 CLI for running, grading, comparing, and calibrating suites |
 | `@xandreed/evals-langfuse`, `@xandreed/evals-langsmith` | npm | Optional evaluation run exporters for Langfuse and LangSmith |
 | `@xandreed/review` | repo-private | `efferent-review`: multi-turn PR reviewer on the kernel with bubblewrap sandboxes and its own eval suite |
+| `@xandreed/agents` | repo-private | Review desk: local Node 24 HTTP host and offline evaluation suite over `@xandreed/review` and the kernel |
 | `@xandreed/foundry` | repo-private | Static Effect/architecture/boundary gate runner and forge loop |
 | `@xandreed/website` | repo-private | Astro documentation site, `/review` case study, and `/learn` interactive workbench |
 

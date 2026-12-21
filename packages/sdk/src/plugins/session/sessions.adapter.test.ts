@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Order, Ref, Result, Schedule, Scheduler, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Order, Ref, Result, Schedule, Scheduler, Schema, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { Core, dataOf, JOURNAL_FORMAT, kernel, listenerFailedEvent, liveEvent, NotAdmitted, Owner, Seq, SessionId, SessionRefused, Sessions, JournalStorage, JournalStorageError, stopOf, stored, storedEvent, turnEnded, turnEndedEvent, turnStarted, turnStartedEvent, TurnNumber } from "@xandreed/core"
 import type { Admit, OpenSession, StoredDraft, TurnOutcome } from "@xandreed/core"
@@ -53,7 +53,7 @@ const over = (count: number, options: SessionsOptions = {}, each: ReadonlyArray<
   const reading = yield* Ref.make<Effect.Effect<void>>(Effect.void)
   const storage = JournalStorage.of({
     ...real,
-    read: (id, from) => Effect.flatMap(real.read(id, from), (journal) => Effect.as(Effect.flatten(Ref.get(reading)), journal)),
+    read: (id, from, readOptions) => Effect.flatMap(real.read(id, from, readOptions), (journal) => Effect.as(Effect.flatten(Ref.get(reading)), journal)),
     append: (id, expectedSeq, turn, event, options) => Effect.flatMap(Ref.get(fault), (decide) => Option.getOrElse(decide(event), () =>
       Effect.andThen(Effect.flatMap(Ref.get(pause), (wait) => wait(event)), Effect.andThen(Effect.flatMap(Ref.get(before), (other) => other(id, expectedSeq, turn, event)), real.append(id, expectedSeq, turn, event, options))).pipe(
         Effect.tap(() => Effect.flatMap(Ref.get(after), (then) => then(event)))))),
@@ -2610,5 +2610,45 @@ describe("a live event published through the open session", () => {
       return [late, failed].map((failure) => failure._tag === "SessionRefused" ? failure.reason : `${failure._tag} of ${failure.listener}`)
     }))
     expect(result).toEqual(["NoOpenTurn", "ListenerFailed of watch"])
+  })
+
+  test("an unclaimed instance reclaims a locally held turn after another writer closes it, and session.turn records its actual outcome", async () => {
+    const spans: Array<Tracer.NativeSpan> = []
+    const builtTracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options)
+        spans.push(span)
+        return span
+      },
+    })
+    const result = await run(Effect.gen(function* () {
+      const { plugins: [first, second] } = yield* over(2)
+      if (first === undefined || second === undefined) return yield* Effect.die("expected two session plugins")
+      const id = yield* first.create({ owner })
+      const started = yield* Deferred.make<void>()
+      const held = yield* Deferred.make<void>()
+      const fiber = yield* Effect.forkChild(
+        first.turn(id, () => Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(held))).pipe(Effect.withTracer(builtTracer)),
+      )
+      yield* Deferred.await(started)
+      // Another writer recovers/closes the open turn in the shared journal while `first` still holds its local fiber.
+      yield* second.recover(id)
+      const nextTurn = yield* first.turn(id, (open) => Effect.succeed(Number(open.turn)))
+      yield* Fiber.interrupt(fiber)
+      // A turn cancelled through `cancel` records "interrupted" on `session.turn`, not "failed" from `NoOpenTurn`.
+      const cancelStarted = yield* Deferred.make<void>()
+      const cancelled = yield* Effect.forkChild(
+        Effect.exit(first.turn(id, () => Effect.andThen(Deferred.succeed(cancelStarted, undefined), Effect.never)).pipe(Effect.withTracer(builtTracer))),
+      )
+      yield* Deferred.await(cancelStarted)
+      yield* first.cancel(id, TurnNumber.make(3))
+      yield* Fiber.join(cancelled)
+      return nextTurn
+    }))
+    expect(result).toBe(2)
+    expect(spans.filter((span) => span.name === "session.turn").map((span) => span.attributes.get("efferent.outcome"))).toEqual([
+      "abandoned",
+      "interrupted",
+    ])
   })
 })

@@ -259,9 +259,12 @@ export const chunkOf = (data: string): Option.Option<WireChunk> => Schema.decode
 /** An answer asked for whole, decoded; none for a body that is no answer. */
 export const completionOf = (body: string): Option.Option<WireCompletion> => Schema.decodeUnknownOption(Schema.fromJsonString(WireCompletion))(body)
 
+const errorMessageOf = (chunk: typeof ErrorChunk.Type): Option.Option<string> =>
+  Predicate.isString(chunk.error) ? Option.some(chunk.error) : Option.fromNullishOr(chunk.error.message)
+
 /** The words of an error chunk, when the line is one: the provider failed part way through the answer. */
 export const errorIn = (data: string): Option.Option<string> =>
-  Option.map(Schema.decodeUnknownOption(Schema.fromJsonString(ErrorChunk))(data), (chunk) => chunk.error.message ?? "the provider failed part way")
+  Option.map(Schema.decodeUnknownOption(Schema.fromJsonString(ErrorChunk))(data), (chunk) => Option.getOrElse(errorMessageOf(chunk), () => "the provider failed part way"))
 
 /** What one answer's stream has read before its first chunk. */
 export const startReading: Reading = { text: false, calls: new Map(), refusal: "", finish: undefined, usage: undefined }
@@ -412,7 +415,7 @@ export const wholeAnswer = (completion: WireCompletion): Result.Result<ReadonlyA
 
 /** The words of a failed response's body: its error's message when it is the wire's error, else its start. */
 const saidIn = (body: string): string => Option.getOrElse(
-  Option.flatMap(Schema.decodeUnknownOption(Schema.fromJsonString(ErrorChunk))(body), (chunk) => Option.fromNullishOr(chunk.error.message)),
+  Option.flatMap(Schema.decodeUnknownOption(Schema.fromJsonString(ErrorChunk))(body), errorMessageOf),
   () => body.slice(0, 300),
 )
 

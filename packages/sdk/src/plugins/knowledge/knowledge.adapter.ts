@@ -8,7 +8,7 @@ import { Generation } from "../../contracts/erasure/erasure.entity.js"
 import type { OwnerId } from "../../contracts/erasure/erasure.entity.js"
 import { mediaHashOf } from "../../contracts/media/media.entity.functions.js"
 import { knowledgeOf } from "../../contracts/knowledge/knowledge.entity.functions.js"
-import { ownedMeaningEpoch, recallByMeaningFrom, sharedMeaningEpoch } from "../../contracts/knowledge/knowledge-meaning.usecase.js"
+import { exhaustedMeaningRecall, ownedMeaningEpoch, recallByMeaningFrom, sharedMeaningEpoch } from "../../contracts/knowledge/knowledge-meaning.usecase.js"
 import type { MeaningEpoch } from "../../contracts/knowledge/knowledge-meaning.usecase.js"
 import {
   askedOf, checkedKnowledgeOptions, checkedMeaningOptions, checkedModel, knowledgeNote, knowledgeRecalledOf, recallKnowledge,
@@ -156,8 +156,7 @@ const meaningContext = (
         read(sessions, session, model),
         { queryVector: queryVector(`${session.id} ${session.turn}`), onEmbedFailed: warnOnce },
       )
-      if (Option.isNone(recalled)) return context
-      const recall = recalled.value
+      const recall = Option.isSome(recalled) ? recalled.value : exhaustedMeaningRecall(askedOf(yield* session.journal), checked, model)
       const note = recall.sent.length === 0 ? Option.none<string>() : Option.some(knowledgeNote(recall.sent))
       yield* session.publish(knowledgeRecalledEvent, knowledgeRecalledOf(recall, checked, note))
         .pipe(Effect.ignoreCause({ log: "Warn", message: "what recall from the knowledge did could not be said" }))

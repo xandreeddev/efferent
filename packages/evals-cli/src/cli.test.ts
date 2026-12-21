@@ -550,3 +550,12 @@ test.each(["constructor", "toString", "__proto__"])("inherited command %s is rej
   const failure = await Effect.runPromise(Effect.flip(evaluationCli([command], { config: app, output })))
   expect(failure).toMatchObject({ _tag: "EvaluationError", code: "invalid", message: `Unknown command ${command}` })
 })
+
+test("unknown flags and flag-swallowed values on built-in commands are refused before running", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "evaluation-unknown-flag-"))
+  const typo = await Effect.runPromise(Effect.flip(evaluationCli(["run", "suite", "--directory", directory, "--budget", "0.10"], { config: spendingApp, output })))
+  expect([typo.code, typo.message]).toEqual(["invalid", "Unknown flag --budget"])
+  const swallowed = await Effect.runPromise(Effect.flip(evaluationCli(["inspect", "--report", "--summary"], { output })))
+  expect([swallowed.code, swallowed.message]).toEqual(["invalid", "inspect needs --report <path>"])
+  expect(await readdir(directory)).toEqual([])
+})

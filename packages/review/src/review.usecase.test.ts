@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { Effect, Exit, Layer, Option, Schema } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
 import { modelSpendMemory, SessionId } from "@xandreed/core"
 import { gitCheckout } from "./checkout-git.adapter.js"
 import type { CiRun } from "./forge.entity.js"
@@ -472,5 +472,37 @@ describe("reviewPullRequest", () => {
     const report = await reviewWith(layer, { ...REVIEW_OPTIONS, turns: 1, vote: true, verify: false })
     // A lone turn keeps its closing reserve back: $0.10, within half the find stage.
     expect<unknown>([asked.length, asked[0]?.options, report.buckets.map((bucket) => bucket.why), report.verdicts, report.reported]).toEqual([1, { maxSteps: 4, reserve: 0.1 }, ["one-vote"], [], []])
+  })
+
+  test("interrupting a focused review stops immediately without running later groups", async () => {
+    const started: Array<number> = []
+    const twoGroups = {
+      ...STOCK_POLICIES,
+      group: () => [
+        { number: 1, label: "one", paths: ["src/sum.ts"] },
+        { number: 2, label: "two", paths: ["src/sum.ts"] },
+      ] as never,
+    }
+    const exit = await Effect.runPromise(Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>()
+      const hanging = Layer.succeed(ReviewTurns, ReviewTurns.of({
+        run: (input) => Effect.gen(function* () {
+          if (input.reviewed.stage._tag === "Find") started.push(input.reviewed.stage.turn)
+          yield* Deferred.succeed(entered, undefined)
+          return yield* Effect.never
+        }),
+        hostTools: NO_HOST_TOOLS,
+        limits: LIMITS,
+      }))
+      const fiber = yield* Effect.forkChild(
+        reviewPullRequest(repo, PULL.number, { ...REVIEW_OPTIONS, focus: "groups", verify: false }, twoGroups).pipe(
+          Effect.provide(hanging.pipe(Layer.provideMerge(Layer.mergeAll(layers, modelSpendMemory)))),
+        ),
+      )
+      yield* Deferred.await(entered)
+      yield* Fiber.interrupt(fiber)
+      return yield* Fiber.await(fiber)
+    }))
+    expect([Exit.isFailure(exit), started]).toEqual([true, [1]])
   })
 })

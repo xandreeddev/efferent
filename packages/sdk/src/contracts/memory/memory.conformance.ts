@@ -4,7 +4,7 @@ import type { Scope } from "effect"
 import type { Prompt } from "effect/ai"
 import { expect, refuses, show, unexpected } from "../conformance.entity.functions.js"
 import {
-  assistantMessage, ConformanceFailure, CONVERSATION_VOCABULARY, Core, EventName, isStoredDraft, kernel, live, messageOf, readJournal, Seq, SessionId, SessionRefused, stored, storedEvent, toolResult, turnEnded, TurnNumber,
+  assistantMessage, ConformanceFailure, CONVERSATION_VOCABULARY, Core, EventName, isStoredDraft, JOURNAL_FORMAT, kernel, live, messageOf, Owner, readJournal, Seq, SessionId, SessionRefused, stored, storedEvent, toolResult, turnEnded, TurnNumber,
   turnStarted, userMessage,
 } from "@xandreed/core"
 import type { ConformanceCheck, OpenSession, StoredDraft, StoredEvent } from "@xandreed/core"
@@ -45,6 +45,14 @@ type KitRecord = Omit<StoredEvent, "seq" | "at" | "turn">
 const kitSession = (core: CoreShape) => Effect.gen(function* () {
   const journal = yield* Ref.make<ReadonlyArray<StoredEvent>>([])
   const turns = yield* Ref.make(0)
+  const source = {}
+  const journalView = Object.assign(Ref.get(journal), {
+    readFrom: (from?: Seq) => Effect.map(Ref.get(journal), (events) => ({
+      header: { id: sessionId, owner: Owner.make("kit-owner"), createdAt: 1_767_225_600_000, format: JOURNAL_FORMAT },
+      events: from === undefined ? events : events.filter((event) => event.seq >= from),
+      revision: { source, version: 0 },
+    })),
+  })
   /** Put a record at the next place of the kit's journal, as it is: the kit writes records no draft could be. */
   const appendRecord = (event: KitRecord) => Effect.flatMap(Ref.get(turns), (turn) => Ref.modify(journal, (events) => {
     const kept: StoredEvent = { seq: Seq.make(events.length + 1), at: 1_767_225_600_000, turn: TurnNumber.make(Math.max(1, turn)), ...event }
@@ -111,7 +119,7 @@ const kitSession = (core: CoreShape) => Effect.gen(function* () {
     const session: OpenSession = {
       id: sessionId,
       turn,
-      journal: Ref.get(journal),
+      journal: journalView,
       append,
       // The kit's turn is its only writer: what is decided is appended where the journal ends.
       transact: (decide) => Effect.flatMap(Ref.get(journal), (events) => Effect.flatMap(decide(events), (decided) => Option.match(decided.draft, {
@@ -245,7 +253,12 @@ export const memoryConformance = (subject: MemorySubject): ReadonlyArray<Conform
       yield* kit.toolTurn("Once more?", "kit-call-2", true)
       // One answer can ask twice under one id: with one result stored, it is the first call's, and the second has none.
       yield* kit.twiceTurn("And twice?", "kit-call-3")
+      // An unanswered call is closed by later turns: a stray result of that id after another turn answers nothing.
+      yield* kit.toolTurn("Cut short.", "kit-call-4", false)
+      yield* kit.pastTurn("Between.", "Indeed.")
       const session = yield* kit.openTurn("Thanks.")
+      yield* kit.append(toolResult({ id: "kit-call-4", name: "add" }, 9))
+      yield* kit.append(userMessage("Go on."))
       const context = yield* memory.context(session)
       const { calls, results } = toolTraffic(context)
       /** Whether the call of `id` is sent once, with its result as the next message. */

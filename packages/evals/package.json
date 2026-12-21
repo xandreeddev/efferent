@@ -8,7 +8,7 @@
   "main": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./stats": "./src/stats.ts"
+    "./stats": "./src/stats.entity.functions.ts"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",

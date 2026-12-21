@@ -32,7 +32,12 @@ const sentWhole = (tools: Record<string, Tool.Any>, name: string): boolean => {
 }
 
 /** A failure as the model reads it: its message, or the value itself. */
-const failureText = (error: unknown): string => Predicate.hasProperty(error, "message") ? String(error.message) : String(error)
+const failureText = (error: unknown): string =>
+  Predicate.hasProperty(error, "message") && Predicate.isString(error.message)
+    ? error.message
+    : Predicate.isObject(error) && !(error instanceof Error)
+      ? JSON.stringify(error) ?? String(error)
+      : String(error)
 
 /** The words for a call whose arguments stop after `length` characters, before they are whole JSON. */
 export const incompleteArguments = (tool: string, length: number): ArgumentsRefused => ({
@@ -49,8 +54,8 @@ export const argumentsNotAnObject = (tool: string): ArgumentsRefused => ({
 /**
  * Why a call's parameters are refused before its tool is asked, when they are: parameters given as text are the
  * arguments as the provider received them, which did not read as a JSON object (the OpenAI-compatible provider hands
- * them on so). Text that does not parse is a call cut short; text that parses is a whole value that is no object. Any
- * other value is the toolkit's to check.
+ * them on so). Text that does not parse is a call cut short; text that parses, or a pre-parsed non-object value, is a
+ * whole value that is no object. Any plain object is the toolkit's to check.
  */
 export const refusedArguments = (tool: string, params: unknown): Option.Option<ArgumentsRefused> =>
   Predicate.isString(params)
@@ -58,7 +63,9 @@ export const refusedArguments = (tool: string, params: unknown): Option.Option<A
       onNone: () => incompleteArguments(tool, params.length),
       onSome: () => argumentsNotAnObject(tool),
     }))
-    : Option.none()
+    : params === null || Array.isArray(params) || typeof params === "number" || typeof params === "boolean"
+      ? Option.some(argumentsNotAnObject(tool))
+      : Option.none()
 
 /**
  * What a call of a toolkit's tools needs from the program that makes it: every service its tools declare in

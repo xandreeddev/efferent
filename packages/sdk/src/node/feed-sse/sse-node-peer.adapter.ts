@@ -98,11 +98,24 @@ const compressedSink = (response: ServerResponse, encoding: "br" | "gzip"): Resp
   }
 }
 
-/** The headers of a negotiated response: its `content-encoding`, and `accept-encoding` added to the host's `vary`. */
-const codingHeaders = (encoding: SseContentEncoding, headers: Readonly<Record<string, string>>): Record<string, string> => ({
-  vary: Option.match(Option.fromNullishOr(headers["vary"]), { onNone: () => "accept-encoding", onSome: (vary) => `${vary}, accept-encoding` }),
-  ...(encoding === "identity" ? {} : { "content-encoding": encoding }),
-})
+/** Host headers merged with negotiated `content-encoding` and case-insensitive `vary: …, accept-encoding`. */
+const mergedResponseHeaders = (
+  headers: Readonly<Record<string, string>>,
+  acceptEncoding: string | undefined,
+  encoding: SseContentEncoding,
+): Record<string, string> => {
+  if (acceptEncoding === undefined) return { ...SSE_HEADERS, ...headers }
+  const out: Record<string, string> = { ...SSE_HEADERS }
+  let existingVary: string | undefined
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "vary") existingVary = value
+    else out[key] = value
+  }
+  const hasAccept = existingVary !== undefined && existingVary.split(",").some((part) => part.trim().toLowerCase() === "accept-encoding")
+  out["vary"] = existingVary === undefined ? "accept-encoding" : hasAccept ? existingVary : `${existingVary}, accept-encoding`
+  if (encoding !== "identity") out["content-encoding"] = encoding
+  return out
+}
 
 /** Completes once the response has finished sending, or has closed. */
 const settled = (response: ServerResponse) => Effect.callback<void>((resume) => {
@@ -134,34 +147,43 @@ export const sseNodePeer: (response: ServerResponse, options?: SseNodePeerOption
   const headers = options.headers ?? {}
   const timeout = options.writeTimeout ?? "2 seconds"
   const encoding = Option.match(Option.fromNullishOr(options.acceptEncoding), { onNone: (): SseContentEncoding => "identity", onSome: sseContentEncodingOf })
-  // The head and the sink are made once, by the first write or the end, never before; `begun` says whether they were.
-  const begun = yield* Ref.make(false)
+  // The head and the sink are made once, by the first write or the end, never before; `phase` tracks whether a refusal already ended the response.
+  const phase = yield* Ref.make<"Idle" | "Streaming" | "Refused">("Idle")
   const opened = yield* Effect.cached(Effect.sync((): ResponseSink => {
     const sink = encoding === "identity" ? identitySink(response) : compressedSink(response, encoding)
-    const coding = options.acceptEncoding === undefined ? {} : codingHeaders(encoding, headers)
-    response.writeHead(200, { ...SSE_HEADERS, ...headers, ...coding })
+    response.writeHead(200, mergedResponseHeaders(headers, options.acceptEncoding, encoding))
     return sink
-  }).pipe(Effect.tap(() => Ref.set(begun, true))))
+  }).pipe(Effect.tap(() => Ref.set(phase, "Streaming"))))
   const drop = Effect.flatMap(opened, (sink) => Effect.sync(() => { sink.destroy() }))
-  const end = Effect.flatMap(opened, (sink) => Effect.sync(() => { sink.end() })).pipe(
+  const endStream = Effect.flatMap(opened, (sink) => Effect.sync(() => { sink.end() })).pipe(
     Effect.andThen(settled(response)),
     Effect.timeoutOrElse({ duration: timeout, orElse: () => drop }),
   )
+  const end = Effect.flatMap(Ref.get(phase), (now) => now === "Refused" ? Effect.void : endStream)
   return {
-    write: (chunk: string) => Effect.flatMap(opened, (sink) => Effect.callback<void>((resume) => {
-      sink.write(chunk, () => resume(Effect.void))
-    })).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => drop })),
+    write: (chunk: string) => Effect.flatMap(Ref.get(phase), (now) => now === "Refused"
+      ? Effect.void
+      : Effect.flatMap(opened, (sink) => Effect.callback<void>((resume) => {
+        sink.write(chunk, () => resume(Effect.void))
+      })).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => drop }))),
     closed: Effect.callback<void>((resume) => {
       if (gone(response)) return resume(Effect.void)
       return Effect.sync(onLeave(response, () => resume(Effect.void)))
     }),
     end,
     // A response nothing was written to is answered with the status alone, kept by no cache, with the host's headers.
-    refuse: (status: number) => Effect.flatMap(Ref.getAndSet(begun, true), (wrote) => wrote ? end : Effect.sync(() => {
-      response.writeHead(status, { "cache-control": "no-store", ...headers }).end()
-    }).pipe(
-      Effect.andThen(settled(response)),
-      Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.sync(() => { response.destroy() }) }),
-    )),
+    refuse: (status: number) => Effect.flatMap(
+      Ref.modify(phase, (now): readonly ["Idle" | "Streaming" | "Refused", "Idle" | "Streaming" | "Refused"] => [now, now === "Idle" ? "Refused" : now]),
+      (prior) => prior === "Refused"
+        ? Effect.void
+        : prior === "Streaming"
+          ? endStream
+          : Effect.sync(() => {
+            response.writeHead(status, { "cache-control": "no-store", ...headers }).end()
+          }).pipe(
+            Effect.andThen(settled(response)),
+            Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.sync(() => { response.destroy() }) }),
+          ),
+    ),
   }
 })

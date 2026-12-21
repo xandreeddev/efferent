@@ -3,10 +3,11 @@ import { Option, Result } from "effect"
 import { assistantMessage, Seq, SessionId, TurnNumber, userMessage } from "@xandreed/core"
 import type { StoredDraft, StoredEvent } from "@xandreed/core"
 import { estimateTokens } from "../memory/memory.entity.functions.js"
+import { USER_ENTITY } from "./knowledge.entity.js"
 import { knowledgeOf } from "./knowledge.entity.functions.js"
 import type { Knowledge } from "./knowledge.entity.js"
 import {
-  askedOf, checkedKnowledgeOptions, checkedMeaningOptions, keywordScores, knowledgeNote, knowledgeRecalledOf, meaningTexts, recallKnowledge, seedsOf,
+  askedOf, checkedKnowledgeOptions, checkedMeaningOptions, forgottenTexts, keywordScores, knowledgeNote, knowledgeRecalledOf, meaningTexts, recallKnowledge, seedsOf,
 } from "./knowledge-recall.entity.functions.js"
 import { BEFORE_SHOWN, KNOWLEDGE_BY_MEANING, KNOWLEDGE_RECALL, KNOWLEDGE_SHOWN, SKIPPED_SHOWN } from "./knowledge-recall.entity.js"
 import type { Asked, ByMeaning, FoundText, KnowledgeRecallOptions, RecallWeights } from "./knowledge-recall.entity.js"
@@ -395,6 +396,20 @@ describe("the list by meaning", () => {
     expect(checkedMeaningOptions({ floor: 0.6 })).toEqual(Result.succeed({ ...KNOWLEDGE_BY_MEANING, floor: Option.some(0.6) }))
     expect(checkedMeaningOptions({})).toEqual(Result.succeed({ limit: 8, walk: 3, speaker: [], stopWords: [], pool: 50, weights: { seed: 1, words: 0.5, meaning: 1.5 }, floor: Option.none() }))
     expect(checkedMeaningOptions({ pool: 100, weights: { words: 0 } })).toEqual(Result.succeed({ limit: 8, walk: 3, speaker: [], stopWords: [], pool: 100, weights: { seed: 1, words: 0, meaning: 1.5 }, floor: Option.none() }))
+  })
+
+  test("forgottenTexts includes earlier changed versions replaced by a memory ended as asked", () => {
+    const chain = knowledgeOf(journalOf(
+      source("s1", parts(["user", "My phone is 555-0100."])),
+      memory("m1", "The user's phone is 555-0100.", [USER_ENTITY], { from: "s1", quote: "My phone is 555-0100." }),
+      source("s2", parts(["user", "My phone is 555-0199."])),
+      memory("m2", "The user's phone is 555-0199.", [USER_ENTITY], { from: "s2", quote: "My phone is 555-0199." }),
+      ended("m1", "changed", { by: "m2", from: "s2" }),
+      source("s3", parts(["user", "Forget my phone."])),
+      ended("m2", "asked", { from: "s3" }),
+    ))
+    expect(meaningTexts(chain)).toEqual([])
+    expect(forgottenTexts(chain)).toEqual(["The user's phone is 555-0100.", "The user's phone is 555-0199."])
   })
 
   test.each<[string, Parameters<typeof checkedMeaningOptions>[0], string]>([

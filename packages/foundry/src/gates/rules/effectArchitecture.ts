@@ -87,6 +87,17 @@ export const noRuntimeImportsCore: IdiomRule = {
   },
 }
 
+const isEffectFnCall = (expr: ts.Expression): boolean =>
+  ts.isCallExpression(expr) &&
+  ((ts.isPropertyAccessExpression(expr.expression) &&
+    ts.isIdentifier(expr.expression.expression) &&
+    expr.expression.expression.text === "Effect" &&
+    (expr.expression.name.text === "fn" || expr.expression.name.text === "fnUntraced")) ||
+    isEffectFnCall(expr.expression))
+
+const isBehaviorInitializer = (expr: ts.Expression): boolean =>
+  ts.isArrowFunction(expr) || ts.isFunctionExpression(expr) || isEffectFnCall(expr)
+
 export const contractsContainNoBehavior: IdiomRule = {
   id: RuleId.make("architecture/contracts-contain-no-behavior"),
   defaultSeverity: "error",
@@ -101,8 +112,7 @@ export const contractsContainNoBehavior: IdiomRule = {
       }
       if (ts.isVariableStatement(statement) && isExported(statement)) {
         return statement.declarationList.declarations.flatMap((declaration) =>
-          declaration.initializer !== undefined &&
-          (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))
+          declaration.initializer !== undefined && isBehaviorInitializer(declaration.initializer)
             ? [{ node: declaration, message: "exported behavior in a schema contract file" }]
             : [],
         )
@@ -147,7 +157,8 @@ export const layersLiveAtEdges: IdiomRule = {
       if (
         ts.isPropertyAccessExpression(node) &&
         ts.isIdentifier(node.expression) &&
-        node.expression.text === "Layer"
+        node.expression.text === "Layer" &&
+        node.name.text !== "isLayer"
       ) {
         matches.push({ node, message: `Layer.${node.name.text} constructed inside the Effect core` })
       }

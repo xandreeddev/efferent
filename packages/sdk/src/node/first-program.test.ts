@@ -3,13 +3,21 @@
 // here over a fake `fetch` shaped like an OpenAI-compatible stream, in a folder of its own, twice, as two runs of
 // the program would.
 import { describe, expect, test } from "bun:test"
-import { Config, ConfigProvider, Effect, Layer, Schema } from "effect"
+import { Config, ConfigProvider, Duration, Effect, ExecutionPlan, Layer, Schedule, Schema } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { kernel, ModelSpend, modelSpendMemory, Sessions, userMessage } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
-import { callTool, flatMemory, Memory, modelAnswer, recoverTurns, sessions, turnsOf } from "../index.js"
-import { directoryJournal, openAiCompatibleModel } from "./index.js"
+import {
+  autoApprove, callTool, defineSkill, factHandlers, factTools, feed, fileHandlers, fileTools, filesSearch, flatMemory,
+  flatMemoryWith, Memory, modelAnswer, planned, ReadResult, readResult, recoverTurns, retryable, searchHandlers,
+  searchTools, sessions, shellHandlers, shellTools, skills, summaryMemory, turnsOf, withFacts,
+  withOwnedKnowledgeByMeaning,
+} from "../index.js"
+import {
+  anthropicModel, directoryJournal, diskFiles, erasablePostgresJournal, erasableSqliteJournal, openAiCompatibleEmbedder,
+  openAiCompatibleModel, otlpTelemetryFromEnv, postgresPassages, postgresVectors, processShell,
+} from "./index.js"
 import { scratch } from "./testing.js"
 
 // #region first-program
@@ -149,5 +157,121 @@ describe("the documents that show the first program", () => {
     const pending = changelog.slice(start, changelog.indexOf("\n## ", start + 1))
     const fences = fencesOf(pending)
     if (fences.length > 0) expect(fences.includes(await region())).toBe(true)
+  })
+})
+
+/** Typechecked copies of the README's four Setup recipes so they cannot drift from the public API. */
+const readmeSetupRecipes = () => {
+  // --- recipe-1 ---
+// Anthropic Messages with prompt caching, adaptive thinking, and worst-case spend reservation in ModelSpend.
+const claude = Layer.unwrap(Effect.map(Config.Redacted("ANTHROPIC_API_KEY"), (apiKey) =>
+  anthropicModel({
+    model: "claude-sonnet-4-5",
+    apiKey,
+    maxOutputTokens: 4096,
+    effort: "medium", // optional adaptive thinking: "low" | "medium" | "high"
+    spend: {
+      prices: { "claude-sonnet-4-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
+      caps: { total: 1.0 },
+    },
+  })))
+
+// Local Ollama / vLLM endpoint. Mark this unpriced model as uncapped and
+// provide the same ModelSpend ledger to the plan and the embedder.
+const localLlama = openAiCompatibleModel({
+  model: "llama3.2",
+  baseUrl: "http://127.0.0.1:11434/v1",
+  maxOutputTokens: 2048,
+  spend: { prices: {}, uncapped: ["llama3.2"] },
+})
+
+// Remote embeddings charging the same ModelSpend ledger.
+const embedder = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey) =>
+  openAiCompatibleEmbedder({
+    model: "text-embedding-3-small",
+    baseUrl: "https://api.openai.com/v1",
+    apiKey,
+    spend: { prices: { "text-embedding-3-small": { input: 0.02, output: 0 } }, caps: { total: 0.5 } },
+  })))
+
+// Wrap any LanguageModel.streamText(...) with `planned(plan)` before passing it to `modelAnswer`:
+const plan = ExecutionPlan.make(
+  { provide: claude, attempts: 2, schedule: Schedule.exponential("250 millis"), while: retryable },
+  { provide: localLlama },
+)
+void [embedder, planned(plan)]
+  // --- end-recipe-1 ---
+
+  // --- recipe-2 ---
+// Single-writer SQLite file with JournalErasure and SessionIndex (Node 24 node:sqlite and Bun bun:sqlite); run `recoverTurns` once on startup.
+const localStore = erasableSqliteJournal({ path: ".agent/journal.sqlite" })
+
+// Multi-writer Postgres over your Effect `SqlClient` (`@effect/sql-pg`): sequence primary keys fence races,
+// `holdFor` expires abandoned turn claims by Postgres `clock_timestamp()`, and `feed()` streams SSE frames.
+const multiTenantBase = Layer.merge(
+  sessions({ claim: { holdFor: Duration.minutes(2) } }),
+  feed(),
+).pipe(
+  Layer.provideMerge(erasablePostgresJournal({ schema: "efferent" })),
+  Layer.provideMerge(Layer.merge(postgresVectors({ schema: "efferent_vectors" }), postgresPassages({ schema: "efferent_passages" }))),
+  Layer.provideMerge(kernel()),
+)
+void [localStore, multiTenantBase]
+  // --- end-recipe-2 ---
+
+  // --- recipe-3 ---
+// Clip tool results above 400 estimated tokens to a 120-token preview + pointer; let the model page via ReadResult.
+const pointerMemory = withFacts({ limit: 20 })(
+  flatMemoryWith({ pointers: { overTokens: 400, previewTokens: 120 } }),
+)
+const memoryTools = Toolkit.merge(Toolkit.make(ReadResult), factTools)
+const memoryHandlers = Layer.merge(Toolkit.make(ReadResult).toLayer({ readResult }), factHandlers)
+
+// Or bound total conversation tokens with batch summaries + per-owner hybrid knowledge recall:
+const boundedKnowledgeMemory = withOwnedKnowledgeByMeaning({
+  speaker: ["i", "me", "my"],
+  stopWords: ["the", "and", "for", "with"],
+  limit: 8,
+  walk: 4,
+})(summaryMemory({ budgetTokens: 32_000 }))
+void [pointerMemory, memoryTools, memoryHandlers, boundedKnowledgeMemory]
+  // --- end-recipe-3 ---
+
+  // --- recipe-4 ---
+const shellSkill = defineSkill({
+  id: "shell",
+  summary: "Run project checks in a child process.",
+  instructions: "Run short, bounded commands and inspect exit codes.",
+  tools: shellTools,
+})
+
+// Base workspace tools are always offered; `shellTools` unlock only after the model calls `loadSkill({ skill: "shell" })`.
+const codingKit = skills(Toolkit.merge(fileTools, searchTools), shellSkill)
+const workspaceLive = filesSearch().pipe(
+  Layer.provideMerge(diskFiles({ root: "./workspace" })),
+  Layer.provideMerge(processShell({ cwd: "./workspace", env: { PATH: "/usr/bin:/bin" } })),
+)
+
+// Wrap your program with `otlpTelemetryFromEnv()` (`OTEL_EXPORTER_OTLP_ENDPOINT`); call spans carry settled `efferent.model.cost` / `efferent.cost.basis`, while prompts/params stay local unless `content: true`.
+const telemetryLive = otlpTelemetryFromEnv()
+void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
+  // --- end-recipe-4 ---
+}
+void readmeSetupRecipes
+
+describe("the README's setup recipes", () => {
+  const root = `${import.meta.dir}/../../../..`
+  test("quote the four typechecked recipe blocks exactly", async () => {
+    const sourceLines = (await Bun.file(import.meta.path).text()).split("\n")
+    const recipeBody = (n: number) =>
+      sourceLines
+        .slice(sourceLines.indexOf(`  // --- recipe-${n} ---`) + 1, sourceLines.indexOf(`  // --- end-recipe-${n} ---`))
+        .join("\n")
+    const readme = await Bun.file(`${root}/README.md`).text()
+    const setupSection = readme.slice(readme.indexOf("\n## Setup recipes\n"))
+    const bodies = Array.from(setupSection.matchAll(/^```ts\n([\s\S]*?)\n```$/gm), (match) =>
+      (match[1] ?? "").replace(/^(?:import (?:[\s\S]*?)from [^\n]+\n)+\n/, ""),
+    )
+    expect(bodies).toEqual([1, 2, 3, 4].map(recipeBody))
   })
 })

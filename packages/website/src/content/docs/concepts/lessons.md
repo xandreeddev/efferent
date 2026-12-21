@@ -6,7 +6,7 @@ description: Nine architectural lessons from building, auditing, and evolving Ef
 Efferent's current kernel (`@xandreed/core`, `@xandreed/sdk`, and
 `@xandreed/sdk/node`) is the result of building a full 24-package agent harness,
 auditing every failure mode in production and evaluations, and distilling what
-worked into 46 [architectural decision records (ADRs 0001–0051)](/docs/decisions/) and 20
+worked into 47 [architectural decision records (ADRs 0001–0052)](/docs/decisions/) and 20
 [interactive browser lessons](/learn/).
 
 Here are the nine core lessons behind the framework — and where you can run and

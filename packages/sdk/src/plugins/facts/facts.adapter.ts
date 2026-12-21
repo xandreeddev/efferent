@@ -1,8 +1,8 @@
-import { Effect, Layer, Option, Result, Schema } from "effect"
+import { Effect, Layer, Option, Result, Schema, Semaphore } from "effect"
 import { Tool, Toolkit } from "effect/ai"
-import { Sessions } from "@xandreed/core"
-import type { InvalidSession, JournalStorageError, SessionId } from "@xandreed/core"
-import { checkedLimit, factFrom, factsNote, factsOf, factToForget, forgotten, learned, MEMORY_BUSY, nextFactId, relevant } from "../../contracts/facts/facts.entity.functions.js"
+import { readJournal, Sessions } from "@xandreed/core"
+import type { InvalidSession, JournalStorageError, SessionId, UnknownRecord } from "@xandreed/core"
+import { checkedLimit, factFrom, FACTS_VOCABULARY, factsNote, factsOf, factToForget, forgotten, learned, MEMORY_BUSY, nextFactId, relevant } from "../../contracts/facts/facts.entity.functions.js"
 import { FACT_LIMIT, FACTS_OWNER, FORGET_FACT, REMEMBER_FACT, RememberedFact } from "../../contracts/facts/facts.entity.js"
 import type { Fact, FactsOptions } from "../../contracts/facts/facts.entity.js"
 import { memoryAmong, memoryJournal } from "../../contracts/facts/facts.usecase.js"
@@ -10,24 +10,35 @@ import { questionOf } from "../../contracts/memory/memory.entity.functions.js"
 import { Memory } from "../../contracts/memory/memory.port.js"
 import { CurrentTurn } from "../../contracts/turn/current-turn.port.js"
 
+const creationLanes = new WeakMap<object, Semaphore.Semaphore>()
+const laneFor = (sessions: object): Semaphore.Semaphore => {
+  const held = creationLanes.get(sessions)
+  if (held !== undefined) return held
+  const made = Semaphore.makeUnsafe(1)
+  creationLanes.set(sessions, made)
+  return made
+}
+const decodeFacts = readJournal(FACTS_VOCABULARY)
+
 /**
  * The memory session (ADR 0014): the journal that holds an agent's facts. It is the first session, by creation,
- * that the plugin owns; with none in the store, one is created, and the store is listed again, so two programs
- * that each created one before either listed again both write to the first. The kernel assumes one writer per
- * store (ADR 0010): a second program that creates its session after the first listed again, under a clock or an
- * id that sorts it first, leaves what the first wrote meanwhile in a session that is not read. A host on a store
- * that outlives its process recovers this session as it recovers its conversation (`Sessions.recover`): a writer
- * that died inside a `rememberFact` leaves its turn open, and only the host knows that the writer is gone.
+ * that the plugin owns; with none in the store, one is created under a single-process gate, and the store is listed
+ * again, so concurrent conversations in one process create only one session and two programs that each created one
+ * before either listed again both write to the first. A host on a store that outlives its process recovers this
+ * session as it recovers its conversation (`Sessions.recover`): a writer that died inside a `rememberFact` leaves its
+ * turn open, and only the host knows that the writer is gone.
  *
  * @public
  */
-export const memorySession: Effect.Effect<SessionId, InvalidSession | JournalStorageError, Sessions> = Effect.gen(function* () {
-  const sessions = yield* Sessions
-  const found = memoryAmong(yield* sessions.list)
-  if (Option.isSome(found)) return found.value
-  const created = yield* sessions.create({ owner: FACTS_OWNER })
-  return Option.getOrElse(memoryAmong(yield* sessions.list), () => created)
-})
+export const memorySession: Effect.Effect<SessionId, InvalidSession | JournalStorageError, Sessions> = Effect.flatMap(
+  Sessions,
+  (sessions) => laneFor(sessions).withPermits(1)(Effect.gen(function* () {
+    const found = memoryAmong(yield* sessions.list)
+    if (Option.isSome(found)) return found.value
+    const created = yield* sessions.create({ owner: FACTS_OWNER })
+    return Option.getOrElse(memoryAmong(yield* sessions.list), () => created)
+  })),
+)
 
 /**
  * The facts that stand, read from the memory session, for a host that writes a wrapper of its own. With no memory
@@ -35,7 +46,7 @@ export const memorySession: Effect.Effect<SessionId, InvalidSession | JournalSto
  *
  * @public
  */
-export const rememberedFacts: Effect.Effect<ReadonlyArray<Fact>, JournalStorageError, Sessions> = Effect.suspend(() => Effect.map(memoryJournal, factsOf))
+export const rememberedFacts: Effect.Effect<ReadonlyArray<Fact>, JournalStorageError | UnknownRecord, Sessions> = Effect.suspend(() => Effect.map(memoryJournal, factsOf))
 
 /**
  * The tool that remembers a fact across conversations (ADR 0014). It stores the fact in the memory session, a
@@ -91,27 +102,31 @@ const said = (error: string | { readonly _tag: string; readonly reason?: string 
  * @public
  */
 export const factHandlers = factTools.toLayer({
-  rememberFact: ({ fact }) => Effect.gen(function* () {
+  rememberFact: Effect.fn("facts.remember")(function* ({ fact }) {
     const sessions = yield* Sessions
     const caller = yield* CurrentTurn
     const text = yield* Effect.fromResult(factFrom(fact))
     // The id is decided on the journal at the place the fact is stored (ADR 0040): another writer's fact between the
     // read and the write has it decided again, so no two facts share an id.
-    return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) => {
-      const fact = nextFactId(events)
-      return Effect.succeed({ draft: Option.some(learned({ id: fact, text, from: { session: caller.id, turn: caller.turn } })), result: { id: fact } })
-    }), (done) => done.result))
-  }).pipe(Effect.catch(said)),
-  forgetFact: ({ id }) => Effect.gen(function* () {
+    return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) =>
+      Effect.map(Effect.fromResult(decodeFacts(events)), (known) => {
+        const next = nextFactId(known)
+        return { draft: Option.some(learned({ id: next, text, from: { session: caller.id, turn: caller.turn } })), result: { id: next } }
+      })), (done) => done.result))
+  }, Effect.catch(said)),
+  forgetFact: Effect.fn("facts.forget")(function* ({ id }) {
     const sessions = yield* Sessions
     // Read first, so an id no fact has opens no turn; then decided again where the record is stored (ADR 0040), so a
     // fact another writer forgot meanwhile is not forgotten twice.
     yield* Effect.fromResult(factToForget(yield* rememberedFacts, id))
-    return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) => Effect.map(
-      Effect.fromResult(factToForget(factsOf(events), id)),
-      (fact) => ({ draft: Option.some(forgotten(fact.id)), result: `Forgot ${fact.id}: ${fact.text}` }),
+    return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) => Effect.flatMap(
+      Effect.fromResult(decodeFacts(events)),
+      (known) => Effect.map(
+        Effect.fromResult(factToForget(factsOf(known), id)),
+        (fact) => ({ draft: Option.some(forgotten(fact.id)), result: `Forgot ${fact.id}: ${fact.text}` }),
+      ),
     )), (done) => done.result))
-  }).pipe(Effect.catch(said)),
+  }, Effect.catch(said)),
 })
 
 /**
@@ -133,6 +148,7 @@ export const withFacts = (options: FactsOptions) => {
         context: Effect.fnUntraced(function* (session) {
           const context = yield* below.context(session)
           const facts = yield* Effect.provideService(rememberedFacts, Sessions, sessions)
+          if (facts.length === 0) return context
           const chosen = relevant(facts, questionOf(yield* session.journal), limit)
           return chosen.length === 0 ? context : [...context, { role: "user" as const, content: factsNote(chosen) }]
         }),

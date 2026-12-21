@@ -1,7 +1,10 @@
 import { Effect, Option, Result } from "effect"
-import { currentFormat, Sessions } from "@xandreed/core"
-import type { JournalStorageError, SessionHeader, SessionId, StoredEvent } from "@xandreed/core"
+import { currentFormat, readJournal, Sessions } from "@xandreed/core"
+import type { JournalStorageError, SessionHeader, SessionId, StoredEvent, UnknownRecord } from "@xandreed/core"
 import { FACTS_OWNER } from "./facts.entity.js"
+import { FACTS_VOCABULARY } from "./facts.entity.functions.js"
+
+const decodeFacts = readJournal(FACTS_VOCABULARY)
 
 /**
  * The memory session among a store's headers: the first by creation that the plugin owns, that continues no
@@ -18,10 +21,10 @@ export const memoryAmong = (headers: ReadonlyArray<SessionHeader>): Option.Optio
  * The memory session's journal (ADR 0014), or none when there is no memory session: reading stores nothing, and no
  * session is created. What a reader of facts folds (`factsOf`), whichever plugin reads them.
  */
-export const memoryJournal: Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError, Sessions> = Effect.gen(function* () {
+export const memoryJournal: Effect.Effect<ReadonlyArray<StoredEvent>, JournalStorageError | UnknownRecord, Sessions> = Effect.gen(function* () {
   const sessions = yield* Sessions
   return yield* Option.match(memoryAmong(yield* sessions.list), {
     onNone: () => Effect.succeed<ReadonlyArray<StoredEvent>>([]),
-    onSome: (id) => Effect.map(sessions.read(id), (journal) => journal.events),
+    onSome: (id) => Effect.flatMap(sessions.read(id), (journal) => Effect.fromResult(decodeFacts(journal.events))),
   })
 })

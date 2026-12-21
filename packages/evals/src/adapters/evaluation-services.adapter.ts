@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect"
 import { ModelSpend, modelSpendMemory } from "@xandreed/core"
-import type { EvaluationApp } from "../contracts/evaluation-app.contract.js"
+import type { EvaluationApp } from "../contracts/evaluation-app.entity.js"
 import { EvaluationError } from "../domain/identity.entity.js"
 import { EvaluationServices } from "../ports/evaluation-services.port.js"
 import { TrialRecorder } from "../ports/trial-recorder.port.js"

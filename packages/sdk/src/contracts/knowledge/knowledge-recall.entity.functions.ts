@@ -115,15 +115,34 @@ export const meaningKey = (model: string, text: string): Result.Result<VectorKey
   })
 
 /**
- * The texts of the memories a person asked to forget (ended `asked`) that no memory recall may still rank holds
- * (`meaningTexts`), each once (ADR 0049): their vectors are what a store keeps of what was forgotten, which a host that
- * recalls by meaning drops. Pure.
+ * The texts of the memories a person asked to forget (ended `asked`), including any earlier `changed` versions they
+ * replaced, that no memory recall may still rank holds (`meaningTexts`), each once (ADR 0049): their vectors are what a
+ * store keeps of what was forgotten, which a host that recalls by meaning drops. Pure.
  *
  * @public
  */
 export const forgottenTexts = (knowledge: Knowledge): ReadonlyArray<string> => {
-  const ranked = new Set(meaningTexts(knowledge))
-  return [...new Set(knowledge.memories.filter((one) => Option.exists(one.ended, (end) => end.why === "asked") && !ranked.has(one.text)).map((one) => one.text))]
+  const { candidates, previous } = candidatesOf(knowledge)
+  const ranked = new Set(candidates.map((memory) => memory.text))
+  const forgottenIds = new Set<MemoryId>()
+  const queue: Array<MemoryId> = []
+  for (const memory of knowledge.memories) {
+    if (Option.exists(memory.ended, (end) => end.why === "asked")) {
+      forgottenIds.add(memory.id)
+      queue.push(memory.id)
+    }
+  }
+  while (queue.length > 0) {
+    const current = queue.shift()
+    if (current === undefined) continue
+    for (const { memory } of previous.get(current) ?? []) {
+      if (!forgottenIds.has(memory.id)) {
+        forgottenIds.add(memory.id)
+        queue.push(memory.id)
+      }
+    }
+  }
+  return [...new Set(knowledge.memories.filter((one) => forgottenIds.has(one.id) && !ranked.has(one.text)).map((one) => one.text))]
 }
 
 const vectorKey = Schema.decodeUnknownResult(VectorKey)
@@ -193,6 +212,9 @@ const meets = (a: string, b: string): boolean => a === b || (a.length >= 4 && b.
 /** A text's words for the keyword ranking: folded, more than one character, and none of the stop words. */
 const termsOf = (text: string, stop: ReadonlySet<string>): ReadonlyArray<string> => folded(text).split(" ").filter((word) => word.length > 1 && !stop.has(word))
 
+/** Two words that meet share either the whole word (under 4 characters) or their first 4 characters. */
+const meetBucket = (word: string): string => (word.length < 4 ? word : word.slice(0, 4))
+
 /**
  * Each memory's BM25 score for a text's words, in the order given (ADR 0023): the kernel's own, over those memories'
  * sentences alone, with `k1` 1.2 and `b` 0.75. A word is folded, more than one character, and none of the host's stop
@@ -205,21 +227,45 @@ const termsOf = (text: string, stop: ReadonlySet<string>): ReadonlyArray<string>
  */
 export const keywordScores = (memories: ReadonlyArray<KnownMemory>, text: string, stopWords: ReadonlyArray<string>): ReadonlyArray<ScoredMemory> => {
   const stop = new Set(stopWords.map(folded))
-  const docs = memories.map((memory) => termsOf(memory.text, stop))
-  const mean = docs.length === 0 ? 0 : docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length
   const asked = [...new Set(termsOf(text, stop))]
-  // A word of the text counts in a sentence where a word meets it, and a sentence holds it when one does.
-  const df = new Map<string, number>(asked.map((term) => [term, docs.filter((doc) => doc.some((word) => meets(word, term))).length]))
+  if (memories.length === 0 || asked.length === 0) return memories.map((memory) => ({ memory, score: 0, terms: [] }))
+  const docs = memories.map((memory) => termsOf(memory.text, stop))
+  const mean = docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length
+  const askedKeys = asked.map(meetBucket)
+  const df = new Array<number>(asked.length).fill(0)
+  const hitsPerDoc = docs.map((doc) => {
+    const buckets = new Map<string, Array<string>>()
+    for (const word of doc) {
+      const key = meetBucket(word)
+      const list = buckets.get(key)
+      if (list === undefined) buckets.set(key, [word])
+      else list.push(word)
+    }
+    const hits: Array<readonly [number, number]> = []
+    for (let i = 0; i < asked.length; i += 1) {
+      const term = asked[i]!
+      const candidates = buckets.get(askedKeys[i]!)
+      if (candidates === undefined) continue
+      let tf = 0
+      for (const word of candidates) if (meets(word, term)) tf += 1
+      if (tf > 0) {
+        df[i] = (df[i] ?? 0) + 1
+        hits.push([i, tf])
+      }
+    }
+    return hits
+  })
   return memories.map((memory, at) => {
     const doc = docs[at] ?? []
+    const hits = hitsPerDoc[at] ?? []
     let score = 0
     const terms: Array<string> = []
-    for (const term of asked) {
-      const tf = doc.filter((word) => meets(word, term)).length
-      if (tf === 0) continue
-      const n = df.get(term) ?? 0
+    const norm = K1 * (1 - B + B * (mean === 0 ? 1 : doc.length / mean))
+    for (const [termIndex, tf] of hits) {
+      const term = asked[termIndex]!
+      const n = df[termIndex] ?? 0
       const idf = Math.log(1 + (docs.length - n + 0.5) / (n + 0.5))
-      score += idf * (tf * (K1 + 1)) / (tf + K1 * (1 - B + B * (mean === 0 ? 1 : doc.length / mean)))
+      score += idf * (tf * (K1 + 1)) / (tf + norm)
       terms.push(term)
     }
     return { memory, score, terms }

@@ -26,12 +26,12 @@ export {
   type GradingSelection,
   type ProjectionRegistration,
   type RunnableRegistration,
-} from "./contracts/evaluation-app.contract.js"
+} from "./contracts/evaluation-app.entity.js"
 export {
   defineEvaluationApp,
   evaluationAppViolations,
   parseEvaluationApp,
-} from "./contracts/evaluation-app.contract.functions.js"
+} from "./contracts/evaluation-app.entity.functions.js"
 export { defineRunnable } from "./adapters/runnable.adapter.js"
 export { defineGraderCalibration } from "./adapters/grader-calibration.adapter.js"
 export { graderFromEvaluator } from "./adapters/evaluator-grader.adapter.js"
@@ -65,11 +65,11 @@ export type {
   Dataset,
   DatasetCase
 } from "./assessment.usecase.js"
-export { mean, percentile, standardDeviation, wilsonInterval } from "./stats.js"
-export { rankingMetrics } from "./graders/retrieval/ranking.functions.js"
-export { contextualPrecision } from "./graders/retrieval/contextual-precision.functions.js"
-export { contextualRecall } from "./graders/retrieval/contextual-recall.functions.js"
-export { contextualRelevancy } from "./graders/retrieval/contextual-relevancy.functions.js"
+export { mean, percentile, standardDeviation, wilsonInterval } from "./stats.entity.functions.js"
+export { rankingMetrics } from "./graders/retrieval/ranking.entity.functions.js"
+export { contextualPrecision } from "./graders/retrieval/contextual-precision.entity.functions.js"
+export { contextualRecall } from "./graders/retrieval/contextual-recall.entity.functions.js"
+export { contextualRelevancy } from "./graders/retrieval/contextual-relevancy.entity.functions.js"
 export { ReviewBundle, ReviewItem } from "./domain/review.entity.js"
 export { approveReviews, reviewBundle } from "./domain/review.entity.functions.js"
 export {
@@ -99,7 +99,7 @@ export {
 } from "./assessment.entity.functions.js"
 export { fingerprint as evaluationFingerprint } from "./domain/grading-context.entity.functions.js"
 export { isolatedServices } from "./adapters/isolated-services.adapter.js"
-export { argValue, csv, hasFlag, positiveAmount, positiveInt } from "./cli.functions.js"
+export { argValue, csv, hasFlag, positiveAmount, positiveInt } from "./cli.adapter.js"
 export {
   SemanticAnswer,
   SemanticAnswers,
@@ -110,7 +110,7 @@ export {
 } from "./semantic.entity.js"
 export { semanticResponseSchema, validateSemanticAnswers, validateSemanticInput } from "./semantic.entity.functions.js"
 export { SemanticJudge } from "./ports/semantic-judge.port.js"
-export { semanticEvaluator } from "./evaluators/semantic.js"
+export { semanticEvaluator } from "./evaluators/semantic.usecase.js"
 export { makeSemanticLlmJudge, SemanticLlmLive, type SemanticLlmOptions } from "./adapters/semantic-llm.adapter.js"
 export { makeSemanticJevJudge, SemanticJevLive, type SemanticJevOptions } from "./adapters/semantic-jev.adapter.js"
 export { ExportedScore } from "./evaluation-score.entity.js"

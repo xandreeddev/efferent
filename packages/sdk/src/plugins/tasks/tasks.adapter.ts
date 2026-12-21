@@ -53,6 +53,9 @@ export const tasks = <E, R>(run: TaskRun<E, R>, options: TasksOptions = {}): Lay
     const services = yield* Effect.context<R>()
     const scope = yield* Effect.scope
     const limit = options.running ?? DEFAULT_RUNNING
+    if (!Number.isInteger(limit) || limit < 1) {
+      return yield* Effect.die(new Error(`tasks: running must be a positive integer, got ${String(limit)}`))
+    }
     const state = yield* Ref.make<Running>({ started: 0, tasks: new Map() })
     const without = (task: TaskId) => (held: Running): Running => ({ ...held, tasks: new Map([...held.tasks].filter(([id]) => id !== task)) })
 
@@ -86,10 +89,13 @@ export const tasks = <E, R>(run: TaskRun<E, R>, options: TasksOptions = {}): Lay
         })
         return { task, session }
       }))),
-      cancel: (parent, task) => Effect.flatMap(Ref.get(state), (held) => {
+      cancel: Effect.fn("tasks.cancel")(function* (parent, task) {
+        const held = yield* Ref.get(state)
         const entry = held.tasks.get(task)
         // A session cancels only the tasks it started.
-        return entry === undefined || entry.parent !== parent || Option.isNone(entry.fiber) ? Effect.succeed(false) : Effect.as(Fiber.interrupt(entry.fiber.value), true)
+        return entry === undefined || entry.parent !== parent || Option.isNone(entry.fiber)
+          ? false
+          : yield* Effect.as(Fiber.interrupt(entry.fiber.value), true)
       }),
     })
   }))

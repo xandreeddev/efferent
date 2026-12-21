@@ -321,12 +321,14 @@ const freshRun = (base: string, started: number) => Effect.gen(function* () {
   return yield* attempt.pipe(Effect.retry({ times: RUN_TRIES - 1 }))
 })
 
-/** A turn, a finder's or a check's, that could not run at all (its folder not made, a defect), as its result: `Failed`, in its failure's words, logged. */
+/** A turn, a finder's or a check's, that could not run at all (its folder not made, a defect), as its result: `Failed`, in its failure's words, logged; an interrupt stops the review at once. */
 const couldNotRun = (stage: ReviewStage) => (cause: Cause.Cause<unknown>) =>
-  Effect.logWarning("a review turn could not run", cause).pipe(Effect.as<TurnResult>({
-    stage,
-    session: Option.none(),
-    ended: { _tag: "Failed", message: clipTo(Cause.prettyErrors(cause).map((error) => error.message).join("; ") || "it could not run", 300) },
-    calls: [],
-    opened: [],
-  }))
+  Cause.hasInterruptsOnly(cause)
+    ? Effect.interrupt
+    : Effect.logWarning("a review turn could not run", cause).pipe(Effect.as<TurnResult>({
+        stage,
+        session: Option.none(),
+        ended: { _tag: "Failed", message: clipTo(Cause.prettyErrors(cause).map((error) => error.message).join("; ") || "it could not run", 300) },
+        calls: [],
+        opened: [],
+      }))

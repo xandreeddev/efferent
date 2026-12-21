@@ -35,12 +35,14 @@ describe("directoryLogs", () => {
     expect([first, Exit.isFailure(again)]).toEqual([Exit.succeed(join(root, "9", "sha", "run-a")), true])
   })
 
-  test("a name that leads out of the folder, an absolute name or a folder that is not absolute is refused, nothing written", async () => {
-    for (const [folder, name] of [[root, "../escaped.log"], [root, "/tmp/absolute.log"], ["relative", "a.log"]] as const) {
+  test("a name that leads out of the folder, an absolute name or a folder that is not absolute is refused, nothing written; a dot-prefixed file inside stays allowed", async () => {
+    for (const [folder, name] of [[root, "../escaped.log"], [root, ".."], [root, "/tmp/absolute.log"], ["relative", "a.log"]] as const) {
       const exit = await keep(folder, name, "x")
       const reason = Exit.isFailure(exit) ? exit.cause.reasons[0] : undefined
       expect(reason?._tag === "Fail" && reason.error._tag).toBe("LogsUnavailable")
     }
     expect(existsSync(join(root, "..", "escaped.log"))).toBe(false)
+    const dotPrefixed = await keep(root, "..hidden.log", "kept\n")
+    expect(dotPrefixed).toEqual(Exit.succeed(join(root, "..hidden.log")))
   })
 })

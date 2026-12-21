@@ -41,6 +41,15 @@ const at = (events: ReadonlyArray<StoredEvent>, place: number): StoredEvent => e
 /** An event no store holds, for a redaction refused before it is compared. */
 const neverStored: StoredEvent = { seq: Seq.make(1), at: 0, turn, ...stored(noted, { n: 0 }) }
 
+const sameRevision = (
+  left: { readonly revision?: { readonly source: unknown; readonly version: number } },
+  right: { readonly revision?: { readonly source: unknown; readonly version: number } },
+): boolean =>
+  left.revision !== undefined
+  && right.revision !== undefined
+  && left.revision.source === right.revision.source
+  && left.revision.version === right.revision.version
+
 const checks: ReadonlyArray<readonly [string, string, (subject: { readonly storage: StorageShape; readonly erasure: ErasureShape }) => Effect.Effect<void, ConformanceFailure>]> = [
   ["erase", "an erased session is gone from read and list, and the others are as they were", ({ storage, erasure }) => Effect.gen(function* () {
     const erased = yield* filled(storage, "kit-erased")
@@ -63,21 +72,24 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
   }).pipe(unexpected("erase-missing"))],
   ["erase-again", "a session created under an erased id starts again, with none of the erased events", ({ storage, erasure }) => Effect.gen(function* () {
     const id = yield* filled(storage, "kit-again")
+    const before = yield* storage.read(id, undefined, { checkpoint: true })
     yield* erasure.erase(id)
     yield* storage.create(headerOf("kit-again", 2))
-    const read = yield* storage.read(id)
+    const read = yield* storage.read(id, undefined, { checkpoint: true })
     yield* expect("erase-again", read.events.length === 0 && read.header.createdAt === 2, `the session created again reads ${show(read)}`)
+    yield* expect("erase-again", !sameRevision(before, read), "the session created again kept the checkpoint revision of the erased session")
     const appended = yield* storage.append(id, Seq.make(0), turn, stored(noted, { n: 1 }))
     yield* expect("erase-again", appended.seq === 1, `the first append to the session created again was stored at ${appended.seq}`)
   }).pipe(unexpected("erase-again"))],
   ["redact", "each redacted event is its draft at its place, with its turn and time; the others, and the next append, are as they were", ({ storage, erasure }) => Effect.gen(function* () {
     const id = yield* filled(storage, "kit-redacted")
-    const before = yield* storage.read(id)
+    const before = yield* storage.read(id, undefined, { checkpoint: true })
     yield* erasure.redact(id, [
+      { place: Seq.make(1), was: at(before.events, 1), draft: stored(noted, { n: "overwritten" }) },
       { place: Seq.make(2), was: at(before.events, 2), draft: stored(stub, { erased: true }) },
       { place: Seq.make(1), was: at(before.events, 1), draft: stored(noted, { n: "one, rewritten" }) },
     ])
-    const after = yield* storage.read(id)
+    const after = yield* storage.read(id, undefined, { checkpoint: true })
     yield* expect("redact", show(names(after.events)) === show(["1:plugin.kit.erasure-noted", "2:plugin.kit.erasure-stub", "3:plugin.kit.erasure-noted"]), `after a redaction of places 1 and 2 the journal reads ${show(names(after.events))}`)
     const [one, two, three] = after.events
     const [oneBefore, twoBefore, threeBefore] = before.events
@@ -88,6 +100,7 @@ const checks: ReadonlyArray<readonly [string, string, (subject: { readonly stora
       `the redacted event reads ${show(two)}: not the stub at the event's place, turn and time`)
     yield* expect("redact", !show(after).includes("secret"), "the journal still holds the words of the redacted event")
     yield* expect("redact", show(after.header) === show(before.header), "the header changed")
+    yield* expect("redact", !sameRevision(before, after), "a redacted journal kept the checkpoint revision it had before the redaction")
     const appended = yield* storage.append(id, Seq.make(3), turn, stored(noted, { n: 4 }))
     yield* expect("redact", appended.seq === 4, `the append after the redaction was stored at ${appended.seq}`)
   }).pipe(unexpected("redact"))],

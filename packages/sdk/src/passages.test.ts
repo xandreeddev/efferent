@@ -53,9 +53,12 @@ describe("a document's passages", () => {
     expect<unknown>(kept.found.map((one) => one.text)).toEqual(["The boiler is serviced every October."])
   })
 
-  test("a blank query finds nothing, and asks the embedder nothing", async () => {
+  test("a blank query finds nothing, and asks the embedder nothing; an embedder returning no vector for a query dies", async () => {
     const found = await Effect.runPromise(findPassages(ana, "  ").pipe(Effect.provide(stack), Effect.orDie))
     expect(found).toEqual({ found: [], skipped: Option.none() })
+    const broken = Layer.succeed(Embedder, Embedder.of({ model: "broken", embed: () => Effect.succeed([]) }))
+    const exit = await Effect.runPromise(Effect.exit(findPassages(ana, "key").pipe(Effect.provide(Layer.merge(broken, inMemoryPassages())))))
+    expect(Exit.isFailure(exit)).toBe(true)
   })
 
   test("the owner's passages erased while a document is embedded: its put is refused, and nothing of it is put back", async () => {

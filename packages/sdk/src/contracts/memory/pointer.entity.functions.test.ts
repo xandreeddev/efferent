@@ -71,6 +71,7 @@ describe("a long result sent as a pointer", () => {
     expect(() => pointed({ overTokens: 100, previewTokens: 0 })).toThrow("at least one token each")
     expect(() => pointed({ overTokens: 100, previewTokens: Number.POSITIVE_INFINITY })).toThrow("at least one token each")
     expect(() => pointed({ overTokens: 20, previewTokens: 100 })).toThrow("a preview of 100 tokens is not shorter than the results it stands for, those over 20 tokens: give pointers a previewTokens below overTokens")
+    expect(() => pointed({ overTokens: 100.5, previewTokens: 100 })).toThrow("not shorter than the results it stands for")
     // Untyped code that leaves a number out is refused the same way.
     expect(() => pointed({ overTokens: 100 } as never)).toThrow("at least one token each")
   })
@@ -138,5 +139,8 @@ describe("reading on from a pointer", () => {
     const empty = journalOf([toolResult({ id: "c1", name: "lookup" }, "")])
     expect(Result.getOrThrow(pageOf(empty, 1, 0, 100))).toEqual({ text: "", from: 0, to: 0, total: 0 })
     expect(pageOf(empty, 1, 3, 100)).toEqual(Result.fail(pastTheEnd(1, 0)))
+    // A start landing inside the trailing surrogate pair of a result moves past it to the end, and is refused as past the end.
+    const trailingEmoji = journalOf([toolResult({ id: "c1", name: "lookup" }, "a🌊")])
+    expect(pageOf(trailingEmoji, 1, 2, 10)).toEqual(Result.fail(pastTheEnd(1, 3)))
   })
 })

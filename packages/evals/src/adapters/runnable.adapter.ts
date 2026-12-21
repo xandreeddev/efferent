@@ -1,6 +1,6 @@
 import { Cause, Effect, Exit, Layer, Schema } from "effect"
 import type { Context } from "effect"
-import type { RunnableRegistration } from "../contracts/evaluation-app.contract.js"
+import type { RunnableRegistration } from "../contracts/evaluation-app.entity.js"
 import type { RunnableExecution } from "../ports/runnable-execution.port.js"
 import type { EvaluationEnvironment } from "../ports/evaluation-environment.port.js"
 import { TrialExecution } from "../ports/trial-execution.port.js"

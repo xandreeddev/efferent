@@ -58,6 +58,10 @@ export const findPassages = Effect.fn("passages.find")(function* (owner: OwnerId
     const words = yield* store.matching(owner, query, search).pipe(Effect.catchTags(unavailable))
     return { found: fusedPassages([], words, checked.limit), skipped: Option.some(embedded.failure.message) } satisfies FoundPassages
   }
-  const { meaning, words } = yield* store.hybrid(owner, embedder.model, embedded.success[0] ?? [], query, search).pipe(Effect.catchTags(unavailable))
+  const queryVector = embedded.success[0]
+  if (embedded.success.length !== 1 || queryVector === undefined) {
+    return yield* Effect.die(new Error(`the embedder gave ${embedded.success.length} vectors for 1 query`))
+  }
+  const { meaning, words } = yield* store.hybrid(owner, embedder.model, queryVector, query, search).pipe(Effect.catchTags(unavailable))
   return { found: fusedPassages(meaning, words, checked.limit), skipped: Option.none<string>() } satisfies FoundPassages
 })

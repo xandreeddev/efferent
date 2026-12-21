@@ -1,5 +1,5 @@
 import { Result } from "effect"
-import type { EvaluationApp } from "../contracts/evaluation-app.contract.js"
+import type { EvaluationApp } from "../contracts/evaluation-app.entity.js"
 import { EvaluationError } from "../domain/identity.entity.js"
 import type { Suite } from "../domain/suite.entity.js"
 import type { Trial } from "../domain/trial.entity.js"

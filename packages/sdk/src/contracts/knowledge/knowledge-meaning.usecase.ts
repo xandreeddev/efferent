@@ -88,9 +88,36 @@ export const ownedMeaningEpoch = Effect.fnUntraced(function* (
   const first = yield* read
   const keys = yield* Effect.orDie(Effect.fromResult(Result.all(forgottenTexts(knowledgeOf(first.events)).map((text) => meaningKey(model, text)))))
   const kept = keys.length === 0 ? [] : yield* spaces.space(name, first.at).has(keys).pipe(Effect.orDie)
-  const { at, events } = kept.length === 0 ? first : yield* Effect.andThen(spaces.drop(name).pipe(Effect.orDie), read)
+  const { at, events } = kept.length === 0
+    ? first
+    : yield* spaces.drop(name).pipe(
+      Effect.andThen(read),
+      Effect.catchTags({
+        VectorsUnavailable: Effect.die,
+        ErasureRefused: (refused) => Effect.as(
+          Effect.logWarning(`forgotten vectors in ${name} could not be dropped during recall (${refused.message}); search stays restricted to standing candidates`),
+          first,
+        ),
+      }),
+    )
   return { events, store: spaces.space(name, at), epoch: `${name} ${at} ${tombstonesIn(events)}`, epochNow: epochOf }
 })
+
+/** An empty recall carrying `checked`'s weights and `model`'s meaning metadata when concurrent erasures exhausted every attempt. */
+export const exhaustedMeaningRecall = (asked: Asked, checked: MeaningRecallOptions, model: string): KnowledgeRecall =>
+  recallKnowledge(
+    knowledgeOf([]),
+    asked,
+    checked,
+    Option.some({
+      model,
+      pool: checked.pool,
+      weights: checked.weights,
+      floor: checked.floor,
+      skipped: checked.weights.meaning > 0 ? Option.some("concurrent erasures moved the knowledge epoch on every recall attempt") : Option.none(),
+      found: [],
+    }),
+  )
 
 const embedQuery = (embedder: EmbedderShape, last: string): Effect.Effect<Vector, EmbedFailed> =>
   Effect.flatMap(embedder.embed([last], "query"), (vectors) => {
@@ -140,7 +167,8 @@ export const recallByMeaningFrom = Effect.fnUntraced(function* (
     const currentAsked = yield* asked()
     const texts = meaningTexts(knowledge)
     const none: { readonly found: ReadonlyArray<FoundText>; readonly skipped: Option.Option<string> } = { found: [], skipped: Option.none() }
-    const ranked = checked.weights.meaning > 0 && currentAsked.last.trim().length > 0 && texts.length > 0
+    const willEmbed = checked.weights.meaning > 0 && currentAsked.last.trim().length > 0 && texts.length > 0
+    const ranked = willEmbed
       ? yield* nearest(store, texts, currentAsked.last, epoch, epochNow).pipe(
         Effect.map((found) => Option.some({ found, skipped: Option.none<string>() })),
         Effect.catchTag("EmbedFailed", (failed) => Effect.as(
@@ -152,7 +180,7 @@ export const recallByMeaningFrom = Effect.fnUntraced(function* (
         Effect.catchTag("VectorsRefused", (refused) => (refused.reason === "erased" ? Effect.succeed(Option.none()) : Effect.fail(refused))),
       )
       : Option.some(none)
-    if (Option.isNone(ranked) || (yield* epochNow) !== epoch) return Option.none()
+    if (Option.isNone(ranked) || (willEmbed && (yield* epochNow) !== epoch)) return Option.none()
     return Option.some(recallKnowledge(knowledge, currentAsked, checked, Option.some({ model, pool: checked.pool, weights: checked.weights, floor: checked.floor, ...ranked.value })))
   })
 
@@ -189,7 +217,7 @@ export const recallKnowledgeByMeaning = Effect.fn("knowledge.recall_by_meaning")
   const store = yield* VectorStore
   const { checked, model } = yield* checkedInputs("recallKnowledgeByMeaning", options, embedder.model)
   const recalled = yield* recallByMeaningFrom(checked, () => Effect.succeed(asked), embedder, model, sharedMeaningEpoch(sessions, store))
-  return Option.getOrElse(recalled, () => recallKnowledge(knowledgeOf([]), asked, checked))
+  return Option.getOrElse(recalled, () => exhaustedMeaningRecall(asked, checked, model))
 })
 
 /**
@@ -212,5 +240,5 @@ export const recallOwnedKnowledgeByMeaning = Effect.fn("knowledge.recall_owned_b
   const spaces = yield* VectorSpaces
   const { checked, model } = yield* checkedInputs("recallOwnedKnowledgeByMeaning", options, embedder.model)
   const recalled = yield* recallByMeaningFrom(checked, () => Effect.succeed(asked), embedder, model, ownedMeaningEpoch(sessions, spaces, owner, model))
-  return Option.getOrElse(recalled, () => recallKnowledge(knowledgeOf([]), asked, checked))
+  return Option.getOrElse(recalled, () => exhaustedMeaningRecall(asked, checked, model))
 })

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Option } from "effect"
-import { rankingMetrics } from "./ranking.functions.js"
+import { rankingMetrics } from "./ranking.entity.functions.js"
 
 test("observations cannot credit missing hits, unlabelled anchors or invalid grades", () => {
   for (const metrics of [

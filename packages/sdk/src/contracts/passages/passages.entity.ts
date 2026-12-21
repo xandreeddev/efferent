@@ -125,7 +125,7 @@ export class PassagesUnavailable extends Schema.TaggedError<PassagesUnavailable>
 }) {}
 
 /**
- * How a text is cut into passages (`passagesOf`): at most `size` characters each (1,000; 1 to `PASSAGE_LIMIT`), each
+ * How a text is cut into passages (`passagesOf`): at most `size` characters each (1,000; 2 to `PASSAGE_LIMIT`), each
  * starting `overlap` characters before the end of the one before (100; less than `size`).
  *
  * @public

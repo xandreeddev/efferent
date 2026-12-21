@@ -95,4 +95,9 @@ test("review desk runs real offline turns, refuses live or malformed requests, a
     } })
     const clean = await review.post(cookie, { revision: changed.revision, _tag: "Diff", diff: patch("test('two', sum)") })
     expect(await clean.json()).toMatchObject({ report: { findings: [], risk: "unknown" } })
+    // A stale duplicate cookie before the live one still resolves the active session.
+    const cookieName = cookie.split("=")[0]!
+    const withStaleFirst = await review.get(`${cookieName}=stale-token; ${cookie}`)
+    expect(withStaleFirst.status).toBe(200)
+    expect(withStaleFirst.headers.get("set-cookie")).toBeNull()
   }))

@@ -93,6 +93,17 @@ describe("the erasure kit", () => {
       forgiving: await failedChecks(journalErasureConformance(careless(({ erasure }) => Effect.succeed({
         erasure: { redact: (id, changes) => erasure.redact(id, changes).pipe(Effect.catchIf((error) => error.reason === "SessionMissing", () => Effect.void)) },
       })))),
+      // Hands back one unchanging checkpoint revision across an erase or a redaction.
+      staleRevision: await failedChecks(journalErasureConformance(careless(({ storage }) => {
+        const source = {}
+        return Effect.succeed({
+          storage: {
+            ...storage,
+            read: (id, from, options) => Effect.map(storage.read(id, from, options), (read) =>
+              options?.checkpoint ? { ...read, revision: { source, version: 0 } } : read),
+          },
+        })
+      }))),
     }
     expect(failed).toEqual({
       everything: ["erase"],
@@ -102,6 +113,7 @@ describe("the erasure kit", () => {
       partial: ["redact-whole"],
       blind: ["redact-changed"],
       forgiving: ["redact-missing"],
+      staleRevision: ["erase-again", "redact"],
     })
   })
 })

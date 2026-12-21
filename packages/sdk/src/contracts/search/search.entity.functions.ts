@@ -1,4 +1,4 @@
-import { Result } from "effect"
+import { Match, Result } from "effect"
 import type { FilePath } from "../files/files.entity.js"
 import { LINE_BEFORE, LINE_SHOWN, PATTERN_LIMIT, PatternInvalid, SEARCH_FILES } from "./search.entity.js"
 import type { PatternProblem, SearchMatch, SearchQuery } from "./search.entity.js"
@@ -60,6 +60,7 @@ export const repeatsChoice = (source: string): boolean => {
     } else if (token === ")") {
       const inner = open.pop() ?? false
       if (open.length === 0) open.push(false)
+      if (inner) open[open.length - 1] = true
       closedHolds = inner
     } else if (token === "|") {
       open[open.length - 1] = true
@@ -75,18 +76,103 @@ export const repeatsChoice = (source: string): boolean => {
   return false
 }
 
-/** A glob's text as a regular expression's: `**` across folders, `*` and `?` within a name, every other character as it is. */
-const globSource = (glob: string): string => {
-  let source = ""
+type GlobToken =
+  | { readonly _tag: "AnyFolders" }
+  | { readonly _tag: "AnyPath" }
+  | { readonly _tag: "AnyName" }
+  | { readonly _tag: "OneName" }
+  | { readonly _tag: "Literal"; readonly char: string }
+
+/** A glob's tokens, with adjacent idempotent wildcards collapsed so repeated `**\/` or `*` cannot multiply states. */
+const globTokens = (glob: string): ReadonlyArray<GlobToken> => {
+  const tokens: Array<GlobToken> = []
+  const push = (token: GlobToken) => {
+    const previous = tokens.at(-1)
+    if (
+      previous !== undefined
+      && previous._tag === token._tag
+      && (token._tag === "AnyFolders" || token._tag === "AnyPath" || token._tag === "AnyName")
+    ) {
+      return
+    }
+    tokens.push(token)
+  }
   for (let at = 0; at < glob.length; at += 1) {
     const char = glob[at] ?? ""
-    if (glob.startsWith("**/", at)) { source += "(?:[^/]*/)*"; at += 2 }
-    else if (glob.startsWith("**", at)) { source += ".*"; at += 1 }
-    else if (char === "*") source += "[^/]*"
-    else if (char === "?") source += "[^/]"
-    else source += char.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    if (glob.startsWith("**/", at)) { push({ _tag: "AnyFolders" }); at += 2 }
+    else if (glob.startsWith("**", at)) { push({ _tag: "AnyPath" }); at += 1 }
+    else if (char === "*") push({ _tag: "AnyName" })
+    else if (char === "?") push({ _tag: "OneName" })
+    else push({ _tag: "Literal", char })
   }
-  return source
+  return tokens
+}
+
+/** Match `tokens` against `target` by dynamic programming in `O(|tokens| * |target|)` time, with no backtracking. */
+const matchesGlob = (tokens: ReadonlyArray<GlobToken>, target: string): boolean => {
+  const length = target.length
+  let reach = new Uint8Array(length + 1)
+  reach[0] = 1
+  for (const token of tokens) {
+    const next = new Uint8Array(length + 1)
+    let any = false
+    Match.valueTags(token, {
+      Literal: ({ char }) => {
+        for (let at = 0; at < length; at += 1) {
+          if (reach[at] === 1 && target[at] === char) {
+            next[at + 1] = 1
+            any = true
+          }
+        }
+      },
+      OneName: () => {
+        for (let at = 0; at < length; at += 1) {
+          if (reach[at] === 1 && target[at] !== "/") {
+            next[at + 1] = 1
+            any = true
+          }
+        }
+      },
+      AnyName: () => {
+        if (reach[0] === 1) {
+          next[0] = 1
+          any = true
+        }
+        for (let at = 0; at < length; at += 1) {
+          if (reach[at + 1] === 1 || (next[at] === 1 && target[at] !== "/")) {
+            next[at + 1] = 1
+            any = true
+          }
+        }
+      },
+      AnyPath: () => {
+        let seen = false
+        for (let at = 0; at <= length; at += 1) {
+          if (reach[at] === 1) seen = true
+          if (seen) {
+            next[at] = 1
+            any = true
+          }
+        }
+      },
+      AnyFolders: () => {
+        let first = length + 1
+        for (let at = 0; at <= length; at += 1) {
+          if (reach[at] === 1) {
+            if (at < first) first = at
+            next[at] = 1
+            any = true
+          } else if (at > first && target[at - 1] === "/") {
+            next[at] = 1
+            any = true
+          }
+        }
+      },
+    })
+    if (!any) return false
+    reach = next
+  }
+  return reach[length] === 1
 }
 
 /**
@@ -96,8 +182,8 @@ const globSource = (glob: string): string => {
 export const globOf = (glob: string | undefined): Result.Result<(path: FilePath) => boolean, PatternInvalid> => {
   if (glob === undefined || glob.length === 0) return Result.succeed(() => true)
   if (glob.length > PATTERN_LIMIT) return Result.fail(refused("glob", "TooLong", glob, `the glob is ${glob.length} characters long, more than ${PATTERN_LIMIT}`))
-  const whole = new RegExp(`^${globSource(glob)}$`)
-  return Result.succeed(glob.includes("/") ? (path) => whole.test(path) : (path) => whole.test(path.slice(path.lastIndexOf("/") + 1)))
+  const tokens = globTokens(glob)
+  return Result.succeed(glob.includes("/") ? (path) => matchesGlob(tokens, path) : (path) => matchesGlob(tokens, path.slice(path.lastIndexOf("/") + 1)))
 }
 
 /** A long line as a match shows it: `LINE_SHOWN` characters from `LINE_BEFORE` before the match, never half a character. */
@@ -110,15 +196,22 @@ export const shownLine = (line: string, at: number): string => {
   return line.slice(start, end)
 }
 
-/** The lines of a file's text that hold a match, in order: a line ends at `\n`, and a `\r` before it is not its text. */
-export const matchesIn = (path: FilePath, text: string, find: Finder): ReadonlyArray<SearchMatch> => {
+/** The lines of a file's text that hold a match, in order (up to `limit`, if given): a line ends at `\n`, and a `\r` before it is not its text. */
+export const matchesIn = (path: FilePath, text: string, find: Finder, limit = Infinity): ReadonlyArray<SearchMatch> => {
+  if (limit <= 0) return []
   const lines = text.split("\n")
   if (lines.at(-1) === "") lines.pop()
-  return lines.flatMap((raw, index) => {
+  const matches: Array<SearchMatch> = []
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index] ?? ""
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw
     const at = find(line)
-    return at < 0 ? [] : [{ path, line: index + 1, column: at + 1, text: shownLine(line, at) }]
-  })
+    if (at >= 0) {
+      matches.push({ path, line: index + 1, column: at + 1, text: shownLine(line, at) })
+      if (matches.length >= limit) break
+    }
+  }
+  return matches
 }
 
 /** A model's text as a failure repeats it: its start, and how much was left out. */
@@ -140,6 +233,6 @@ const PATTERN_WORDS: Record<PatternProblem, (pattern: string) => string> = {
 
 /** What `searchFiles` answers for a pattern or a glob it cannot use. */
 export const patternRefused = (error: PatternInvalid): string =>
-  error.of === "glob"
+  error.of === "glob" && error.reason === "TooLong"
     ? `The glob is ${error.pattern.length} characters long, and a search takes at most ${PATTERN_LIMIT}: give a shorter one, such as *.ts or src/**.`
     : PATTERN_WORDS[error.reason](error.pattern)
