@@ -85,7 +85,7 @@ export const inMemoryVectorSpaces = (): Layer.Layer<VectorSpaces> =>
         const space = all.get(name) ?? NEW_SPACE
         if (space.generation !== at) return [Effect.fail(erasedSince(name, at)), all]
         const [answer, held] = decide(space.held)
-        return [answer, new Map([...all, [name, { ...space, held }]])]
+        return held === space.held ? [answer, all] : [answer, new Map([...all, [name, { ...space, held }]])]
       }),
     ),
     drop: (name) => Ref.update(spaces, (all) => new Map([...all, [name, { held: EMPTY, generation: Generation.make((all.get(name) ?? NEW_SPACE).generation + 1) }]])),

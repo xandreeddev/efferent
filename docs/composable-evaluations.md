@@ -125,9 +125,7 @@ tasks, and read the run's grades and gates.
 
 Use `Prompt.make`, `Prompt.concat`, `LanguageModel.generateObject` and native model
 Layers. Prompt modules own shared instructions, model-specific variants and
-version metadata. `CurrentPromptProvenance` carries an optional sidecar record
-for model adapters; it does not change the Prompt format or introduce a prompt
-registry.
+version metadata without introducing a prompt registry.
 
 ```ts
 import { LanguageModel, Prompt } from "effect/ai"

@@ -6,8 +6,8 @@ import type {
   EvaluationApp,
   EvaluationSelection,
   GradingSelection
-} from "../contracts/evaluation-app.contract.js"
-import { parseEvaluationApp } from "../contracts/evaluation-app.contract.functions.js"
+} from "../contracts/evaluation-app.entity.js"
+import { parseEvaluationApp } from "../contracts/evaluation-app.entity.functions.js"
 import { EvaluationError, EvalId, EvalPath } from "../domain/identity.entity.js"
 import type { Trial } from "../domain/trial.entity.js"
 import type { Grade } from "../domain/grader.entity.js"
@@ -383,10 +383,6 @@ const scheduledTrial = (
     })
   )
 
-/** How long a grader may take on a trial of a suite: the suite's own deadline as the app declares it, as a regrade reads it. */
-const gradingTimeout = (app: EvaluationApp, suite: Suite) =>
-  app.suites.concat(app.calibrations.map((entry) => entry.suite)).find((entry) => entry.id === suite.id)?.timeoutMs ?? suite.timeoutMs
-
 /** What a run reports as failed: trials that did not complete, but those its budget skipped. */
 const unfinished = (trial: Trial) => trial.status !== "completed" && trial.status !== "skipped"
 
@@ -621,6 +617,29 @@ export const runEvaluation = Effect.fn("eval.run")(
           message: "Unknown task selection"
         })
       )
+    const plannedSuites = suites.map((suite) => {
+      const repetitions = selection.repetitions ?? suite.repetitions
+      const cases = suite.tasks.filter(
+        (task) =>
+          (!selection.split ||
+            selection.split === "all" ||
+            task.split === selection.split) &&
+          (!selection.tasks?.length || selection.tasks.includes(task.id))
+      )
+      return { suite, repetitions, cases }
+    })
+    if (
+      plannedSuites.some(
+        ({ cases, repetitions }) =>
+          !cases.length || !Number.isInteger(repetitions) || repetitions < 1
+      )
+    )
+      return yield* Effect.fail(
+        new EvaluationError({
+          code: "invalid",
+          message: "Empty split or invalid repetitions"
+        })
+      )
     const startedAt = yield* Clock.currentTimeMillis
     const services = yield* EvaluationServices
     // One grade at a time across the run, as a regrade grades: a trial's grading may overlap the next trial's run
@@ -628,23 +647,8 @@ export const runEvaluation = Effect.fn("eval.run")(
     const grading = yield* Semaphore.make(1)
     const { trials, totals } = yield* Effect.scoped(Effect.gen(function* () {
       const spend = yield* services.spend(budget)
-      const trials = yield* Effect.forEach(suites, (suite) => {
-        const repetitions = selection.repetitions ?? suite.repetitions
-        const cases = suite.tasks.filter(
-          (task) =>
-            (!selection.split ||
-              selection.split === "all" ||
-              task.split === selection.split) &&
-            (!selection.tasks?.length || selection.tasks.includes(task.id))
-        )
-        if (!cases.length || !Number.isInteger(repetitions) || repetitions < 1)
-          return Effect.fail(
-            new EvaluationError({
-              code: "invalid",
-              message: "Empty split or invalid repetitions"
-            })
-          )
-        return Effect.forEach(
+      const trials = yield* Effect.forEach(plannedSuites, ({ suite, repetitions, cases }) =>
+        Effect.forEach(
           suite.candidates
             .filter(
               (candidate) =>
@@ -667,14 +671,13 @@ export const runEvaluation = Effect.fn("eval.run")(
               Effect.flatMap((ran) =>
                 selection.executeOnly || ran.status === "skipped"
                   ? Effect.succeed({ ran, graded: ran })
-                  : grading.withPermits(1)(gradeTrial(app, ran, () => Effect.void, gradingTimeout(app, suite))).pipe(
+                  : grading.withPermits(1)(gradeTrial(app, ran, () => Effect.void, suite.timeoutMs)).pipe(
                     Effect.map((graded) => ({ ran, graded }))
                   )
               )
             ),
           { concurrency: suite.concurrency }
-        )
-      }, { concurrency: 1 })
+        ), { concurrency: 1 })
       return { trials, totals: yield* spend.totals }
     }))
     const settled = trials.flat().map(({ ran }) => ran)

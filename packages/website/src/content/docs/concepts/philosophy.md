@@ -69,7 +69,7 @@ in **four ways, and no fifth**:
 1. **Does a contract method already run at the right moment with the open session in hand?** Write a **higher-order wrapper** around that contract. Because `withFacts(flatMemory)` *is* a `Layer<Memory, ...>`, it cannot be wired in the wrong order relative to consumers.
 2. **Does the decision sit between two calls inside a turn** (for instance, stopping early, steering between steps, or asking `approveIn` before a write)? Put it directly in **your loop**. When two hosts write the same block, lift that block into a pure contract helper.
 3. **Does nobody need an answer back?** Subscribe with **`Core.on`**. By default listeners run in a bounded sliding background queue; `{ wait: true }` holds the publisher in registration order and propagates failures (unless the publisher asks for `{ listenerFailures: "report" }`). Closing the layer's `Scope` detaches its listeners automatically.
-4. **Must later turns, branches, or browser reloads observe it?** Append a **`storedEvent` record** to the journal (`mayBeSkipped: true` when older or simpler readers can safely pass over it) and fold it purely.
+4. **Must later turns, branches, or browser reloads observe it?** Append a **`storedEvent` record** to the journal (`skippable: true` when older or simpler readers can safely pass over it) and fold it purely.
 
 ```ts
 import { Clock, Effect, Layer, Ref } from "effect"
@@ -146,7 +146,7 @@ host author should know:
    contravariant, passing a `Layer<Memory | ExtraService, E, R>` into a wrapper
    typed `<E, R>(inner: Layer<Memory, E, R>) => Layer<Memory, E, R>` compiles
    and hides `ExtraService`. Stack wrappers directly on the single contract
-   plugin (`withFacts()(withUtcClock(flatMemory))`), then merge sibling layers
+   plugin (`withFacts({ limit: 20 })(withUtcClock(flatMemory))`), then merge sibling layers
    above.
 3. **Wrap tool execution with `aroundTools`, or wrap the port a tool calls.**
    Unlike `Memory` or `Approval`, tools are `Toolkit` values rather than a
@@ -168,14 +168,14 @@ host author should know:
    sequence keys, database-clock timestamps (`JournalStorage.now`), expiring
    turn claims (`sessions({ claim: { holdFor } })`), transactional turn
    admission (`sessions({ admit })`), and the journal-backed `enqueue` /
-   `takeSteers` / `takeNext` queue ([ADRs 0038–0051](/docs/decisions/)), whereas
+   `takeSteers` / `takeNext` queue ([ADRs 0038–0052](/docs/decisions/)), whereas
    `Inbox` serves single-process hosts that want an awaitable in-memory `reply`
    per message.
 
 ## Where to go next
 
 - **[Lessons learned](/docs/concepts/lessons/)**: the nine design lessons
-  distilled from ADRs 0001–0051, mapped to the 20 interactive browser lessons.
+  distilled from ADRs 0001–0052, mapped to the 20 interactive browser lessons.
 - **[Learn by building](/learn/)**: edit and break real kernel programs in your
   browser across 6 progressive arcs.
 - **[The guide](/docs/guide/)**: the complete contract-by-contract manual with

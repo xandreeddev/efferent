@@ -10,7 +10,7 @@ import type { TrialExecution } from "../ports/trial-execution.port.js"
 import type { EvidenceProjector } from "../ports/evidence-projector.port.js"
 import type { GraderAssessment } from "../ports/grader-assessment.port.js"
 import type { EvaluationExport } from "../ports/evaluation-export.port.js"
-import type { EvaluationApp } from "./evaluation-app.contract.js"
+import type { EvaluationApp } from "./evaluation-app.entity.js"
 
 export const defineEvaluationApp = (
   application: EvaluationApp
@@ -144,6 +144,7 @@ export const evaluationAppViolations = (app: EvaluationApp): ReadonlyArray<AppVi
     ...duplicateIds("runnable", app.runnables.map((entry, index) => [["runnables", index, "definition", "id"], entry.definition.id] as const)),
     ...duplicateIds("grader", app.graders.map((entry, index) => [["graders", index, "definition", "id"], entry.definition.id] as const)),
     ...duplicateIds("projection", app.projections.map((entry, index) => [["projections", index, "definition", "id"], entry.definition.id] as const)),
+    ...(app.exporters === undefined ? [] : duplicateIds("exporter", app.exporters.map((entry, index) => [["exporters", index, "id"], entry.id] as const))),
     ...app.runnables.flatMap((entry, index) =>
       duplicateIds("environment", entry.environments.map((environment, at) => [["runnables", index, "environments", at, "id"], environment.id] as const))),
     ...app.runnables.flatMap(({ definition, environments }) => !used.has(definition.id) ? [] : Option.match(Option.fromNullishOr(app.environmentFor[definition.id]), {

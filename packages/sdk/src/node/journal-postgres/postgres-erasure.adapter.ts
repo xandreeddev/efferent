@@ -117,7 +117,8 @@ export const postgresJournalErasure = (options: PostgresJournalOptions = {}): La
         for (const row of rows) {
           const read = yield* Effect.fromResult(Result.mapError(decodeEventRow(row), () => unreadable(`an event row of ${id}`)))
           const event = yield* Effect.fromResult(Result.mapError(decodeEvent(read.event), () => unreadable(`the event at place ${read.seq} of ${id}`)))
-          current.set(event.seq, event)
+          if (event.seq !== read.seq) return yield* Effect.fail(unreadable(`the event at place ${read.seq} of ${id}`))
+          current.set(read.seq, event)
         }
         // Every event is checked against the one its change was made from, under the rows' locks, before any is written.
         yield* Option.match(refusedChanged(id, (place) => Option.fromNullishOr(current.get(place)), changes), { onNone: () => Effect.void, onSome: Effect.fail })

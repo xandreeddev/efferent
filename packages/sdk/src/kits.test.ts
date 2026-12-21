@@ -913,6 +913,39 @@ describe("the memory kit", () => {
         byLast(records.flatMap((record) => Option.toArray(messageOf(record)))).map(promptMessage))),
     })), null)))
     expect(pairedByLast).toEqual(["pairs"])
+    // It leaves unanswered calls open across later turns, so a stray result after intervening messages pairs across turns.
+    const acrossTurns = (messages: ReadonlyArray<Message>): ReadonlyArray<Message> => {
+      const open = new Map<string, ReadonlyArray<string>>()
+      const pairs = new Map<string, number>()
+      messages.forEach((message, at) => Match.valueTags(message, {
+        User: () => {},
+        Assistant: ({ toolCalls }) => {
+          const asked = new Map<string, ReadonlyArray<string>>()
+          toolCalls.forEach((call, index) => asked.set(call.id, [...(asked.get(call.id) ?? []), `${at} ${index}`]))
+          asked.forEach((calls, id) => open.set(id, calls))
+        },
+        ToolResult: ({ id }) => {
+          const [first, ...rest] = open.get(id) ?? []
+          if (first === undefined) return
+          open.set(id, rest)
+          pairs.set(first, at)
+        },
+      }))
+      const answers = new Set(pairs.values())
+      return messages.flatMap((message, at): ReadonlyArray<Message> => Match.valueTags(message, {
+        User: (user): ReadonlyArray<Message> => [user],
+        ToolResult: (result): ReadonlyArray<Message> => (answers.has(at) ? [result] : []),
+        Assistant: (assistant): ReadonlyArray<Message> => {
+          const toolCalls = assistant.toolCalls.filter((_, index) => pairs.has(`${at} ${index}`))
+          return assistant.text.length === 0 && toolCalls.length === 0 ? [] : [{ ...assistant, toolCalls }]
+        },
+      }))
+    }
+    const pairedAcrossTurns = await failedChecks(memoryConformance(subject("acrossturns", Layer.succeed(Memory, Memory.of({
+      context: (session) => Effect.flatMap(session.journal, (journal) => Effect.map(Effect.fromResult(readJournal(vocabularyOf("acrossturns", [], CONVERSATION_VOCABULARY))(journal)), (records) =>
+        acrossTurns(records.flatMap((record) => Option.toArray(messageOf(record)))).map(promptMessage))),
+    })), null)))
+    expect(pairedAcrossTurns).toEqual(["pairs"])
     // It refuses records it should pass over: another plugin's, a record of another use, and its own that may be skipped.
     const refusing = await failedChecks(memoryConformance(strict()))
     expect(refusing).toEqual(["foreign", "other-uses", "unknown-skipped"])

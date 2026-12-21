@@ -128,6 +128,9 @@ export const journalStorageConformance = (subject: JournalStorageSubject): Reado
     })),
     check("a read from a place gives the events from there on", "read-from", (storage) => Effect.gen(function* () {
       yield* storage.create(header)
+      const emptyBounded = yield* storage.read(session, Seq.make(1), { limit: 1 })
+      yield* expect("read-from", emptyBounded.events.length === 0 && (emptyBounded.last === undefined || emptyBounded.last === 0),
+        `a bounded read of an empty journal gave ${show(emptyBounded.events)} through ${emptyBounded.last ?? "the end"}`)
       yield* storage.append(session, Seq.make(0), turn, draft("one"))
       yield* storage.append(session, Seq.make(1), turn, draft("two"))
       yield* storage.append(session, Seq.make(2), turn, draft("three"))
@@ -136,6 +139,12 @@ export const journalStorageConformance = (subject: JournalStorageSubject): Reado
         `a read from 2 gave ${show(tail.events)}`)
       const past = yield* storage.read(session, Seq.make(4))
       yield* expect("read-from", past.events.length === 0, `a read past the end gave ${show(past.events)}`)
+      const pastBounded = yield* storage.read(session, Seq.make(4), { limit: 1 })
+      yield* expect("read-from", pastBounded.events.length === 0 && (pastBounded.last === undefined || pastBounded.last === 3),
+        `a bounded read past the end gave ${show(pastBounded.events)} through ${pastBounded.last ?? "the end"}`)
+      const zeroBounded = yield* storage.read(session, Seq.make(2), { limit: 0 })
+      yield* expect("read-from", zeroBounded.last === undefined && show(zeroBounded.events) === show(tail.events),
+        `a read with limit 0 from 2 gave ${show(zeroBounded.events)} through ${zeroBounded.last ?? "the end"}`)
       const page = yield* storage.read(session, Seq.make(2), { limit: 1 })
       const expected = page.last === undefined ? tail.events : tail.events.slice(0, 1)
       yield* expect("read-from", page.header.id === session && (page.last === undefined || page.last === 3) && show(page.events) === show(expected),

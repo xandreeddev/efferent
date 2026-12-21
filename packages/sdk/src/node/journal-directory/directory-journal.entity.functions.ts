@@ -1,4 +1,5 @@
 import { Result } from "effect"
+import { mediaHashOf } from "../../contracts/media/media.entity.functions.js"
 import type { LineDamage, SessionLines } from "./directory-journal.entity.js"
 
 const CRC_TABLE: ReadonlyArray<number> = Array.from({ length: 256 }, (_, n) =>
@@ -57,15 +58,23 @@ export const firstLineOf = (start: Uint8Array): Result.Result<string, LineDamage
 }
 
 const PLAIN = /^[a-z0-9][a-z0-9-]{0,99}$/
+const MAX_HEX_ID_BYTES = 124
 
 /**
  * A session's file name, from its id: the id itself when it is lower-case
  * letters, digits and hyphens (a UUID, as the session plugin mints), else
- * `~` and the hexadecimal of its UTF-8 bytes, so any id is a name no file
- * system reads as a path or folds into another's by case.
+ * `~` and the hexadecimal of its UTF-8 bytes when within POSIX 255-byte
+ * `NAME_MAX`, else `~h-` and the SHA-256 of its UTF-8 bytes (the full id is
+ * always stored and read from line 1's header).
  */
-export const fileNameOf = (id: string): string =>
-  `${PLAIN.test(id) ? id : `~${Array.from(encoder.encode(id), (byte) => byte.toString(16).padStart(2, "0")).join("")}`}.jsonl`
+export const fileNameOf = (id: string): string => {
+  if (PLAIN.test(id)) return `${id}.jsonl`
+  const bytes = encoder.encode(id)
+  if (bytes.length <= MAX_HEX_ID_BYTES) {
+    return `~${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}.jsonl`
+  }
+  return `~h-${mediaHashOf(bytes)}.jsonl`
+}
 
 /** Whether a name in `sessions/` is a session's file; anything else there (an editor's file) is not the store's. */
 export const isSessionFile = (name: string): boolean => name.endsWith(".jsonl") && !name.startsWith(".")

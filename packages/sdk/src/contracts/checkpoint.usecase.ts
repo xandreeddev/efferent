@@ -19,17 +19,42 @@ export const checkpoints = <A>() => Effect.map(Ref.make<ReadonlyMap<SessionId, P
     const first = yield* read(previous === undefined ? undefined : Seq.make(previous.through + 1))
     const resume = previous !== undefined && first.revision?.source === previous.revision.source &&
       first.revision.version === previous.revision.version
+    if (previous !== undefined && !resume) {
+      yield* Ref.update(positions, (all) => {
+        if (all.get(id) !== previous) return all
+        const next = new Map(all)
+        next.delete(id)
+        return next
+      })
+    }
     const journal = previous === undefined || resume ? first : yield* read()
     const revision = journal.revision
-    const remember = (through: Seq, value: A) => revision === undefined ? Effect.void : Ref.update(positions, (all) => {
+    const forget = Ref.update(positions, (all) => {
+      if (!all.has(id)) return all
       const next = new Map(all)
       next.delete(id)
-      if (next.size >= 128) {
-        const oldest = next.keys().next()
-        if (!oldest.done) next.delete(oldest.value)
-      }
-      next.set(id, { revision, through, value })
       return next
     })
-    return { journal, prefix: resume ? Option.some(previous) : Option.none<Prefix<A>>(), remember }
+    const remember = (through: Seq, value: A, options?: { readonly allowBackward?: boolean }) =>
+      revision === undefined ? forget : Ref.update(positions, (all) => {
+        const current = all.get(id)
+        if (
+          options?.allowBackward !== true &&
+          current !== undefined &&
+          current.revision.source === revision.source &&
+          current.revision.version === revision.version &&
+          current.through > through
+        ) {
+          return all
+        }
+        const next = new Map(all)
+        next.delete(id)
+        if (next.size >= 128) {
+          const oldest = next.keys().next()
+          if (!oldest.done) next.delete(oldest.value)
+        }
+        next.set(id, { revision, through, value })
+        return next
+      })
+    return { journal, prefix: resume ? Option.some(previous) : Option.none<Prefix<A>>(), remember, forget }
   }))

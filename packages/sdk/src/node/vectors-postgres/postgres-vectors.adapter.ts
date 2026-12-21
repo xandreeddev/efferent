@@ -31,6 +31,7 @@ const erasing = (what: string) => <A, R>(call: Effect.Effect<A, ErasureRefused |
 
 /** The name a space's vectors' length is kept under in its generation row: a space has one model. */
 const SPACE_LENGTH = ""
+const BIND_CHUNK = 10_000
 
 /** Rows decoded, or the store's defect: a row the store wrote that does not read back is no medium's failure. */
 const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Result.Result<A, unknown>, what: string) =>
@@ -74,27 +75,36 @@ const spaceOf = (index: OpenedIndex, space: SpaceName | string, at: Option.Optio
     search: (searched, options) => unavailable(`the space ${space} could not be searched`)(own(Effect.gen(function* () {
       yield* lock(space, false)
       yield* Option.match(refusedSearch(yield* dimensionOf, searched, options), { onNone: () => Effect.void, onSome: Effect.fail })
-      if (options.among !== undefined && options.among.length === 0) return []
       const asked = vectorText(unitVector(searched))
-      const among = options.among === undefined ? sql.literal("TRUE") : sql.in("key", Arr.dedupe(options.among))
-      // Every candidate's cosine, worked out by the database (0 for a vector of zeros, which pgvector gives none for);
-      // the rows at or above the `limit`-th score are read, and ordered here, so ties are in code-unit order.
-      const rows = yield* sql`
+      const scoreWhere = (amongClause: ReturnType<typeof sql.literal> | ReturnType<typeof sql.in>) => sql`
         WITH scored AS (
           SELECT key, CASE WHEN ${norm}(vector) = 0 OR ${norm}(${asked}::${vector}) = 0 THEN 0::float8
             ELSE 1 - (vector ${distance} ${asked}::${vector}) END AS score
-          FROM ${vectors} WHERE space = ${space} AND ${among}
+          FROM ${vectors} WHERE space = ${space} AND ${amongClause}
         )
         SELECT key, score FROM scored
         WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${options.limit - 1}), '-Infinity'::float8)`
-      const read = yield* decoded(rows, decodeScored, "a found key")
+      if (options.among === undefined) {
+        const read = yield* decoded(yield* scoreWhere(sql.literal("TRUE")), decodeScored, "a found key")
+        return Arr.sort(read, bestFirst).slice(0, options.limit)
+      }
+      const unique = Arr.dedupe(options.among)
+      if (unique.length === 0) return []
+      // Every candidate's cosine, worked out by the database in chunks under the bind limit, then ordered here so ties are in code-unit order.
+      const chunks = yield* Effect.forEach(Arr.chunksOf(unique, BIND_CHUNK), (chunk) => scoreWhere(sql.in("key", chunk)), { concurrency: 1 })
+      const read = yield* decoded(chunks.flat(), decodeScored, "a found key")
       return Arr.sort(read, bestFirst).slice(0, options.limit)
     }))),
     has: (keys) => medium(`the space ${space} could not be read`)(Effect.gen(function* () {
       if (keys.length === 0) return []
-      const rows = yield* sql`SELECT key FROM ${vectors} WHERE space = ${space} AND ${sql.in("key", Arr.dedupe(keys))}`
-      const held = new Set((yield* decoded(rows, decodeKey, "a key")).map((row) => row.key))
-      return Arr.dedupe(keys).filter((key) => held.has(key))
+      const unique = Arr.dedupe(keys)
+      const chunks = yield* Effect.forEach(
+        Arr.chunksOf(unique, BIND_CHUNK),
+        (chunk) => sql`SELECT key FROM ${vectors} WHERE space = ${space} AND ${sql.in("key", chunk)}`,
+        { concurrency: 1 },
+      )
+      const held = new Set((yield* decoded(chunks.flat(), decodeKey, "a key")).map((row) => row.key))
+      return unique.filter((key) => held.has(key))
     })),
   })
   // Each call is one span, `postgres_vectors.<call>`.

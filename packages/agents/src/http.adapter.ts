@@ -64,21 +64,58 @@ const send = (res: ServerResponse, status: number, body: unknown) => {
 
 // Only cookies minted by this process can select an existing session. A missing
 // POST never initializes a session, so it cannot replay a previous command.
+const SESSION_CAPACITY = 32
+
+interface ActiveTurnState {
+  count: number
+  retired: boolean
+}
+
 const browserSessions = Effect.fnUntraced(function* () {
   const all = yield* Sessions
   const erase = yield* JournalErasure
-  return yield* ScopedCache.make({
-    capacity: 32, timeToLive: "4 hours",
+  const active = new Map<import("@xandreed/core").SessionId, ActiveTurnState>()
+  const retire = (id: import("@xandreed/core").SessionId) =>
+    erase.erase(id).pipe(Effect.ignore({ log: "Warn", message: "Could not retire a browser session" }))
+  const cache = yield* ScopedCache.make({
+    capacity: SESSION_CAPACITY, timeToLive: "4 hours",
     lookup: (_token: string) => Effect.gen(function* () {
       const id = yield* Effect.acquireRelease(all.create({ owner: "browser-review" }), (id) =>
-        erase.erase(id).pipe(Effect.ignore({ log: "Warn", message: "Could not retire a browser session" })))
+        Effect.suspend(() => {
+          const running = active.get(id)
+          if (running !== undefined && running.count > 0) {
+            running.retired = true
+            return Effect.void
+          }
+          active.delete(id)
+          return retire(id)
+        }))
       yield* startPage(id)
       return id
     }),
   })
+  const withActiveTurn = <A, E, R>(id: import("@xandreed/core").SessionId, effect: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const entry = active.get(id)
+        if (entry === undefined) active.set(id, { count: 1, retired: false })
+        else entry.count += 1
+      }),
+      () => effect,
+      () => Effect.suspend(() => {
+        const entry = active.get(id)
+        if (entry === undefined) return Effect.void
+        entry.count -= 1
+        if (entry.count > 0) return Effect.void
+        active.delete(id)
+        return entry.retired ? retire(id) : Effect.void
+      }),
+    )
+  return { cache, activeCount: () => active.size, withActiveTurn }
 })
 
-const route = (cache: Effect.Success<ReturnType<typeof browserSessions>>, req: IncomingMessage, res: ServerResponse) => {
+const route = (sessions: Effect.Success<ReturnType<typeof browserSessions>>, req: IncomingMessage, res: ServerResponse) => {
+  const { cache, activeCount, withActiveTurn } = sessions
   const [path = "", query] = (req.url ?? "").split("?", 2)
   // WebKit can replace Accept-Language with the device language even on a same-origin fetch.
   const choice = new URLSearchParams(query).get("lang")
@@ -112,19 +149,31 @@ const route = (cache: Effect.Success<ReturnType<typeof browserSessions>>, req: I
       return
     }
     const name = "efferent_review_" + port + "="
-    const cookie = (req.headers.cookie ?? "").split(";").map((part) => part.trim()).find((part) => part.startsWith(name))
-    const cached = cookie ? yield* ScopedCache.getOption(cache, cookie.slice(name.length)) : Option.none()
+    const tokens = (req.headers.cookie ?? "")
+      .split(";")
+      .map((part) => part.trim())
+      .filter((part) => part.startsWith(name))
+      .map((part) => part.slice(name.length))
+    let cached = Option.none<import("@xandreed/core").SessionId>()
+    for (const token of tokens) {
+      const found = yield* ScopedCache.getOption(cache, token)
+      if (Option.isSome(found)) {
+        cached = found
+        break
+      }
+    }
     if (Option.isNone(cached) && req.method !== "GET") return yield* Effect.fail(missing)
     const id = yield* Option.match(cached, {
       onSome: Effect.succeed,
       onNone: () => Effect.gen(function* () {
+        if (activeCount() >= SESSION_CAPACITY) return yield* Effect.fail(unavailable)
         const token = randomUUID()
         const created = yield* ScopedCache.get(cache, token)
         res.setHeader("set-cookie", name + token + "; Path=" + path + "; HttpOnly; SameSite=Strict; Max-Age=14400")
         return created
       }),
     })
-    const body = yield* (req.method === "GET" ? currentPage(id, locale) : post(id, req, locale))
+    const body = yield* (req.method === "GET" ? currentPage(id, locale) : withActiveTurn(id, post(id, req, locale)))
     send(res, 200, body)
   }).pipe(
     Effect.catchTag("RequestRefused", deny),
@@ -136,29 +185,34 @@ const route = (cache: Effect.Success<ReturnType<typeof browserSessions>>, req: I
 
 /** Only a local browser can reach this host. */
 export const serve = Effect.fn("agents.serve")(function* (port: number) {
-  const cache = yield* browserSessions()
+  const sessions = yield* browserSessions()
   const run = Effect.runCallbackWith(yield* Effect.context<Sessions | Reviewer>())
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
     res.setHeader("cache-control", "no-store")
     res.setHeader("x-content-type-options", "nosniff")
     res.setHeader("referrer-policy", "no-referrer")
     res.setHeader("content-security-policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
-    const interrupt = run(route(cache, req, res), {
+    const interrupt = run(route(sessions, req, res), {
       onExit: (exit) => {
         if (Exit.isFailure(exit)) send(res, 500, { error: res.getHeader("content-language") === "sv" ? "Begäran kunde inte slutföras." : "The request could not be completed." })
       },
     })
     res.once("close", () => { if (!res.writableEnded) interrupt() })
   })
+  const ignoreRuntimeError = () => undefined
   return yield* Effect.acquireRelease(
     Effect.callback<number, RequestRefused>((resume) => {
-      server.once("error", () => resume(Effect.fail(unavailable)))
+      const onStartError = () => resume(Effect.fail(unavailable))
+      server.once("error", onStartError)
       server.listen(port, "127.0.0.1", () => {
+        server.off("error", onStartError)
+        server.on("error", ignoreRuntimeError)
         const address = server.address()
         resume(address && typeof address !== "string" ? Effect.succeed(address.port) : Effect.fail(unavailable))
       })
     }),
     () => Effect.callback<void>((resume) => {
+      server.off("error", ignoreRuntimeError)
       server.close(() => resume(Effect.void))
       server.closeAllConnections()
     }),

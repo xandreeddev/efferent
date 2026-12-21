@@ -21,11 +21,29 @@ const READ_CONCURRENCY = 8
 const layerOf = (layers: LayerConfig, relPath: string): Option.Option<LayerSpec> =>
   Option.fromNullishOr(layers.layers.find((l) => matchesGlob(l.path, relPath)))
 
-/** `./x.js` (the ESM authoring convention) resolves to `./x.ts` on disk. */
-const asSource = (relPath: string): string => (relPath.endsWith(".ts") ? relPath : relPath.replace(/\.js$/, ".ts"))
+/** `./x.js` (the ESM authoring convention) resolves to `./x.ts` on disk; extensionless and directory imports resolve against project files. */
+const asSource = (relPath: string): string => (relPath.endsWith(".ts") || relPath.endsWith(".tsx") ? relPath : relPath.replace(/\.js(x?)$/, ".ts$1"))
 
-const toSourceRelative = (importerRel: string, specifier: string): string =>
-  asSource(path.posix.join(path.posix.dirname(importerRel), specifier))
+const toSourceRelative = (importerRel: string, specifier: string, projectPaths: ReadonlySet<string>): string => {
+  const joined = path.posix.join(path.posix.dirname(importerRel), specifier)
+  if (projectPaths.has(joined)) return joined
+  if (joined.endsWith(".js") || joined.endsWith(".jsx")) {
+    const asTs = joined.replace(/\.js(x?)$/, ".ts$1")
+    if (projectPaths.has(asTs)) return asTs
+    const asTsx = joined.replace(/\.js$/, ".tsx")
+    if (projectPaths.has(asTsx)) return asTsx
+    return asTs
+  }
+  for (const candidate of [
+    `${joined}.ts`,
+    `${joined}.tsx`,
+    path.posix.join(joined, "index.ts"),
+    path.posix.join(joined, "index.tsx"),
+  ]) {
+    if (projectPaths.has(candidate)) return candidate
+  }
+  return asSource(joined)
+}
 
 /** The directory holding a workspace-relative path; `""` is the workspace root. */
 const dirOf = (relPath: string): string => {
@@ -195,7 +213,7 @@ const indexPackages = (rootDir: string, dirs: ReadonlyArray<string>): Effect.Eff
  * layer does.
  */
 const EFFECT_BARRELS: ReadonlySet<string> = new Set([
-  "ai", "cli", "cluster", "devtools", "eventlog", "graphql", "http", "http-api", "jsonschema", "net",
+  "ai", "cli", "cluster", "devtools", "encoding", "eventlog", "graphql", "http", "http-api", "net",
   "observability", "persistence", "process", "reactivity", "rpc", "schema", "socket", "sql", "testing",
   "workflow", "workers",
 ])
@@ -247,6 +265,7 @@ const moduleSpecifiers = (
 interface ImportSite {
   readonly layers: LayerConfig
   readonly index: PackageIndex
+  readonly projectPaths: ReadonlySet<string>
   readonly layer: LayerSpec
   readonly importerRel: string
   readonly specifier: string
@@ -278,7 +297,7 @@ const layerRefused = (site: ImportSite, target: LayerSpec): Finding =>
 /** A relative import stays inside its own package, then inside the layers
  *  its own layer may import. */
 const checkRelative = (site: ImportSite): ReadonlyArray<Finding> => {
-  const targetRel = toSourceRelative(site.importerRel, site.specifier)
+  const targetRel = toSourceRelative(site.importerRel, site.specifier, site.projectPaths)
   const home = packageDirOf(site.index, dirOf(site.importerRel))
   const leaves = targetRel === ".." || targetRel.startsWith("../") || packageDirOf(site.index, dirOf(targetRel)) !== home
   if (leaves) {
@@ -435,6 +454,7 @@ export const makeBoundariesGate = (
           ),
         )
       const sourceFiles = projectSourceFiles(project, workspace.rootDir)
+      const projectPaths = new Set(sourceFiles.map((sourceFile) => toWorkspacePath(workspace.rootDir, sourceFile.fileName)))
       const index = yield* indexPackages(
         workspace.rootDir,
         sourceFiles.map((sourceFile) => dirOf(toWorkspacePath(workspace.rootDir, sourceFile.fileName))),
@@ -447,6 +467,7 @@ export const makeBoundariesGate = (
             moduleSpecifiers(sourceFile).map(({ node, specifier }): ImportSite => ({
               layers,
               index,
+              projectPaths,
               layer,
               importerRel,
               specifier,

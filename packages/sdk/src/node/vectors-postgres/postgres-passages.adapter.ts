@@ -63,6 +63,8 @@ const decoded = <A>(rows: ReadonlyArray<unknown>, decode: (row: unknown) => Resu
  *
  * @public
  */
+const BIND_CHUNK = 10_000
+
 export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Layer<PassageStore, IndexOpenFailed, SqlClient.SqlClient> =>
   Layer.effect(PassageStore, Effect.gen(function* () {
     const index = yield* openIndex(options.schema ?? DEFAULT_PASSAGES_SCHEMA, POSTGRES_PASSAGES_STORE, POSTGRES_PASSAGES_LAYOUT, (index) =>
@@ -81,50 +83,58 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
       )`))
     const { sql, table, vector, distance, norm, own } = index
     const passages = table("passages")
-    /** The length of an owner's vectors of a model, among the rows of sources other than `except`. */
-    const dimensionOf = (owner: string, model: string, except: string | null) => Effect.flatMap(
-      sql`SELECT dims FROM ${passages} WHERE owner = ${owner} AND model = ${model} AND (${except}::text IS NULL OR source <> ${except}) LIMIT 1`,
+    /** The length of an owner's vectors of a model, when the owner holds any. */
+    const dimensionOf = (owner: string, model: string) => Effect.flatMap(
+      sql`SELECT dims FROM ${passages} WHERE owner = ${owner} AND model = ${model} LIMIT 1`,
       (rows) => Effect.map(decoded(rows, decodeDims, "a vector's length"), (read) => Option.map(Arr.head(read), (row) => row.dims)),
     )
     /** The lengths of the models the owner still holds vectors of kept; a model none is left of takes any again. */
     const releaseLengths = (owner: string) => sql`UPDATE ${index.table("generations")} SET dims = coalesce(
       (SELECT jsonb_object_agg(model, dims) FROM (SELECT DISTINCT ON (model) model, dims FROM ${passages} WHERE owner = ${owner}) AS held),
       '{}'::jsonb) WHERE name = ${owner}`
-    const sourcesOf = (search: PassageSearch) => (search.sources === undefined ? sql.literal("TRUE") : sql.in("source", Arr.dedupe(search.sources)))
     /** The rows at or above the `limit`-th score of `scored`, ordered here, the first `limit`. */
     const best = (rows: ReadonlyArray<unknown>, search: PassageSearch) =>
       Effect.map(decoded(rows, decodeFound, "a found passage"), (found) => Arr.sort(found, passageOrder).slice(0, search.limit))
+    const overSources = (
+      search: PassageSearch,
+      queryChunk: (clause: ReturnType<typeof sql.literal> | ReturnType<typeof sql.in>) => Effect.Effect<ReadonlyArray<unknown>, SqlError.SqlError>,
+    ) => Effect.gen(function* () {
+      if (search.sources === undefined) return yield* best(yield* queryChunk(sql.literal("TRUE")), search)
+      const unique = Arr.dedupe(search.sources)
+      if (unique.length === 0) return []
+      const chunks = yield* Effect.forEach(Arr.chunksOf(unique, BIND_CHUNK), (chunk) => queryChunk(sql.in("source", chunk)), { concurrency: 1 })
+      return yield* best(chunks.flat(), search)
+    })
     // The shared owner lock in nearest lasts to the end of the enclosing transaction. For a hybrid
     // search this covers the dimension check and both rankings, even under READ COMMITTED.
     const nearest = Effect.fnUntraced(function* (named: OwnerId, model: string, searched: Vector, search: PassageSearch) {
       const owner = ownerKeyOf(named)
       yield* index.lock(owner, false)
-      yield* Option.match(refusedNearest(yield* dimensionOf(owner, model, null), searched, search), { onNone: () => Effect.void, onSome: Effect.fail })
-      if (search.sources !== undefined && search.sources.length === 0) return []
+      yield* Option.match(refusedNearest(yield* dimensionOf(owner, model), searched, search), { onNone: () => Effect.void, onSome: Effect.fail })
       const asked = vectorText(unitVector(searched))
-      const rows = yield* sql`
+      return yield* overSources(search, (sourceClause) => sql`
         WITH scored AS (
           SELECT source, place, text_offset AS "offset", text_length AS length, text, CASE WHEN ${norm}(vector) = 0 OR ${norm}(${asked}::${vector}) = 0 THEN 0::float8
             ELSE 1 - (vector ${distance} ${asked}::${vector}) END AS score
-          FROM ${passages} WHERE owner = ${owner} AND model = ${model} AND ${sourcesOf(search)}
+          FROM ${passages} WHERE owner = ${owner} AND model = ${model} AND ${sourceClause}
         )
         SELECT source, place, "offset", length, text, score FROM scored
-        WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
-      return yield* best(rows, search)
+        WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`)
     })
     const matching = Effect.fnUntraced(function* (named: OwnerId, words: string, search: PassageSearch) {
       const owner = ownerKeyOf(named)
       yield* Option.match(refusedLimit(search), { onNone: () => Effect.void, onSome: Effect.fail })
-      if (search.sources !== undefined && search.sources.length === 0) return []
-      const rows = yield* sql`
-        WITH asked AS (SELECT replace(plainto_tsquery('simple', ${words})::text, '&', '|')::tsquery AS query),
+      return yield* overSources(search, (sourceClause) => sql`
+        WITH asked AS (
+          SELECT coalesce(string_agg(quote_literal(lexeme), ' | '), '')::tsquery AS query
+          FROM unnest(tsvector_to_array(to_tsvector('simple', ${words}))) AS lexeme
+        ),
         scored AS (
           SELECT source, place, text_offset AS "offset", text_length AS length, text, ts_rank(words, asked.query)::float8 AS score
-          FROM ${passages}, asked WHERE owner = ${owner} AND ${sourcesOf(search)} AND words @@ asked.query
+          FROM ${passages}, asked WHERE owner = ${owner} AND ${sourceClause} AND words @@ asked.query
         )
         SELECT source, place, "offset", length, text, score FROM scored
-        WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`
-      return yield* best(rows, search)
+        WHERE score >= coalesce((SELECT score FROM scored ORDER BY score DESC LIMIT 1 OFFSET ${search.limit - 1}), '-Infinity'::float8)`)
     })
     const searching = unavailable("the owner's passages could not be searched")
     // Every row, lock and generation of an owner is keyed by the owner's hash (`ownerKeyOf`): no owner's name is stored.
@@ -154,7 +164,7 @@ export const postgresPassages = (options: PostgresIndexOptions = {}): Layer.Laye
         // memory measures it (ADR 0048); the put's own model is held by the rows just inserted. Read at READ COMMITTED
         // alone: a host's snapshot may not see another connection's rows of that model, so there the length is kept,
         // which refuses more and never keeps two.
-        const gone = Arr.dedupe((yield* decoded(replaced, decodeModel, "a replaced passage's model")).map((row) => row.model)).filter((one) => one !== model)
+        const gone = Arr.dedupe((yield* decoded(replaced, decodeModel, "a replaced passage's model")).map((row) => row.model)).filter((one) => entries.length === 0 || one !== model)
         if (gone.length > 0 && (yield* index.readCommitted)) yield* releaseLengths(owner)
       }))),
       nearest: (...args) => searching(own(nearest(...args))),

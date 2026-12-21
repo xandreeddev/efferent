@@ -1,9 +1,12 @@
 import { Option, Result, Schema } from "effect"
-import { dataOf, stored } from "@xandreed/core"
-import type { StoredDraft, StoredEvent } from "@xandreed/core"
+import { dataOf, stored, vocabularyOf } from "@xandreed/core"
+import type { StoredDraft, StoredEvent, Vocabulary } from "@xandreed/core"
 import { framed, hostNote } from "../memory/memory.entity.functions.js"
 import { FACT_LIMIT, FactId, FactText, forgottenEvent, learnedEvent, REMEMBER_FACT } from "./facts.entity.js"
 import type { Fact, FactsOptions } from "./facts.entity.js"
+
+/** What a reader of facts knows of the memory session's journal: `learned` and `forgotten`, neither skippable. */
+export const FACTS_VOCABULARY: Vocabulary = vocabularyOf("facts", [learnedEvent, forgottenEvent])
 
 /** `plugin.facts.learned`: a fact, and where it was learned. */
 export const learned = (fact: Fact): StoredDraft => stored(learnedEvent, fact)
@@ -27,12 +30,21 @@ export const factsOf = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<Fact
   return [...standing.values()]
 }
 
-/** The id of the next fact a memory session learns: one more than the number it ever learned, forgotten ones included. */
-export const nextFactId = (journal: ReadonlyArray<StoredEvent>): FactId =>
-  FactId.make(`f${journal.filter((event) => Option.isSome(dataOf(learnedEvent, event))).length + 1}`)
+/** The id of the next fact a memory session learns: one more than the highest id it ever held, forgotten ones included. */
+export const nextFactId = (journal: ReadonlyArray<StoredEvent>): FactId => {
+  let highest = 0
+  for (const event of journal) {
+    const id = Option.orElse(
+      Option.map(dataOf(learnedEvent, event), (fact) => fact.id),
+      () => Option.map(dataOf(forgottenEvent, event), (gone) => gone.id),
+    )
+    if (Option.isSome(id)) highest = Math.max(highest, Number(id.value.slice(1)))
+  }
+  return FactId.make(`f${highest + 1}`)
+}
 
-/** The words of a text that are three letters or more, in lower case, each once. */
-const wordsOf = (text: string): ReadonlySet<string> => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])
+/** The words of a text that are three letters or more, normalized and in lower case, each once. */
+const wordsOf = (text: string): ReadonlySet<string> => new Set(text.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}\p{M}]{3,}/gu) ?? [])
 
 /**
  * Up to `limit` facts for a question: first those that share a word with it (words of three letters or more; more

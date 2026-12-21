@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Layer, Match, Option, Predicate, Result, Schema, Stream, Tracer } from "effect"
+import { Context, Duration, Effect, Layer, Match, Option, Predicate, Queue, Result, Schema, Stream, Tracer } from "effect"
 import { AiError, LanguageModel } from "effect/ai"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { AnthropicClient, AnthropicLanguageModel } from "@effect/ai-anthropic"
@@ -28,6 +28,29 @@ const reportedOf = (usage: MessageUsage): Reported => {
 
 const json = Schema.fromJsonString(Schema.Json)
 
+const isPlainObject = (value: unknown): value is { readonly [key: string]: unknown } =>
+  Predicate.isObject(value) && !Array.isArray(value)
+
+type MessagesPayload = Parameters<AnthropicClient.Service["createMessage"]>[0]["payload"]
+
+/**
+ * Anthropic's Messages API requires every tool-use block's `input` to be a JSON object. When a prior turn kept refused
+ * tool-call arguments (cut short as text, or whole JSON that was no object), Effect AI forwards `params` untouched
+ * onto `input`; send `{}` there so the refused call and its paired failed `tool_result` replay cleanly.
+ */
+const withObjectToolInputs = <P extends Omit<MessagesPayload, "stream">>(payload: P): P => ({
+  ...payload,
+  messages: payload.messages.map((message) =>
+    typeof message.content === "string"
+      ? message
+      : {
+          ...message,
+          content: message.content.map((block) =>
+            "input" in block && !isPlainObject(block.input) ? { ...block, input: {} } : block,
+          ),
+        }),
+})
+
 /**
  * One line of a Messages stream, as Effect AI's client can read it: the start of a thinking block gets the `signature`
  * key, empty, when it has none. Anthropic's own API sends it empty there and fills it in a later delta; an
@@ -39,20 +62,39 @@ const signedStart = (line: string): string => {
   return Option.match(Schema.decodeUnknownOption(json)(line.slice("data: ".length)), {
     onNone: () => line,
     onSome: (event) => {
-      if (!Predicate.isObject(event) || Array.isArray(event) || event["type"] !== "content_block_start") return line
+      if (!isPlainObject(event) || event["type"] !== "content_block_start") return line
       const block = event["content_block"]
-      if (!Predicate.isObject(block) || Array.isArray(block) || block["type"] !== "thinking" || "signature" in block) return line
+      if (!isPlainObject(block) || block["type"] !== "thinking" || "signature" in block) return line
       return `data: ${JSON.stringify(Object.assign({}, event, { content_block: Object.assign({}, block, { signature: "" }) }))}`
     },
   })
 }
 
-/** A client whose streamed answers (`text/event-stream`) are read line by line through `signedStart`. */
+/** Whether one SSE line is Anthropic's `ping` keepalive, which Effect AI filters out before `watched` sees events. */
+const isPingLine = (line: string): boolean =>
+  line === "event: ping" || (line.startsWith("data: ") && line.includes('"ping"') && Option.match(Schema.decodeUnknownOption(json)(line.slice("data: ".length)), {
+    onNone: () => false,
+    onSome: (event) => isPlainObject(event) && event["type"] === "ping",
+  }))
+
+const responsePings = new WeakMap<HttpClientResponse.HttpClientResponse, Queue.Dequeue<"ping">>()
+
+/** A client whose streamed answers (`text/event-stream`) are read line by line through `signedStart`, noting `ping` frames. */
 const signedStarts = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
-  client.pipe(HttpClient.transformResponse(Effect.map((response) => {
-    if (!(response.headers["content-type"] ?? "").startsWith("text/event-stream")) return response
-    const lines = response.stream.pipe(Stream.decodeText, Stream.splitLines, Stream.map((line) => `${signedStart(line)}\n`), Stream.encodeText)
-    return HttpClientResponse.fromWeb(response.request, new Response(Stream.toReadableStream(lines), { status: response.status, headers: response.headers }))
+  client.pipe(HttpClient.transformResponse(Effect.flatMap((response) => {
+    if (!(response.headers["content-type"] ?? "").startsWith("text/event-stream")) return Effect.succeed(response)
+    return Effect.map(Queue.sliding<"ping">(1), (pings) => {
+      const lines = response.stream.pipe(
+        Stream.decodeText,
+        Stream.splitLines,
+        Stream.tap((line) => (isPingLine(line) ? Effect.asVoid(Queue.offer(pings, "ping")) : Effect.void)),
+        Stream.map((line) => `${signedStart(line)}\n`),
+        Stream.encodeText,
+      )
+      const wrapped = HttpClientResponse.fromWeb(response.request, new Response(Stream.toReadableStream(lines), { status: response.status, headers: response.headers }))
+      responsePings.set(wrapped, pings)
+      return wrapped
+    })
   })))
 
 const lostPartWay = (description: string) =>
@@ -71,18 +113,37 @@ const StreamCallSpan = Context.Reference<Option.Option<SpanHolder>>(
   { defaultValue: () => Option.none() },
 )
 
+type WatchedStep =
+  | { readonly _tag: "Event"; readonly event: AnthropicClient.MessageStreamEvent }
+  | { readonly _tag: "Ping" }
+
 /**
  * The events of a streamed message, watched for its usage: the input counted as it starts (`message_start`), and
  * the whole once its last delta comes (`message_delta`, whose counts are the message's so far), reported to the
  * charge then. A stream that ends before its `message_stop` fails the call, worth another try (Effect AI's provider
- * would end the answer there as if it were whole), and so does a wait between two events longer than `idle`.
+ * would end the answer there as if it were whole), and so does a wait between two events (SSE `ping` keepalives
+ * included) longer than `idle`.
  */
-const watched = <E, R>(events: Stream.Stream<AnthropicClient.MessageStreamEvent, E, R>, report: Held["report"], idle: Duration.Duration) =>
+const watched = <E, R>(
+  events: Stream.Stream<AnthropicClient.MessageStreamEvent, E, R>,
+  pings: Option.Option<Queue.Dequeue<"ping">>,
+  report: Held["report"],
+  idle: Duration.Duration,
+) =>
   Stream.suspend(() => {
     let started: MessageUsage = {}
     let stopped = false
-    return events.pipe(
+    const tagged = Stream.map(events, (event): WatchedStep => ({ _tag: "Event", event }))
+    const live = Option.match(pings, {
+      onNone: () => tagged,
+      onSome: (queue) => Stream.merge(tagged, Stream.as(Stream.fromQueue(queue), { _tag: "Ping" } as WatchedStep), { haltStrategy: "left" }),
+    })
+    return live.pipe(
       Stream.timeoutOrElse({ duration: idle, orElse: () => Stream.fail(lostPartWay(`no event of the answer came within ${Duration.format(idle)}`)) }),
+      Stream.flatMap((step) => Match.valueTags(step, {
+        Event: ({ event }) => Stream.succeed(event),
+        Ping: () => Stream.empty,
+      })),
       Stream.tap((event) => Match.value(event).pipe(
         Match.discriminators("type")({
           message_start: (start) => Effect.sync(() => { started = start.message.usage }),
@@ -126,20 +187,29 @@ export const anthropicModel = (options: AnthropicOptions): Layer.Layer<LanguageM
       )
     const charged = AnthropicClient.AnthropicClient.of({
       ...client,
-      createMessage: (request) => Result.match(chargeFor(request.payload, "generateText"), {
-        onFailure: Effect.fail,
-        onSuccess: (charge) => Effect.flatMap(Effect.option(Effect.currentSpan), (span) => chargedEffect(charging, "generateText", charge, (report) =>
-          client.createMessage(request).pipe(Effect.tap(([body]) => report(reportedOf(body.usage)))), Option.getOrUndefined(Option.map(span, annotateCost)))),
-      }),
-      createMessageStream: (request) => Result.match(chargeFor(request.payload, "streamText"), {
-        onFailure: Effect.fail,
-        onSuccess: (charge) => Effect.gen(function* () {
-          const held = Option.flatten(Option.map(yield* StreamCallSpan, (holder) => holder.current))
-          const span = Option.isSome(held) ? held : yield* Effect.option(Effect.currentSpan)
-          return yield* chargedSend(charging, "streamText", charge, (report) =>
-            Effect.map(client.createMessageStream(request), ([response, events]) => [response, watched(events, report, idle)]), Option.getOrUndefined(Option.map(span, annotateCost)))
-        }),
-      }),
+      createMessage: (incoming) => {
+        const request = { ...incoming, payload: withObjectToolInputs(incoming.payload) }
+        return Result.match(chargeFor(request.payload, "generateText"), {
+          onFailure: Effect.fail,
+          onSuccess: (charge) => Effect.flatMap(Effect.option(Effect.currentSpan), (span) => chargedEffect(charging, "generateText", charge, (report) =>
+            client.createMessage(request).pipe(Effect.tap(([body]) => report(reportedOf(body.usage)))), Option.getOrUndefined(Option.map(span, annotateCost)))),
+        })
+      },
+      createMessageStream: (incoming) => {
+        const request = { ...incoming, payload: withObjectToolInputs(incoming.payload) }
+        return Result.match(chargeFor(request.payload, "streamText"), {
+          onFailure: Effect.fail,
+          onSuccess: (charge) => Effect.gen(function* () {
+            const held = Option.flatten(Option.map(yield* StreamCallSpan, (holder) => holder.current))
+            const span = Option.isSome(held) ? held : yield* Effect.option(Effect.currentSpan)
+            return yield* chargedSend(charging, "streamText", charge, (report) =>
+              Effect.map(client.createMessageStream(request), ([response, events]) => [
+                response,
+                watched(events, Option.fromNullishOr(responsePings.get(response)), report, idle),
+              ]), Option.getOrUndefined(Option.map(span, annotateCost)))
+          }),
+        })
+      },
     })
     const inner = yield* AnthropicLanguageModel.make({
       model: options.model,

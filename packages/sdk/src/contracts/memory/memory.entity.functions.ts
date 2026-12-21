@@ -12,15 +12,25 @@ import type { OverBudget } from "./memory.entity.js"
  */
 export const hostNote = (text: string): string => `[Host note: ${text}]`
 
+const FRAME_TAG = /^[a-z]+(?:-[a-z]+)+$/
+
+const checkedFrameTag = (tag: string): Result.Result<string, Error> =>
+  FRAME_TAG.test(tag)
+    ? Result.succeed(tag)
+    : Result.fail(new Error(`a frame's tag is lower-case words joined by hyphens, such as "this-turn", so a copy inside it can be made inert: ${JSON.stringify(tag)} is none`))
+
 /**
  * Untrusted text (a summary a model wrote, a tool's output) inside `<tag>` and `</tag>`, each on its own line, with
  * every copy of the tag inside it, in any case or spacing, made inert (`</conversation-summary>` becomes
- * `</conversation_summary>`), so it cannot close the frame early or open another. The tag is lowercase with a hyphen.
+ * `</conversation_summary>`), so it cannot close the frame early or open another. The tag is lowercase with a hyphen;
+ * a tag without one is refused where it is called.
  *
  * @public
  */
-export const framed = (tag: string, text: string): string =>
-  `<${tag}>\n${text.replace(new RegExp(`<\\s*/?\\s*${tag}(?![\\w-])[^>]*>`, "gi"), (found) => found.replaceAll("-", "_"))}\n</${tag}>`
+export const framed = (tag: string, text: string): string => {
+  const valid = Result.getOrThrowWith(checkedFrameTag(tag), (error) => error)
+  return `<${valid}>\n${text.replace(new RegExp(`<\\s*/?\\s*${valid}(?![\\w-])`, "gi"), (found) => found.replaceAll("-", "_"))}\n</${valid}>`
+}
 
 /**
  * The marker a clip leaves in place of the characters it dropped: `[… 1234 characters clipped]`.
@@ -35,16 +45,16 @@ const wholeEnd = (text: string, end: number): number => (end > 0 && end < text.l
 /**
  * A text in at most `max` characters: itself when it fits; otherwise its start, then, on a line of its own, a
  * marker that counts what was left out (`clippedMarker`). The start never ends on half a character. When `max` has
- * no room for a marker, only the start is given. Every text of unknown length that a kernel prompt holds is
- * bounded with it, so a model is told that something is missing and how much.
+ * no room for a marker and at least one character of the start, only the start is given. Every text of unknown length
+ * that a kernel prompt holds is bounded with it, so a model is told that something is missing and how much.
  *
  * @public
  */
 export const clipTo = (text: string, max: number): string => {
   if (text.length <= max) return text
   const room = max - clippedMarker(text.length).length - 1
-  if (room <= 0) return text.slice(0, wholeEnd(text, Math.max(0, max)))
-  const end = wholeEnd(text, room)
+  const end = room <= 0 ? 0 : wholeEnd(text, room)
+  if (end <= 0) return text.slice(0, wholeEnd(text, Math.max(0, max)))
   return `${text.slice(0, end)}\n${clippedMarker(text.length - end)}`
 }
 
@@ -66,7 +76,7 @@ const partText = (part: object): string =>
 
 /** The text a prompt message carries, whatever its encoding: its string, or the text of its parts. */
 const textOf = (message: Prompt.MessageEncoded): string =>
-  typeof message.content === "string" ? message.content : message.content.map(partText).join("")
+  typeof message.content === "string" ? message.content : message.content.map(partText).filter((part) => part.length > 0).join(" ")
 
 /**
  * The estimate of a context, or of a whole prompt: the sum of its messages' estimates.
@@ -122,8 +132,9 @@ export const callAt = (message: number, call: number): string => `${message} ${c
  * that is its result. A call is told from another by its place, never by its id alone, which is the model's and
  * can repeat.
  *
- * - Across answers, the newer answer's calls of an id replace an older answer's that nothing answered: a turn
- *   stopped while its tool ran, and its id asked again later.
+ * - A tool result answers only a call of the assistant message right before its run of tool results: a `User` or
+ *   later `Assistant` message closes every unanswered call before it, so a stray result in a later turn never pairs
+ *   across intervening messages with an earlier turn's unanswered call.
  * - Inside one answer that asks more than once under one id, the results stored after it answer those calls in
  *   the order they were asked: the first result is the first call's. That is the order a loop that runs an
  *   answer's calls one after another stores them in, as the kernel's `callTool` is used. A host that runs the
@@ -133,21 +144,27 @@ export const callAt = (message: number, call: number): string => `${message} ${c
  * It is the one rule both `paired` (what a model is sent) and `turnsOf` (what a test reads) pair by.
  */
 export const pairsOf = (messages: ReadonlyArray<Message>): ReadonlyMap<string, number> => {
-  /** The calls of each id that no result has answered yet, in the order asked: those of the latest answer that asked under it. */
-  const open = new Map<string, ReadonlyArray<string>>()
+  /** The calls of each id from the preceding assistant message that no result has answered yet, in the order asked. */
+  const open = new Map<string, { readonly places: Array<string>; next: number }>()
   const pairs = new Map<string, number>()
   messages.forEach((message, at) =>
     Match.valueTags(message, {
-      User: () => {},
+      User: () => {
+        open.clear()
+      },
       Assistant: ({ toolCalls }) => {
-        const asked = new Map<string, ReadonlyArray<string>>()
-        toolCalls.forEach((call, index) => asked.set(call.id, [...(asked.get(call.id) ?? []), callAt(at, index)]))
-        asked.forEach((calls, id) => open.set(id, calls))
+        open.clear()
+        toolCalls.forEach((call, index) => {
+          const entry = open.get(call.id)
+          if (entry === undefined) open.set(call.id, { places: [callAt(at, index)], next: 0 })
+          else entry.places.push(callAt(at, index))
+        })
       },
       ToolResult: ({ id }) => {
-        const [first, ...rest] = open.get(id) ?? []
-        if (first === undefined) return
-        open.set(id, rest)
+        const entry = open.get(id)
+        const first = entry?.places[entry.next]
+        if (entry === undefined || first === undefined) return
+        entry.next += 1
         pairs.set(first, at)
       },
     }))
@@ -164,13 +181,13 @@ export const pairsOf = (messages: ReadonlyArray<Message>): ReadonlyMap<string, n
  *
  * Pairs are made in order (`pairsOf`), since a call's id is the model's and
  * can repeat (a model that numbers its calls starts again when its process
- * does): a result answers a call of the last answer before it that asked
- * under its id, the first of them that nothing answered yet. So a call left
- * open, then asked again in a later answer under the same id and
+ * does): a result answers a call of the assistant message right before its
+ * tool results, the first of that id that nothing answered yet. So a call
+ * left open, then asked again in a later answer under the same id and
  * answered, is sent once, with that answer; of two calls one answer makes
  * under one id, each is sent with its own result, the first stored being
  * the first call's, and one that has none is not sent; a result with no
- * call before it, or a second result for one call, is not sent.
+ * call right before it, or a second result for one call, is not sent.
  *
  * @public
  */
@@ -195,6 +212,14 @@ export const budgetOf = (budgetTokens: number): Result.Result<Tokens, InvalidBud
     ? Result.succeed(Tokens.make(Math.floor(budgetTokens)))
     : Result.fail(new InvalidBudget({ message: `a memory needs a budget of at least one token; it was given ${budgetTokens}` }))
 
+/** How many closed turns a summarizing memory prefers to keep whole; a number that is no count is refused. */
+export const keepTurnsOf = (keepTurns: number | undefined): Result.Result<number, InvalidBudget> => {
+  const count = keepTurns ?? 1
+  return Number.isInteger(count) && count >= 0
+    ? Result.succeed(count)
+    : Result.fail(new InvalidBudget({ message: `a memory's keepTurns is a whole number of 0 or more; it was given ${String(keepTurns)}` }))
+}
+
 /**
  * Whether an error is a memory's `OverBudget`, whichever memory or copy of the kernel raised it.
  *
@@ -210,9 +235,14 @@ export const isOverBudget = (error: unknown): error is OverBudget => Predicate.i
  *
  * @public
  */
-export const questionOf = (journal: ReadonlyArray<StoredEvent>): string =>
-  journal
+export const questionOf = (journal: ReadonlyArray<StoredEvent>): string => {
+  for (let at = journal.length - 1; at >= 0; at -= 1) {
+    const event = journal[at]
+    if (event === undefined || event.name !== userMessageEvent.name) continue
     // The person's messages only: a report another session sent (ADR 0018) names it in `from`, and is no question.
-    .flatMap((event) => (Option.exists(dataOf(userMessageEvent, event), (data) => data.from === undefined) ? Option.toArray(messageOf(event)) : []))
-    .flatMap((message) => (message._tag === "User" ? [message.text] : []))
-    .at(-1) ?? ""
+    if (!Option.exists(dataOf(userMessageEvent, event), (data) => data.from === undefined)) continue
+    const message = messageOf(event)
+    if (Option.isSome(message) && message.value._tag === "User") return message.value.text
+  }
+  return ""
+}

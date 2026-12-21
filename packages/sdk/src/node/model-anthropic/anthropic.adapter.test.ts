@@ -235,6 +235,37 @@ describe("the Anthropic provider", () => {
     expect(run.totals.reserved).toBe(0)
     expect(run.totals.settled).toBeCloseTo((40 + 9 * 5 + 60 + 4 * 5) / 1_000_000, 12)
   })
+
+  test("SSE ping keepalives reset the idle timer during slow thinking, and non-object historical tool-call params send {} on wire", async () => {
+    const slowWithPings = () => new Response(new ReadableStream({
+      start: async (controller) => {
+        const enc = new TextEncoder()
+        controller.enqueue(enc.encode(sse([start({ input_tokens: 10, output_tokens: 1 })])))
+        for (let i = 0; i < 3; i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          controller.enqueue(enc.encode("event: ping\ndata: {\"type\":\"ping\"}\n\n"))
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        controller.enqueue(enc.encode(sse([...textBlock(["Done."]), ...end("end_turn", { output_tokens: 2 })])))
+        controller.close()
+      },
+    }), { status: 200, headers: { "content-type": "text/event-stream" } })
+
+    const keptAlive = await over(fakeFetch(slowWithPings).fetch, options(priced, { timeouts: { idle: "45 millis" } }), streamed)
+    const parts = keptAlive.outcome._tag === "Success" ? keptAlive.outcome.success : []
+    expect(parts.flatMap((part) => (part.type === "text-delta" ? [part.delta] : [])).join("")).toBe("Done.")
+
+    const historyWithRefusedCall = Prompt.make([
+      { role: "user", content: [{ type: "text", text: "Add." }] },
+      { role: "assistant", content: [{ type: "tool-call", id: "toolu_cut", name: "add", params: "{\"a\":2,\"b\":", providerExecuted: false }] },
+      { role: "tool", content: [{ type: "tool-result", id: "toolu_cut", name: "add", isFailure: true, result: "IncompleteArguments", providerExecuted: false }] },
+    ])
+    const replay = fakeFetch(stream(answered))
+    const replayed = await over(replay.fetch, options(priced), LanguageModel.streamText({ prompt: historyWithRefusedCall, toolkit: tools, disableToolCallResolution: true }).pipe(Stream.runCollect))
+    expect(replayed.outcome._tag).toBe("Success")
+    const messages = replay.sent[0]!.body["messages"] as ReadonlyArray<{ readonly role: string; readonly content: ReadonlyArray<Record<string, unknown>> }>
+    expect(messages[1]?.content[0]).toMatchObject({ type: "tool_use", id: "toolu_cut", name: "add", input: {} })
+  })
 })
 
 /** A tracer that keeps every span it opens, as Effect's own native spans. */

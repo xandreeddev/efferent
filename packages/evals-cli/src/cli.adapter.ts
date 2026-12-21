@@ -28,7 +28,7 @@ import {
   readRun,
   writeJson
 } from "./adapters/evaluation-store.fs.adapter.js"
-import { loadEvaluationApp } from "./config-loader.adapter.js"
+import { loadEvaluationAppSource } from "./config-loader.adapter.js"
 
 /** @public */
 export interface CliOptions {
@@ -49,11 +49,17 @@ export const cliArguments = (raw: ReadonlyArray<string>) => {
   const command = args[0] ?? "help"
   const flagValue = (flag: string) => {
     const at = args.indexOf(flag)
-    return Option.fromNullishOr(at < 0 ? undefined : args[at + 1])
+    return Option.fromNullishOr(at < 0 ? undefined : args[at + 1]).pipe(
+      Option.filter((value) => !value.startsWith("--"))
+    )
   }
-  /** The argument after each occurrence of `flag`, in order: none for one given last. */
+  /** The argument after each occurrence of `flag`, in order: none for one given last or followed by another flag. */
   const occurrences = (flag: string) =>
-    args.flatMap((item, at) => (item === flag ? [Option.fromNullishOr(args[at + 1])] : []))
+    args.flatMap((item, at) =>
+      item === flag
+        ? [Option.fromNullishOr(args[at + 1]).pipe(Option.filter((value) => !value.startsWith("--")))]
+        : []
+    )
   return {
     command,
     /** Every argument, `--flag=value` split in two. */
@@ -100,6 +106,13 @@ export const cliArguments = (raw: ReadonlyArray<string>) => {
             )
           : Effect.void
       }, { concurrency: 1, discard: true }),
+    knownFlags: (allowed: ReadonlySet<string>) =>
+      Effect.suspend(() => {
+        const unknown = args.slice(1).find((token) => token.startsWith("--") && !allowed.has(token))
+        return unknown === undefined
+          ? Effect.void
+          : Effect.fail(new EvaluationError({ code: "invalid", message: `Unknown flag ${unknown}` }))
+      }),
     ids: args.slice(
       1,
       args.findIndex((item, index) => index > 0 && item.startsWith("--")) < 0
@@ -128,6 +141,13 @@ const SINGLE_VALUED_FLAGS = [
   "--baseline",
   "--candidate-report"
 ]
+const LIST_FLAGS = ["--task", "--candidate", "--grader", "--exporter"]
+const SWITCH_FLAGS = ["--execute-only", "--summary", "--help"]
+const KNOWN_BUILT_IN_FLAGS: ReadonlySet<string> = new Set([
+  ...SINGLE_VALUED_FLAGS,
+  ...LIST_FLAGS,
+  ...SWITCH_FLAGS
+])
 const help =
   "efferent-eval <list|validate|estimate|run|calibrate|grade|inspect|compare|review|export> [ids] --config eval.config.ts [--directory dir] [--split calibration|validation] [--repetitions n] [--environment id] [--task id] [--candidate id] [--execute-only] [--budget-usd amount] [--exporter langfuse,langsmith]\nGrade captured work: grade --from execution.json [--grader id] --directory revision\n--task, --candidate, --grader and --exporter repeat or take a comma list (--task a --task b, --task a,b); any other flag takes one value.\nLocal reports are authoritative. Remote export is opt-in. App configurations may register additional commands."
 /** A run's spend and the trials its budget skipped, for a summary: nothing for a run that recorded no spend. */
@@ -170,6 +190,7 @@ export const evaluationCli = Effect.fnUntraced(
       return 0
     }
     if (line.command === "inspect") {
+      yield* line.knownFlags(KNOWN_BUILT_IN_FLAGS)
       yield* line.singleValued(SINGLE_VALUED_FLAGS)
       const run = yield* readRun(
         yield* line.required("--report", Option.fromNullishOr(line.ids[0]))
@@ -205,6 +226,7 @@ export const evaluationCli = Effect.fnUntraced(
       return 0
     }
     if (line.command === "compare") {
+      yield* line.knownFlags(KNOWN_BUILT_IN_FLAGS)
       yield* line.singleValued(SINGLE_VALUED_FLAGS)
       const baseline = yield* readRun(yield* line.required("--baseline"))
       const candidate = yield* readRun(
@@ -226,14 +248,15 @@ export const evaluationCli = Effect.fnUntraced(
     }
     // App commands read their own flags; the configuration path is the CLI's.
     yield* line.singleValued(["--config"])
-    const app =
-      options.config ??
-      (yield* loadEvaluationApp(line.value("--config", "eval.config.ts"), line.tokens))
+    const loaded =
+      options.config !== undefined
+        ? { app: options.config, dynamic: false }
+        : yield* loadEvaluationAppSource(line.value("--config", "eval.config.ts"), line.tokens)
     // `inspect`, `compare` and `help` load no app, so they open no span. The
     // command's span opens inside the app's observability layer, which closes
     // with the command (an interrupted one too) and so flushes it.
-    return yield* appCommand(line, app, options, output).pipe(
-      Effect.provide(app.observability ?? Layer.empty)
+    return yield* appCommand(line, loaded.app, loaded.dynamic, options, output).pipe(
+      Effect.provide(loaded.app.observability ?? Layer.empty)
     )
   }
 )
@@ -247,6 +270,7 @@ const appCommand = Effect.fn("eval.cli")(
   function* (
     line: CliLine,
     app: EvaluationApp,
+    dynamicConfig: boolean,
     options: CliOptions,
     output: (value: unknown) => void
   ): Effect.fn.Return<number, EvaluationError> {
@@ -255,6 +279,9 @@ const appCommand = Effect.fn("eval.cli")(
       const result = yield* extension(line.args)
       output(result)
       return typeof result === "number" ? result : 0
+    }
+    if (!dynamicConfig) {
+      yield* line.knownFlags(KNOWN_BUILT_IN_FLAGS)
     }
     yield* line.singleValued(SINGLE_VALUED_FLAGS)
     if (line.command === "list") {

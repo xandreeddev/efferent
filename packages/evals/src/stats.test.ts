@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { wilsonInterval } from "./stats.js"
+import { wilsonInterval } from "./stats.entity.functions.js"
 
 describe("binomial uncertainty", () => {
   test("perfect small samples retain visible uncertainty", () => {

@@ -99,6 +99,7 @@ describe("reviewCli", () => {
     [["prepare", "1", "--repo", "a/b", "--budget", "lots"], "--budget must be a whole number of at least 1, not \"lots\""],
     [["prepare", "1", "--repo", "a/b", "--repo", "c/d"], "--repo is given more than once"],
     [["prepare", "1", "--repo"], "--repo needs a value"],
+    [["prepare", "1", "--repo", "--validate"], "--repo needs a value"],
     [["prepare", "1", "--repo", "a/b", "--fast"], "--fast is not a flag of efferent-review"],
     [["prepare", "1", "--repo", "a/b", "--validate=yes"], "--validate=yes is not a flag of efferent-review"],
   ] as const)("%j is a usage error", async (args, message) => {

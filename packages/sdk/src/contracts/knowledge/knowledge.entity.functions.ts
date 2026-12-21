@@ -117,15 +117,15 @@ export const knowledgeOf = (journal: ReadonlyArray<StoredEvent>): Knowledge => {
     Option.map(dataOf(entityEvent, event), ({ id }) => withheld.entities.add(id))
     Option.map(dataOf(memoryEvent, event), ({ id }) => withheld.memories.add(id))
   }
-  return { ...foldOf(visibleOf(journal, decided)), withheld: { entities: [...withheld.entities], memories: [...withheld.memories] } }
+  return { ...foldOf(visibleOf(journal, decided), decided.erased), withheld: { entities: [...withheld.entities], memories: [...withheld.memories] } }
 }
 
 /** The fold of records as given: never exported, so no reader folds the journal as stored (ADR 0048). */
-const foldOf = (journal: ReadonlyArray<StoredEvent>): Knowledge => {
+const foldOf = (journal: ReadonlyArray<StoredEvent>, initialErased: Iterable<SourceId> = []): Knowledge => {
   const sources = new Map<SourceId, KnownSource>()
   const entities = new Map<EntityId, KnownEntity>([[USER.id, USER]])
   const memories = new Map<MemoryId, KnownMemory>()
-  const erased = new Set<SourceId>()
+  const erased = new Set<SourceId>(initialErased)
   let generation = 0
   const tombstones: Array<TombstonedTurn> = []
   const conversations = new Set<ConversationKey>()
@@ -317,17 +317,26 @@ export const contextHeld = (erasures: Erasures, conversation: ConversationKey, t
 export const tombstoneOf = (knowledge: SessionId, journal: ReadonlyArray<StoredEvent>, sources: ReadonlyArray<SourceId>): KnowledgeTombstoneData => {
   const all = knowledgeOf(journal).sources.map((one) => one.source)
   const named = new Set(sources)
-  const asked = all.filter((one) => named.has(one.id))
+  const keys = all.map((one) => ({
+    source: one,
+    at: Option.map(Option.fromNullishOr(one.from), (from) => ({ conversation: conversationKeyOf(knowledge, from.session), turn: from.turn })),
+  }))
   const turns = new Map<string, TombstonedTurn>()
-  for (const one of asked) {
-    if (one.from === undefined) continue
-    const said: TombstonedTurn = { conversation: conversationKeyOf(knowledge, one.from.session), turn: one.from.turn }
-    turns.set(`${said.conversation} ${said.turn}`, said)
+  const minTurn = new Map<ConversationKey, number>()
+  for (const { source, at } of keys) {
+    if (!named.has(source.id) || Option.isNone(at)) continue
+    turns.set(`${at.value.conversation} ${at.value.turn}`, at.value)
+    const earlier = minTurn.get(at.value.conversation)
+    if (earlier === undefined || at.value.turn < earlier) minTurn.set(at.value.conversation, at.value.turn)
   }
-  const keyOf = (one: SourceData) => Option.map(Option.fromNullishOr(one.from), (from) => ({ conversation: conversationKeyOf(knowledge, from.session), turn: from.turn }))
-  const erased = all.filter((one) => named.has(one.id) || Option.exists(keyOf(one), (at) => turns.has(`${at.conversation} ${at.turn}`)))
+  const erased = keys.filter(({ source, at }) => named.has(source.id) || Option.exists(at, (one) => turns.has(`${one.conversation} ${one.turn}`))).map(({ source }) => source)
   const gone = new Set(erased.map((one) => one.id))
-  const reset = all.filter((one) => !gone.has(one.id) && Option.exists(keyOf(one), (at) => [...turns.values()].some((said) => said.conversation === at.conversation && said.turn < at.turn)))
+  const reset = keys
+    .filter(({ source, at }) => !gone.has(source.id) && Option.exists(at, (one) => {
+      const floor = minTurn.get(one.conversation)
+      return floor !== undefined && floor < one.turn
+    }))
+    .map(({ source }) => source)
   return { turns: [...turns.values()], conversations: [], sources: erased.map((one) => one.id), reset: reset.map((one) => one.id), whole: false }
 }
 
@@ -378,6 +387,11 @@ export const curationsUnderWay = (journal: ReadonlyArray<StoredEvent>): Readonly
     Option.map(dataOf(curationRetriedEvent, event), ({ source }) => started.set(source, { source, since: event.at, place: event.seq }))
     Option.map(dataOf(curatedEvent, event), ({ source }) => started.delete(source))
     Option.map(dataOf(curationFailedEvent, event), ({ source }) => started.delete(source))
+    Option.map(dataOf(knowledgeTombstoneEvent, event), (data) => {
+      if (data.whole) started.clear()
+      for (const source of data.sources) started.delete(source)
+      for (const source of data.reset) started.delete(source)
+    })
   }
   return [...started.values()]
 }

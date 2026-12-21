@@ -226,4 +226,25 @@ describe("callTool", () => {
     expect(unknown?._tag === "ToolResult" ? JSON.stringify(unknown.result) : "").not.toContain("IncompleteArguments")
     expect(plain).toEqual({ _tag: "ToolResult", id: "call-1", name: "echo", result: "hi", isFailure: false })
   })
+
+  test("pre-parsed non-object arguments are refused as ArgumentsNotAnObject, and object defects serialize as JSON", async () => {
+    const [arr, nul, num] = await results([{ name: "echo", params: [1, 2] }, { name: "echo", params: null }, { name: "echo", params: 42 }])
+    expect([arr, nul, num].map((one) => (one?._tag === "ToolResult" ? one.result : null))).toEqual([
+      { error: "ArgumentsNotAnObject", message: "The call to echo did not run: its arguments are whole JSON, but not a JSON object. Call echo again with its arguments as one JSON object." },
+      { error: "ArgumentsNotAnObject", message: "The call to echo did not run: its arguments are whole JSON, but not a JSON object. Call echo again with its arguments as one JSON object." },
+      { error: "ArgumentsNotAnObject", message: "The call to echo did not run: its arguments are whole JSON, but not a JSON object. Call echo again with its arguments as one JSON object." },
+    ])
+
+    const ObjectDie = Tool.make("objDie", { success: Schema.String })
+    const localTools = Toolkit.make(ObjectDie)
+    const localHandlers = localTools.toLayer({ objDie: () => Effect.die({ message: 42, code: "BAD" }) })
+    const died = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const all = yield* Sessions
+      const session = yield* all.open(yield* all.create({ owner: "test" }))
+      yield* session.append(userMessage("go"))
+      const stored = yield* callTool(yield* localTools, { id: "c-obj", name: "objDie", params: {} }, session)
+      return stored.message
+    })).pipe(Effect.provide(Layer.mergeAll(localHandlers, sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))))))
+    expect<unknown>(died).toEqual({ _tag: "ToolResult", id: "c-obj", name: "objDie", result: "{\"message\":42,\"code\":\"BAD\"}", isFailure: true })
+  })
 })

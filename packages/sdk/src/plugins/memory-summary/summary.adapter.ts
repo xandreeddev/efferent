@@ -2,7 +2,7 @@ import { Effect, Layer, Match, Option } from "effect"
 import { checkpoints } from "../../contracts/checkpoint.usecase.js"
 import { messageOf, readJournal } from "@xandreed/core"
 import type { Message, OpenSession, StoredEvent } from "@xandreed/core"
-import { budgetOf, estimateTokens, paired, promptMessage } from "../../contracts/memory/memory.entity.functions.js"
+import { budgetOf, estimateTokens, keepTurnsOf, paired, promptMessage } from "../../contracts/memory/memory.entity.functions.js"
 import { OverBudget } from "../../contracts/memory/memory.entity.js"
 import type { InvalidBudget } from "../../contracts/memory/memory.entity.js"
 import { Memory } from "../../contracts/memory/memory.port.js"
@@ -45,19 +45,25 @@ export const summaryMemory = (options: SummaryOptions): Layer.Layer<Memory, Inva
 const summaryMemoryOver = (options: SummaryOptions, sent: (record: StoredEvent) => Option.Option<Message>): Layer.Layer<Memory, InvalidBudget, Summarizer> => Layer.effect(Memory, Effect.gen(function* () {
   const summarizer = yield* Summarizer
   const budget = yield* Effect.fromResult(budgetOf(options.budgetTokens))
-  const keepTurns = options.keepTurns ?? 1
+  const keepTurns = yield* Effect.fromResult(keepTurnsOf(options.keepTurns))
 
   const read = yield* checkpoints<void>()
   const decode = readJournal(SUMMARY_VOCABULARY)
   const planned = Effect.fnUntraced(function* (session: OpenSession) {
     const full = Effect.flatMap(session.journal, (journal) => Effect.fromResult(decode(journal)))
     if (session.journal.readFrom === undefined) return plan(yield* full, session.turn, budget, keepTurns, sent)
-    const { journal, prefix, remember } = yield* read(session.id, session.journal.readFrom)
+    const { journal, prefix, remember, forget } = yield* read(session.id, session.journal.readFrom)
     const known = yield* Effect.fromResult(decode(journal.events))
     const latest = latestSummary(known)
     // A hand-written summary can move the cut backwards. Rebuild before using earlier messages.
     if (Option.isSome(prefix) && (Option.isNone(latest) || latest.value.through < prefix.value.through)) {
-      return plan(yield* full, session.turn, budget, keepTurns, sent)
+      const all = yield* full
+      const rebuilt = latestSummary(all)
+      yield* Option.match(rebuilt, {
+        onNone: () => forget,
+        onSome: (summary) => summary.through < summary.seq ? remember(summary.through, undefined, { allowBackward: true }) : forget,
+      })
+      return plan(all, session.turn, budget, keepTurns, sent, rebuilt)
     }
     if (Option.isSome(latest) && latest.value.through < latest.value.seq) yield* remember(latest.value.through, undefined)
     return plan(known, session.turn, budget, keepTurns, sent, latest)

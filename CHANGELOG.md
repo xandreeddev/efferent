@@ -22,13 +22,75 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Fixed
 
+- `@xandreed/sdk` conversational memory, checkpoints, pointers and facts:
+  evict invalidated prefix checkpoints immediately and guard concurrent or
+  backward cuts (`checkpoints`); reject hyphen-less tags and remove
+  quadratic backtracking in `framed`; guard single-code-unit rooms on
+  leading astral characters in `clipTo`; prevent `pairsOf` from pairing
+  orphaned tool results across turns; validate `keepTurns`, pair records
+  before estimating summary budgets and prevent near-budget `summaryMemory`
+  wedging; reject fractional `PointerOptions` where `Math.floor(previewTokens)`
+  reaches `Math.floor(overTokens)` and refuse low-surrogate `from` offsets
+  at a trailing astral character in `pageOf` and `filePageOf`; decode fact
+  journals through `FACTS_VOCABULARY`, allocate monotonic fact ids from
+  `max(id) + 1`, normalize NFC/combining-mark words in `wordsOf` and
+  serialize concurrent fact session creation.
+- `@xandreed/sdk` and `@xandreed/sdk/node` curated knowledge, erasures,
+  vectors and passages: preserve retained entities introduced in an erased
+  source before physical redaction completes (`knowledgeOf`) and account
+  for tombstones in `curationsUnderWay` (ADR 0048); validate `SourceData`
+  before storing and skip self-restatements on retried curations; retry
+  `SeqConflict` redactions in `eraseOwnedKnowledge`, include `changed`
+  predecessors of `asked`-forgotten memories in `forgottenTexts`, handle
+  `ErasureRefused` on opportunistic vector-space drops and publish
+  `plugin.knowledge.recalled` when `RECALL_READS` exhausts; strip
+  `undefined`-valued keys in `canonical`; verify `embedder.embed` arity in
+  `findPassages`; and release dimension locks on empty `put`, preserve
+  ampersands in lexeme OR queries and chunk large `sql.in` deletes in
+  `postgresPassages` and `postgresVectors`.
+- `@xandreed/core`, `@xandreed/sdk` and `@xandreed/sdk/node` sessions,
+  feeds, stores, search and providers: reclaim locally held turns closed
+  externally on unclaimed `sessions()` instances and record the actual
+  journal outcome on `session.turn` spans; detect post-`FeedReady` journal
+  shrinkage in `feed`, prevent duplicate header writes after `refuse` and
+  merge `Vary` case-insensitively in `sseNodePeer`; wrap `sqliteJournal`
+  redactions in a single `BEGIN IMMEDIATE` transaction, verify stored
+  sequence parity in `postgresJournalErasure`, and hash long non-plain
+  `SessionId` filenames in `directoryJournal` under `NAME_MAX`; catch
+  nested repeated groups in `repeatsChoice`, replace regex glob matching
+  with a linear-time matcher in `globOf`, bound per-file match scanning in
+  `filesSearch`, and validate `tasks({ running })`; reset `anthropicModel`
+  stream idle timers on SSE `ping` frames and normalize non-object
+  historical `tool_use.input` values to `{}`; and accept string `error`
+  payloads in `openAiCompatibleModel`.
+- `@xandreed/evals` and `@xandreed/evals-cli`: apply `--timeout-ms` during
+  inline grading, validate empty splits and invalid `repetitions` across
+  all selected suites before running trials, check duplicate exporter ids,
+  and refuse unknown or flag-swallowed arguments on built-in CLI commands.
 - The reviewer keeps stage reservations open after failed settlements,
-  avoids allocating large line ranges, counts successful file reads and
-  recognises answers when the provider omits token usage.
+  avoids allocating large line ranges, counts successful file reads,
+  recognises answers when the provider omits token usage, propagates fiber
+  interruptions immediately across focused groups and verification checks,
+  resolves relative `--cache` and `--records` paths against `cwd`, and
+  cleans up temporary log files on interruption.
 - Review desk shows interim candidates, flags conflicting verdicts and
   quotes the verifier's evidence. It keeps serious issues visible when
-  the list is truncated. Local patch checks reject inconsistent headers
-  and recognise focused parameterised tests.
+  the list is truncated, defers session retirement while a turn is active,
+  checks all matching session cookies, and guards runtime HTTP server
+  errors. Local patch checks reject inconsistent headers and recognise
+  focused parameterised tests.
+
+### Repository
+
+- Rename the remaining nine roleless files in `@xandreed/evals`, delete
+  `ROLELESS_FILES` from `foundry.config.ts`, treat `effect/encoding` as a
+  boundary barrel, resolve extensionless and directory-index relative
+  imports in `boundariesGate`, detect `Effect.fn` exports in `.entity.ts`
+  files while allowing `Layer.isLayer`, and write `.foundry/runs/<id>.json`
+  atomically.
+- Fix `README.md` setup recipes and pin all four recipes in
+  `packages/sdk/src/node/first-program.test.ts`; align ADR counts and flags
+  across `README.md`, `docs/` and `packages/website`.
 
 ## 0.27.0 — 2026-12-12
 

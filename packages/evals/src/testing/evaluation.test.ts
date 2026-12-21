@@ -708,6 +708,9 @@ test("each broken cross-reference names its rule and the path to the value", () 
   expect(breaks(withGate({ metric: "absent" }))).toEqual([["gate-metric-unknown", ["suites", 0, "gates", 0, "metric"]]])
   expect(breaks({ ...app, calibrations: [{ id: EvalId.make("calibration"), version: "1", grader: grader.definition, suite: { ...suite, candidates: [] } }] }))
     .toEqual([["duplicate-id", ["calibrations", 0, "suite", "id"]], ["suite-empty", ["calibrations", 0, "suite", "candidates"]]])
+  expect(breaks({ ...app, graders: [grader, grader] })).toEqual([["duplicate-id", ["graders", 1, "definition", "id"]]])
+  const exp = { id: "lf", layer: Layer.empty as never }
+  expect(breaks({ ...app, exporters: [exp, exp] })).toEqual([["duplicate-id", ["exporters", 1, "id"]]])
 })
 
 test("a value that is not an evaluation app is refused by shape, at the path of each issue", async () => {

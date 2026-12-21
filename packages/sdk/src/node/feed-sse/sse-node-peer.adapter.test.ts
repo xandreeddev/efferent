@@ -226,6 +226,31 @@ describe("sseNodePeer's client", () => {
     await Effect.runPromise(Effect.flatMap(sseNodePeer(response as never), (peer) => peer.refuse(503)))
     expect({ status: response.status, written: response.written, finished: response.writableFinished }).toEqual({ status: 503, written: [], finished: true })
   })
+
+  test("a refusal ends the response once so a later end or write never sends headers again, and Vary merges case-insensitively", async () => {
+    let heads = 0
+    let doubleHead = false
+    const headersSeen: Array<Record<string, string>> = []
+    class StrictResponse extends FakeResponse {
+      override writeHead(status: number, headers?: Record<string, string>) {
+        heads += 1
+        if (heads > 1) doubleHead = true
+        if (headers !== undefined) headersSeen.push(headers)
+        return super.writeHead(status)
+      }
+    }
+    const refused = new StrictResponse(Object.assign(new EventEmitter(), { destroyed: false }))
+    await Effect.runPromise(Effect.flatMap(sseNodePeer(refused as never), (peer) =>
+      Effect.andThen(peer.refuse(403), Effect.andThen(peer.write("data: {}\n\n"), peer.end))))
+    expect({ heads, doubleHead, status: refused.status, written: refused.written }).toEqual({ heads: 1, doubleHead: false, status: 403, written: [] })
+
+    heads = 0
+    const varied = new StrictResponse(Object.assign(new EventEmitter(), { destroyed: false }))
+    await Effect.runPromise(Effect.flatMap(sseNodePeer(varied as never, { acceptEncoding: "gzip", headers: { Vary: "Origin" } }), (peer) =>
+      Effect.andThen(peer.write("event: ready\ndata: {}\n\n"), peer.end)))
+    expect(headersSeen.at(-1)?.["vary"]).toBe("Origin, accept-encoding")
+    expect(headersSeen.at(-1)?.["Vary"]).toBeUndefined()
+  })
 })
 
 describe("sseContentEncodingOf", () => {

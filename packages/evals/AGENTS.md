@@ -57,7 +57,7 @@ None.
 | `src/usecases/` | running, grading and calibrating scoped trials in `run-evaluation.usecase.functions.ts`, saved-task selection in `grade-selection.usecase.functions.ts` and transcript writes in `trial-recorder.usecase.functions.ts` |
 | `src/adapters/` | `EvaluationServicesLive`, `runSpendLedger` (a run's spend ledger and its trials' accounts), `defineRunnable`, `defineGraderCalibration`, `graderFromEvaluator`, `isolatedServices`, the LLM and Jev semantic judges |
 | `src/graders/retrieval/` | ranking metrics and the three judged retrieval graders |
-| `src/*.ts`, `src/evaluators/` | dataset-level assessment (`assessment.*`, `semantic.*`, `completeness.*`, `decision-comparison.*`, `evaluation-score.*`, `evaluators/semantic.ts`), `stats.ts`, `cli.functions.ts` |
+| `src/*.ts`, `src/evaluators/` | dataset-level assessment (`assessment.*`, `semantic.*`, `completeness.*`, `decision-comparison.*`, `evaluation-score.*`, `evaluators/semantic.usecase.ts`), `stats.entity.functions.ts`, `cli.adapter.ts` |
 | `src/testing/` | `fixture.testing.ts` (the fixture app and the `spanRecorder` tracer the exporter tests reuse) and the use-case tests; the build leaves the whole folder out |
 | `fixtures/run-<version>.json` | the execution and report each release wrote, from the fixture app (`scripts/record-run-fixture.ts`); not published |
 

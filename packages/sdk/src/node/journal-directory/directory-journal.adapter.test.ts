@@ -138,12 +138,29 @@ describe("the directory journal", () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const directory = join(yield* scratch, "journal")
       const storage = yield* storageAt(store, directory)
-      const odd = ["../Up", "Kit", "kit", "a/b", ".", "ünï"].map((id) => SessionId.make(id))
+      const longNonPlain = `long/${"ünï-".repeat(40)}end`
+      const odd = ["../Up", "Kit", "kit", "a/b", ".", "ünï", longNonPlain].map((id) => SessionId.make(id))
       yield* Effect.forEach(odd, (id, at) => storage.create({ ...header, id, createdAt: at }), { concurrency: 1, discard: true })
+      yield* storage.append(SessionId.make(longNonPlain), Seq.make(0), turn, userMessage("stored under hashed name"))
+      const longRead = yield* storage.read(SessionId.make(longNonPlain))
       const files = yield* Effect.promise(() => readdir(join(directory, "sessions")))
       const tmp = yield* Effect.promise(() => readdir(join(directory, "tmp")))
-      return { listed: (yield* storage.list).map((one): string => one.id), files: files.length, tmp, top: (yield* Effect.promise(() => readdir(directory))).sort() }
+      return {
+        listed: (yield* storage.list).map((one): string => one.id),
+        files: files.length,
+        withinNameMax: files.every((name) => Buffer.byteLength(name, "utf8") <= 255),
+        longEvents: longRead.events.length,
+        tmp,
+        top: (yield* Effect.promise(() => readdir(directory))).sort(),
+      }
     })))
-    expect(result).toEqual({ listed: ["../Up", "Kit", "kit", "a/b", ".", "ünï"], files: 6, tmp: [], top: ["sessions", "store.json", "tmp", "writer"] })
+    expect(result).toEqual({
+      listed: ["../Up", "Kit", "kit", "a/b", ".", "ünï", `long/${"ünï-".repeat(40)}end`],
+      files: 7,
+      withinNameMax: true,
+      longEvents: 1,
+      tmp: [],
+      top: ["sessions", "store.json", "tmp", "writer"],
+    })
   })
 })

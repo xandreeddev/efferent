@@ -332,4 +332,18 @@ describe("background tasks", () => {
     }
     expect([without, withTasks]).toHaveLength(2)
   })
+
+  test("an invalid running limit dies where the layer is built", async () => {
+    const buildWith = (running: number) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const sink = yield* collected
+      return yield* Effect.exit(Layer.build(tasks(() => Effect.succeed("ok"), { running }).pipe(
+        Layer.provide(sink.layer),
+        Layer.provide(sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))),
+      )))
+    })))
+    for (const bad of [0, -1, 1.5, Number.NaN]) {
+      const exit = await buildWith(bad)
+      expect(exit._tag).toBe("Failure")
+    }
+  })
 })

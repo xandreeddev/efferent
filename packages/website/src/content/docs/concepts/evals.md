@@ -92,10 +92,11 @@ including unavailable evidence, false passes and false failures. Regrading those
 does not call the subject. Rerun the calibration to test a changed target grader implementation.
 Native gates require exactly one measurement per bound scope. `parseEvaluationApp` decodes an
 app before every run, grading and `validate` (and a configuration's default export as it loads):
-its shape first, then its cross-references. It rejects duplicate ids and scopes, unbound gates,
-gates without a minimum or maximum, families leaking across dataset splits and references to
-unregistered runnables, environments, graders, projections or metrics. A refusal is `invalid`,
-lists every `{ rule, path, message }` in `violations` and names the first five in its message.
+its shape first, then its cross-references. It rejects duplicate ids (including exporter `id`s),
+duplicate scopes, unbound gates, gates without a minimum or maximum, families
+leaking across dataset splits and references to unregistered runnables, environments, graders,
+projections or metrics. A refusal is `invalid`, lists every `{ rule, path, message }` in
+`violations` and names the first five in its message.
 
 ```ts
 const TextRunnable = runnableExecutionPort<
@@ -212,7 +213,8 @@ error (`invalid`), never a silent default. Flags take
 or take a comma list, and every occurrence counts: `--task a --task b,c` selects `a`, `b` and
 `c`, each once, in the order first given. Any other flag takes one value: one given twice with
 different values (`--split validation --split calibration`) is a usage error (`invalid`), never
-its first value; an app's own command reads its arguments as given. Without `--directory`, results go to
+its first value, and unknown `--*` flags on built-in commands with static configurations are
+refused upfront; an app's own command reads its arguments as given. Without `--directory`, results go to
 `.eval-results/runs/<id>`, named after the run or grading revision they hold. A report or
 review file that does not exist fails as `missing`; one that does not decode, as `invalid`;
 any other file failure, as `persistence`. Each such error says what failed

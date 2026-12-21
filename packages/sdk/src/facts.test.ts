@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer, Option, Ref, Schema, Scope } from "effect"
+import { Deferred, Effect, Layer, Option, Ref, Schema, Scope } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { assistantMessage, dataOf, JOURNAL_FORMAT, JournalStorage, kernel, messageOf, Owner, SessionId as SessionIdOf, Sessions, stored, storedEvent, userMessage } from "@xandreed/core"
 import type { OpenSession, SessionId, StoredDraft, StoredEvent, TurnNumber } from "@xandreed/core"
@@ -8,8 +8,8 @@ import {
   modelAnswer, rememberedFacts, RememberFact, scriptedModel, sessions, summaryMemory, Summarizer, webStorageJournal, withFacts,
 } from "./index.js"
 import type { KeyValueStore, ModelScript } from "./index.js"
-import { forgotten, learned } from "./contracts/facts/facts.entity.functions.js"
-import { FactId } from "./contracts/facts/facts.entity.js"
+import { forgotten, learned, nextFactId, relevant } from "./contracts/facts/facts.entity.functions.js"
+import { FactId, FactText } from "./contracts/facts/facts.entity.js"
 
 /** The ids of the checks of a kit that fail. */
 const failedChecks = (checks: ReadonlyArray<{ readonly id: string; readonly run: Effect.Effect<void, unknown> }>) =>
@@ -332,15 +332,51 @@ describe("facts", () => {
     expect(factsOf(after.memory).map((fact) => String(fact.id))).toEqual(["f1", "f2"])
   })
 
-  test("two programs that each create a memory session before either lists again both write to the first by creation", async () => {
+  test("two programs that each create a memory session before either lists again both write to the first by creation, and concurrent fibers in one process create only one", async () => {
+    const gated = Layer.effect(JournalStorage, Effect.gen(function* () {
+      const inner = yield* JournalStorage
+      const listed = yield* Deferred.make<void>()
+      const calls = yield* Ref.make(0)
+      return JournalStorage.of({
+        ...inner,
+        list: Effect.flatMap(Ref.updateAndGet(calls, (n) => n + 1), (n) =>
+          n === 1 ? Effect.andThen(Deferred.succeed(listed, undefined), inner.list) : inner.list),
+      })
+    })).pipe(Layer.provide(inProcessJournal()))
     const ids = await Effect.runPromise(Effect.gen(function* () {
       const [a, b] = yield* Effect.all([memorySession, memorySession], { concurrency: 2 })
       const again = yield* memorySession
       const owned = (yield* (yield* Sessions).list).filter((header) => header.owner === FACTS_OWNER).map((header) => header.id)
-      return { a, b, again, first: owned[0] }
-    }).pipe(Effect.provide(sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel())))))
-    expect<unknown>([ids.a, ids.b, ids.again]).toEqual([ids.first, ids.first, ids.first])
-    expect(ids.first).toBeDefined()
+      return { a, b, again, owned }
+    }).pipe(Effect.provide(sessions().pipe(Layer.provideMerge(gated), Layer.provideMerge(kernel())))))
+    expect<unknown>(ids.owned).toHaveLength(1)
+    expect<unknown>([ids.a, ids.b, ids.again]).toEqual([ids.owned[0], ids.owned[0], ids.owned[0]])
+  })
+
+  test("nextFactId advances past non-contiguous ids without overwriting, relevant matches NFD and abugida words, and unknown non-skippable plugin.facts records are refused", async () => {
+    const unknownFact = storedEvent("facts", "future", { data: Schema.Struct({}), skippable: false, tags: ["memory"] })
+    const skippableFact = storedEvent("facts", "hint", { data: Schema.Struct({}), skippable: true, tags: ["memory"] })
+    const store = sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))
+    await Effect.runPromise(Effect.gen(function* () {
+      const all = yield* Sessions
+      const held = yield* memorySession
+      // Seed f3 directly (non-contiguous id): nextFactId must mint f4, never f2.
+      yield* all.turn(held, (session) => session.append(learned({ id: FactId.make("f3"), text: FactText.make("Lives in Sa\u0303o Paulo and मुंबई."), from: { session: held, turn: session.turn } })))
+      const events = (yield* all.read(held)).events
+      expect(String(nextFactId(events))).toBe("f4")
+      const standing = factsOf(events)
+      expect(relevant(standing, "Where in São?", 1)).toHaveLength(1)
+      expect(relevant(standing, "मुंबई?", 1)).toHaveLength(1)
+
+      // Skippable future record passes.
+      yield* all.turn(held, (session) => session.append(stored(skippableFact, {})))
+      expect((yield* rememberedFacts).map((f) => String(f.id))).toEqual(["f3"])
+
+      // Non-skippable future record under plugin.facts.* is refused with UnknownRecord.
+      yield* all.turn(held, (session) => session.append(stored(unknownFact, {})))
+      const exit = yield* Effect.flip(rememberedFacts)
+      expect(exit._tag).toBe("UnknownRecord")
+    }).pipe(Effect.provide(store)))
   })
 
   test("reading the facts stores nothing: with no memory session there are none, and none is created", async () => {

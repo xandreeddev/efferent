@@ -276,55 +276,67 @@ const openSqlite = Effect.fnUntraced(function* (options: SqliteJournalOptions, a
     }),
     redact: Effect.fn("journal_sqlite.redact")(function* (id, changes) {
       yield* writer.lane.withPermits(1)(connection.withPermits(1)(Effect.gen(function* () {
-        const checkedRows = yield* Effect.flatMap(Effect.try({
-          try: (): Result.Result<ReadonlyMap<Seq, StoredEvent>, JournalStorageError> => {
-            if (!has(id)) return Result.fail(missing(id))
-            return Result.flatMap(lastOf(id), (last) => Option.match(refusedPlaces(id, last, changes), {
-              onSome: Result.fail,
-              onNone: () => {
-                const drafts = draftsByPlace(changes)
-                if (drafts.size === 0) return Result.succeed(new Map())
-                const chunks = Arr.chunksOf([...drafts.keys()], REDACT_CHUNK)
-                const raw = chunks.flatMap((chunk) => db.all(`SELECT seq, event FROM events WHERE session = ? AND seq IN (${chunk.map(() => "?").join(", ")})`, [id, ...chunk]))
-                return Result.flatMap(decodedRows(raw, decodeEventRow, `an event row of ${id}`), (rows) => Result.flatMap(
-                  Result.all(rows.map((row) => Result.mapError(
-                    Result.filterOrFail(decodeEvent(row.event), (event) => event.seq === row.seq, () => undefined),
-                    () => unreadable(`the event at place ${row.seq} of ${id}`),
-                  ))),
-                  (events) => {
-                    const current = new Map(events.map((event) => [event.seq, event] as const))
-                    return Option.match(refusedChanged(id, (place) => Option.fromNullishOr(current.get(place)), changes), {
-                      onSome: Result.fail,
-                      onNone: () => Result.succeed(current),
-                    })
+        const beginImmediate = Effect.try({
+          try: () => { db.exec("BEGIN IMMEDIATE") },
+          catch: failed(`events of ${id} could not be redacted`),
+        })
+        const rollback = Effect.try({ try: () => db.exec("ROLLBACK"), catch: (cause) => cause }).pipe(
+          Effect.catch((cause) => Effect.logDebug(`no transaction was left to roll back in ${path}`, cause)),
+        )
+        yield* Effect.acquireUseRelease(
+          beginImmediate,
+          () => Effect.gen(function* () {
+            const checkedRows = yield* Effect.flatMap(Effect.try({
+              try: (): Result.Result<ReadonlyMap<Seq, StoredEvent>, JournalStorageError> => {
+                if (!has(id)) return Result.fail(missing(id))
+                return Result.flatMap(lastOf(id), (last) => Option.match(refusedPlaces(id, last, changes), {
+                  onSome: Result.fail,
+                  onNone: () => {
+                    const drafts = draftsByPlace(changes)
+                    if (drafts.size === 0) return Result.succeed(new Map())
+                    const chunks = Arr.chunksOf([...drafts.keys()], REDACT_CHUNK)
+                    const raw = chunks.flatMap((chunk) => db.all(`SELECT seq, event FROM events WHERE session = ? AND seq IN (${chunk.map(() => "?").join(", ")})`, [id, ...chunk]))
+                    return Result.flatMap(decodedRows(raw, decodeEventRow, `an event row of ${id}`), (rows) => Result.flatMap(
+                      Result.all(rows.map((row) => Result.mapError(
+                        Result.filterOrFail(decodeEvent(row.event), (event) => event.seq === row.seq, () => undefined),
+                        () => unreadable(`the event at place ${row.seq} of ${id}`),
+                      ))),
+                      (events) => {
+                        const current = new Map(events.map((event) => [event.seq, event] as const))
+                        return Option.match(refusedChanged(id, (place) => Option.fromNullishOr(current.get(place)), changes), {
+                          onSome: Result.fail,
+                          onNone: () => Result.succeed(current),
+                        })
+                      },
+                    ))
                   },
-                ))
+                }))
               },
-            }))
-          },
-          catch: failed(`events of ${id} could not be redacted`),
-        }), Effect.fromResult)
-        const drafts = draftsByPlace(changes)
-        if (drafts.size === 0) return
-        const updates = yield* Effect.forEach([...drafts.entries()], ([place, draft]) => {
-          const event = checkedRows.get(place)
-          return event === undefined
-            ? Effect.succeed(Option.none<readonly [Seq, string]>())
-            : Effect.map(Effect.orDie(encodeEvent(redactedEvent(event, draft))), (text) => Option.some([place, text] as const))
-        }, { concurrency: 1 })
-        yield* Effect.try({
-          try: () => {
-            db.exec("BEGIN IMMEDIATE")
-            for (const item of updates) {
-              if (Option.isSome(item)) db.run("UPDATE events SET event = ? WHERE session = ? AND seq = ?", [item.value[1], id, item.value[0]])
+              catch: failed(`events of ${id} could not be redacted`),
+            }), Effect.fromResult)
+            const drafts = draftsByPlace(changes)
+            if (drafts.size !== 0) {
+              const updates = yield* Effect.forEach([...drafts.entries()], ([place, draft]) => {
+                const event = checkedRows.get(place)
+                return event === undefined
+                  ? Effect.succeed(Option.none<readonly [Seq, string]>())
+                  : Effect.map(Effect.orDie(encodeEvent(redactedEvent(event, draft))), (text) => Option.some([place, text] as const))
+              }, { concurrency: 1 })
+              yield* Effect.try({
+                try: () => {
+                  for (const item of updates) {
+                    if (Option.isSome(item)) db.run("UPDATE events SET event = ? WHERE session = ? AND seq = ?", [item.value[1], id, item.value[0]])
+                  }
+                },
+                catch: failed(`events of ${id} could not be redacted`),
+              })
             }
-            db.exec("COMMIT")
-          },
-          catch: failed(`events of ${id} could not be redacted`),
-        }).pipe(
-          Effect.tapError(() => Effect.try({ try: () => db.exec("ROLLBACK"), catch: (cause) => cause }).pipe(
-            Effect.catch((cause) => Effect.logDebug(`no transaction was left to roll back in ${path}`, cause)),
-          )),
+            yield* Effect.try({
+              try: () => { db.exec("COMMIT") },
+              catch: failed(`events of ${id} could not be redacted`),
+            })
+          }),
+          (_, exit) => exit._tag === "Failure" ? rollback : Effect.void,
         )
       })))
     }),

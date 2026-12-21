@@ -1,7 +1,7 @@
 import { GraderAssessment } from "../../ports/grader-assessment.port.js"
 import { Effect, Option, Schema, Layer } from "effect"
 import { EvalId, EvaluationError } from "../../domain/identity.entity.js"
-import type { GraderRegistration } from "../../contracts/evaluation-app.contract.js"
+import type { GraderRegistration } from "../../contracts/evaluation-app.entity.js"
 import { unknownEvaluationUsage } from "../../assessment.usecase.functions.js"
 import { fingerprint } from "../../domain/grading-context.entity.functions.js"
 import {
@@ -11,9 +11,9 @@ import {
   type RetrievalMeasure
 } from "./semantic-retrieval.entity.js"
 import { retrievalItems } from "./semantic-retrieval.entity.functions.js"
-import { contextualPrecision } from "./contextual-precision.functions.js"
-import { contextualRecall } from "./contextual-recall.functions.js"
-import { contextualRelevancy } from "./contextual-relevancy.functions.js"
+import { contextualPrecision } from "./contextual-precision.entity.functions.js"
+import { contextualRecall } from "./contextual-recall.entity.functions.js"
+import { contextualRelevancy } from "./contextual-relevancy.entity.functions.js"
 
 /**
  * A measure's judge: the projected context (for contextual relevancy without

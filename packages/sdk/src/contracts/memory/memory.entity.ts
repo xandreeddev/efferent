@@ -9,7 +9,8 @@ export const Tokens = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(Sc
 export type Tokens = typeof Tokens.Type
 
 /**
- * A memory was given a budget that is no budget: not a finite number, or less than one token.
+ * A memory was given a budget or retention setting that is invalid: a budget that is not a finite number of at
+ * least one token, or a `keepTurns` count that is not a whole number of zero or more.
  *
  * @public
  */
@@ -18,7 +19,8 @@ export class InvalidBudget extends Schema.TaggedError<InvalidBudget>()("InvalidB
 }) {}
 
 /**
- * The current turn alone does not fit the budget: nothing older is left to drop.
+ * The context cannot fit within the memory's token budget: either the open turn alone exceeds the budget with
+ * nothing more to fold, or the summary returned for one compaction is still too long to fit beside the kept turns.
  *
  * @public
  */

@@ -108,8 +108,9 @@ export const KNOWLEDGE_BY_MEANING: MeaningRecallOptions = { ...KNOWLEDGE_RECALL,
 export const SKIPPED_SHOWN = 300
 
 /**
- * The most characters of an embedder's model name that keys a memory's vector (ADR 0025): a key is the model, a line
- * feed and the memory's text (at most `MEMORY_LIMIT`, 300), within the vector store's `KEY_LIMIT` (400), whole.
+ * The most characters of an embedder's model name that keys a memory's vector (ADRs 0025 and 0049): a key is the
+ * model, a line feed and the 64-character SHA-256 hex digest of the memory's text (`meaningKey`), well within the
+ * vector store's `KEY_LIMIT` (400).
  *
  * @public
  */

@@ -120,6 +120,11 @@ const checks: ReadonlyArray<readonly [string, string, (store: StoreShape) => Eff
     yield* putNow(store, ana, source("doc-2"), MODEL, [passage("two numbers long", [1, 0])])
     const found = yield* store.nearest(ana, MODEL, [1, 0], { limit: 5 })
     yield* expect("dimension", show(places(found)) === show(["doc-2#0"]), `once no vector of the model was left, a vector of two numbers was put and searched for, and found ${show(places(found))}`)
+    // Replacing the owner's last source of a model with an empty put also releases that model's vector length.
+    yield* putNow(store, ana, source("doc-1"), "kit-model-two", [])
+    yield* putNow(store, ana, source("doc-3"), "kit-model-two", [passage("three numbers long", [1, 0, 0])])
+    const afterEmpty = yield* store.sources(ana)
+    yield* expect("dimension", show(afterEmpty) === show(["doc-2", "doc-3"]), `after an empty put cleared the model's last source, the owner lists ${show(afterEmpty)}`)
   }).pipe(unexpected("dimension"))],
   ["erase", "an erased source, or owner, is found and listed no more; the rest is as it was", (store) => Effect.gen(function* () {
     yield* putNow(store,ana, source("doc-1"), MODEL, [passage("the erased words here", [1, 0, 0])])

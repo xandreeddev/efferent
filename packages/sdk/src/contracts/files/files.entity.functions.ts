@@ -56,10 +56,13 @@ export const pastTheEndOf = (path: FilePath, total: number): string => `${path} 
  * A page of a file: up to `FILE_PAGE` characters of its text from `from`, never half a character, or why there is
  * none (`from` past its end). An empty file has one page, from 0: nothing.
  */
-export const filePageOf = (path: FilePath, text: string, from: number): Result.Result<FilePage, string> =>
-  from >= text.length && from > 0
-    ? Result.fail(pastTheEndOf(path, text.length))
-    : Result.succeed({ path, ...pageAt(text, from, FILE_PAGE), total: text.length })
+export const filePageOf = (path: FilePath, text: string, from: number): Result.Result<FilePage, string> => {
+  const clamped = Math.max(0, from)
+  if (from > 0 && clamped >= text.length) return Result.fail(pastTheEndOf(path, text.length))
+  const page = pageAt(text, clamped, FILE_PAGE)
+  if (text.length > 0 && page.from >= text.length) return Result.fail(pastTheEndOf(path, text.length))
+  return Result.succeed({ path, ...page, total: text.length })
+}
 
 /** The paths `listFiles` answers: the first `LIST_LIMIT` in order, and how many it left out. */
 export const listOf = (paths: ReadonlyArray<FilePath>): FileList => ({ paths: paths.slice(0, LIST_LIMIT), more: Math.max(0, paths.length - LIST_LIMIT) })

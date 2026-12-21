@@ -596,6 +596,31 @@ describe("what an erasure of sources takes out (ADRs 0046 and 0048)", () => {
       expect<unknown>(nextIds(knowledge).source).toBe("s301")
     }
   })
+
+  test("a kept memory about an entity introduced in an erased source stands before physical redaction runs, and curationsUnderWay agrees before and after redaction", () => {
+    const convA = SessionId.make("conv-a")
+    const convB = SessionId.make("conv-b")
+    const raw = journalOf(
+      source("s1", parts(["user", "My sister Ana Silva lives in Porto."]), { from: { session: convA, turn: TurnNumber.make(1) } }),
+      entity("n2", "Ana Silva", "person", "s1"),
+      memory("m1", "Ana Silva lives in Porto.", [USER_ENTITY, "n2"], { from: "s1" }),
+      curated("s1", 2),
+      source("s2", parts(["user", "Ana Silva plays piano."]), { from: { session: convB, turn: TurnNumber.make(1) } }),
+      memory("m2", "Ana Silva plays piano.", ["n2"], { from: "s2", quote: "Ana Silva plays piano." }),
+      curated("s2", 1),
+      source("s3", parts(["user", "Later turn of conv-a to reset."]), { from: { session: convA, turn: TurnNumber.make(2) } }),
+      curated("s3", 0),
+    )
+    const beforeRedaction = marked(raw, decided(raw, [SourceId.make("s1")]))
+    const afterRedaction = finished(beforeRedaction)
+    const foldedBefore = knowledgeOf(beforeRedaction)
+    const foldedAfter = knowledgeOf(afterRedaction)
+    expect(foldedBefore.entities.map((one) => one.id)).toEqual(foldedAfter.entities.map((one) => one.id))
+    expect(foldedBefore.memories.map((one) => [one.id, one.text, one.count])).toEqual([[MemoryId.make("m2"), "Ana Silva plays piano.", 1]])
+    expect(foldedAfter.memories.map((one) => [one.id, one.text, one.count])).toEqual([[MemoryId.make("m2"), "Ana Silva plays piano.", 1]])
+    expect(curationsUnderWay(beforeRedaction)).toEqual([])
+    expect(curationsUnderWay(afterRedaction)).toEqual([])
+  })
 })
 
 describe("an owner whose knowledge is kept apart (ADR 0046)", () => {

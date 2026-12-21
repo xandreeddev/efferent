@@ -69,7 +69,7 @@ export const shownFor = (
     return rank < 9 ? [{ entity, rank }] : []
   }).toSorted((a, b) => a.rank - b.rank).slice(0, Math.max(0, limits.entities))
   const rankOf = new Map<EntityId, number>(ranked.map(({ entity, rank }) => [entity.id, rank]))
-  const words = wordsOf(text)
+  const words = [...new Set(wordsOf(text))]
   const scored = knowledge.memories
     .filter((memory) => memory.about.some((id) => rankOf.has(id)))
     .map((memory) => ({
@@ -89,6 +89,9 @@ export const shownFor = (
   }
   for (const { memory } of scored) if (chosen.size < most) chosen.set(memory.id, memory)
   const memories = [...chosen.values()]
-  const more = [...new Set(memories.flatMap((memory) => memory.about))].filter((id) => !rankOf.has(id)).flatMap((id) => knowledge.entities.filter((entity) => entity.id === id))
+  const entityById = new Map<EntityId, KnownEntity>(knowledge.entities.map((entity) => [entity.id, entity]))
+  const more = [...new Set(memories.flatMap((memory) => memory.about))]
+    .filter((id) => !rankOf.has(id))
+    .flatMap((id) => Option.toArray(Option.fromNullishOr(entityById.get(id))))
   return { entities: [...ranked.map(({ entity }) => entity), ...more], memories }
 }

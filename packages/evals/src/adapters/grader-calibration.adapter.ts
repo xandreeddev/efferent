@@ -15,7 +15,7 @@ import { EvidenceProjector } from "../ports/evidence-projector.port.js"
 import { GraderAssessment } from "../ports/grader-assessment.port.js"
 import type { Calibration } from "../domain/calibration.entity.js"
 import type { Candidate } from "../domain/candidate.entity.js"
-import type { GraderRegistration, ProjectionRegistration } from "../contracts/evaluation-app.contract.js"
+import type { GraderRegistration, ProjectionRegistration } from "../contracts/evaluation-app.entity.js"
 
 interface GraderCalibrationOptions<I> {
   readonly id: string

@@ -64,7 +64,7 @@ describe("feed", () => {
       yield* withNotes(all, session, [1])
       const watched = JournalStorage.of({
         ...inner,
-        read: (id, from) => Effect.tap(inner.read(id, from), () => Effect.flatMap(Ref.getAndUpdate(reads, (n) => n + 1), (n) =>
+        read: (id, from, readOptions) => Effect.tap(inner.read(id, from, readOptions), () => Effect.flatMap(Ref.getAndUpdate(reads, (n) => n + 1), (n) =>
           n === 0 ? Effect.andThen(Effect.orDie(withNotes(all, session, [2])), Deferred.succeed(storedLater, undefined)) : Effect.void)),
       })
       const following = yield* Effect.orDie(Layer.build(feed(slow).pipe(Layer.provide(Layer.succeed(JournalStorage, watched)), Layer.provide(Layer.succeed(Core, Context.get(base, Core))))))
@@ -299,5 +299,33 @@ describe("feed", () => {
       expect(Exit.hasDies(exit)).toBe(true)
     }
     expect(Exit.isSuccess(await built({ pollMs: 5 }))).toBe(true)
+  })
+
+  test("a journal truncated behind the feed's cursor after FeedReady fails the stream rather than hanging", async () => {
+    const failure = await run(Effect.gen(function* () {
+      const base = yield* Effect.orDie(Layer.build(sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel()))))
+      const all = Context.get(base, Sessions)
+      const inner = Context.get(base, JournalStorage)
+      const session = yield* all.create({ owner })
+      yield* withNotes(all, session, [1, 2])
+      const truncated = yield* Ref.make(false)
+      const shrinking = JournalStorage.of({
+        ...inner,
+        read: (id, from, readOptions) => Effect.flatMap(Ref.get(truncated), (cut) =>
+          cut
+            ? Effect.map(inner.read(id), (journal) => ({ header: journal.header, events: [], last: Seq.make(1) }))
+            : inner.read(id, from, readOptions)),
+      })
+      const following = Context.get(
+        yield* Effect.orDie(Layer.build(feed(quick).pipe(Layer.provide(Layer.succeed(JournalStorage, shrinking)), Layer.provide(Layer.succeed(Core, Context.get(base, Core)))))),
+        Feed,
+      )
+      const caughtUp = yield* Deferred.make<void>()
+      const fiber = yield* Effect.forkChild(Stream.runCollect(signalling(following.frames(session, owner, Seq.make(0), everything), caughtUp)))
+      yield* Deferred.await(caughtUp)
+      yield* Ref.set(truncated, true)
+      return yield* Fiber.join(fiber).pipe(Effect.timeout("2 seconds"), Effect.flip)
+    }))
+    expect([failure._tag, "reason" in failure ? failure.reason : ""]).toEqual(["JournalStorageError", "SessionMissing"])
   })
 })

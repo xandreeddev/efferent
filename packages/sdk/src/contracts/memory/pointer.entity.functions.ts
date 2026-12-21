@@ -36,9 +36,9 @@ export const pointerText = (at: number, text: string, preview: string): string =
 const checked = ({ overTokens, previewTokens }: PointerOptions): Result.Result<{ readonly overTokens: number; readonly characters: number }, string> =>
   !Number.isFinite(overTokens) || overTokens < 1 || !Number.isFinite(previewTokens) || previewTokens < 1
     ? Result.fail(`pointers need overTokens and previewTokens of at least one token each; they were given overTokens ${overTokens} and previewTokens ${previewTokens}`)
-    : previewTokens >= overTokens
+    : Math.floor(previewTokens) >= Math.floor(overTokens)
       ? Result.fail(`a preview of ${previewTokens} tokens is not shorter than the results it stands for, those over ${overTokens} tokens: give pointers a previewTokens below overTokens`)
-      : Result.succeed({ overTokens, characters: Math.floor(previewTokens) * 4 })
+      : Result.succeed({ overTokens: Math.floor(overTokens), characters: Math.floor(previewTokens) * 4 })
 
 /**
  * `messageOf`, with long results shortened (ADR 0011): the function a memory reads each record's message with. A
@@ -75,13 +75,17 @@ export const pastTheEnd = (at: number, total: number): string => `The result at 
  * and then each page's `to` reads the whole text, each character once.
  */
 export const pageOf = (journal: ReadonlyArray<StoredEvent>, at: number, from: number, length: number): Result.Result<ResultPage, string> => {
-  const stored = journal.find((event) => event.seq === at)
+  const direct = at >= 1 && at <= journal.length ? journal[at - 1] : undefined
+  const stored = direct?.seq === at ? direct : journal.find((event) => event.seq === at)
   const message = stored === undefined ? Option.none<Message>() : messageOf(stored)
   if (Option.isNone(message) || message.value._tag !== "ToolResult") return Result.fail(noResultAt(at))
   const text = resultText(message.value.result)
+  const clamped = Math.max(0, from)
   // An empty result has one page, from 0: nothing.
-  if (from >= text.length && from > 0) return Result.fail(pastTheEnd(at, text.length))
-  return Result.succeed({ ...pageAt(text, from, length), total: text.length })
+  if (from > 0 && clamped >= text.length) return Result.fail(pastTheEnd(at, text.length))
+  const page = pageAt(text, clamped, length)
+  if (text.length > 0 && page.from >= text.length) return Result.fail(pastTheEnd(at, text.length))
+  return Result.succeed({ ...page, total: text.length })
 }
 
 /**
@@ -90,7 +94,8 @@ export const pageOf = (journal: ReadonlyArray<StoredEvent>, at: number, from: nu
  * caller's to keep below the text's length. The one rule `readResult` and `readFile` read pages by.
  */
 export const pageAt = (text: string, from: number, length: number): { readonly text: string; readonly from: number; readonly to: number } => {
-  const start = splits(text, from) ? from + 1 : from
+  const clamped = Math.max(0, from)
+  const start = splits(text, clamped) ? clamped + 1 : clamped
   const asked = endAt(text, Math.min(text.length, start + Math.max(1, length)))
   const to = asked > start ? asked : Math.min(text.length, start + 2)
   return { text: text.slice(start, to), from: start, to }

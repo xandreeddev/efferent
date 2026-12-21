@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Schema } from "effect"
@@ -41,6 +41,7 @@ describe("readRuns — the memory read", () => {
     const runs = await Effect.runPromise(readRuns(dir))
     expect(runs).toHaveLength(2)
     expect(runs.map((r) => r.endedAt)).toEqual([100, 200])
+    expect(readdirSync(dir).some((name) => name.endsWith(".tmp"))).toBe(false)
   })
 
   test("a missing directory is an empty history", async () => {

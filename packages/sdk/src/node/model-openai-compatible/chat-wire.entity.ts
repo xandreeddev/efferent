@@ -108,7 +108,9 @@ export const WireCompletion = Schema.Struct({
 export type WireCompletion = typeof WireCompletion.Type
 
 /** A chunk sent in place of the answer's next piece when the provider failed part way: `{ error: … }`. */
-export const ErrorChunk = Schema.Struct({ error: Schema.Struct({ message: Schema.optional(Schema.NullOr(Schema.String)) }) })
+export const ErrorChunk = Schema.Struct({
+  error: Schema.Union([Schema.Struct({ message: Schema.optional(Schema.NullOr(Schema.String)) }), Schema.String]),
+})
 
 /**
  * One tool call as its pieces are read: its id, fixed when its parameters' preview starts (`started`), its name, and

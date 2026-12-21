@@ -15,10 +15,21 @@ describe("the search's rules", () => {
   })
 
   test("a repeated group that holds a choice or a quantifier is refused, and ordinary patterns pass", () => {
-    const refusedOnes = ["(a|aa)+$", "(a|a)*b", "(\\w+\\s?)*$", "(x+x+)+y", "(a+)+", "(x*)*", "((ab)+)+", "(a+){2,}", "(?<w>a|b)*", "(a|b){2,5}", "(\\d+\\.){3}", "(?:a?b)+?"]
-    const passing = ["foo|bar", "\\d+-\\d+", "(ab)+", "a{2,4}", "[(a|b)]+", "\\(a|b\\)+", "(a|b)?", "(a+){1}", "(a|b)", "^export (const|function)", "x*y+z?"]
+    const refusedOnes = ["(a|aa)+$", "(a|a)*b", "(\\w+\\s?)*$", "(x+x+)+y", "(a+)+", "((a+))+", "((a|aa))+", "((a|b)c)+", "(x*)*", "((ab)+)+", "(a+){2,}", "(?<w>a|b)*", "(a|b){2,5}", "(\\d+\\.){3}", "(?:a?b)+?"]
+    const passing = ["foo|bar", "\\d+-\\d+", "(ab)+", "((ab))+", "a{2,4}", "[(a|b)]+", "\\(a|b\\)+", "(a|b)?", "(a+){1}", "(a|b)", "^export (const|function)", "x*y+z?"]
     expect(refusedOnes.map((pattern) => [pattern, repeatsChoice(pattern)])).toEqual(refusedOnes.map((pattern) => [pattern, true]))
     expect(passing.map((pattern) => [pattern, repeatsChoice(pattern)])).toEqual(passing.map((pattern) => [pattern, false]))
+  })
+
+  test("an adversarial repeated **/ glob runs in linear time without backtracking, and matchesIn stops at its limit", () => {
+    const start = performance.now()
+    const keep = Result.getOrThrow(globOf(`${"**/".repeat(30)}z`))
+    const matched = keep(`${"a/".repeat(40)}x.ts` as FilePath)
+    const positive = keep(`${"a/".repeat(40)}z` as FilePath)
+    expect([matched, positive, performance.now() - start < 100]).toEqual([false, true, true])
+
+    const find = Result.getOrThrow(finderOf({ pattern: "hit" }))
+    expect(matchesIn("f" as FilePath, "hit 1\nhit 2\nhit 3\n", find, 2).map((one) => one.line)).toEqual([1, 2])
   })
 
   test("a pattern the check refuses is refused before a line is read, with its reason", () => {

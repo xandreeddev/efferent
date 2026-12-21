@@ -1,4 +1,4 @@
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { Config, ConfigProvider, Console, Effect, Layer, Option, Schema } from "effect"
 import { bwrapSandboxes } from "./bwrap-shell.adapter.js"
 import { USAGE, UsageError } from "./cli.entity.js"
@@ -68,7 +68,7 @@ export const cliLine = (raw: ReadonlyArray<string>): Effect.Effect<Line, UsageEr
     if (SWITCHES.includes(flag) && equals < 0) switches.add(flag)
     else if (VALUED.includes(flag)) {
       const value = equals > 2 ? Option.some(arg.slice(equals + 1)) : Option.fromNullishOr(raw[at + 1])
-      if (Option.isNone(value) || value.value.length === 0) return Effect.fail(usage(`${flag} needs a value`))
+      if (Option.isNone(value) || value.value.length === 0 || (equals <= 2 && value.value.startsWith("--"))) return Effect.fail(usage(`${flag} needs a value`))
       if (equals <= 2) at += 1
       if (!REPEATED.includes(flag) && values.has(flag)) return Effect.fail(usage(`${flag} is given more than once`))
       values.set(flag, [...(values.get(flag) ?? []), value.value])
@@ -176,8 +176,8 @@ export const reviewCli = Effect.fn("review.cli")(function* (raw: ReadonlyArray<s
     timeoutMs: VALIDATION_TIMES.commandTimeoutMs,
     budgetMs: VALIDATION_TIMES.budgetMs,
   }
-  const cache = Option.getOrElse(one(line, "--cache"), () => join(host.home, ".efferent-review"))
-  const roots = { cache, records: Option.getOrElse(one(line, "--records"), () => join(host.home, ".efferent-review", "records")) }
+  const cache = resolve(host.cwd, Option.getOrElse(one(line, "--cache"), () => join(host.home, ".efferent-review")))
+  const roots = { cache, records: resolve(host.cwd, Option.getOrElse(one(line, "--records"), () => join(host.home, ".efferent-review", "records"))) }
   const json = line.switches.has("--json")
   const asked = options.run.length > 0 || options.validate
   if (command === "prepare") {

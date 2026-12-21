@@ -529,9 +529,16 @@ describe("recall from the knowledge", () => {
     expect(added[1]?.includes("Ana Silva lives in Porto. (said on 2026-11-09)")).toBe(true)
   })
 
-  test("options that are none are refused where they are written", () => {
+  test("options that are none are refused where they are written, and an invalid curation source dies before writing a corrupt record", async () => {
     expect(() => withKnowledge({ limit: 0 })).toThrow("withKnowledge's limit is a whole number from 1 to 50: the places for the memories ranked first. It was given 0")
     expect(() => withKnowledge({ walk: 11 })).toThrow("withKnowledge's walk is a whole number from 0 to 10: how many more places the walk by subject may add. It was given 11")
+    const outcome = await Effect.runPromise(Effect.gen(function* () {
+      const id = yield* knowledgeSession
+      const exit = yield* Effect.exit(curate(id, { said: [{ by: "user", text: "" }], at: MONDAY }))
+      const events = (yield* (yield* Sessions).read(id)).events
+      return { died: Exit.isFailure(exit), sourceRecords: events.filter((e) => e.name === "plugin.knowledge.source").length }
+    }).pipe(Effect.provide(Layer.merge(scripted().layer, store())), Effect.orDie))
+    expect(outcome).toEqual({ died: true, sourceRecords: 0 })
   })
 
   test("type-level: what withKnowledge needs beside the memory it wraps is Sessions; the curation step needs Sessions, Curator and the store's clock", () => {

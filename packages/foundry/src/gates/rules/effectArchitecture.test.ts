@@ -70,6 +70,20 @@ describe("the Effect architecture pack", () => {
       run(
         contractsContainNoBehavior,
         "/src/issue.entity.ts",
+        'export const close = Effect.fn("issue.close")(function* () { return true })',
+      ),
+    ).toHaveLength(1)
+    expect(
+      run(
+        contractsContainNoBehavior,
+        "/src/issue.entity.ts",
+        "export const close = Effect.fnUntraced(function* () { return true })",
+      ),
+    ).toHaveLength(1)
+    expect(
+      run(
+        contractsContainNoBehavior,
+        "/src/issue.entity.ts",
         "export const Issue = Schema.Struct({ id: Schema.String })",
       ),
     ).toEqual([])
@@ -113,6 +127,7 @@ describe("the Effect architecture pack", () => {
       run(contextTagsLiveInPorts, "/src/repository.port.ts", "class Repo extends Context.Tag(\"Repo\")<Repo, {}>() {}"),
     ).toEqual([])
     expect(run(layersLiveAtEdges, "/src/repository.usecase.functions.ts", "const Live = Layer.succeed(Tag, impl)")).toHaveLength(1)
+    expect(run(layersLiveAtEdges, "/src/repository.entity.functions.ts", "export const check = (u: unknown) => Layer.isLayer(u)")).toEqual([])
     expect(run(layersLiveAtEdges, "/src/repository.adapter.ts", "const Live = Layer.succeed(Tag, impl)")).toEqual([])
   })
 })

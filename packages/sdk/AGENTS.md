@@ -43,7 +43,9 @@ imports `node:path` and must be caught.
   answer before it that asked under its id, and a call is told from
   another by its place, so when one answer asks twice under one id the
   results stored after it answer its calls in the order asked, the first
-  result the first call's, and a call with no result is not sent
+  result the first call's, a new user or assistant message closes earlier
+  unanswered calls so a later orphaned result never pairs across turns,
+  and a call with no result is not sent
   (`pairsOf`: never give a result to the last call of its id, which sends
   a call beside another's result); every memory sends through
   it, ADR 0004), `pointed`

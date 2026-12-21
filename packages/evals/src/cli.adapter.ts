@@ -8,7 +8,9 @@ import { EvaluationError } from "./domain/identity.entity.js"
  */
 export const argValue = (name: string, argv: ReadonlyArray<string> = process.argv): Option.Option<string> => {
   const at = argv.indexOf(name)
-  return Option.fromNullishOr(at < 0 ? undefined : argv[at + 1])
+  return Option.fromNullishOr(at < 0 ? undefined : argv[at + 1]).pipe(
+    Option.filter((value) => !value.startsWith("--")),
+  )
 }
 
 /** @public */

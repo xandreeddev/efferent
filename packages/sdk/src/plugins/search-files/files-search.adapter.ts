@@ -44,7 +44,7 @@ export const filesSearch = (options: FilesSearchOptions = {}): Layer.Layer<Searc
             FilesUnavailable: (error) => Effect.fail(unavailable(error)),
           }),
         )
-        if (Option.isSome(text)) found.push(...matchesIn(path, text.value, find))
+        if (Option.isSome(text)) found.push(...matchesIn(path, text.value, find, query.limit + 1 - found.length))
         else skipped += 1
       }
       const answer: Found = { matches: found.slice(0, query.limit), more: found.length > query.limit, skipped }

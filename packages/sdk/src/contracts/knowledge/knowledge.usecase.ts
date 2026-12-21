@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Exit, Option, Predicate, Result, Schedule } from "effect"
+import { Clock, Duration, Effect, Exit, Option, Predicate, Result, Schedule, Schema } from "effect"
 import type { Context } from "effect"
 import { dataOf, isReservedOwner, JOURNAL_FORMAT, JournalStorage, Owner, Sessions, stored } from "@xandreed/core"
 import type { Journal, JournalStorageError, OpenSession, SessionHeader, SessionId, StoredDraft, StoredEvent } from "@xandreed/core"
@@ -10,10 +10,10 @@ import type { VectorsUnavailable } from "../vector-store/vector-store.entity.js"
 import { VectorSpaces } from "../vector-store/vector-spaces.port.js"
 import { Curator } from "./curator.port.js"
 import {
-  curatedEvent, CURATION_IN_FLIGHT, curationFailedEvent, curationRetriedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeTombstoneEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, sourceEvent,
+  curatedEvent, CURATION_IN_FLIGHT, curationFailedEvent, curationRetriedEvent, DROPPED_SHOWN, KNOWLEDGE_OWNER, KNOWLEDGE_SESSION, knowledgeTombstoneEvent, NOT_CURATED, OWNED_KNOWLEDGE_PREFIX, OwnerRefused, SourceData, sourceEvent,
   SourceState,
 } from "./knowledge.entity.js"
-import type { CurateOptions, CurationOutcome, ErasedSources, FinishedErasures, Knowledge, KnowledgeTombstoneData, NewSource, SourceData, SourceFrom, SourceId } from "./knowledge.entity.js"
+import type { CurateOptions, CurationOutcome, ErasedSources, FinishedErasures, Knowledge, KnowledgeTombstoneData, NewSource, SourceFrom, SourceId } from "./knowledge.entity.js"
 import {
   contextHeld, conversationKeyOf, conversationTombstoneOf, erasureOf, keptFrom, curationsUnderWay, knowledgeOf, nextIds, ownedKnowledgeId, paidBy, tombstoned, tombstoneOf, wholeTombstoneOf,
 } from "./knowledge.entity.functions.js"
@@ -286,6 +286,23 @@ const isKnowledge = (event: StoredEvent): boolean => event.name.startsWith(`${KN
  * passed over. Knowledge stored by another writer, and a place taken every time once some are stored, are defects,
  * never stored past, since the records stored so far are not taken back.
  */
+const decodeSourceData = Schema.decodeUnknownResult(SourceData)
+const checkedSourceData = (data: SourceData): Effect.Effect<SourceData> =>
+  Result.match(decodeSourceData(data), {
+    onFailure: () => Effect.die(new Error(`a curation source (${data.id}) does not satisfy SourceData: check said (1..24,000 chars per part), context (0..4,000 chars) and finite at`)),
+    onSuccess: Effect.succeed,
+  })
+
+/** Whether any other writer appended a knowledge record strictly after `since` that is not in `ours`. */
+const intervenedAfter = (events: ReadonlyArray<StoredEvent>, since: number, ours: ReadonlySet<number>): boolean => {
+  for (let at = events.length - 1; at >= 0; at -= 1) {
+    const event = events[at]
+    if (event === undefined || event.seq <= since) break
+    if (isKnowledge(event) && !ours.has(event.seq)) return true
+  }
+  return false
+}
+
 const storeMade = (open: OpenSession, make: (knowledge: Knowledge, events: ReadonlyArray<StoredEvent>) => ReadonlyArray<StoredDraft>) => Effect.gen(function* () {
   const first = yield* open.transact((events) => {
     const made = make(knowledgeOf(events), events)
@@ -295,7 +312,7 @@ const storeMade = (open: OpenSession, make: (knowledge: Knowledge, events: Reado
   for (const draft of first.result.slice(1)) {
     const ours = new Set(kept.map((event) => event.seq))
     const since = Option.match(Option.fromNullishOr(kept[0]), { onNone: () => Number.POSITIVE_INFINITY, onSome: (event) => event.seq })
-    const next = yield* open.transact((events) => events.some((event) => event.seq > since && isKnowledge(event) && !ours.has(event.seq))
+    const next = yield* open.transact((events) => intervenedAfter(events, since, ours)
       ? Effect.die(`another writer stored knowledge in session ${open.id} while a curation's records were being stored: the curation was made over the knowledge before it`)
       : Effect.succeed({ draft: Option.some(draft), result: undefined })).pipe(
       Effect.catchIf((error) => isBusy(error), (error) => Effect.die(error)),
@@ -375,14 +392,12 @@ const behind = (session: SessionId, id: SourceId, inFlight: Duration.Input) => E
     const sources = knowledgeOf(events).sources
     const at = sources.findIndex((one) => one.source.id === id)
     if (at < 0) return
-    // An erasure after a start settles it for this: it reset the source to wait for `curateAgain`, or made the
-    // curation under way store nothing (ADR 0048).
-    const erasedAt = events.reduce((last, event) => (event.name === knowledgeTombstoneEvent.name ? event.seq : last), 0)
     const earlier = new Set(sources.slice(0, at).map((one) => one.source.id))
     const now = yield* storage.now
-    // A source just stored, or taken up again by `curateAgain` (its `retried` mark), is a curation under way.
+    // A source just stored, or taken up again by `curateAgain` (its `retried` mark), is a curation under way;
+    // `curationsUnderWay` drops any source a tombstone erased or reset.
     const until = curationsUnderWay(events)
-      .filter((one) => earlier.has(one.source) && one.place > erasedAt && one.since + lease > now)
+      .filter((one) => earlier.has(one.source) && one.since + lease > now)
       .map((one) => one.since + lease - now)
     if (until.length === 0) return
     yield* Effect.sleep(Duration.millis(Math.max(1, Math.min(pause, ...until))))
@@ -433,7 +448,7 @@ const curateStored = (session: SessionId, id: SourceId, options: CurateOptions, 
   if (Option.isNone(screened)) {
     return Option.some<CurationOutcome>({ _tag: "Failed", source: known.source, attempt, calls: { prompts: [], replies: [] }, reason: NOT_CURATED.screened })
   }
-  const source: SourceData = screened.value
+  const source: SourceData = yield* checkedSourceData(screened.value)
   const from = source.from
   const generation = knowledge.erasures.generation
   /** A call to the curator, its prompt and its reply kept; a failed call is its reason. */
@@ -597,8 +612,10 @@ export const curate =Effect.fn("knowledge.curate")(function* (session: SessionId
     // A context a host read again from a conversation an earlier turn of which was erased may hold that turn (ADR 0048).
     const held = from !== undefined && contextHeld(knowledge.erasures, conversationKeyOf(session, from.session), from.turn)
     const context = held ? undefined : source.context
-    const data: SourceData = { ...sourceFieldsOf(source, context), id: nextIds(knowledge).source }
-    return Effect.succeed({ draft: Option.isNone(refusal) ? Option.some(stored(sourceEvent, data)) : Option.none(), result: { data, refusal } })
+    return Effect.map(checkedSourceData({ ...sourceFieldsOf(source, context), id: nextIds(knowledge).source }), (data) => ({
+      draft: Option.isNone(refusal) ? Option.some(stored(sourceEvent, data)) : Option.none(),
+      result: { data, refusal },
+    }))
   }), (done) => ({ ...done.result, stored: done.stored })))))
   if (Option.isSome(made.refusal)) {
     const refused: CurationOutcome = { _tag: "Failed", source: made.data, attempt: 1, calls: { prompts: [], replies: [] }, reason: made.refusal.value }
@@ -749,11 +766,18 @@ const dropOwed = (owner: OwnerId, always: boolean) => Effect.gen(function* () {
   const session = ownedKnowledgeId(owner)
   const owing = Option.match(yield* heldJournal(sessions, session), { onNone: () => [], onSome: (journal) => paidBy(journal.events) })
   if (!always && owing.length === 0) return false
+  const maxPlace = owing.reduce<number>((max, one) => Math.max(max, one.place), 0)
   yield* spaces.drop(SpaceName.make(session))
   if (owing.length > 0) {
-    yield* erasureTurn(sessions, session, () => Effect.flatMap(JournalErasure, (erasure) => erasure.redact(session, owing))).pipe(
-      Effect.tapCause((cause) => Effect.logWarning(`the drops paid in ${session} could not be marked; they stay owed`, cause)),
-      Effect.ignore({ log: "Warn", message: "the drops an erasure paid stay owed" }),
+    yield* erasureTurn(sessions, session, (open) => Effect.gen(function* () {
+      const erasure = yield* JournalErasure
+      const once = Effect.gen(function* () {
+        const due = paidBy(yield* openJournal(open)).filter((one) => one.place <= maxPlace)
+        if (due.length > 0) yield* erasure.redact(session, due)
+      })
+      yield* Effect.retry(once, { while: isConflict, times: REDACT_TRIES })
+    })).pipe(
+      Effect.ignoreCause({ log: "Warn", message: `the drops paid in ${session} could not be marked; they stay owed` }),
     )
   }
   return true

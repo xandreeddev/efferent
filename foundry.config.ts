@@ -190,7 +190,7 @@ const CURATED_ENTRIES: ReadonlyArray<string> = [
   "packages/evals-langfuse/src/index.ts",
   "packages/evals-langsmith/src/index.ts",
   "packages/evals/src/index.ts",
-  "packages/evals/src/stats.ts",
+  "packages/evals/src/stats.entity.functions.ts",
   "packages/evals-cli/src/index.ts",
   "packages/sdk/src/index.ts",
   "packages/sdk/src/node/index.ts",
@@ -208,27 +208,6 @@ const ENTITY_FILES = CHECKED.map((glob) => `${glob}/*.entity.ts`)
  * Its tests and kits are left out.
  */
 const PROVIDER_NEUTRAL = [src("core")]
-
-/**
- * The files that had no role suffix when `architecture/role-suffix-required`
- * arrived. FROZEN: the list only shrinks. The gate fails on an entry that
- * names a file that is gone or now has a role, so a rename, a split into an
- * entity and functions pair or a deletion removes its entry in the same
- * change; a new file takes a role instead of joining. Foundry is out of
- * the rule: development tooling laid out by folder, whose own profile
- * (`packages/foundry/foundry.config.ts`) enforces those layers.
- */
-const ROLELESS_FILES = [
-  "packages/evals/src/cli.functions.ts",
-  "packages/evals/src/contracts/evaluation-app.contract.functions.ts",
-  "packages/evals/src/contracts/evaluation-app.contract.ts",
-  "packages/evals/src/evaluators/semantic.ts",
-  "packages/evals/src/graders/retrieval/contextual-precision.functions.ts",
-  "packages/evals/src/graders/retrieval/contextual-recall.functions.ts",
-  "packages/evals/src/graders/retrieval/contextual-relevancy.functions.ts",
-  "packages/evals/src/graders/retrieval/ranking.functions.ts",
-  "packages/evals/src/stats.ts",
-]
 
 /**
  * No file git tracks may name a person's home directory, or a term from
@@ -347,7 +326,7 @@ const config: typeof GateSuiteConfig.Encoded = {
     { rule: "architecture/contracts-contain-no-behavior", include: CHECKED },
     { rule: "architecture/context-tags-live-in-ports", include: CHECKED },
     { rule: "architecture/layers-live-at-edges", include: CHECKED },
-    { rule: "architecture/role-suffix-required", include: CHECKED, exclude: ["packages/foundry/**"], allow: ROLELESS_FILES },
+    { rule: "architecture/role-suffix-required", include: CHECKED, exclude: ["packages/foundry/**"] },
     { rule: "effect/branded-id-fields", include: ENTITY_FILES },
   ],
   checks: [],
@@ -405,7 +384,7 @@ const config: typeof GateSuiteConfig.Encoded = {
       // is built on Bun (`node:sqlite` on Node), so the entry loads on both. A new port's folder gets its layer
       // here, its name in the entry's `canImport` and in `SDK_KERNEL_TESTS`.
       { name: "sdk-kernel-node-writer", path: "packages/sdk/src/node/writer/**", canImport: [], externals: ["effect", "node:"] },
-      { name: "sdk-kernel-node-journal-directory", path: "packages/sdk/src/node/journal-directory/**", canImport: ["sdk-kernel-node-writer", ...sdkImports("core", "erasure", "session-index")], externals: ["effect", "node:"] },
+      { name: "sdk-kernel-node-journal-directory", path: "packages/sdk/src/node/journal-directory/**", canImport: ["sdk-kernel-node-writer", ...sdkImports("core", "erasure", "media", "session-index")], externals: ["effect", "node:"] },
       { name: "sdk-kernel-node-journal-sqlite", path: "packages/sdk/src/node/journal-sqlite/**", canImport: ["sdk-kernel-node-writer", ...sdkImports("core", "erasure", "session-index")], externals: ["effect", "node:", "bun:sqlite"] },
       // A journal in a Postgres schema (ADR 0038), over the `SqlClient` the host provides (`effect/sql`): it names no
       // driver, and takes no writer lock, since a Postgres store has many writers; it imports the lock's folder for

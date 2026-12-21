@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit, Layer, Option, Predicate, Ref } from "effect"
+import { assistantMessage, JournalStorage, kernel, Seq, Sessions, userMessage } from "@xandreed/core"
 import type { Message } from "@xandreed/core"
-import { CurrentTurn, messageText, summarizedEvent, Summarizer, SummaryFailed, summaryMemory } from "../../index.js"
+import { CurrentTurn, inProcessJournal, Memory, messageText, sessions, summarizedEvent, Summarizer, SummaryFailed, summaryMemory } from "../../index.js"
 import type { SummaryOptions } from "../../index.js"
 import { answering, open, stack } from "../../testing.js"
-import { summaryNote } from "./summary.entity.functions.js"
+import { summarized, summaryNote } from "./summary.entity.functions.js"
 
 /*
  * The summary memory over the tests' turn, under a budget of 100 tokens.
@@ -143,5 +144,83 @@ describe("the summary memory", () => {
     const { exits, summaries } = await run(numbered(10), () => Effect.fail(new SummaryFailed({ message: "the summarizer is down" })))
     expect(errorOf(exits.at(-1))).toBe("SummaryFailed")
     expect(summaries).toEqual([])
+  })
+
+  test("refuses an invalid keepTurns with InvalidBudget where the layer is built", async () => {
+    const summarizer = Layer.succeed(Summarizer, Summarizer.of({ summarize: () => Effect.succeed("Short.") }))
+    for (const bad of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
+      const exit = await Effect.runPromise(Effect.scoped(Effect.exit(Layer.build(Layer.provide(summaryMemory({ budgetTokens: 100, keepTurns: bad }), summarizer)))))
+      expect(errorOf(exit)).toBe("InvalidBudget")
+    }
+  })
+
+  test("compacts again after a near-budget summary instead of wedging, and strips unanswered tool calls before counting or summarizing", async () => {
+    // First summary is 170 chars (~84 tokens with frame, fitting 84 + 15 <= 100); next turn sends a 20-token message and re-compacts into "Short."
+    const { failed, asked, summaries } = await run(
+      [...numbered(10), "A twenty-token follow-up message that triggers a fresh shorter compaction now."],
+      (call) => Effect.succeed(call === 0 ? "s".repeat(168) : "Short."),
+    )
+    expect(failed).toEqual([])
+    expect(asked).toHaveLength(2)
+    expect(summaries).toHaveLength(2)
+
+    // Unanswered tool call in an interrupted turn is neither counted against the budget nor sent to Summarizer.
+    const seenBySummarizer: Array<ReadonlyArray<Message>> = []
+    const reads: Array<number | undefined> = []
+    const summarizer = Layer.succeed(Summarizer, Summarizer.of({
+      summarize: ({ messages }) => Effect.sync(() => {
+        seenBySummarizer.push(messages)
+        return "Short."
+      }),
+    }))
+    const countingJournal = Layer.effect(JournalStorage, Effect.map(JournalStorage, (inner) => JournalStorage.of({
+      ...inner,
+      read: (id, from, readOptions) => Effect.tap(inner.read(id, from, readOptions), () => Effect.sync(() => {
+        reads.push(from)
+      })),
+    }))).pipe(Layer.provide(inProcessJournal()))
+    const base = Layer.provide(summaryMemory({ budgetTokens: 100, keepTurns: 0 }), summarizer).pipe(
+      Layer.provideMerge(sessions()),
+      Layer.provideMerge(countingJournal),
+      Layer.provideMerge(kernel()),
+    )
+    await Effect.runPromise(Effect.gen(function* () {
+      const all = yield* Sessions
+      const memory = yield* Memory
+      const id = yield* all.create({ owner: "learner" })
+      // Turn 1: cancelled tool call with large parameters (would exceed 100 tokens if not paired first).
+      yield* all.turn(id, (session) => Effect.gen(function* () {
+        yield* session.append(userMessage("Try this."))
+        yield* session.append(assistantMessage("", { toolCalls: [{ id: "c1", name: "write", params: { text: "x".repeat(600) } }] }))
+      }))
+      // Turn 2: fits without compacting because the unanswered tool call is dropped before counting.
+      const firstContext = yield* all.turn(id, (session) => Effect.andThen(session.append(userMessage("Hello.")), memory.context(session)))
+      expect(firstContext).toEqual([{ role: "user", content: "Try this." }, { role: "user", content: "Hello." }])
+      expect(seenBySummarizer).toHaveLength(0)
+
+      // Push past budget so Turn 1 folds, verifying Summarizer never sees the unanswered tool call; also test backward summary cut updating checkpoints.
+      for (let i = 0; i < 9; i += 1) {
+        yield* all.turn(id, (session) => Effect.andThen(session.append(userMessage(`Question ${i}`)), session.append(assistantMessage("An answer of some length."))))
+      }
+      yield* all.turn(id, (session) => Effect.gen(function* () {
+        yield* session.append(userMessage("Compact now."))
+        yield* memory.context(session)
+        // Hand-written summary moving `through` backwards by one turn (still fitting within 100 tokens) refreshes the checkpoint.
+        const events = yield* session.journal
+        const earlierPlace = Seq.make((events.at(-1)?.seq ?? 5) - 6)
+        yield* session.append(summarized(earlierPlace, "Rewound."))
+      }))
+      const rewoundContext = yield* all.turn(id, (session) => Effect.andThen(session.append(userMessage("After rewind.")), memory.context(session)))
+      expect(rewoundContext[0]).toEqual({ role: "user", content: summaryNote("Rewound.") })
+      // Next turn's memory.context reads only once from the updated backward checkpoint (no permanent double-read).
+      yield* all.turn(id, (session) => Effect.gen(function* () {
+        yield* session.append(userMessage("Next."))
+        const before = reads.length
+        const nextContext = yield* memory.context(session)
+        expect(nextContext[0]).toEqual({ role: "user", content: summaryNote("Rewound.") })
+        expect(reads.length - before).toBe(1)
+      }))
+      expect(seenBySummarizer.flat().some((m) => m._tag === "Assistant" && m.toolCalls.length > 0)).toBe(false)
+    }).pipe(Effect.provide(base)))
   })
 })

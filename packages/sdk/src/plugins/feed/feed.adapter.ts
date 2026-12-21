@@ -43,6 +43,8 @@ interface Cursor {
   readonly offset: number
   /** Last record at the start of this batch. New writes belong to the next poll. */
   readonly through: number
+  /** Highest record place the store has reported so far; a smaller `last` later means the journal shrank. */
+  readonly highWater: number
   readonly ready: boolean
   readonly delayMs: number
 }
@@ -85,12 +87,16 @@ const journalFrames = <E, R>(
   project: FeedProjection<E, R>,
   names: Option.Option<ReadonlyArray<EventName>>,
 ): Stream.Stream<FeedFrame, FeedFailure | E, R> => {
-  // A later read must still describe the session we started following. A changed header or
-  // a truncated batch means the original journal disappeared during catch-up.
-  const nextRead = (after: number, through?: number) => Effect.flatMap(readAfter(storage, header.id, header.owner, after), (journal) => {
-    const last = journal.last ?? journal.events.at(-1)?.seq ?? after
-    if (!sameSession(header, journal.header) || (through !== undefined && (last < through || journal.events[0]?.seq !== after + 1))) {
-      return Effect.fail(new JournalStorageError({ reason: "SessionMissing", message: `session ${header.id} changed while following its journal` }))
+  const missingSession = () => new JournalStorageError({ reason: "SessionMissing", message: `session ${header.id} changed while following its journal` })
+  // A later read must still describe the session we started following. A changed header, a truncated
+  // journal, or a missing contiguous record means the original journal disappeared or was rewritten.
+  const nextRead = (after: number, highWater: number, through?: number) => Effect.flatMap(readAfter(storage, header.id, header.owner, after), (journal) => {
+    const reportedLast = journal.last ?? journal.events.at(-1)?.seq
+    const last = reportedLast ?? after
+    const shrank = reportedLast !== undefined && reportedLast < highWater
+    const gap = journal.events.length > 0 && journal.events[0]?.seq !== after + 1
+    if (!sameSession(header, journal.header) || shrank || gap || (through !== undefined && (last < through || journal.events[0]?.seq !== after + 1))) {
+      return Effect.fail(missingSession())
     }
     return Effect.succeed(journal)
   })
@@ -109,16 +115,25 @@ const journalFrames = <E, R>(
       // Only pull the next page once the consumer has taken this one. Older stores may give
       // the entire suffix, so advance an offset instead of copying the remainder on every pull.
       const more = cursor.offset >= cursor.pending.length && cursor.after < cursor.through
-      const pending = more ? (yield* nextRead(cursor.after, cursor.through)).events : cursor.pending
+      const pulled = more ? Option.some(yield* nextRead(cursor.after, cursor.highWater, cursor.through)) : Option.none<JournalRead>()
+      const pending = Option.match(pulled, { onNone: () => cursor.pending, onSome: (journal) => journal.events })
       const offset = more ? 0 : cursor.offset
       const page = pending.slice(offset, offset + FEED_PAGE).filter((record) => record.seq > cursor.after && record.seq <= cursor.through)
+      if (!page.every((record, index) => record.seq === cursor.after + index + 1)) {
+        return yield* Effect.fail(missingSession())
+      }
       const records = (yield* Effect.forEach(page.filter(wanted), frameOf, { concurrency: 1 })).flatMap(Option.toArray)
       const after = page.at(-1)?.seq ?? cursor.after
+      const highWater = Math.max(
+        cursor.highWater,
+        after === cursor.after ? 0 : after,
+        Option.match(pulled, { onNone: () => 0, onSome: (journal) => journal.last ?? journal.events.at(-1)?.seq ?? 0 }),
+      )
       const done = page.length === 0 || after >= cursor.through
       const caughtUp = !cursor.ready && done
       const next: Cursor = done
-        ? { after, pending: [], offset: 0, through: after, ready: true, delayMs: cursor.delayMs }
-        : { ...cursor, after, pending, offset: offset + page.length }
+        ? { after, pending: [], offset: 0, through: after, highWater, ready: true, delayMs: cursor.delayMs }
+        : { ...cursor, after, pending, offset: offset + page.length, highWater }
       return yield* sending(caughtUp ? [...records, FeedReady.make({})] : records, Option.some(next))
     }
     const now = yield* Clock.currentTimeMillis
@@ -127,13 +142,14 @@ const journalFrames = <E, R>(
     yield* Effect.race(Effect.sleep(Duration.millis(wait)), Queue.take(wake))
     const at = yield* Clock.currentTimeMillis
     if (at >= endsAt) return [[], Option.none<Cursor>()] as const
-    const fresh = yield* nextRead(cursor.after)
+    const fresh = yield* nextRead(cursor.after, cursor.highWater)
+    const highWater = Math.max(cursor.highWater, fresh.last ?? fresh.events.at(-1)?.seq ?? 0)
     if (fresh.events.length > 0) return [[], Option.some<Cursor>({
       ...cursor, pending: fresh.events, offset: 0, through: fresh.last ?? fresh.events.at(-1)?.seq ?? cursor.after,
-      delayMs: nextPollMs(cursor.delayMs, timing, true),
+      highWater, delayMs: nextPollMs(cursor.delayMs, timing, true),
     })] as const
     const quiet = at - (yield* Ref.get(lastSent)) >= timing.heartbeatMs
-    return yield* sending(quiet ? [FeedHeartbeat.make({})] : [], Option.some<Cursor>({ ...cursor, delayMs: nextPollMs(cursor.delayMs, timing, false) }))
+    return yield* sending(quiet ? [FeedHeartbeat.make({})] : [], Option.some<Cursor>({ ...cursor, highWater, delayMs: nextPollMs(cursor.delayMs, timing, false) }))
   })
   return Stream.paginate<Cursor, FeedFrame, FeedFailure | E, R>(first, step)
 }
@@ -200,8 +216,9 @@ export const feed = (options: FeedOptions = {}): Layer.Layer<Feed, never, Journa
         const startedAt = yield* Clock.currentTimeMillis
         const lastSent = yield* Ref.make(startedAt)
         const names = Option.filter(Option.fromNullishOr(framesOptions.names), (only) => only.length > 0)
+        const observedLast = journal.last ?? journal.events.at(-1)?.seq ?? 0
         const first: Cursor = {
-          after, pending: journal.events, offset: 0, through: journal.last ?? journal.events.at(-1)?.seq ?? after, ready: false, delayMs: 0,
+          after, pending: journal.events, offset: 0, through: Math.max(after, observedLast), highWater: observedLast, ready: false, delayMs: 0,
         }
         const frames = journalFrames(storage, timing, wake, lastSent, startedAt + timing.maxDurationMs, journal.header, first, project, names)
         const live = framesOptions.live

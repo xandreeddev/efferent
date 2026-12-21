@@ -54,12 +54,12 @@ export const refusedPlaces = (id: SessionId, last: number, changes: ReadonlyArra
     : Option.some(new JournalStorageError({ reason: "SeqConflict", message: `the journal of ${id} holds no event at place ${outside}: it is at ${last}` }))
 }
 
-/** A JSON value as text with every object's keys in code-unit order: two values that are equal read the same. */
+/** A JSON value as text with every object's defined keys in code-unit order: two values that are equal read the same. */
 const canonical = (value: unknown): string =>
   Array.isArray(value)
     ? `[${value.map(canonical).join(",")}]`
     : Predicate.isObject(value)
-    ? `{${Object.keys(value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((key) => `${JSON.stringify(key)}:${canonical(Reflect.get(value, key))}`).join(",")}}`
+    ? `{${Object.keys(value).filter((key) => Reflect.get(value, key) !== undefined).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((key) => `${JSON.stringify(key)}:${canonical(Reflect.get(value, key))}`).join(",")}}`
     : JSON.stringify(value) ?? "null"
 
 /** Whether two events are the same record: their name, data and message. */

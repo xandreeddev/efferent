@@ -64,9 +64,9 @@ with findings enters one package at a time, through a list in
 `foundry.config.ts` of the packages it runs in: to add a package, fix its
 findings and add its line, never the baseline; once the list names every
 package, the rule takes `CHECKED` and the list is deleted. An `allow` list
-(`ROLELESS_FILES`) or a rule's `boundary` only shrinks: an entry that
-excuses nothing fails, and a list that names nothing more is deleted with
-its `allow`.
+or a rule's `boundary` only shrinks: an entry that excuses nothing fails,
+and a list that names nothing more is deleted with its `allow`
+(`ROLELESS_FILES` was shrunk to empty and deleted).
 
 | Rule | Bans | Fix |
 |---|---|---|
@@ -99,7 +99,7 @@ its `allow`.
 | `effect/no-code-property-guard` | `Predicate.hasProperty(x, "code")` (either form), `"code" in x` | `errorCodeOf(e)` for a Node or SQLite code (`Option.contains(errorCodeOf(e), "ENOENT")`: the kernel's Node entry and evals each keep one), `Effect.catchTag` for a tagged error |
 | `effect/prefer-effect-fn` | an exported function or a service method that only returns `Effect.gen(…)` | `Effect.fn("area.op")(function* (…) { … })`; `Effect.fnUntraced` for a hot helper |
 | `effect/require-concurrency-option` | `Effect.forEach` or `Effect.all` over more than one effect without `concurrency` | state it: `1` when order, a shared resource or the first failure matters; a number or a config value for independent I/O |
-| `effect/branded-id-fields` | in every package's `*.entity.ts` files (and core's `src/spec`): an unbranded id field (`id`, `<x>Id`), also through `.check(…)`, a wrapper (`optionalKey`, `OptionFromNullOr`, `Array`, `withDecodingDefaultKey`, …) or a const of the same file | a brand at the id's definition; reuse it wherever that id is held |
+| `effect/branded-id-fields` | in every package's `*.entity.ts` files: an unbranded id field (`id`, `<x>Id`), also through `.check(…)`, a wrapper (`optionalKey`, `OptionFromNullOr`, `Array`, `withDecodingDefaultKey`, …) or a const of the same file | a brand at the id's definition; reuse it wherever that id is held |
 | `quality/no-skipped-tests` | `.skip`, `.todo`, `.only`, `xit`, `xdescribe`, `xtest` | fix or delete the test; one that needs an environment uses `test.skipIf` |
 | `quality/no-empty-catch` | an empty `catch` block | handle the failure as a value |
 | `quality/exports-have-consumers` | every published entry (`CURATED_ENTRIES` lists each file, and the registration gate requires each package's root entry there): an export of a package entry that no other package, script or doc code block imports and that has no `@public` tag; `export *` in an entry; a `@deprecated` export that first-party code still imports | import it where it is used, tag documented host API `@public`, or stop exporting it; name each export; move a deprecated export's importers to its replacement |
@@ -108,7 +108,7 @@ its `allow`.
 | `architecture/contracts-contain-no-behavior` | an exported function in a `.entity.ts` | the paired `.entity.functions.ts` file; a use case's flow goes in its `.usecase.ts` |
 | `architecture/context-tags-live-in-ports` | `Context.Service` outside `.port.ts` files and `ports/` folders | move the contract to a port file |
 | `architecture/layers-live-at-edges` | `Layer.*` in entity and use-case files | build the Layer in a `.adapter.ts` |
-| `architecture/role-suffix-required` | a file under `packages/*/src` (foundry aside) whose name has none of the roles below and is not on the frozen `ROLELESS_FILES` | name it for its role; a renamed or split file leaves the list in the same change |
+| `architecture/role-suffix-required` | a file under `packages/*/src` (foundry aside) whose name has none of the roles below | name it for its role |
 | `boundaries/illegal-import` | an import into a layer that `canImport` does not list, relative or by package name (`@xandreed/<pkg>[/<sub>]` reaches the layer of the package's entry); a subpath the package's `exports` lacks (a `-tests` layer may reach a `testing` module); a `restricted` subpath not granted as `<layer>/<sub>`, to the layer of the package's own entry too; a relative import that leaves its package | invert the dependency or move the code; import what the package exports |
 | `boundaries/illegal-external` | a bare import (an import clause, or `import("…")`: dynamic or a type) that names no workspace package, missing from the layer's `externals`, where `effect` admits Effect's core modules only and each barrel (`effect/ai`, `effect/http`, `effect/testing`…) is listed by name; an external a layer lists that none of its files imports (the list only shrinks) | depend downward, or name the barrel; a test library goes in the package's `-tests` layer; widening `externals` is a reviewed change; remove an entry nothing imports |
 | `quality/package-registered` | a package missing from a list the gates or the build read | add it where the message says |
@@ -138,7 +138,7 @@ use-case files: `no-raw-promise-core`, `no-runtime-imports-core`,
 | `x.conformance.ts` | a port's kit, exported and shipped | base except `no-option-unwrap`, `no-error-code-compare` and `no-provider-namespace` |
 | `index.ts`, `main.ts` | the public surface, as explicit named exports; a command line's entry | base (`main.ts` may read `process.env`) |
 | `x.test.ts`, `testing.ts`, `x.testing.ts` | tests beside their source; scaffolding the build does not ship | base except `no-as-never`, `no-unknown-requirements` and the rules from `no-json-parse` to `require-concurrency-option` but `no-instanceof-tagged-error` |
-| any other name (`stats.ts`) | older modules, listed in `ROLELESS_FILES` | base; `role-suffix-required` refuses a new one: give it one of the roles above |
+| any other name | none outside `packages/foundry/src` | `role-suffix-required` refuses any new file without one of the roles above |
 
 ## Ports, adapters and composition
 
