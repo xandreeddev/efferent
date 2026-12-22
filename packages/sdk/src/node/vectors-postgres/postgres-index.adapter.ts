@@ -98,9 +98,16 @@ export const openIndex = Effect.fn("postgres_index.open")(function* (
     sql.withTransaction(work).pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL READ COMMITTED"))
   const table = (name: string) => sql(`${schema}.${name}`)
   const opened = Effect.gen(function* () {
-    yield* sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${EXTENSION_LOCK}))`
-    yield* sql`CREATE EXTENSION IF NOT EXISTS vector`
-    const extension = yield* sql`SELECT n.nspname AS schema FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`
+    const findExtension = sql`SELECT n.nspname AS schema FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`
+    let extension = yield* findExtension
+    if (extension.length === 0) {
+      yield* sql`SELECT pg_advisory_xact_lock(${INDEX_LOCK_NAMESPACE}::int, hashtext(${EXTENSION_LOCK}))`
+      extension = yield* findExtension
+      if (extension.length === 0) {
+        yield* sql`CREATE EXTENSION IF NOT EXISTS vector`
+        extension = yield* findExtension
+      }
+    }
     const where = yield* Effect.mapError(Effect.fromResult(decodeExtension(extension[0])), () => format("where pgvector's extension lives could not be read"))
     const qualified = quotedIdentifier(where.schema)
     const generations = table("generations")

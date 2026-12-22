@@ -1,0 +1,19 @@
+---
+// Controls bound to definition.ts in lesson 21 (`data-control`).
+---
+
+<div class="learn-controls">
+  <label>
+    <span>Max steps</span>
+    <input type="number" min="1" max="20" step="1" data-control="maxSteps" />
+    <small>The <code>maxSteps</code> line of definition.ts: how many model steps one turn may take before running <code>stepCapNote</code>.</small>
+  </label>
+  <label class="wide">
+    <span>Instructions</span>
+    <textarea data-control="instructions" rows="2"></textarea>
+    <small>The <code>const instructions</code> line of definition.ts, combined with <code>skillSet.catalogue</code> into <code>assistant.systemPrompt</code>.</small>
+  </label>
+</div>
+<p class="learn-note" data-controls-note hidden>
+  A control is greyed out when its line is missing from your code. Press Reset in the Code pane to bring it back.
+</p>

@@ -33,6 +33,7 @@ const RESERVED_OWNER_PREFIX
 const Seq
 const SessionHeader
 const SessionId
+const SessionRefusedReason
 const SessionState
 const SpendAmount
 const SpendCaps
@@ -72,6 +73,7 @@ const endTurn
 const headerOf
 const inspectionOf
 const isReservedOwner
+const isSessionBusy
 const isStoredDraft
 const journalStorageConformance
 const kernel
@@ -79,6 +81,7 @@ const listenerFailedEvent
 const live
 const liveEvent
 const makeModelSpendMemory
+const makeScopedModelSpend
 const messageOf
 const modelSpendConformance
 const modelSpendMemory
@@ -88,6 +91,8 @@ const originOf
 const outcomeOf
 const readJournal
 const resumeSessionState
+const scopedModelSpend
+const sessionRefusalReasonOf
 const sessionStateOf
 const sessionsConformance
 const stopOf
@@ -105,6 +110,7 @@ const userMessage
 const userMessageEvent
 const vocabularyOf
 const waitingDelivery
+const withSpendCap
 interface Admission
 interface AppendOptions
 interface CancelOptions
@@ -152,6 +158,7 @@ type ReservedTag
 type Seq
 type SessionHeader
 type SessionId
+type SessionRefusedReason
 type SessionState
 type SpendAmount
 type SpendCaps

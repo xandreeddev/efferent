@@ -792,7 +792,10 @@ export const loadEcho = (callId: () => string = echoCallId, name: string = echoC
     }),
     streamText: (options) => {
       const messages = toChatMessages(options.prompt)
-      const { text: reply, calls } = uses === "tools" && options.tools.length > 0 ? echoStep(options.prompt, options.tools.map((tool) => tool.name)) : { text: echoReply(messages), calls: [] }
+      const callable = options.toolChoice !== "none"
+      const { text: reply, calls } = uses === "tools" && options.tools.length > 0
+        ? echoStep(options.prompt, callable ? options.tools.map((tool) => tool.name) : [])
+        : { text: echoReply(messages), calls: [] }
       const asked = calls.map((call) => ({ type: "tool-call" as const, id: callId(), name: call.name, params: call.params }))
       // A curator's reply (lesson 18) is data for the kernel to read, not words for a person: it comes in one piece, at once.
       const curation = isCurationReply(messages.findLast((message) => message.role === "user")?.content ?? "")

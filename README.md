@@ -6,46 +6,53 @@ An Effect-native agent framework for Browser, Node 24, and Bun. Inspired by
 modal editors like Neovim, a small kernel (`@xandreed/core`) owns only what
 every agent has — **sessions, an append-only journal, events, and a spend
 ledger** — while every workflow capability (`@xandreed/sdk` and
-`@xandreed/sdk/node`) is a plain Effect `Layer` you can replace or wrap. There
-is no black-box step engine: **your program is the loop**, written over two
-functions that each store what they produce, `modelAnswer` and `callTool`.
+`@xandreed/sdk/node`) is a plain Effect `Layer` you can replace or wrap. Write
+your turn loop directly over `modelAnswer` and `callTool`, or capture a
+portable `AgentDefinition` (`defineAgent`) and swap the execution engine
+(`kernelEngine`, your own loop, or a foreign framework via `bridgeAgent`)
+without changing a single tool, skill, approval, UI view, or workspace layer.
 
-**[Documentation](https://xandreeddev.github.io/efferent/docs/)** · **[Learn (20 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[The decisions](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Writing (`xandreed.dev`)](https://xandreed.dev)** · **[Changelog](CHANGELOG.md)**
+**[Live workbench & site](https://xandreeddev.github.io/efferent/)** · **[Architecture explorer](https://xandreeddev.github.io/efferent/architecture/)** · **[Learn (21 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Production Postgres guide](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[ADRs (0001–0053)](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Changelog](CHANGELOG.md)**
 
 ---
 
 ## Why Efferent?
 
-- **Your program is the loop.** Write plain `Effect.gen` control flow over
-  `memory.context(session)`, `modelAnswer(stream, session)`, and
-  `callTool(toolkit, call, session)`. Steering, step limits, human approvals,
-  and structured retries stay visible in your code instead of hidden behind 30
-  lifecycle callbacks.
+```mermaid
+flowchart LR
+  Def["AgentDefinition (defineAgent)<br/>Instructions · Typed Tools & Skills · Step Policy"]
+  Plugins["4-Way Effect Layer Plugins<br/>Memory · Media · Knowledge · Workspace · Approval · Core.on"]
+  Engine["Swappable AgentEngine<br/>kernelEngine · Custom Loop · bridgeAgent (Foreign SDKs)"]
+  Core["@xandreed/core Kernel<br/>Sessions · Append-Only Journal · Events · ModelSpend"]
+
+  Def --> Engine
+  Plugins --> Engine
+  Engine --> Core
+```
+
+- **Your program is the loop — and the definition is apart from the engine ([ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)).**
+  Write plain `Effect.gen` control flow over `memory.context(session)`,
+  `modelAnswer(stream, session)`, and `callTool(toolkit, call, session)` — or
+  define your agent once with `defineAgent` and compare `kernelEngine` against
+  a custom loop or an external SDK (`bridgeAgent` + `promiseToolsOf`) head-to-head
+  in `@xandreed/evals` with zero harness duplication.
 - **Four ways plugins compose — and no fifth ([ADR 0001](docs/adr/0001-kernel-plugin-composition.md)).**
-  1. **Replace** a contract's `Layer` (`flatMemory` ↔ `summaryMemory`, `directoryJournal` ↔ `sqliteJournal` ↔ `postgresJournal`, `scriptedModel` ↔ `anthropicModel`).
-  2. **Wrap** a contract with a higher-order `Layer` (`withFacts`, `withKnowledge`, `withOwnedKnowledgeByMeaning`, `autoApprove`).
+  1. **Replace** a contract's `Layer` (`flatMemory` ↔ `summaryMemory`, `directoryJournal` ↔ `sqliteJournal` ↔ `erasablePostgresJournal`, `kernelEngine` ↔ custom `AgentEngine`).
+  2. **Wrap** a contract with a higher-order `Layer` (`withMedia`, `withFacts`, `withOwnedKnowledgeByMeaning`, `autoApprove`, `withSpendCap`).
   3. **Observe** events with `Core.on` (Neovim `autocmd`-style scoped listeners, background or `{ wait: true }`).
   4. **Record** typed `storedEvent` entries in the journal (`skippable`, folded purely by `turnsOf`, `viewsOf`, `loadedOf`, `grantsOf`, `knowledgeOf`).
 - **Prompt-cache stable by construction.** Transient per-request notes append at
-  the tail without being stored (`memoryWrapperConformance`), long tool results
-  clip statelessly via `pointed` + `ReadResult`, and `summaryMemory` folds old
-  turns in batches instead of sliding one turn per message.
-- **Compile-time tool dependencies & runnable conformance kits.** `callTool`
-  lifts every tool's Effect `dependencies` into the compiler (`ToolNeeds<Tools>`,
-  refusing `Tool.Any` erasure via `OwnTools<Tools>`), while stateful ports ship
-  conformance kits proven against careless stubs.
+  the tail without being stored (`memoryWrapperConformance`), multimodal user
+  attachments keep only SHA-256 hashes in the journal (`MediaStore` + `withMedia`),
+  long tool results clip statelessly via `pointed` + `ReadResult`, and
+  `summaryMemory` folds old turns in batches instead of sliding one turn per message.
+- **Compile-time tool dependencies & runnable conformance kits.** `callTool`,
+  `runTool`, and `AgentEngine.run` lift every tool's Effect `dependencies` into
+  TypeScript (`ToolNeeds<Tools>`, refusing `Tool.Any` erasure via
+  `OwnTools<Tools>`), while stateful ports ship conformance kits proven against
+  careless stubs.
 
-## Try Review desk
-
-From a checkout with Node 24 and Bun, run `bun install --frozen-lockfile`
-and `bun run agents`. Open [Review desk](http://127.0.0.1:4317/review) to
-try a scripted review, check a patch locally or inspect a saved
-`review.json`. Switch between English and Swedish without losing the
-report or its filters.
-
-The desk runs offline by default. See the [host guide](packages/agents/README.md)
-for optional paid pull request reviews and the ten checks you can run
-with `bun run agents:eval`.
+---
 
 ## Install
 
@@ -55,9 +62,9 @@ npm install effect @xandreed/core @xandreed/sdk
 
 | Entry | Runtime | What it provides |
 | --- | --- | --- |
-| `@xandreed/core` | Browser, Node 24, Bun | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions`, `Core` (`publish`, `on`, `events`), `ModelSpend`, and core conformance kits |
-| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, `modelAnswer`, `callTool` & `aroundTools`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`recallKnowledgeByMeaning`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `inProcessJournal` / `erasableInProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
-| `@xandreed/sdk/node` | Node ≥ 24, Bun ≥ 1.3 | `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, multi-writer `postgresJournal`, `erasablePostgresJournal`, `postgresSessionIndex` & `postgresJournalErasure`, `postgresVectors` & `postgresPassages`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, and `otlpTelemetry` / `otlpTelemetryFromEnv` |
+| `@xandreed/core` | Browser, Node 24, Bun | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions` (`isSessionBusy`, `sessionRefusalReasonOf`), `Core` (`publish`, `on`, `events`), `ModelSpend` (`withSpendCap`, `scopedModelSpend`), and core conformance kits |
+| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, `modelAnswer`, `callTool`, `runTool`, `memoryTurn` & `aroundTools`, `defineAgent` / `AgentEngine` / `kernelEngine` / `bridgeAgent` / `promiseToolsOf`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `withMedia` / `appendUserMedia`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`modelCurator`, `recallOwnedKnowledgeByMeaning`, `resetSourcesOf`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `isSpendRefusal`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
+| `@xandreed/sdk/node` | Node ≥ 24, Bun ≥ 1.3 | `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, multi-writer `postgresJournal`, `erasablePostgresJournal`, `postgresSessionIndex` & `postgresJournalErasure`, `postgresVectors` & `postgresPassages` (`pgvector`), `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, and `otlpTelemetry` / `otlpTelemetryFromEnv` |
 
 `effect` (`4.0.7` or later `4.x`) and `@xandreed/core` are peer dependencies so
 your application and every package share a single copy of each; all published
@@ -148,6 +155,22 @@ left open (`recoverTurns`), and continues the conversation across runs.
 
 ---
 
+## Choosing memory, retrieval & storage
+
+| Need | Recommended layer(s) | Why it fits |
+| --- | --- | --- |
+| Short/medium sessions, maximum prompt-cache hits | `flatMemory` or `flatMemoryWith({ pointers })` + `ReadResult` | Byte-identical prefix on every turn; oversized tool outputs clip statelessly at render time |
+| Long sessions with a hard token ceiling | `summaryMemory({ budgetTokens })` + `Summarizer` | Folds older turns in batches so prompt caches hold across every turn between compactions |
+| Multimodal user images / PDFs | `withMedia(innerMemory)` + `appendUserMedia` + `MediaStore` | Stores raw bytes once by SHA-256 hash; journal keeps lightweight metadata (`plugin.media.attached`) |
+| Simple cross-session user preferences | `withFacts({ limit })` + `factTools` | Agent explicitly calls `rememberFact` / `forgetFact`; facts append as a tail note |
+| Multi-session entity & semantic recall per user | `withOwnedKnowledgeByMeaning` + post-turn `curate` + `modelCurator()` | Verbatim non-assistant quote verification, hybrid entity + BM25 + vector fusion, generation-fenced GDPR erasure |
+| Reference document / handbook search | `PassageStore` (`inMemoryPassages` or `postgresPassages`) | Snapshot-consistent hybrid BM25 + cosine excerpt retrieval per owner and source |
+| Local CLI / desktop persistence | `erasableSqliteJournal` or `erasableDirectoryJournal` + `recoverTurns` | Single-writer lockfile + automatic crash recovery on startup |
+| Multi-server / serverless production | `erasablePostgresJournal` + `sessions({ claim, admit })` + `feed()` | Lock-free primary-key sequence fencing, DB clock expiry, atomic quota admission, `Last-Event-ID` SSE |
+| Per-turn or sub-agent dollar budgets | `scopedModelSpend({ total })` / `withSpendCap(0.05)` + `isSpendRefusal` | Caps child calls before HTTP bytes leave while rolling settled spend into the parent `ModelSpend` ledger |
+
+---
+
 ## Setup recipes
 
 Every capability swaps or stacks as an Effect `Layer`. Build your base
@@ -213,7 +236,8 @@ Pick `inProcessJournal` / `erasableInProcessJournal` for tests,
 or `sqliteJournal` / `erasableSqliteJournal` for single-process Node/Bun apps,
 or `postgresJournal` / `erasablePostgresJournal` (or standalone
 `postgresSessionIndex` and `postgresJournalErasure`) + `feed` for multi-server
-deployments with expiring turn claims and `Last-Event-ID` SSE streaming:
+deployments with expiring turn claims and `Last-Event-ID` SSE streaming (see the
+full [Production multi-tenant host guide](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)):
 
 ```ts
 import { Duration, Layer } from "effect"
@@ -304,9 +328,49 @@ const telemetryLive = otlpTelemetryFromEnv()
 void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
 ```
 
+### 5. Portable agent definitions, swappable engines, multimodal media & sub-budgets
+
+Separate **what your agent is** (`defineAgent`) from **the engine that runs it**
+(`AgentEngine`, [ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)):
+run on `kernelEngine`, cap per-turn spend with `withSpendCap`, attach images or
+PDFs via `withMedia`, or bridge your unmodified tools, progressive skills,
+`showView` UI records, and approvals into an external framework loop via
+`bridgeAgent` + `promiseToolsOf` to benchmark engines head-to-head in
+`@xandreed/evals`:
+
+```ts
+import { Effect, Layer } from "effect"
+import { modelSpendMemory, scopedModelSpend, withSpendCap } from "@xandreed/core"
+import {
+  AgentEngine, bridgeAgent, defineAgent, flatMemory,
+  inMemoryMedia, kernelEngine, modelCurator, promiseToolsOf, withMedia,
+} from "@xandreed/sdk"
+
+// Pure portable definition: instructions, progressive skills/tools, and step policy — independent of the engine.
+const portableCoder = defineAgent({
+  name: "portable-coder",
+  instructions: "Inspect files before running checks, and summarize results concisely.",
+  skills: codingKit,
+  maxSteps: 6,
+  stepCapNote: "Summarize what ran so far and what remains.",
+})
+
+// Multimodal memory + stock curator + per-turn $0.05 sub-budget over the outer ModelSpend ledger:
+const mediaMemory = withMedia(flatMemory).pipe(Layer.provide(inMemoryMedia()))
+const turnBudget = withSpendCap(0.05)(modelSpendMemory)
+const runOnKernel = (message: string) =>
+  Effect.flatMap(AgentEngine, (engine) => engine.run(portableCoder, { message })).pipe(
+    Effect.provide(scopedModelSpend({ total: 0.05 })),
+  )
+
+// Or export the exact same agent (skills, CurrentTurn views, approvals, workspace) to a Promise loop or foreign SDK:
+const exportForForeignEngine = bridgeAgent(portableCoder).pipe(Effect.flatMap(promiseToolsOf))
+void [portableCoder, mediaMemory, turnBudget, modelCurator(), kernelEngine, runOnKernel, exportForForeignEngine]
+```
+
 ---
 
-## Learn by building (20 interactive browser lessons)
+## Learn by building (21 interactive browser lessons)
 
 Every lesson on **[/learn/](https://xandreeddev.github.io/efferent/learn/)**
 runs real `@xandreed/core` and `@xandreed/sdk` code in your browser — on instant
@@ -321,19 +385,27 @@ API**, or **AI Gateway**:
 | **IV · Tests, Evals & Retries** | [12. Test your agent](https://xandreeddev.github.io/efferent/learn/test-your-agent) · [13. Evals](https://xandreeddev.github.io/efferent/learn/evals) · [14. Model failures](https://xandreeddev.github.io/efferent/learn/model-failures) | `scriptedModel` & `turnsOf`, `@xandreed/evals` suites & Wilson intervals, `ExecutionPlan` & `AnswerCut` |
 | **V · Branches, Files & Tasks** | [15. Branches](https://xandreeddev.github.io/efferent/learn/branches) · [16. Workspace](https://xandreeddev.github.io/efferent/learn/workspace) · [17. Background tasks](https://xandreeddev.github.io/efferent/learn/background-tasks) | `Sessions.fork`, confined `Files` & app-owned permissions, async `tasks` & single-queue reports |
 | **VI · Curated Knowledge** | [18. Connected memory](https://xandreeddev.github.io/efferent/learn/connected-memory) · [19. Grade the grader](https://xandreeddev.github.io/efferent/learn/grade-the-grader) · [20. Recall by meaning](https://xandreeddev.github.io/efferent/learn/recall-by-meaning) | Post-turn `Curator` & quote checks, `defineGraderCalibration`, hybrid entity + BM25 + vector rank fusion |
+| **VII · Portable Agents** | [21. Portable agents](https://xandreeddev.github.io/efferent/learn/portable-agents) | Pure `defineAgent`, swappable `AgentEngine` (`kernelEngine` vs `bridgeAgent` Promise loop), `agentEngineConformance` |
+
+---
+
+## Reference applications built on the kernel
+
+- **Pull request reviewer (`@xandreed/review`, [/review/](https://xandreeddev.github.io/efferent/review/))** — prepares diffs, repository rules, and CI checks, executes verification commands inside `bubblewrap` sandboxes, and reviews PRs in a multi-turn kernel loop backed by its own `@xandreed/evals` suite.
+- **Review desk (`@xandreed/agents`, [packages/agents/README.md](packages/agents/README.md))** — local Node 24 HTTP host over `@xandreed/review` and the kernel (`bun install --frozen-lockfile && bun run agents`, then open `http://127.0.0.1:4317/review`), runnable offline by default with English/Swedish UI switching and `bun run agents:eval`.
 
 ---
 
 ## Resources & documentation
 
 - **[Getting started](https://xandreeddev.github.io/efferent/docs/getting-started/)** — install, first program, and how each layer fits.
+- **[Production multi-tenant host](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)** — multi-writer Postgres, `pgvector`, expiring claims, `withSpendCap`, SSE feeds, `withMedia`, `modelCurator`, and GDPR erasure.
 - **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** — the modal-editor kernel split, Effect 4 file roles, the 4 composition rules, and composition pitfalls to avoid.
-- **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** — nine design takeaways from ADRs 0001–0052.
+- **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** — ten design takeaways from ADRs 0001–0053.
 - **[The kernel guide](docs/kernel.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/guide/)) — complete reference for every contract, event, fold, and stock plugin, with test-pinned snippets.
 - **[Architecture decision records](docs/adr/)** ([on the site](https://xandreeddev.github.io/efferent/docs/decisions/)) — one immutable ADR per kernel decision, context, and trade-off.
 - **[Foundry — the factory](https://xandreeddev.github.io/efferent/docs/concepts/foundry/)** — zero-baseline AST/type-checker gates, boundary layers, and the forge loop.
 - **[Composable evaluations](docs/composable-evaluations.md)** & **[Evaluation domain](docs/evaluation-domain.md)** ([on the site](https://xandreeddev.github.io/efferent/docs/concepts/evals/)) — tasks, trials, threshold gates, Wilson intervals, grader calibrations, CLI, and exporters.
-- **[The pull request reviewer](https://xandreeddev.github.io/efferent/review/)** — case study of `@xandreed/review`, a multi-turn PR reviewer with bubblewrap sandboxes built on the kernel.
 - **[Upgrading from 0.22.0](https://xandreeddev.github.io/efferent/docs/no-longer-published/)** & **[Changelog](CHANGELOG.md)** — what replaced `Agent.define` and the retired `@xandreed/plugin-*` packages.
 - **[Writing (`xandreed.dev`)](https://xandreed.dev)** — essays and engineering notes on composable agent design.
 
@@ -343,15 +415,15 @@ Workspace packages share version `0.27.1` on npm under `latest`:
 
 | Package | Published | What it is |
 | --- | --- | --- |
-| `@xandreed/core` | npm | Kernel core: ids, messages, events, `JournalStorage`, `Sessions`, `Core`, and `ModelSpend`, with conformance kits |
-| `@xandreed/sdk` | npm | Workflow contracts, kits, and browser-safe `Layer` plugins; `@xandreed/sdk/node` holds Node 24, Bun, and Postgres adapters |
+| `@xandreed/core` | npm | Kernel core: ids, messages, events, `JournalStorage`, `Sessions`, `Core`, and `ModelSpend` (`withSpendCap`), with conformance kits |
+| `@xandreed/sdk` | npm | Workflow contracts, `defineAgent` / `AgentEngine` / `bridgeAgent`, kits, and browser-safe `Layer` plugins; `@xandreed/sdk/node` holds Node 24, Bun, and Postgres adapters |
 | `@xandreed/evals` | npm | Evaluations: tasks, journeys, trials, graders, calibrations, and suites over one shared `ModelSpend` ledger |
 | `@xandreed/evals-cli` | npm | `efferent-eval` Node 24 CLI for running, grading, comparing, and calibrating suites |
 | `@xandreed/evals-langfuse`, `@xandreed/evals-langsmith` | npm | Optional evaluation run exporters for Langfuse and LangSmith |
 | `@xandreed/review` | repo-private | `efferent-review`: multi-turn PR reviewer on the kernel with bubblewrap sandboxes and its own eval suite |
 | `@xandreed/agents` | repo-private | Review desk: local Node 24 HTTP host and offline evaluation suite over `@xandreed/review` and the kernel |
 | `@xandreed/foundry` | repo-private | Static Effect/architecture/boundary gate runner and forge loop |
-| `@xandreed/website` | repo-private | Astro documentation site, `/review` case study, and `/learn` interactive workbench |
+| `@xandreed/website` | repo-private | Astro documentation site, live landing workbench, `/review` case study, and `/learn` interactive workbench |
 
 ## Local development & contributing
 

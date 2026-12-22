@@ -3,7 +3,7 @@ import type { CallOutcome, CostBasis, TokenKind } from "../../contracts/turn/tel
 import { AiError } from "effect/ai"
 import { ModelSpendExceeded, SpendAmount } from "@xandreed/core"
 import type { ModelSpendUnavailable } from "@xandreed/core"
-import { CarriedRefusal, REFUSAL_KEY, Reported, SpendOptions, TokenCount } from "./model-spend.entity.js"
+import { Reported, SpendOptions, TokenCount } from "./model-spend.entity.js"
 import type { Charge, ModelPrice, Reach } from "./model-spend.entity.js"
 
 /** The price the host gave for `model`, if it gave one. */
@@ -167,26 +167,7 @@ export const unchargeable = (why: Unchargeable, model: string, module: string, m
 export const ledgerUnavailable = (error: ModelSpendUnavailable, module: string, method: string): AiError.AiError =>
   AiError.make({ module, method, reason: new AiError.UnknownError({ description: `the spend ledger could not be reached, so nothing was sent: ${error.message}` }) })
 
-const decodeCarried = Schema.decodeUnknownOption(CarriedRefusal)
-const decodeRefusal = Schema.decodeUnknownOption(ModelSpendExceeded)
+import { CarriedRefusal, REFUSAL_KEY } from "../../contracts/turn/spend-refusal.entity.js"
+import { isSpendRefusal, spendRefusalOf } from "../../contracts/turn/spend-refusal.entity.functions.js"
 
-/**
- * The ledger's refusal a model call failed with, when it was one: the `ModelSpendExceeded` the ledger gave, read from
- * the `AiError`'s reason, or from the `cause` of an embedder's `EmbedFailed` (ADR 0032). None for any other failure.
- *
- * @public
- */
-export const spendRefusalOf = (error: unknown): Option.Option<ModelSpendExceeded> => {
-  if (AiError.isAiError(error)) {
-    return error.reason._tag === "InvalidRequestError" ? Option.map(decodeCarried(error.reason.metadata), (carried) => carried[REFUSAL_KEY]) : Option.none()
-  }
-  return Predicate.isTagged(error, "EmbedFailed") && Predicate.hasProperty(error, "cause") ? decodeRefusal(error.cause) : Option.none()
-}
-
-/**
- * Whether a model call, or an embedder's call, failed because the spend ledger refused to hold it: a budget refusal,
- * told apart from every other failure.
- *
- * @public
- */
-export const isSpendRefusal = (error: unknown): boolean => Option.isSome(spendRefusalOf(error))
+export { CarriedRefusal, REFUSAL_KEY, isSpendRefusal, spendRefusalOf }

@@ -58,12 +58,19 @@ const arcs: ReadonlyArray<Arc> = [
     from: 17,
     to: 20,
   },
+  {
+    code: "ARC VII · LESSON 21",
+    title: "Portable agent definitions & swappable engines",
+    summary: "Pure AgentDefinition values (defineAgent), swappable AgentEngine layers (kernelEngine vs async Promise loops over bridgeAgent and promiseToolsOf), and agentEngineConformance.",
+    from: 20,
+    to: 21,
+  },
 ]
 
 const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 0)
 ---
 
-<BaseLayout title="Learn" description="Build an agent step by step in your browser across 20 interactive lessons, running real @xandreed/core and @xandreed/sdk code.">
+<BaseLayout title="Learn" description="Build an agent step by step in your browser across 21 interactive lessons, running real @xandreed/core and @xandreed/sdk code.">
   <main class="learn-index">
     <header class="learn-hero">
       <p class="learn-eyebrow">INTERACTIVE WORKBENCH · {lessons.length} LESSONS · ~{Math.round(totalMinutes / 60)} HOURS</p>
@@ -110,10 +117,10 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
       }
     </div>
 
-    <section class="learn-production" aria-labelledby="after-lesson-20">
+    <section class="learn-production" aria-labelledby="after-lesson-21">
       <header class="arc-head">
-        <p class="arc-code">AFTER LESSON 20 · PRODUCTION KERNEL</p>
-        <h2 id="after-lesson-20">After lesson 20: going to production</h2>
+        <p class="arc-code">AFTER LESSON 21 · PRODUCTION KERNEL</p>
+        <h2 id="after-lesson-21">After lesson 21: going to production</h2>
         <p>
           Every contract you ran in the browser scales directly to multi-writer servers and CLI hosts via
           <code>@xandreed/sdk</code> and <code>@xandreed/sdk/node</code>, without changing your loop.
@@ -161,13 +168,14 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
       </ul>
       <div class="learn-prod-links">
         <a href={href("/docs/getting-started")}>Getting started</a>
+        <a href={href("/docs/concepts/production-host")}>Production multi-tenant host</a>
         <a href={href("/docs/guide")}>The kernel guide</a>
         <a href={href("/review")}>Pull request reviewer</a>
       </div>
     </section>
 
     <p class="learn-note">
-      Want the architectural synthesis behind these 20 lessons? Read
+      Want the architectural synthesis behind these 21 lessons? Read
       <a href={href("/docs/concepts/philosophy")}>Philosophy &amp; extensibility</a>,
       <a href={href("/docs/concepts/lessons")}>Lessons learned</a>, and
       <a href={href("/docs/guide")}>the kernel guide</a>.

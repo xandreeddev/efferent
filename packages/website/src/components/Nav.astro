@@ -4,6 +4,7 @@ import BrandLogo from "./BrandLogo.astro"
 import { href, topNav, GITHUB } from "../lib/nav"
 const path = Astro.url.pathname
 const isActive = (h: string) =>
+  (h.startsWith("/architecture") && path.includes("/architecture")) ||
   (h.startsWith("/docs") && path.includes("/docs")) ||
   (h.startsWith("/learn") && path.includes("/learn")) ||
   (h.startsWith("/review") && path.includes("/review"))

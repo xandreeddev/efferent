@@ -1,0 +1,38 @@
+---
+const experiments = [
+  {
+    id: "promise-engine",
+    title: "Swap the engine to an async Promise loop",
+    button: "Replace kernelEngine with an async loop over bridgeAgent",
+    text: "engine.ts now implements AgentEngine with a plain JavaScript async/await loop over bridgeAgent and promiseToolsOf, calling neither modelAnswer nor callTool. Ask \"How far is 5 km in miles?\" and \"Show a table of squares to 4.\": skills unlock, CurrentTurn stores the table view, Context shows the loop's own appends, and Run the kit still passes all seven checks without changing a line of definition.ts, skills.ts or tools.ts.",
+  },
+  {
+    id: "drop-around",
+    title: "An engine that drops tool wrappers",
+    button: "Drop input.around in engine.ts",
+    text: "engine.ts now strips input.around before running a turn. Ask \"What is 144 / 12?\": the calculator still answers, but the status line no longer announces \"tool: calculator\". Press Run the kit: tool-loop fails at once and names the broken invariant.",
+  },
+  {
+    id: "one-step-cap",
+    title: "Reach the step cap cleanly",
+    button: "Set maxSteps to 1 in definition.ts",
+    text: "Converting units takes two tool steps (loadSkill, then convert). With maxSteps set to 1, ask \"How far is 5 km in miles?\": step 1 loads the units skill, hits the cap, and the engine makes one closing call with tools off and stepCapNote so the turn ends cleanly instead of looping.",
+  },
+]
+---
+
+<ol class="learn-exp">
+  {
+    experiments.map((exp) => (
+      <li>
+        <strong>{exp.title}</strong>
+        <p>{exp.text}</p>
+        <button class="btn" type="button" data-exp={exp.id}>{exp.button}</button>
+      </li>
+    ))
+  }
+</ol>
+<p class="learn-try">
+  <button class="btn btn-primary" type="button" data-kit="engine">Run the kit</button>
+</p>
+<ul class="learn-kit" data-kit-results="engine" hidden></ul>

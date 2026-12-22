@@ -14,6 +14,17 @@ export interface ToolParamsPiece {
 }
 
 /**
+ * A tool call as the model begins streaming its arguments (`modelAnswer`'s `onToolStart`): the call's id and the
+ * tool's name, announced on `tool-params-start` before the first parameter delta arrives.
+ *
+ * @public
+ */
+export interface ToolCallStart {
+  readonly id: string
+  readonly name: string
+}
+
+/**
  * A model's stream reported an error part-way: an answer cut by one is no
  * answer, and nothing of it is stored. `message` is the error's own.
  *

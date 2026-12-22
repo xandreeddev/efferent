@@ -8,6 +8,50 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `@xandreed/sdk`: portable agent definitions and swappable turn engines
+  (ADR 0053) — `defineAgent` (`AgentDefinition`, `AgentSkillSource`,
+  `AgentServices`, `OwnAgentTools`, `DEFAULT_MAX_STEPS`, `stepCapNoteText`,
+  `mergeUsage`), the `AgentEngine` port (`AgentRunInput`, `AgentRunResult`,
+  `AgentOutcome`, `AgentEngineError`, `AgentEngineErrorReason`), the seven-check
+  `agentEngineConformance` kit, the stock `kernelEngine` plugin, standalone
+  `runTool` (`ToolExecution`), `runningTurn`, and `memoryTurn` (`MemoryTurn`,
+  `MemoryTurnOptions`) so `CurrentTurn`-dependent tools run identically outside
+  `Sessions.open`, and `bridgeAgent` (`BridgedAgent`, `BridgedTool`,
+  `BridgeAgentOptions`) with `promiseToolsOf` (`PromiseAgentBridge`,
+  `PromiseBridgedTool`) to run unmodified Efferent agents and tools inside
+  custom loops or external frameworks and compare engines head-to-head in
+  `@xandreed/evals`.
+- `@xandreed/core`: scoped spend sub-budgets (`makeScopedModelSpend`,
+  `scopedModelSpend`, `withSpendCap`) rolling child holds and settlements into
+  an outer `ModelSpend` ledger, and `SessionRefused` guards
+  (`SessionRefusedReason`, `sessionRefusalReasonOf`, `isSessionBusy`).
+- `@xandreed/sdk`: multimodal conversation attachments over `MediaStore`
+  (ADR 0034) — `MediaAttachment`, `MediaAttachedData`, `mediaAttachedEvent`
+  (`plugin.media.attached`, skippable), `MISSING_MEDIA_NAME_SHOWN`,
+  `attachMedia`, `mediaByUserSeq`, `missingMediaNote`, `appendUserMedia`, and
+  the `withMedia` memory wrapper (passing `memoryWrapperConformance`).
+- `@xandreed/sdk`: stock `modelCurator()` layer implementing `Curator` over
+  `LanguageModel` (passing `curatorConformance`), `onReasoning` and
+  `onToolStart` (`ToolCallStart`) streaming callbacks on `modelAnswer`, root
+  `@xandreed/sdk` exports of `isSpendRefusal` and `spendRefusalOf`
+  (`REFUSAL_KEY`), and `resetSourcesOf` for listing standing knowledge sources
+  to re-curate after an index reset.
+- `@xandreed/website`: Lesson 21 (*Portable agents*) on `/learn`, a live
+  interactive browser agent workbench on `/`, the interactive `/architecture`
+  explorer, and the *Production multi-tenant host* architecture guide.
+
+### Fixed
+
+- `@xandreed/sdk` and `@xandreed/sdk/node`: avoid re-dropping owner vector
+  spaces when `eraseOwnedSources` or `eraseOwnedConversation` is retried with
+  no new tombstones or unredacted sources; and check `pg_catalog.pg_extension`
+  for `vector` before attempting `CREATE EXTENSION IF NOT EXISTS vector` in
+  `postgresVectors` and `postgresPassages` so least-privilege database roles do
+  not require extension-creation privileges when `pgvector` is already
+  installed.
+
 ## 0.27.1 — 2026-12-21
 
 ### Added

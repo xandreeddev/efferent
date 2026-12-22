@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { Option, Result } from "effect"
-import { checkedBytes, checkedKey, mediaHashOf } from "./media.entity.functions.js"
+import { Seq, TurnNumber, userMessage } from "@xandreed/core"
+import type { StoredEvent } from "@xandreed/core"
+import { attachMedia, checkedBytes, checkedKey, mediaByUserSeq, mediaHashOf, missingMediaNote } from "./media.entity.functions.js"
 
 const native = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
@@ -75,5 +77,32 @@ describe("bytes a store may keep", () => {
     const lying = new Uint8Array([7])
     Object.defineProperty(lying, Symbol.iterator, { value: () => [][Symbol.iterator]() })
     expect(Option.some(Array.from(Result.getOrThrow(checkedBytes(lying, 8)).values()))).toEqual(Option.some([7]))
+  })
+})
+
+describe("conversation media records and notes", () => {
+  test("missingMediaNote says in fixed words when an attached file is no longer in the media store", () => {
+    const hash = mediaHashOf(new TextEncoder().encode("diagram"))
+    expect(missingMediaNote({ hash, mediaType: "image/png", fileName: "architecture.png" }))
+      .toBe('[Host note: the attached file "architecture.png" (image/png) is no longer in the media store.]')
+    expect(missingMediaNote({ hash, mediaType: "application/pdf" }))
+      .toBe(`[Host note: the attached file ${hash.slice(0, 12)} (application/pdf) is no longer in the media store.]`)
+    const longName = `${"a".repeat(90)}.pdf`
+    expect(missingMediaNote({ hash, mediaType: "application/pdf", fileName: longName }))
+      .toBe(`[Host note: the attached file "${"a".repeat(54)}\n[… 40 characters clipped]" (application/pdf) is no longer in the media store.]`)
+  })
+
+  test("mediaByUserSeq binds attachments either by explicit forSeq or to the next user message in the same turn", () => {
+    const h1 = mediaHashOf(new TextEncoder().encode("one"))
+    const h2 = mediaHashOf(new TextEncoder().encode("two"))
+    const events: ReadonlyArray<StoredEvent> = [
+      { seq: Seq.make(1), at: 0, turn: TurnNumber.make(1), ...attachMedia([{ hash: h1, mediaType: "image/png", fileName: "one.png" }]) },
+      { seq: Seq.make(2), at: 0, turn: TurnNumber.make(1), ...userMessage("Inspect image one") },
+      { seq: Seq.make(3), at: 0, turn: TurnNumber.make(2), ...userMessage("Inspect document two") },
+      { seq: Seq.make(4), at: 0, turn: TurnNumber.make(2), ...attachMedia([{ hash: h2, mediaType: "application/pdf", fileName: "two.pdf" }], { forSeq: Seq.make(3) }) },
+    ]
+    const folded = mediaByUserSeq(events)
+    expect(folded.get(Seq.make(2))).toEqual([{ hash: h1, mediaType: "image/png", fileName: "one.png" }])
+    expect(folded.get(Seq.make(3))).toEqual([{ hash: h2, mediaType: "application/pdf", fileName: "two.pdf" }])
   })
 })

@@ -1,8 +1,17 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Fiber, Layer, Option, Ref, Schema, Stream } from "effect"
-import { assistantMessageEvent, Core, live, liveEvent, messageOf, originOf, userMessageEvent } from "@xandreed/core"
+import { Tool, Toolkit } from "effect/ai"
+import { assistantMessageEvent, Core, kernel, live, liveEvent, messageOf, originOf, userMessageEvent } from "@xandreed/core"
+import { bridgeAgent } from "./contracts/engine/engine-bridge.usecase.js"
+import { defineAgent } from "./contracts/engine/engine.entity.functions.js"
+import { AgentEngine } from "./contracts/engine/engine.port.js"
 import { messageText, promptMessage } from "./contracts/memory/memory.entity.functions.js"
 import { Memory } from "./contracts/memory/memory.port.js"
+import { kernelEngine, promiseToolsOf } from "./plugins/engine/kernel-engine.adapter.js"
+import { inProcessJournal } from "./plugins/journal-in-process/journal.adapter.js"
+import { flatMemory } from "./plugins/memory-flat/flat.adapter.js"
+import { scriptedModel } from "./plugins/model-scripted/scripted-model.adapter.js"
+import { sessions } from "./plugins/session/sessions.adapter.js"
 import { answering, open, recording, stack } from "./testing.js"
 
 /*
@@ -80,6 +89,62 @@ describe("the kernel guide's code", () => {
     })))
     expect(result.later).toEqual("Hi.")
     expect(result.received[1]).toEqual([{ role: "system", text: "You are a friendly tutor." }, { role: "user", text: "And now?" }])
+  })
+
+  test("an agent's definition runs unchanged on kernelEngine and through bridgeAgent", async () => {
+    const compared = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { model } = yield* scriptedModel([
+        { _tag: "Calls", pieces: [], calls: [{ name: "double", params: { n: 21 } }] },
+        { _tag: "Answers", pieces: ["It is 42."] },
+      ])
+      // #region portable-agent
+      const Double = Tool.make("double", {
+        description: "Double a number.",
+        parameters: Schema.Struct({ n: Schema.Number }),
+        success: Schema.Number,
+      })
+      const mathTools = Toolkit.make(Double)
+      const mathHandlers = mathTools.toLayer({ double: ({ n }) => Effect.succeed(n * 2) })
+
+      // Pure value: instructions, typed tools or skills, and step policy — independent of the engine.
+      const tutor = defineAgent({
+        name: "math-tutor",
+        instructions: "Answer concisely using your tools.",
+        tools: mathTools,
+        maxSteps: 4,
+      })
+
+      // 1. Run on the stock Efferent kernel engine:
+      const onKernel = yield* Effect.flatMap(AgentEngine, (engine) =>
+        engine.run(tutor, { message: "Double 21." }),
+      ).pipe(
+        Effect.provide(Layer.merge(
+          kernelEngine.pipe(
+            Layer.provide(Layer.mergeAll(flatMemory, model)),
+            Layer.provide(sessions()),
+            Layer.provide(inProcessJournal()),
+            Layer.provide(kernel()),
+          ),
+          mathHandlers,
+        )),
+      )
+
+      // 2. Or bridge the exact same agent (tools, CurrentTurn, views, approvals) into a Promise loop or foreign SDK:
+      const onForeign = yield* Effect.gen(function* () {
+        const bridged = yield* bridgeAgent(tutor)
+        const foreign = yield* promiseToolsOf(bridged)
+        return yield* Effect.promise(async () => {
+          await foreign.appendUser("Double 21.")
+          const tools = await foreign.tools()
+          const ran = await tools[0]!.execute({ n: 21 }, { toolCallId: "c1" })
+          await foreign.appendAssistant(`It is ${String(ran.result)}.`, [{ id: "c1", name: "double", params: { n: 21 } }])
+          return foreign.finish({ outcome: "completed", text: `It is ${String(ran.result)}.`, steps: 2, toolCalls: 1 })
+        })
+      }).pipe(Effect.provide(mathHandlers))
+      // #endregion portable-agent
+      return { kernelText: onKernel.text, foreignText: onForeign.text }
+    })))
+    expect(compared).toEqual({ kernelText: "It is 42.", foreignText: "It is 42." })
   })
 })
 
@@ -179,6 +244,7 @@ describe("docs/kernel.md", () => {
       "packages/sdk/src/node/models.test.ts#gateway",
       "packages/sdk/src/node/embedders.test.ts#embedder",
       "packages/sdk/src/node/telemetry.test.ts#telemetry",
+      "packages/sdk/src/guide.test.ts#portable-agent",
       "packages/sdk/src/swap.test.ts#swap",
     ])
     // Every fence of the document is one of the pinned quotes: two fence lines each.

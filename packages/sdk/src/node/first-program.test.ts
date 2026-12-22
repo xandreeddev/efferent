@@ -6,12 +6,13 @@ import { describe, expect, test } from "bun:test"
 import { Config, ConfigProvider, Duration, Effect, ExecutionPlan, Layer, Schedule, Schema } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
-import { kernel, ModelSpend, modelSpendMemory, Sessions, userMessage } from "@xandreed/core"
+import { kernel, ModelSpend, modelSpendMemory, scopedModelSpend, Sessions, userMessage, withSpendCap } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import {
-  autoApprove, callTool, defineSkill, factHandlers, factTools, feed, fileHandlers, fileTools, filesSearch, flatMemory,
-  flatMemoryWith, Memory, modelAnswer, planned, ReadResult, readResult, recoverTurns, retryable, searchHandlers,
-  searchTools, sessions, shellHandlers, shellTools, skills, summaryMemory, turnsOf, withFacts,
+  AgentEngine, autoApprove, bridgeAgent, callTool, defineAgent, defineSkill, factHandlers, factTools, feed,
+  fileHandlers, fileTools, filesSearch, flatMemory, flatMemoryWith, inMemoryMedia, kernelEngine, Memory, modelAnswer,
+  modelCurator, planned, promiseToolsOf, ReadResult, readResult, recoverTurns, retryable, searchHandlers, searchTools,
+  sessions, shellHandlers, shellTools, skills, summaryMemory, turnsOf, withFacts, withMedia,
   withOwnedKnowledgeByMeaning,
 } from "../index.js"
 import {
@@ -256,12 +257,35 @@ const workspaceLive = filesSearch().pipe(
 const telemetryLive = otlpTelemetryFromEnv()
 void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
   // --- end-recipe-4 ---
+
+  // --- recipe-5 ---
+// Pure portable definition: instructions, progressive skills/tools, and step policy — independent of the engine.
+const portableCoder = defineAgent({
+  name: "portable-coder",
+  instructions: "Inspect files before running checks, and summarize results concisely.",
+  skills: codingKit,
+  maxSteps: 6,
+  stepCapNote: "Summarize what ran so far and what remains.",
+})
+
+// Multimodal memory + stock curator + per-turn $0.05 sub-budget over the outer ModelSpend ledger:
+const mediaMemory = withMedia(flatMemory).pipe(Layer.provide(inMemoryMedia()))
+const turnBudget = withSpendCap(0.05)(modelSpendMemory)
+const runOnKernel = (message: string) =>
+  Effect.flatMap(AgentEngine, (engine) => engine.run(portableCoder, { message })).pipe(
+    Effect.provide(scopedModelSpend({ total: 0.05 })),
+  )
+
+// Or export the exact same agent (skills, CurrentTurn views, approvals, workspace) to a Promise loop or foreign SDK:
+const exportForForeignEngine = bridgeAgent(portableCoder).pipe(Effect.flatMap(promiseToolsOf))
+void [portableCoder, mediaMemory, turnBudget, modelCurator(), kernelEngine, runOnKernel, exportForForeignEngine]
+  // --- end-recipe-5 ---
 }
 void readmeSetupRecipes
 
 describe("the README's setup recipes", () => {
   const root = `${import.meta.dir}/../../../..`
-  test("quote the four typechecked recipe blocks exactly", async () => {
+  test("quote the five typechecked recipe blocks exactly", async () => {
     const sourceLines = (await Bun.file(import.meta.path).text()).split("\n")
     const recipeBody = (n: number) =>
       sourceLines
@@ -272,6 +296,6 @@ describe("the README's setup recipes", () => {
     const bodies = Array.from(setupSection.matchAll(/^```ts\n([\s\S]*?)\n```$/gm), (match) =>
       (match[1] ?? "").replace(/^(?:import (?:[\s\S]*?)from [^\n]+\n)+\n/, ""),
     )
-    expect(bodies).toEqual([1, 2, 3, 4].map(recipeBody))
+    expect(bodies).toEqual([1, 2, 3, 4, 5].map(recipeBody))
   })
 })

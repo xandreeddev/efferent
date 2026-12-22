@@ -1,8 +1,9 @@
 import { Result, Schema } from "effect"
-import { ModelSpendExceeded, ModelSpendUnavailable, SpendAmount, SpendHoldId, SpendRequest } from "./model-spend.entity.js"
+import { ModelSpendExceeded, ModelSpendUnavailable, SpendAmount, SpendCaps, SpendHoldId, SpendRequest } from "./model-spend.entity.js"
 import type { SpendHold, SpendLedger, SpendTotals } from "./model-spend.entity.js"
 
 const validRequest = Schema.is(SpendRequest)
+const validCaps = Schema.is(SpendCaps)
 const validAmount = Schema.is(SpendAmount)
 const invalid = () => Result.fail(new ModelSpendUnavailable({ message: "the ledger requires finite nonnegative amounts, caps and totals" }))
 
@@ -48,3 +49,21 @@ export const settleSpend = (ledger: SpendLedger, id: SpendHoldId, cost: SpendAmo
 /** Drop the hold `id` with nothing settled; a hold the ledger no longer has leaves it as it is. */
 export const releaseSpend = (ledger: SpendLedger, id: SpendHoldId): SpendLedger =>
   ledger.holds.some((hold) => hold.id === id) ? { ...ledger, holds: ledger.holds.filter((hold) => hold.id !== id) } : ledger
+
+/**
+ * Narrow `request` by an outer scope's `caps` (a single turn's, stage's or background job's sub-budget): the effective
+ * total cap is the tighter of `request.caps.total` and `caps.total`. Invalid amounts or caps fail with
+ * `ModelSpendUnavailable`.
+ */
+export const cappedSpendRequest = (
+  request: SpendRequest,
+  caps: SpendCaps,
+): Result.Result<SpendRequest, ModelSpendUnavailable> => {
+  if (!validRequest(request) || !validCaps(caps)) return invalid()
+  const total = caps.total === undefined
+    ? request.caps.total
+    : request.caps.total === undefined
+      ? caps.total
+      : Math.min(request.caps.total, caps.total)
+  return Result.succeed({ amount: request.amount, caps: total === undefined ? {} : { total } })
+}

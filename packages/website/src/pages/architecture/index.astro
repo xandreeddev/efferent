@@ -1,0 +1,1145 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro"
+import { href, GITHUB } from "../../lib/nav"
+
+const deltaRows = [
+  {
+    pkg: "@xandreed/sdk",
+    area: "Portable Definitions & Engines (ADR 0053)",
+    exports: "defineAgent, AgentDefinition, AgentEngine, kernelEngine, bridgeAgent, promiseToolsOf, agentEngineConformance",
+    why: "Decouples what an agent is (instructions, typed tools/skills, step policy) from the engine executing turns so you can swap or benchmark engines with zero harness changes.",
+  },
+  {
+    pkg: "@xandreed/sdk",
+    area: "Standalone CurrentTurn Execution",
+    exports: "runTool, ToolExecution, runningTurn, memoryTurn, MemoryTurn",
+    why: "Runs tools declaring CurrentTurn (showView, approve, ReadResult, fileTools, factTools) outside Sessions.open with identical argument checks, failure capture, and tool.call spans.",
+  },
+  {
+    pkg: "@xandreed/core",
+    area: "Hierarchical Spend Sub-Budgets",
+    exports: "makeScopedModelSpend, scopedModelSpend, withSpendCap",
+    why: "Bounds per-turn, per-stage, or background-curation spend in a child ModelSpend account while atomically reserving, settling, or rolling back against the parent ledger.",
+  },
+  {
+    pkg: "@xandreed/core & sdk",
+    area: "Refusal Classification Guards",
+    exports: "SessionRefusedReason, sessionRefusalReasonOf, isSessionBusy, isSpendRefusal, spendRefusalOf",
+    why: "Maps concurrent turn races cleanly to HTTP 409 / 429 and detects budget refusals uniformly across browser, Node 24, and Bun.",
+  },
+  {
+    pkg: "@xandreed/sdk",
+    area: "Multimodal Conversation Media (ADR 0034)",
+    exports: "mediaAttachedEvent, MediaAttachment, attachMedia, appendUserMedia, withMedia, missingMediaNote",
+    why: "Keeps raw image/PDF bytes in content-addressed MediaStore by SHA-256 hash and records only skippable metadata in the journal, preserving byte-identical prompt-cache prefixes.",
+  },
+  {
+    pkg: "@xandreed/sdk & /node",
+    area: "Curator, Streaming & Least-Privilege pgvector",
+    exports: "modelCurator, onReasoning, onToolStart, resetSourcesOf, postgresVectors / postgresPassages precheck",
+    why: "Ships a stock LanguageModel curator, streams reasoning and early tool-start events, avoids duplicate vector drops on erasure retries, and skips CREATE EXTENSION when pgvector exists.",
+  },
+]
+---
+
+<BaseLayout
+  title="Architecture — Portable Definitions, Layer Plugins & Swappable Engines"
+  description="Interactive visual guide to Efferent's three-plane architecture: pure AgentDefinition values, 4-way Effect Layer plugins, swappable AgentEngine implementations, scoped ModelSpend trees, and multimodal MediaStore memory."
+  hasMain
+>
+  <main id="main" class="arch-page">
+    <header class="arch-hero">
+      <p class="eyebrow">ARCHITECTURE BLUEPRINT · ADR 0001–0053 · EFFECT 4.0.7</p>
+      <h1>Definition &ne; Plugins &ne; Engine.</h1>
+      <p class="hero-lead">
+        Most agent frameworks entangle your tool schemas, progressive skills, UI views, approval prompts, and memory
+        inside one proprietary step loop. Efferent splits the runtime into <strong>three orthogonal planes</strong> so
+        every layer composes statically in TypeScript — and even the turn engine itself can be swapped or benchmarked
+        head-to-head without touching a single tool or skill.
+      </p>
+      <nav class="jump-bar" aria-label="Architecture sections">
+        <a href="#three-planes">1. Three-Plane Map</a>
+        <a href="#engine-swap">2. Engine Swap &amp; Bridge</a>
+        <a href="#spend-tree">3. Scoped Spend Simulator</a>
+        <a href="#media-cache">4. Multimodal &amp; Cache Prefix</a>
+        <a href="#delta">5. What Changed</a>
+      </nav>
+    </header>
+
+    <!-- 1. INTERACTIVE THREE-PLANE ARCHITECTURE MAP -->
+    <section class="arch-section" id="three-planes">
+      <div class="sec-head">
+        <p class="eyebrow">01 · INTERACTIVE SYSTEM TOPOLOGY</p>
+        <h2>Click any architectural plane or port to inspect its contract</h2>
+        <p>
+          Nothing crosses a boundary secretly: Foundry enforces import directions on one shared TypeScript program, and
+          every stateful contract ships a conformance kit tested against careless stubs.
+        </p>
+      </div>
+
+      <div class="topology-grid" data-arch-topology>
+        <div class="diagram-card">
+          <svg viewBox="0 0 760 470" class="arch-svg" role="img" aria-label="Three-plane Efferent architecture diagram">
+            <defs>
+              <marker id="arrow-ember" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+              </marker>
+              <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent-2)" />
+              </marker>
+            </defs>
+
+            <!-- Plane backgrounds -->
+            <rect x="16" y="16" width="728" height="118" rx="12" class="plane-bg" />
+            <text x="34" y="40" class="plane-label">PLANE I · PORTABLE AGENT HARNESS (PURE DATA + TYPED DEPENDENCIES)</text>
+
+            <rect x="16" y="152" width="728" height="148" rx="12" class="plane-bg" />
+            <text x="34" y="176" class="plane-label">PLANE II · 4-WAY COMPOSABLE EFFECT LAYER PLUGINS (@xandreed/sdk &amp; /node)</text>
+
+            <rect x="16" y="318" width="728" height="136" rx="12" class="plane-bg" />
+            <text x="34" y="342" class="plane-label">PLANE III · SWAPPABLE ENGINE &amp; IMMUTABLE KERNEL (@xandreed/core)</text>
+
+            <!-- Connector arrows -->
+            <path d="M 190 118 L 190 356" class="edge ember" marker-end="url(#arrow-ember)" />
+            <path d="M 545 118 L 545 190" class="edge teal" marker-end="url(#arrow-teal)" />
+            <path d="M 380 284 L 250 356" class="edge teal" marker-end="url(#arrow-teal)" />
+            <path d="M 330 395 L 410 395" class="edge ember" marker-end="url(#arrow-ember)" />
+
+            <!-- Plane I nodes -->
+            <g class="svg-node selected" data-node="definition" tabindex="0" role="button" aria-label="Inspect AgentDefinition">
+              <rect x="34" y="54" width="310" height="62" rx="9" />
+              <text x="50" y="79" class="node-title">defineAgent → AgentDefinition</text>
+              <text x="50" y="100" class="node-sub">instructions · offered(records) · maxSteps · stepCapNote</text>
+            </g>
+            <g class="svg-node" data-node="tools" tabindex="0" role="button" aria-label="Inspect Typed Tools and Progressive Skills">
+              <rect x="366" y="54" width="358" height="62" rx="9" />
+              <text x="382" y="79" class="node-title">Toolkit &amp; Progressive skills()</text>
+              <text x="382" y="100" class="node-sub">OwnTools · ToolNeeds · CurrentTurn · aroundTools</text>
+            </g>
+
+            <!-- Plane II nodes -->
+            <g class="svg-node" data-node="memory" tabindex="0" role="button" aria-label="Inspect Memory and Media wrappers">
+              <rect x="34" y="192" width="224" height="90" rx="9" />
+              <text x="48" y="217" class="node-title">Memory &amp; Media</text>
+              <text x="48" y="238" class="node-sub">flatMemory · summaryMemory</text>
+              <text x="48" y="257" class="node-sub">withMedia · pointed · withFacts</text>
+            </g>
+            <g class="svg-node" data-node="knowledge" tabindex="0" role="button" aria-label="Inspect Curated Knowledge and Passages">
+              <rect x="274" y="192" width="224" height="90" rx="9" />
+              <text x="288" y="217" class="node-title">Knowledge &amp; Passages</text>
+              <text x="288" y="238" class="node-sub">modelCurator · hybrid BM25+cosine</text>
+              <text x="288" y="257" class="node-sub">postgresVectors · GDPR erasure</text>
+            </g>
+            <g class="svg-node" data-node="world" tabindex="0" role="button" aria-label="Inspect World Ports, Approvals and Feeds">
+              <rect x="514" y="192" width="210" height="90" rx="9" />
+              <text x="528" y="217" class="node-title">World, Approval &amp; Feed</text>
+              <text x="528" y="238" class="node-sub">Files · Shell · Search · Approval</text>
+              <text x="528" y="257" class="node-sub">SSE Feed · OTLP Telemetry</text>
+            </g>
+
+            <!-- Plane III nodes -->
+            <g class="svg-node" data-node="engine" tabindex="0" role="button" aria-label="Inspect Swappable AgentEngine">
+              <rect x="34" y="358" width="296" height="78" rx="9" />
+              <text x="50" y="383" class="node-title">AgentEngine (Swappable Port)</text>
+              <text x="50" y="403" class="node-sub">kernelEngine · Custom Effect Loop</text>
+              <text x="50" y="421" class="node-sub">bridgeAgent + promiseToolsOf</text>
+            </g>
+            <g class="svg-node" data-node="core" tabindex="0" role="button" aria-label="Inspect Core Kernel">
+              <rect x="414" y="358" width="310" height="78" rx="9" />
+              <text x="430" y="383" class="node-title">@xandreed/core Kernel</text>
+              <text x="430" y="403" class="node-sub">Sessions · JournalStorage (RAM/SQLite/PG)</text>
+              <text x="430" y="421" class="node-sub">Core (events) · ModelSpend (scoped caps)</text>
+            </g>
+          </svg>
+        </div>
+
+        <aside class="inspector-card" data-arch-inspector aria-live="polite">
+          <div class="insp-badge" data-insp-plane>PLANE I · ADR 0053</div>
+          <h3 data-insp-title>defineAgent → AgentDefinition</h3>
+          <p data-insp-summary>
+            Captures instructions, typed tools or progressive skills, maxSteps, and optional stepCapNote as a pure
+            immutable value — with zero runtime dependency graph or lifecycle hook registry.
+          </p>
+          <dl class="insp-meta">
+            <div>
+              <dt>Compile-time gate</dt>
+              <dd data-insp-gate>OwnTools&lt;Tools&gt; rejects widened Tool.Any; AgentServices&lt;Tools&gt; surfaces every missing Layer in R.</dd>
+            </div>
+            <div>
+              <dt>Conformance kit</dt>
+              <dd data-insp-kit>agentEngineConformance (7 checks: direct-answer, tool-loop, tool-failure-recovers, current-turn, progressive-skills, step-cap, multi-turn)</dd>
+            </div>
+          </dl>
+          <pre class="insp-code"><code data-insp-code>{`const assistant = defineAgent({
+  name: "release-assistant",
+  instructions: "Inspect workspace files and summarize.",
+  skills: skills(baseTools, notesSkill),
+  maxSteps: 6,
+  stepCapNote: "Summarize what ran and what remains.",
+})`}</code></pre>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 2. ENGINE SWAP & FOREIGN BRIDGE -->
+    <section class="arch-section" id="engine-swap">
+      <div class="sec-head">
+        <p class="eyebrow">02 · ZERO-REWRITE ENGINE PORTABILITY (ADR 0053)</p>
+        <h2>One agent definition. Four ways to run and benchmark it.</h2>
+        <p>
+          Tools declaring <code>dependencies: [CurrentTurn]</code> (like <code>showView</code>, <code>approve</code>,
+          <code>ReadResult</code>, and <code>fileTools</code>) previously required an open <code>Sessions</code> turn.
+          With <code>runTool</code>, <code>memoryTurn</code>, <code>bridgeAgent</code>, and <code>promiseToolsOf</code>,
+          the exact same harness runs inside Efferent&rsquo;s kernel, your own custom loop, or an external JavaScript
+          agent SDK.
+        </p>
+      </div>
+
+      <div class="swap-workbench" data-swap-box>
+        <div class="harness-locked">
+          <div class="pane-bar">
+            <strong>agent-harness.ts</strong>
+            <span class="locked-pill">0 LINES CHANGED ACROSS ENGINES</span>
+          </div>
+          <pre><code>{`// 1. Progressive skill + CurrentTurn UI view + workspace files:
+const notesSkill = defineSkill({
+  id: "workspace-notes",
+  summary: "Read and write markdown notes.",
+  instructions: "Save summaries to notes/summary.md.",
+  tools: fileTools, // declares Files
+})
+
+export const skillSet = skills(
+  Toolkit.make(ShowSummaryCard), // declares CurrentTurn
+  notesSkill,
+)
+
+// 2. Pure engine-independent definition:
+export const agent = defineAgent({
+  name: "notes-agent",
+  instructions: "Organize notes and show a summary card.",
+  skills: skillSet,
+  maxSteps: 5,
+  stepCapNote: "Summarize progress in one sentence.",
+})`}</code></pre>
+        </div>
+
+        <div class="engine-tabs-pane">
+          <div class="tab-strip" role="tablist" aria-label="Engine execution modes">
+            <button type="button" role="tab" aria-selected="true" class="active" data-engine-tab="kernel">1. kernelEngine</button>
+            <button type="button" role="tab" aria-selected="false" data-engine-tab="custom">2. Custom Loop</button>
+            <button type="button" role="tab" aria-selected="false" data-engine-tab="foreign">3. Foreign SDK Bridge</button>
+            <button type="button" role="tab" aria-selected="false" data-engine-tab="evals">4. @xandreed/evals Bake-off</button>
+          </div>
+          <pre class="engine-code"><code data-engine-code>{`// Stock Efferent kernel stack: Sessions + Memory + modelAnswer + callTool
+const stack = Layer.mergeAll(
+  kernelEngine.pipe(
+    Layer.provide(Layer.mergeAll(withMedia(flatMemory), modelLive)),
+    Layer.provide(sessions({ claim: { holdFor: "2 minutes" } })),
+    Layer.provide(erasablePostgresJournal({ schema: "app" })),
+    Layer.provide(kernel()),
+  ),
+  fileHandlers,
+  skillSet.handlers,
+  cardHandlers,
+)
+
+const result = await Effect.runPromise(
+  Effect.flatMap(AgentEngine, (engine) =>
+    engine.run(agent, {
+      message: "Summarize README into notes/summary.md",
+      onReasoning: (thought) => streamThought(thought),
+      onToolStart: (call) => notifyTool(call.name),
+      onText: (delta) => streamText(delta),
+    }),
+  ).pipe(
+    Effect.provide(stack),
+    Effect.provide(scopedModelSpend({ total: 0.05 })),
+  ),
+)`}</code></pre>
+          <p class="engine-caption" data-engine-caption>
+            Full journal persistence, prompt-cache prefix stability, streaming reasoning/tool/text deltas, and automatic courtesy summary at maxSteps.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. INTERACTIVE SCOPED SPEND TREE SIMULATOR -->
+    <section class="arch-section" id="spend-tree">
+      <div class="sec-head">
+        <p class="eyebrow">03 · HIERARCHICAL COST CONTROL</p>
+        <h2>Interactive <code>scopedModelSpend</code> &amp; <code>withSpendCap</code> simulator</h2>
+        <p>
+          Production hosts need nested dollar caps: a tenant or eval-run cap at the root, a per-turn cap on each HTTP
+          request, and a micro-cap on background post-turn curation. Adjust the sliders below to watch how two-phase
+          reservations settle or roll back atomically before any HTTP request leaves.
+        </p>
+      </div>
+
+      <div class="spend-sim" data-spend-sim>
+        <div class="sim-controls">
+          <label>
+            <span>Parent Ledger Cap (Tenant / Process): <strong data-val-parent>$0.20</strong></span>
+            <input type="range" min="0.02" max="0.50" step="0.01" value="0.20" data-in-parent />
+          </label>
+          <label>
+            <span>Parent Already Settled: <strong data-val-settled>$0.14</strong></span>
+            <input type="range" min="0.00" max="0.45" step="0.01" value="0.14" data-in-settled />
+          </label>
+          <label>
+            <span>Child Sub-Budget (<code>scopedModelSpend</code>): <strong data-val-child>$0.08</strong></span>
+            <input type="range" min="0.01" max="0.25" step="0.01" value="0.08" data-in-child />
+          </label>
+          <label>
+            <span>Worst-Case Call Hold Requested: <strong data-val-req>$0.05</strong></span>
+            <input type="range" min="0.01" max="0.20" step="0.01" value="0.05" data-in-req />
+          </label>
+        </div>
+
+        <div class="sim-readout">
+          <div class="ledger-meter">
+            <div class="meter-head">
+              <strong>Child Turn Account</strong>
+              <span data-child-status>0.05 / 0.08 USD</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill teal" data-child-bar style="width: 62.5%"></div></div>
+          </div>
+
+          <div class="ledger-meter">
+            <div class="meter-head">
+              <strong>Parent Tenant Account</strong>
+              <span data-parent-status>0.19 / 0.20 USD</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill ember" data-parent-bar style="width: 95%"></div></div>
+          </div>
+
+          <div class="sim-verdict ok" data-sim-verdict>
+            <strong>✓ Reservation Held &amp; HTTP Request Permitted</strong>
+            <p>Child check passed ($0.05 &le; $0.08) and parent hold succeeded ($0.14 + $0.05 &le; $0.20). On completion, actual token cost settles into both ledgers.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. MULTIMODAL MEDIA & PROMPT-CACHE STABILITY -->
+    <section class="arch-section" id="media-cache">
+      <div class="sec-head">
+        <p class="eyebrow">04 · MULTIMODAL MEDIA &amp; CACHE PREFIXES (ADR 0034)</p>
+        <h2>Zero-bloat conversation attachments with <code>MediaStore</code> + <code>withMedia</code></h2>
+        <p>
+          Storing base64 images or PDFs directly inside journal rows bloats SQLite/Postgres reads and breaks compaction.
+          Efferent keeps bytes in content-addressed <code>MediaStore</code> and links them via skippable
+          <code>plugin.media.attached</code> records.
+        </p>
+      </div>
+
+      <div class="media-flow">
+        <div class="flow-step">
+          <span class="step-num">STEP 1 · WRITE ONCE</span>
+          <h3><code>MediaStore.put(bytes)</code></h3>
+          <p>Verifies byte bounds (3.75 MiB default) and returns a 64-hex SHA-256 <code>MediaHash</code>. Identical files deduplicate automatically across turns.</p>
+        </div>
+        <div class="flow-step">
+          <span class="step-num">STEP 2 · LINK IN JOURNAL</span>
+          <h3><code>appendUserMedia(open, text, […])</code></h3>
+          <p>Appends <code>conversation.user.message</code> followed by <code>plugin.media.attached</code> (<code>forSeq</code>, <code>skippable: true</code>) holding only the hash, MIME type, and filename.</p>
+        </div>
+        <div class="flow-step">
+          <span class="step-num">STEP 3 · HYDRATE &amp; CACHE</span>
+          <h3><code>withMedia(innerMemory)</code></h3>
+          <p>Resolves hashes into Effect AI <code>FilePartEncoded</code> blocks at context-build time. Prior turns stay byte-identical for provider prompt caching; pruned blobs degrade cleanly to <code>missingMediaNote</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. COMPLETE ARCHITECTURAL DELTA TABLE -->
+    <section class="arch-section" id="delta">
+      <div class="sec-head">
+        <p class="eyebrow">05 · RELEASE DELTA SUMMARY</p>
+        <h2>Everything added and hardened across the stack</h2>
+      </div>
+
+      <div class="delta-table-wrap">
+        <table class="delta-table">
+          <thead>
+            <tr>
+              <th>Package</th>
+              <th>Capability</th>
+              <th>Key Exports</th>
+              <th>Architectural Impact</th>
+            </tr>
+          </thead>
+          <tbody>
+            {deltaRows.map((row) => (
+              <tr>
+                <td><code>{row.pkg}</code></td>
+                <td><strong>{row.area}</strong></td>
+                <td><code>{row.exports}</code></td>
+                <td>{row.why}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="cta-row">
+        <a class="btn-primary" href={href("/")}>Try the live browser agent ↗</a>
+        <a class="btn-secondary" href={href("/learn/portable-agents")}>Open Lesson 21: Portable agents →</a>
+        <a class="btn-secondary" href={href("/docs/concepts/production-host")}>Read Production Postgres Guide →</a>
+        <a class="btn-secondary" href={GITHUB}>View source on GitHub ↗</a>
+      </div>
+    </section>
+  </main>
+</BaseLayout>
+
+<script>
+  // 1. Interactive 3-plane topology node inspector
+  const NODE_DATA: Record<string, { plane: string; title: string; summary: string; gate: string; kit: string; code: string }> = {
+    definition: {
+      plane: "PLANE I · ADR 0053",
+      title: "defineAgent → AgentDefinition",
+      summary: "Captures instructions, typed tools or progressive skills, maxSteps, and optional stepCapNote as a pure immutable value — with zero runtime dependency graph or lifecycle hook registry.",
+      gate: "OwnTools<Tools> rejects widened Tool.Any; AgentServices<Tools> surfaces every missing Layer in R.",
+      kit: "agentEngineConformance (7 checks: direct-answer, tool-loop, tool-failure-recovers, current-turn, progressive-skills, step-cap, multi-turn)",
+      code: `const assistant = defineAgent({
+  name: "release-assistant",
+  instructions: "Inspect workspace files and summarize.",
+  skills: skills(baseTools, notesSkill),
+  maxSteps: 6,
+  stepCapNote: "Summarize what ran and what remains.",
+})`,
+    },
+    tools: {
+      plane: "PLANE I · ADR 0004, 0007, 0013",
+      title: "Typed Toolkits, CurrentTurn & Progressive skills()",
+      summary: "Tools are Effect AI definitions declaring exact Effect services (Files, Approval, CurrentTurn). skills() unlocks domain tools dynamically from loadSkill records in the journal — no side maps.",
+      gate: "callTool, runTool & aroundTools preserve every tool's exact parameter schema and service dependencies.",
+      kit: "Verified by skills.test.ts, turn.test.ts, and agentEngineConformance#progressive-skills + #current-turn.",
+      code: `// Run any CurrentTurn tool outside Sessions.open:
+const turn = yield* memoryTurn()
+const exec = yield* runTool(aroundTools(audit)(kit), call, turn.running)
+const shownViews = viewsOf(yield* turn.records)`,
+    },
+    memory: {
+      plane: "PLANE II · ADR 0005, 0008, 0011, 0034",
+      title: "Cache-Stable Memory & withMedia Wrappers",
+      summary: "flatMemory, flatMemoryWith({ pointers }), and batch summaryMemory keep prior turn prefixes byte-identical. Higher-order wrappers (withMedia, withFacts) enrich context without mutating stored messages.",
+      gate: "sdk-kernel-contract-memory & sdk-kernel-plugin-memory-media isolated by Foundry boundaries.",
+      kit: "memoryConformance & memoryWrapperConformance (verifies prefix cache stability across turns).",
+      code: `const memoryLive = withFacts({ limit: 15 })(
+  withMedia(
+    flatMemoryWith({ pointers: { overTokens: 400, previewTokens: 120 } }),
+  ),
+)`,
+    },
+    knowledge: {
+      plane: "PLANE II · ADR 0022, 0025, 0046–0052",
+      title: "Post-Turn Knowledge, modelCurator & Passages",
+      summary: "Extracts entities and non-assistant verbatim quotes post-turn via modelCurator(), fuses entity + BM25 + pgvector cosine rankings per owner, and fences GDPR erasures by generation.",
+      gate: "Idempotent eraseOwnedSources / eraseOwnedConversation retries + pg_extension precheck on Postgres.",
+      kit: "curatorConformance, embedderConformance, vectorSpacesConformance, passageStoreConformance.",
+      code: `// Post-turn background curation under a $0.01 sub-budget:
+yield* curate(knowledgeId, turnSource(records)).pipe(
+  Effect.provide(modelCurator()),
+  Effect.provide(scopedModelSpend({ total: 0.01 })),
+)`,
+    },
+    world: {
+      plane: "PLANE II · ADR 0012, 0017, 0028, 0030, 0039",
+      title: "World Ports, Human Approvals, SSE Feeds & OTLP",
+      summary: "Files, Shell, and Search isolate filesystem and process-group IO; Approval folds standing grants from the journal; Feed streams resumable Last-Event-ID SSE frames; otlpTelemetry exports spans/metrics.",
+      gate: "processShell scrubs ambient process.env; telemetry withholds prompt content unless content: true.",
+      kit: "filesConformance, searchConformance, shellConformance (*-kills), feedConformance.",
+      code: `// Resumable owner-checked SSE stream over node:http:
+const after = Option.getOrElse(afterOf(req.headers["last-event-id"]), () => 0)
+yield* serveSse(feed.frames(sessionId, userId, after, project), yield* sseNodePeer(res))`,
+    },
+    engine: {
+      plane: "PLANE III · ADR 0053",
+      title: "Swappable AgentEngine & Foreign SDK Bridge",
+      summary: "Provide kernelEngine for full Efferent session/memory integration, write your own domain loop, or use bridgeAgent + promiseToolsOf to run unmodified Efferent agents inside external frameworks.",
+      gate: "AgentEngineError preserves typed causes (isSpendRefusal, isSessionBusy) without stack leaks.",
+      kit: "agentEngineConformance (all 7 checks passed by both kernelEngine and foreign Promise loops).",
+      code: `const bridged = yield* bridgeAgent(agent, { around: traceWrapper })
+const foreign = yield* promiseToolsOf(bridged)
+const jsonTools = await foreign.tools() // dynamic JSON Schema + async execute()`,
+    },
+    core: {
+      plane: "PLANE III · ADR 0002, 0010, 0020, 0038–0045",
+      title: "@xandreed/core Kernel (Sessions, Journal, Core, Spend)",
+      summary: "Depends on effect alone. Owns append-only journals (RAM, WebStorage, Directory, SQLite, multi-writer Postgres), expiring turn claims, transactional admission, scoped events, and hierarchical ModelSpend.",
+      gate: "core-kernel imports zero runtime modules and zero provider namespaces (effect/no-provider-namespace).",
+      kit: "journalStorageConformance, sessionsConformance (44 checks), modelSpendConformance.",
+      code: `const base = sessions({
+  claim: { holdFor: Duration.minutes(5) },
+  admit: checkTenantAllowance,
+}).pipe(Layer.provideMerge(erasablePostgresJournal({ schema: "app" })), Layer.provideMerge(kernel()))`,
+    },
+  }
+
+  const topo = document.querySelector<HTMLElement>("[data-arch-topology]")
+  if (topo) {
+    const planeEl = topo.querySelector<HTMLElement>("[data-insp-plane]")!
+    const titleEl = topo.querySelector<HTMLElement>("[data-insp-title]")!
+    const sumEl = topo.querySelector<HTMLElement>("[data-insp-summary]")!
+    const gateEl = topo.querySelector<HTMLElement>("[data-insp-gate]")!
+    const kitEl = topo.querySelector<HTMLElement>("[data-insp-kit]")!
+    const codeEl = topo.querySelector<HTMLElement>("[data-insp-code]")!
+
+    const selectNode = (key: string) => {
+      const info = NODE_DATA[key]
+      if (!info) return
+      for (const n of topo.querySelectorAll<SVGGElement>("[data-node]")) {
+        n.classList.toggle("selected", n.dataset.node === key)
+      }
+      planeEl.textContent = info.plane
+      titleEl.textContent = info.title
+      sumEl.textContent = info.summary
+      gateEl.textContent = info.gate
+      kitEl.textContent = info.kit
+      codeEl.textContent = info.code
+    }
+
+    for (const n of topo.querySelectorAll<SVGGElement>("[data-node]")) {
+      n.addEventListener("click", () => selectNode(n.dataset.node ?? "definition"))
+      n.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          selectNode(n.dataset.node ?? "definition")
+        }
+      })
+    }
+  }
+
+  // 2. Engine swap code switcher
+  const ENGINE_SNIPPETS: Record<string, { code: string; caption: string }> = {
+    kernel: {
+      code: `// Stock Efferent kernel stack: Sessions + Memory + modelAnswer + callTool
+const stack = Layer.mergeAll(
+  kernelEngine.pipe(
+    Layer.provide(Layer.mergeAll(withMedia(flatMemory), modelLive)),
+    Layer.provide(sessions({ claim: { holdFor: "2 minutes" } })),
+    Layer.provide(erasablePostgresJournal({ schema: "app" })),
+    Layer.provide(kernel()),
+  ),
+  fileHandlers,
+  skillSet.handlers,
+  cardHandlers,
+)
+
+const result = await Effect.runPromise(
+  Effect.flatMap(AgentEngine, (engine) =>
+    engine.run(agent, {
+      message: "Summarize README into notes/summary.md",
+      onReasoning: (thought) => streamThought(thought),
+      onToolStart: (call) => notifyTool(call.name),
+      onText: (delta) => streamText(delta),
+    }),
+  ).pipe(
+    Effect.provide(stack),
+    Effect.provide(scopedModelSpend({ total: 0.05 })),
+  ),
+)`,
+      caption: "Full journal persistence, prompt-cache prefix stability, streaming reasoning/tool/text deltas, and automatic courtesy summary at maxSteps.",
+    },
+    custom: {
+      code: `// Custom domain Effect loop with mid-turn queue steering & runTool
+const customDomainEngine = Layer.effect(AgentEngine, Effect.gen(function* () {
+  const allSessions = yield* Sessions
+  const memory = yield* Memory
+  const model = yield* LanguageModel.LanguageModel
+
+  return AgentEngine.of({
+    run: (def, input) => Effect.scoped(Effect.gen(function* () {
+      const id = input.session ?? (yield* allSessions.create({ owner: "domain" }))
+      const open = yield* allSessions.open(id)
+      yield* open.append(userMessage(input.message))
+
+      for (let step = 1; step <= def.maxSteps; step++) {
+        const kit = yield* def.offered(yield* open.journal)
+        const prompt = Prompt.make([{ role: "system", content: def.systemPrompt }, ...(yield* memory.context(open))])
+        const ans = yield* modelAnswer(model.streamText({ prompt, toolkit: kit, disableToolCallResolution: true, toolCallValidation: "deferred" }), open)
+        if (ans.toolCalls.length === 0) {
+          const events = yield* open.journal
+          return { outcome: "completed", text: ans.text, steps: step, toolCalls: 0, views: viewsOf(events), records: events, session: Option.some(id), usage: ans.usage }
+        }
+        for (const call of ans.toolCalls) yield* callTool(kit, call, open)
+        // Custom mid-turn live steering from stored queue (ADR 0042):
+        yield* takeSteers(open)
+      }
+      // ...
+    })),
+  })
+}))`,
+      caption: "Write bespoke control flow (live steering, multi-pass verification, human checkpoints) while every consumer still calls AgentEngine.run(agent, input).",
+    },
+    foreign: {
+      code: `// Run the EXACT SAME Efferent agent inside an external Promise/JSON-Schema SDK
+const foreignSdkEngine = Layer.succeed(AgentEngine, AgentEngine.of({
+  run: (def, input) => Effect.gen(function* () {
+    // Captures Effect layers + opens an isolated memoryTurn for CurrentTurn tools!
+    const bridged = yield* bridgeAgent(def, input.around ? { around: input.around } : {})
+    const foreign = yield* promiseToolsOf(bridged)
+
+    return yield* Effect.tryPromise({
+      try: async () => {
+        await foreign.appendUser(input.message)
+        for (let step = 1; step <= foreign.maxSteps; step++) {
+          // Re-evaluated each step: loadSkill unlocks new JSON-Schema tools live!
+          const tools = await foreign.tools()
+          const reply = await externalFrameworkCall({
+            system: foreign.systemPrompt,
+            tools: tools.map((t) => ({ name: t.name, parameters: t.parameters, execute: t.execute })),
+          })
+          await foreign.appendAssistant(reply.text, reply.toolCalls)
+          if (reply.toolCalls.length === 0) {
+            // Folds UI views (showView) and StoredEvents into AgentRunResult!
+            return foreign.finish({ outcome: "completed", text: reply.text, steps: step, toolCalls: reply.ranCount })
+          }
+        }
+        return foreign.finish({ outcome: "step-cap", text: "", steps: foreign.maxSteps, toolCalls: 0 })
+      },
+      catch: (cause) => new AgentEngineError({ reason: "ExecutionFailed", message: "foreign SDK failed", cause }),
+    })
+  }),
+}))`,
+      caption: "Zero rewrites: CurrentTurn UI views (showView), journal-folded approvals, progressive skills, and workspace confinement all keep working inside the external loop.",
+    },
+    evals: {
+      code: `// Head-to-head @xandreed/evals suite comparing two engines on one AgentDefinition:
+const suite = {
+  id: EvalId.make("engine-bakeoff"),
+  candidates: [
+    { id: EvalId.make("efferent-kernel"), configuration: { engine: "kernel" }, fingerprints: {} },
+    { id: EvalId.make("foreign-sdk"),     configuration: { engine: "foreign" }, fingerprints: {} },
+  ],
+  // Identical tasks, workspace environment, spend budget, and calibrated graders:
+  tasks: releaseNotesTasks,
+  gates: [gate({ grader: "workspace-grader@1", metric: "accurate", minimum: 0.95 })],
+}
+
+// Inside runnable.execute(input, candidate, workspace):
+const engineLayer = candidate.configuration.engine === "foreign" ? foreignSdkEngine : kernelEngineStack
+const result = yield* Effect.flatMap(AgentEngine, (e) => e.run(agent, { message: input })).pipe(
+  Effect.provide(Layer.merge(engineLayer, sharedToolHandlers)),
+)`,
+      caption: "Fair scientific benchmarking: identical prompts, tool implementations, Wilson confidence intervals, and shared ModelSpend accounting.",
+    },
+  }
+
+  const swapBox = document.querySelector<HTMLElement>("[data-swap-box]")
+  if (swapBox) {
+    const codeOut = swapBox.querySelector<HTMLElement>("[data-engine-code]")!
+    const capOut = swapBox.querySelector<HTMLElement>("[data-engine-caption]")!
+    for (const btn of swapBox.querySelectorAll<HTMLButtonElement>("[data-engine-tab]")) {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.engineTab ?? "kernel"
+        const item = ENGINE_SNIPPETS[key]
+        if (!item) return
+        for (const b of swapBox.querySelectorAll<HTMLButtonElement>("[data-engine-tab]")) {
+          const on = b === btn
+          b.classList.toggle("active", on)
+          b.setAttribute("aria-selected", String(on))
+        }
+        codeOut.textContent = item.code
+        capOut.textContent = item.caption
+      })
+    }
+  }
+
+  // 3. Interactive Scoped ModelSpend simulator
+  const sim = document.querySelector<HTMLElement>("[data-spend-sim]")
+  if (sim) {
+    const inParent = sim.querySelector<HTMLInputElement>("[data-in-parent]")!
+    const inSettled = sim.querySelector<HTMLInputElement>("[data-in-settled]")!
+    const inChild = sim.querySelector<HTMLInputElement>("[data-in-child]")!
+    const inReq = sim.querySelector<HTMLInputElement>("[data-in-req]")!
+
+    const valParent = sim.querySelector<HTMLElement>("[data-val-parent]")!
+    const valSettled = sim.querySelector<HTMLElement>("[data-val-settled]")!
+    const valChild = sim.querySelector<HTMLElement>("[data-val-child]")!
+    const valReq = sim.querySelector<HTMLElement>("[data-val-req]")!
+
+    const childStatus = sim.querySelector<HTMLElement>("[data-child-status]")!
+    const parentStatus = sim.querySelector<HTMLElement>("[data-parent-status]")!
+    const childBar = sim.querySelector<HTMLElement>("[data-child-bar]")!
+    const parentBar = sim.querySelector<HTMLElement>("[data-parent-bar]")!
+    const verdict = sim.querySelector<HTMLElement>("[data-sim-verdict]")!
+
+    const updateSim = () => {
+      const parentCap = Number(inParent.value)
+      const parentSettled = Number(inSettled.value)
+      const childCap = Number(inChild.value)
+      const req = Number(inReq.value)
+
+      valParent.textContent = `$${parentCap.toFixed(2)}`
+      valSettled.textContent = `$${parentSettled.toFixed(2)}`
+      valChild.textContent = `$${childCap.toFixed(2)}`
+      valReq.textContent = `$${req.toFixed(2)}`
+
+      const childPasses = req <= childCap + 1e-9
+      const parentProjected = parentSettled + req
+      const parentPasses = parentProjected <= parentCap + 1e-9
+
+      if (!childPasses) {
+        childStatus.textContent = `REFUSED ($${req.toFixed(2)} > $${childCap.toFixed(2)} child cap)`
+        parentStatus.textContent = `$${parentSettled.toFixed(2)} / $${parentCap.toFixed(2)} (untouched)`
+        childBar.style.width = "100%"
+        childBar.className = "bar-fill danger"
+        parentBar.style.width = `${Math.min(100, (parentSettled / parentCap) * 100)}%`
+        parentBar.className = "bar-fill ember"
+        verdict.className = "sim-verdict refused"
+        verdict.innerHTML = `<strong>✗ Refused by Child Sub-Budget (isSpendRefusal === true)</strong><p>Phase 1 failed: requested hold ($${req.toFixed(2)}) exceeds this turn's scopedModelSpend cap ($${childCap.toFixed(2)}). Parent ledger is never touched and zero HTTP bytes are sent.</p>`
+      } else if (!parentPasses) {
+        childStatus.textContent = `$0.00 / $${childCap.toFixed(2)} (rolled back)`
+        parentStatus.textContent = `REFUSED ($${parentProjected.toFixed(2)} > $${parentCap.toFixed(2)} parent cap)`
+        childBar.style.width = "0%"
+        childBar.className = "bar-fill teal"
+        parentBar.style.width = "100%"
+        parentBar.className = "bar-fill danger"
+        verdict.className = "sim-verdict refused"
+        verdict.innerHTML = `<strong>✗ Refused by Parent Ledger &amp; Rolled Back Atomically</strong><p>Phase 1 passed child cap ($${req.toFixed(2)} &le; $${childCap.toFixed(2)}), but Phase 2 exceeded parent cap ($${parentSettled.toFixed(2)} + $${req.toFixed(2)} &gt; $${parentCap.toFixed(2)}). The child hold rolled back automatically; isSpendRefusal(err) returns true.</p>`
+      } else {
+        childStatus.textContent = `$${req.toFixed(2)} held / $${childCap.toFixed(2)} USD`
+        parentStatus.textContent = `$${parentProjected.toFixed(2)} committed / $${parentCap.toFixed(2)} USD`
+        childBar.style.width = `${Math.min(100, (req / childCap) * 100)}%`
+        childBar.className = "bar-fill teal"
+        parentBar.style.width = `${Math.min(100, (parentProjected / parentCap) * 100)}%`
+        parentBar.className = "bar-fill ember"
+        verdict.className = "sim-verdict ok"
+        verdict.innerHTML = `<strong>✓ Reservation Held &amp; HTTP Request Permitted</strong><p>Child check passed ($${req.toFixed(2)} &le; $${childCap.toFixed(2)}) and parent hold succeeded ($${parentSettled.toFixed(2)} + $${req.toFixed(2)} &le; $${parentCap.toFixed(2)}). Actual token cost settles into both ledgers when streaming finishes.</p>`
+      }
+    }
+
+    for (const el of [inParent, inSettled, inChild, inReq]) {
+      el.addEventListener("input", updateSim)
+    }
+    updateSim()
+  }
+</script>
+
+<style>
+  .arch-page {
+    max-width: var(--maxw-wide);
+    margin: 0 auto;
+    padding: 3.5rem 1.5rem 6rem;
+  }
+  .arch-hero {
+    padding-bottom: 3rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .arch-hero h1 {
+    font-size: clamp(2.4rem, 5.2vw, 4.1rem);
+    letter-spacing: -0.045em;
+    margin: 0.75rem 0 1.1rem;
+  }
+  .hero-lead {
+    max-width: 72ch;
+    color: var(--text-dim);
+    font-size: 1.08rem;
+    line-height: 1.72;
+  }
+  .jump-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    margin-top: 1.8rem;
+  }
+  .jump-bar a {
+    font: 550 0.78rem var(--font-mono);
+    padding: 0.45rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text-dim);
+  }
+  .jump-bar a:hover {
+    border-color: var(--accent-2);
+    color: var(--accent-2);
+    text-decoration: none;
+  }
+  .arch-section {
+    padding: 3.8rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .arch-section:last-child {
+    border-bottom: 0;
+  }
+  .sec-head {
+    max-width: 70ch;
+    margin-bottom: 2rem;
+  }
+  .sec-head h2 {
+    font-size: clamp(1.65rem, 3vw, 2.25rem);
+    margin: 0.55rem 0 0.75rem;
+  }
+  .sec-head p {
+    color: var(--text-dim);
+  }
+
+  /* 1. Topology */
+  .topology-grid {
+    display: grid;
+    grid-template-columns: 1.45fr 1fr;
+    gap: 1.25rem;
+    align-items: stretch;
+  }
+  .diagram-card,
+  .inspector-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 1.2rem;
+    box-shadow: var(--shadow);
+  }
+  .arch-svg {
+    width: 100%;
+    height: auto;
+  }
+  .plane-bg {
+    fill: var(--bg-soft);
+    stroke: var(--border);
+    stroke-width: 1;
+  }
+  .plane-label {
+    fill: var(--text-faint);
+    font: 600 10.5px var(--font-mono);
+    letter-spacing: 0.11em;
+  }
+  .edge {
+    fill: none;
+    stroke-width: 1.8;
+    stroke-dasharray: 4 3;
+  }
+  .edge.ember {
+    stroke: var(--accent);
+  }
+  .edge.teal {
+    stroke: var(--accent-2);
+  }
+  .svg-node {
+    cursor: pointer;
+  }
+  .svg-node rect {
+    fill: var(--surface);
+    stroke: var(--border);
+    stroke-width: 1.5;
+    transition: stroke 0.15s, fill 0.15s;
+  }
+  .svg-node:hover rect {
+    stroke: var(--accent-2);
+  }
+  .svg-node.selected rect {
+    stroke: var(--accent);
+    stroke-width: 2.2;
+    fill: var(--surface-2);
+  }
+  .node-title {
+    fill: var(--text);
+    font: 650 13.5px var(--font-mono);
+  }
+  .svg-node.selected .node-title {
+    fill: var(--accent);
+  }
+  .node-sub {
+    fill: var(--text-dim);
+    font: 11.5px var(--font-mono);
+  }
+
+  .inspector-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+  .insp-badge {
+    font: 600 0.68rem var(--font-mono);
+    letter-spacing: 0.13em;
+    color: var(--accent);
+  }
+  .inspector-card h3 {
+    font-size: 1.25rem;
+    font-family: var(--font-mono);
+  }
+  .inspector-card > p {
+    font-size: 0.9rem;
+    color: var(--text-dim);
+  }
+  .insp-meta {
+    display: grid;
+    gap: 0.65rem;
+    padding: 0.75rem;
+    border-radius: 8px;
+    background: var(--bg-soft);
+    border: 1px solid var(--border);
+    font-size: 0.8rem;
+  }
+  .insp-meta dt {
+    font: 600 0.68rem var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--accent-2);
+    margin-bottom: 0.18rem;
+  }
+  .insp-meta dd {
+    color: var(--text-dim);
+  }
+  .insp-code {
+    margin-top: auto;
+    background: var(--code-bg);
+    color: #e5edf2;
+    border: 1px solid var(--code-border);
+    border-radius: 8px;
+    padding: 0.85rem;
+    font: 0.76rem/1.55 var(--font-mono);
+    overflow-x: auto;
+  }
+
+  /* 2. Engine Swap */
+  .swap-workbench {
+    display: grid;
+    grid-template-columns: 1fr 1.25fr;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  .harness-locked {
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+  }
+  .pane-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--border);
+    font: 0.76rem var(--font-mono);
+  }
+  .locked-pill {
+    font-size: 0.65rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(120, 214, 198, 0.14);
+    color: var(--accent-2);
+    border: 1px solid var(--accent-2);
+  }
+  .harness-locked pre,
+  .engine-code {
+    margin: 0;
+    padding: 1rem;
+    background: var(--code-bg);
+    color: #e5edf2;
+    font: 0.76rem/1.58 var(--font-mono);
+    overflow-x: auto;
+    flex: 1;
+  }
+  .engine-tabs-pane {
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+  }
+  .tab-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    padding: 0.6rem 0.85rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .tab-strip button {
+    font: 550 0.72rem var(--font-mono);
+    padding: 0.32rem 0.65rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+  .tab-strip button.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--surface-2);
+  }
+  .engine-caption {
+    padding: 0.75rem 1rem;
+    font-size: 0.82rem;
+    color: var(--text-dim);
+    border-top: 1px solid var(--border);
+  }
+
+  /* 3. Spend Simulator */
+  .spend-sim {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr;
+    gap: 1.5rem;
+    padding: 1.4rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .sim-controls {
+    display: grid;
+    gap: 1rem;
+  }
+  .sim-controls label {
+    display: grid;
+    gap: 0.35rem;
+    font-size: 0.85rem;
+    color: var(--text-dim);
+  }
+  .sim-controls strong {
+    color: var(--accent-2);
+    font-family: var(--font-mono);
+  }
+  .sim-controls input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent-2);
+  }
+  .sim-readout {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    justify-content: center;
+  }
+  .meter-head {
+    display: flex;
+    justify-content: space-between;
+    font: 0.78rem var(--font-mono);
+    margin-bottom: 0.35rem;
+  }
+  .bar-track {
+    height: 10px;
+    border-radius: 999px;
+    background: var(--bg-soft);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    transition: width 0.16s ease;
+  }
+  .bar-fill.teal {
+    background: var(--accent-2);
+  }
+  .bar-fill.ember {
+    background: var(--accent);
+  }
+  .bar-fill.danger {
+    background: #f47067;
+  }
+  .sim-verdict {
+    padding: 0.9rem 1rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    font-size: 0.85rem;
+  }
+  .sim-verdict.ok {
+    border-color: var(--accent-2);
+    background: rgba(120, 214, 198, 0.08);
+  }
+  .sim-verdict.refused {
+    border-color: #f47067;
+    background: rgba(244, 112, 103, 0.1);
+  }
+  .sim-verdict p {
+    margin-top: 0.3rem;
+    color: var(--text-dim);
+  }
+
+  /* 4. Media Flow */
+  .media-flow {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1rem;
+  }
+  .flow-step {
+    padding: 1.25rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .step-num {
+    font: 600 0.68rem var(--font-mono);
+    letter-spacing: 0.12em;
+    color: var(--accent-2);
+  }
+  .flow-step h3 {
+    font-size: 1.05rem;
+    margin: 0.45rem 0 0.5rem;
+  }
+  .flow-step p {
+    font-size: 0.87rem;
+    color: var(--text-dim);
+  }
+
+  /* 5. Delta table */
+  .delta-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .delta-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.86rem;
+  }
+  .delta-table th,
+  .delta-table td {
+    text-align: left;
+    padding: 0.85rem 1rem;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .delta-table th {
+    font: 600 0.72rem var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-faint);
+    background: var(--bg-soft);
+  }
+  .delta-table tr:last-child td {
+    border-bottom: 0;
+  }
+  .cta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    margin-top: 2rem;
+  }
+  .btn-primary,
+  .btn-secondary {
+    font: 600 0.86rem var(--font-sans);
+    padding: 0.75rem 1.15rem;
+    border-radius: 8px;
+  }
+  .btn-primary {
+    background: var(--accent-2);
+    color: #0b1419;
+  }
+  .btn-secondary {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .btn-primary:hover,
+  .btn-secondary:hover {
+    text-decoration: none;
+    border-color: var(--accent-2);
+  }
+
+  @media (max-width: 900px) {
+    .topology-grid,
+    .swap-workbench,
+    .spend-sim,
+    .media-flow {
+      grid-template-columns: 1fr;
+    }
+    .harness-locked {
+      border-right: 0;
+      border-bottom: 1px solid var(--border);
+    }
+  }
+</style>

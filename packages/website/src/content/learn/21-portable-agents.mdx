@@ -1,0 +1,89 @@
+---
+title: Portable agents
+description: "Keep what an agent is (defineAgent) apart from the engine that runs its turns (AgentEngine). Swap kernelEngine for an async Promise loop over bridgeAgent and promiseToolsOf without changing a single tool, skill or UI view, and hold both engines to agentEngineConformance."
+minutes: 25
+---
+
+import Step from '../../components/learn/Step.astro'
+import Kit from '../../components/learn/portable-agents/Kit.astro'
+import Controls from '../../components/learn/portable-agents/Controls.astro'
+import Experiments from '../../components/learn/portable-agents/Experiments.astro'
+
+<Step n={1} id="build" title="What you will build" focus="code" file="definition">
+
+Up to now, every lesson wrote its own turn loop in **agent.ts** over `modelAnswer` and `callTool`. Writing the loop yourself keeps every step visible, and nothing stands between your code and the journal.
+
+Once an agent has tools that draw views through `CurrentTurn` ([lesson 6](/learn/render/)), skills that unlock new tools mid-turn ([lesson 10](/learn/skills/)), and wrappers around every tool call (`aroundTools`), you may want to run that **exact same agent** on more than one execution engine — or compare two engines side by side in an evaluation ([lesson 13](/learn/evals/)) — without rewriting a single tool, skill, view or layer.
+
+This lesson splits an agent into three parts:
+
+1. **definition.ts** — **what the agent is**: `defineAgent({ name, instructions, skills, maxSteps, stepCapNote })`. Pure data, with every tool's Effect services still checked by TypeScript (`OwnTools` and `ToolNeeds`).
+2. **skills.ts, tools.ts and memory.ts** — **what the agent can do and remember**: lesson 6's `calculator` and `show` table tool (`CurrentTurn`) plus lesson 10's `units` and `haiku` skills, untouched.
+3. **engine.ts** — **how a turn runs**: a layer for the `AgentEngine` service. It starts as one line, `export const engineLive = kernelEngine`.
+
+</Step>
+
+<Step n={2} id="run" title="One definition, tools, views and skills" focus="chat">
+
+This lesson runs on **Echo** with no download, or on any local or hosted model in the Model picker.
+
+Try each part of the harness through `AgentEngine`:
+
+1. Press **What is 144 / 12?** — `engine.run(assistant, …)` opens a turn on `chat.session`, wraps `calculator` with `around` so the status line announces *tool: calculator*, and answers *The tool answered: calculator says 12.*
+2. Press **Show a table of squares to 4.** — `show` reads `CurrentTurn`, publishes live progress, and appends a `ui`-tagged `Table` record. The chat draws **Squares to 4** while keeping the table rows out of future prompts.
+3. Press **How far is 5 km in miles?** — open **Context** after Echo answers *5 km is 3.1 mi.* Model call 1 was offered `calculator, show, loadSkill` (no `convert`); `loadSkill` stored the `units` instructions; model calls 2 and 3 unlocked `convert` automatically from the journal to run the conversion and answer.
+
+Open **agent.ts** in the Code pane. Notice what `agent.ts` no longer imports: no `LanguageModel`, no `Prompt`, no `Memory`, no `modelAnswer`, and no `callTool`. It hands `assistant` to `AgentEngine` and provides the layers in `main`.
+
+</Step>
+
+<Step n={3} id="kit" title="The engine kit" focus="code" file="engine">
+
+Because `AgentEngine` is a port (`Context.Service`), any layer that implements it must keep seven promises so tools, views, skills and multi-turn memory behave the same way everywhere. `agentEngineConformance` checks all seven:
+
+- `direct-answer` — streams text pieces through `onText`, stores user and assistant records, and reports `completed`.
+- `tool-loop` — executes multi-step tool calls and runs `input.around` around every known call.
+- `tool-failure-recovers` — records unknown tools and tool failures as failed results so the model recovers on the next step.
+- `current-turn` — supplies `CurrentTurn` to tools (`showView`) and folds `views` in `AgentRunResult`.
+- `progressive-skills` — offers only base tools and `loadSkill` until a skill is loaded, then unlocks that skill's tools.
+- `step-cap` — stops at `maxSteps` with outcome `step-cap` and sends `stepCapNote` with tools turned off (`toolChoice: "none"`).
+- `multi-turn` — continues an existing conversation when `input.session` is given.
+
+Press **Run the kit** to run all seven checks against **engine.ts**:
+
+<Kit />
+
+`kernelEngine` passes every check.
+
+</Step>
+
+<Step n={4} id="bridge" title="Bridging to a Promise loop" focus="code" file="engine">
+
+How does a second engine — one written in plain `async` / `await` JavaScript with JSON Schema tool descriptors, using neither `modelAnswer` nor `callTool` — run tools that declare `dependencies: [CurrentTurn]` or unlock progressive `skills`?
+
+`@xandreed/sdk` provides two helpers for alternative engines:
+
+- `bridgeAgent(agent, { session?, initial?, around? })` — captures the Effect services your tools need, opens a `RunningTurn` (backed by `session` when given, or by an in-memory `memoryTurn` buffer when running without `Sessions`), and exposes active tools with JSON Schema parameters (`Tool.getJsonSchema`) whose `execute` runs `runTool`.
+- `promiseToolsOf(bridged)` — wraps `bridged` in `async` functions (`tools()`, `appendUser()`, `appendAssistant()`, `finish()`) so any `async` loop can re-read `await foreign.tools()` at each step (picking up newly unlocked skills!), execute tools with `CurrentTurn` and `aroundTools` intact, and return the same `AgentRunResult` (folded `views` and `records` included).
+
+</Step>
+
+<Step n={5} id="experiments" title="Swap the engine and break invariants" focus="code" file="engine">
+
+Adjust `maxSteps` or `instructions` in **definition.ts** directly with the controls:
+
+<Controls />
+
+Then run the three experiments below (press **Reset** in the Code pane before trying the next):
+
+<Experiments />
+
+When you run the first experiment (**Replace kernelEngine with an async loop over bridgeAgent**):
+
+1. Press **Clear context**, then press **How far is 5 km in miles?** and **Show a table of squares to 4.** Both the progressive `units` skill and the **Squares to 4** table view work identically, even though **definition.ts**, **skills.ts** and **tools.ts** did not change by a single character.
+2. Open the **Context** tab on that turn: the step badges now show `session.append(assistantMessage(…))` and `toolkit.handle(call.name, call.params)` instead of `modelAnswer` and `callTool`, while the Journal, Memory and Prompt columns match.
+3. Press **Run the kit**: the async Promise-loop engine passes all seven `agentEngineConformance` checks too.
+
+**Next:** see how to compare two `AgentEngine` implementations as candidates in `@xandreed/evals` in [ADR 0053](/docs/decisions/) and [The guide](/docs/guide/#portable-agent-definitions-and-swappable-engines), or explore the multi-process server blueprint in [Production multi-tenant host](/docs/concepts/production-host/).
+
+</Step>

@@ -578,3 +578,39 @@ const stubOf = (erased: ReadonlySet<SourceId>) => (event: StoredEvent): StoredDr
 /** The sources the stubs of a journal name: those a redaction took out. */
 const stubbedOf = (journal: ReadonlyArray<StoredEvent>): ReadonlyArray<SourceId> =>
   journal.flatMap((event) => Option.match(dataOf(knowledgeErasedEvent, event), { onNone: () => [], onSome: (data) => data.sources }))
+
+/**
+ * The sources that tombstones in `journal` reset for re-curation (`curateAgain`), and that still wait in `Pending`
+ * state: optionally filtered to tombstones that erased at least one source in `erasedSources`. Replaces ad-hoc host
+ * loops over `knowledgeTombstoneEvent` after an erasure or retry.
+ *
+ * @public
+ */
+export const resetSourcesOf = (
+  journal: ReadonlyArray<StoredEvent>,
+  erasedSources?: ReadonlyArray<SourceId>,
+): ReadonlyArray<SourceId> => {
+  const filter = erasedSources === undefined ? undefined : new Set<SourceId>(erasedSources)
+  const pending = new Set<SourceId>(
+    knowledgeOf(journal).sources
+      .filter((known) => known.state._tag === "Pending")
+      .map((known) => known.source.id),
+  )
+  const seen = new Set<SourceId>()
+  const out: Array<SourceId> = []
+  for (const event of journal) {
+    Option.match(dataOf(knowledgeTombstoneEvent, event), {
+      onNone: () => {},
+      onSome: (tombstone) => {
+        if (filter !== undefined && !tombstone.sources.some((id) => filter.has(id))) return
+        for (const id of tombstone.reset) {
+          if (pending.has(id) && !seen.has(id)) {
+            seen.add(id)
+            out.push(id)
+          }
+        }
+      },
+    })
+  }
+  return out
+}

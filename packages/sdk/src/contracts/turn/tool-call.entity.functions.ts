@@ -2,6 +2,7 @@ import { Context, Effect, Option, Predicate, Schema, Stream } from "effect"
 import type { Tool, Toolkit } from "effect/ai"
 import { toolResult } from "@xandreed/core"
 import type { JournalStorageError, ListenerFailed, OpenSession, SessionRefused, StoredDraft, StoredEvent } from "@xandreed/core"
+import type { RunningTurn } from "./current-turn.port.js"
 import { CurrentTurn } from "./current-turn.port.js"
 import { runningTurn } from "./running-turn.entity.functions.js"
 import { SentWhole } from "./sent-whole.port.js"
@@ -137,6 +138,16 @@ export const aroundTools = <Tools extends Record<string, Tool.Any>>(
   around: ToolWrapper<Tools>,
 ) => (
   toolkit: Toolkit.WithHandler<Tools> & OwnTools<Tools>,
+): Toolkit.WithHandler<Tools> =>
+  wrapKnownTools(around, toolkit)
+
+/**
+ * Internal SDK helper applying `around` to a `Toolkit.WithHandler<Tools>` after `OwnTools<Tools>` was already checked
+ * at an outer boundary (`aroundTools`, `AgentEngine.run`, `bridgeAgent`).
+ */
+export const wrapKnownTools = <Tools extends Record<string, Tool.Any>>(
+  around: ToolWrapper<Tools>,
+  toolkit: Toolkit.WithHandler<Tools>,
 ): Toolkit.WithHandler<Tools> => ({
   tools: toolkit.tools,
   handle: (name, params, toolCallId, options) => {
@@ -184,11 +195,72 @@ export const callTool = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.WithHandler<Tools> & OwnTools<Tools>,
   call: ModelToolCall,
   session: OpenSession,
-): Effect.Effect<StoredEvent, JournalStorageError | ListenerFailed | SessionRefused, ToolNeeds<Tools>> => {
-  const options = { whole: sentWhole(toolkit.tools, call.name) }
+): Effect.Effect<StoredEvent, JournalStorageError | ListenerFailed | SessionRefused, ToolNeeds<Tools>> =>
+  callCheckedTool(toolkit, call, session)
+
+/** Internal SDK entry for `callTool` when `OwnTools<Tools>` was already checked at an outer boundary (`AgentEngine.run`). */
+export const callCheckedTool = <Tools extends Record<string, Tool.Any>>(
+  toolkit: Toolkit.WithHandler<Tools>,
+  call: ModelToolCall,
+  session: OpenSession,
+): Effect.Effect<StoredEvent, JournalStorageError | ListenerFailed | SessionRefused, ToolNeeds<Tools>> =>
+  executeToolWith(toolkit, call, runningTurn(session), (execution) => session.append(execution.draft))
+
+/**
+ * Outcome of executing one tool call against a `Toolkit.WithHandler` under a `RunningTurn` (`runTool`), before or
+ * apart from storing the draft in a `Sessions` journal.
+ *
+ * @public
+ */
+export interface ToolExecution {
+  readonly call: ModelToolCall
+  readonly result: unknown
+  readonly isFailure: boolean
+  readonly whole: boolean
+  readonly draft: StoredDraft
+}
+
+/**
+ * Execute one model tool call against `toolkit` with `CurrentTurn` provided as `turn` — applying `IncompleteArguments`
+ * and `ArgumentsNotAnObject` validation, `aroundTools` wrappers, handler failure/defect capture, `SentWhole` lookup,
+ * and the `tool.call` span and `efferent.tool.calls` counter — without requiring an `OpenSession`. Enables alternative
+ * or external agent engines to execute Efferent tools with identical semantics (`callTool` appends `draft` to an
+ * `OpenSession`).
+ *
+ * @public
+ */
+export const runTool = <Tools extends Record<string, Tool.Any>>(
+  toolkit: Toolkit.WithHandler<Tools> & OwnTools<Tools>,
+  call: ModelToolCall,
+  turn: RunningTurn,
+): Effect.Effect<ToolExecution, never, ToolNeeds<Tools>> =>
+  runCheckedTool(toolkit, call, turn)
+
+/** Internal SDK entry for `runTool` when `OwnTools<Tools>` was already checked at an outer boundary (`bridgeAgent`). */
+export const runCheckedTool = <Tools extends Record<string, Tool.Any>>(
+  toolkit: Toolkit.WithHandler<Tools>,
+  call: ModelToolCall,
+  turn: RunningTurn,
+): Effect.Effect<ToolExecution, never, ToolNeeds<Tools>> =>
+  executeToolWith(toolkit, call, turn, Effect.succeed)
+
+const executeToolWith = <Tools extends Record<string, Tool.Any>, A, E, R>(
+  toolkit: Toolkit.WithHandler<Tools>,
+  call: ModelToolCall,
+  turn: RunningTurn,
+  after: (execution: ToolExecution) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, ToolNeeds<Tools> | R> => {
+  const whole = sentWhole(toolkit.tools, call.name)
+  const options = { whole }
   // A name the toolkit has is the host's; one it has not is the model's text, kept apart where the export can leave it out.
   const known = Object.hasOwn(toolkit.tools, call.name)
-  const ran = (result: unknown, failed: boolean): Ran => ({ draft: toolResult(call, result, failed, options), failed })
+  const ran = (result: unknown, isFailure: boolean): ToolExecution => ({
+    call,
+    result,
+    isFailure,
+    whole,
+    draft: toolResult(call, result, isFailure, options),
+  })
   // Arguments that never read as an object are refused here, in words that say why, before the tool is asked: the
   // toolkit would say only that it expected an object. A name the toolkit has not stays its unknown tool.
   const refused = known ? refusedArguments(call.name, call.params) : Option.none()
@@ -204,13 +276,12 @@ export const callTool = <Tools extends Record<string, Tool.Any>>(
       Effect.catchDefect((defect) => Effect.succeed(ran(failureText(defect), true))),
     ),
   }).pipe(
-    Effect.provideService(CurrentTurn, runningTurn(session)),
-    Effect.tap(({ failed }) => Effect.andThen(
-      Effect.annotateCurrentSpan(OUTCOME_ATTRIBUTE, failed ? "failed" : "succeeded"),
-      countTool(known ? Option.some(call.name) : Option.none(), failed),
+    Effect.provideService(CurrentTurn, turn),
+    Effect.tap(({ isFailure }) => Effect.andThen(
+      Effect.annotateCurrentSpan(OUTCOME_ATTRIBUTE, isFailure ? "failed" : "succeeded"),
+      countTool(known ? Option.some(call.name) : Option.none(), isFailure),
     )),
-    // A result that is not stored answers nothing: the next context would send the call without it.
-    Effect.flatMap(({ draft }) => session.append(draft)),
+    Effect.flatMap(after),
     Effect.withSpan("tool.call", {
       attributes: {
         "gen_ai.operation.name": "execute_tool",
@@ -220,12 +291,6 @@ export const callTool = <Tools extends Record<string, Tool.Any>>(
       },
     }),
   )
-}
-
-/** A call's result as it is stored, and whether it is a failure. */
-interface Ran {
-  readonly draft: StoredDraft
-  readonly failed: boolean
 }
 
 /** The most of a name the model wrote that a span carries: a tool's name or a call's id is short, unless the model went wrong. */

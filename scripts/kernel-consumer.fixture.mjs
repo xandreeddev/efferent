@@ -8,8 +8,8 @@ import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { SqlClient } from "effect/sql"
 import { PgClient } from "@effect/sql-pg"
-import { assistantMessage, Core, inspectionOf, JournalStorage, journalStorageConformance, kernel, ModelSpend, modelSpendMemory, Sessions, sessionsConformance, userMessage } from "@xandreed/core"
-import { afterOf, Feed, FeedEvent, feed, feedConformance, serveSse } from "@xandreed/sdk"
+import { assistantMessage, Core, inspectionOf, isSessionBusy, JournalStorage, journalStorageConformance, kernel, ModelSpend, modelSpendMemory, scopedModelSpend, sessionRefusalReasonOf, Sessions, sessionsConformance, userMessage, withSpendCap } from "@xandreed/core"
+import { afterOf, AgentEngine, agentEngineConformance, appendUserMedia, Curator, curatorConformance, defineAgent, Feed, FeedEvent, feed, feedConformance, isSpendRefusal as sdkIsSpendRefusal, kernelEngine, modelCurator, resetSourcesOf, serveSse, withMedia } from "@xandreed/sdk"
 import { sseNodePeer } from "@xandreed/sdk/node"
 import { aroundTools, callTool, childrenPageOf, COST_ATTRIBUTE, COST_BASIS_ATTRIBUTE, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, knowledgeSession, Memory, memoryConformance, modelAnswer, ownedKnowledgeSession, OwnerId, recallKnowledgeByMeaning, recallOwnedKnowledgeByMeaning, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
 import { erasableInProcessJournal, inMemoryPassages, inMemoryVectorSpaces, JournalErasure, journalErasureConformance, PassageStore, passageStoreConformance, SessionIndex, sessionIndexConformance, VectorSpaces, vectorSpacesConformance } from "@xandreed/sdk"
@@ -603,6 +603,91 @@ assert.ok(fed.stopped, "the serving of a client that left did not stop")
 // Child session pages, model cost attribute constants, and standalone recall by meaning (ADR 0051).
 assert.equal(COST_ATTRIBUTE, "efferent.model.cost")
 assert.equal(COST_BASIS_ATTRIBUTE, "efferent.cost.basis")
+assert.equal(typeof sdkIsSpendRefusal, "function")
+assert.equal(isSessionBusy({ _tag: "SessionRefused", reason: "SessionBusy" }), true)
+assert.equal(Option.getOrNull(sessionRefusalReasonOf({ _tag: "SessionRefused", reason: "Contended" })), "Contended")
+assert.deepEqual(resetSourcesOf([]), [])
+
+// Scoped spend sub-budget (scopedModelSpend / withSpendCap), stock modelCurator, conversation media (withMedia), and portable AgentEngine (ADR 0053).
+const scopedTotals = await Effect.runPromise(Effect.gen(function* () {
+  yield* Effect.gen(function* () {
+    const spend = yield* ModelSpend
+    const hold = yield* spend.reserve({ amount: 0.01, caps: {} })
+    yield* spend.settle(hold, 0.008)
+  }).pipe(Effect.provide(scopedModelSpend({ total: 0.05 })))
+  return yield* (yield* ModelSpend).totals
+}).pipe(Effect.provide(withSpendCap(0.25)(modelSpendMemory))))
+assert.deepEqual(scopedTotals, { settled: 0.008, reserved: 0 })
+
+const stockCuratorKit = await run(curatorConformance({
+  open: Effect.gen(function* () {
+    const { model } = yield* scriptedModel([
+      { _tag: "Answers", pieces: ['{"entities":[],"aliases":[],"memories":[],"restates":[],"forget":[]}'] },
+      { _tag: "Answers", pieces: ['{"entities":[],"aliases":[],"memories":[],"restates":[],"forget":[]}'] },
+    ])
+    return yield* built(Curator, modelCurator(), model)
+  }),
+}))
+assert.deepEqual(stockCuratorKit.failed, [], "curatorConformance failed on modelCurator")
+
+const mediaPrompt = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+  const session = yield* (yield* Sessions).create({ owner: "consumer" })
+  const hash = yield* (yield* MediaStore).put(new Uint8Array([137, 80, 78, 71]))
+  const ctx = yield* (yield* Sessions).turn(session, (open) => Effect.gen(function* () {
+    yield* appendUserMedia(open, "Inspect this PNG", [{ hash, mediaType: "image/png", fileName: "dot.png" }])
+    return yield* (yield* Memory).context(open)
+  }))
+  return ctx
+}).pipe(Effect.provide(
+  withMedia(flatMemory).pipe(
+    Layer.provideMerge(inMemoryMedia()),
+    Layer.provideMerge(sessions()),
+    Layer.provideMerge(inProcessJournal()),
+    Layer.provideMerge(kernel()),
+  ),
+))))
+assert.equal(mediaPrompt.length, 1)
+
+const engineKit = await run(agentEngineConformance({
+  open: (script) => Effect.gen(function* () {
+    const observedRows = []
+    const model = yield* LanguageModel.make({
+      generateText: () => Effect.die("stream only"),
+      streamText: (opts) => Stream.suspend(() => {
+        const idx = Math.min(observedRows.length, Math.max(0, script.length - 1))
+        const step = script[idx] ?? {}
+        const toolsCallable = opts.toolChoice !== "none"
+        observedRows.push({
+          offeredTools: opts.tools.map((t) => t.name),
+          promptText: opts.prompt.content.map((m) => `${m.role}: ${typeof m.content === "string" ? m.content : JSON.stringify(m.content)}`).join("\n"),
+          toolsCallable,
+        })
+        const calls = toolsCallable ? (step.calls ?? []) : []
+        return Stream.fromIterable([
+          { type: "text-start", id: "t" },
+          ...(step.pieces ?? []).map((delta) => ({ type: "text-delta", id: "t", delta })),
+          { type: "text-end", id: "t" },
+          ...calls.map((c, i) => ({ type: "tool-call", id: `c-${observedRows.length}-${i}`, name: c.name, params: c.params })),
+          { type: "finish", reason: calls.length > 0 ? "tool-calls" : "stop", usage: { inputTokens: { total: 5, uncached: 5, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 2, text: 2, reasoning: 0 } } },
+        ])
+      }),
+    })
+    const engine = yield* built(
+      AgentEngine,
+      kernelEngine,
+      Layer.mergeAll(flatMemory, Layer.succeed(LanguageModel.LanguageModel, model)).pipe(
+        Layer.provideMerge(sessions()),
+        Layer.provideMerge(inProcessJournal()),
+        Layer.provideMerge(kernel()),
+      ),
+    )
+    return { engine, observed: Effect.sync(() => [...observedRows]) }
+  }),
+}))
+assert.deepEqual(engineKit.failed, [], "agentEngineConformance failed on kernelEngine")
+assert.equal(engineKit.checks, 7)
+ran.agentEngine = engineKit
+assert.equal(defineAgent({ instructions: "Hello" }).systemPrompt, "Hello")
 const childPage = childrenPageOf(
   [
     { id: "c-2", owner: "plugin.tasks", parent: "root", createdAt: 10 },

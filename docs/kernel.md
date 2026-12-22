@@ -3351,6 +3351,85 @@ kept under the nearest span kept, and redacts or drops attributes as they are
 set. LangSmith takes the same export at its OTLP endpoint; ADR 0030 shows the
 options.
 
+## Portable agent definitions and swappable engines
+
+Writing your own `Effect.gen` loop over `modelAnswer` and `callTool` gives a
+host full control over every step. When you want to share one agent across
+multiple execution engines — or compare Efferent's kernel stack head-to-head
+against a custom loop or another framework inside `@xandreed/evals` without
+rewriting a single tool, skill, approval, UI view (`showView`), workspace
+layer, or `aroundTools` wrapper — separate **what the agent is**
+(`defineAgent` → `AgentDefinition`) from **what runs a turn** (`AgentEngine`,
+[ADR 0053](adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)):
+
+- `defineAgent({ name?, instructions, tools | skills, maxSteps?, stepCapNote? })`
+  returns a pure `AgentDefinition<Tools>` value with no runtime dependency
+  planner, keeping `OwnTools` and `ToolNeeds` checked at compile time.
+- `kernelEngine` is the stock `Layer<AgentEngine, never, Sessions | Memory | LanguageModel>`
+  over `Sessions`, `Memory`, `modelAnswer`, and `callTool`.
+- `runTool`, `runningTurn`, and `memoryTurn` let any custom or foreign engine
+  execute `CurrentTurn`-dependent tools (`showView`, `approve`, `ReadResult`,
+  `fileTools`, `factTools`) outside `Sessions.open` with identical argument
+  validation, failure capture, and `tool.call` spans.
+- `bridgeAgent` and `promiseToolsOf` export an `AgentDefinition`'s active tools
+  as JSON Schema + Effect/Promise callbacks (re-evaluated dynamically after
+  `loadSkill` calls) and fold its records and `viewsOf` into a comparable
+  `AgentRunResult`. Every `AgentEngine` implementation is held to
+  `agentEngineConformance`.
+
+<!-- pinned: packages/sdk/src/guide.test.ts#portable-agent -->
+
+```ts
+import { Effect, Layer, Schema } from "effect"
+import { Tool, Toolkit } from "effect/ai"
+import { kernel } from "@xandreed/core"
+import { AgentEngine, bridgeAgent, defineAgent, flatMemory, inProcessJournal, kernelEngine, promiseToolsOf, sessions } from "@xandreed/sdk"
+
+const Double = Tool.make("double", {
+  description: "Double a number.",
+  parameters: Schema.Struct({ n: Schema.Number }),
+  success: Schema.Number,
+})
+const mathTools = Toolkit.make(Double)
+const mathHandlers = mathTools.toLayer({ double: ({ n }) => Effect.succeed(n * 2) })
+
+// Pure value: instructions, typed tools or skills, and step policy — independent of the engine.
+const tutor = defineAgent({
+  name: "math-tutor",
+  instructions: "Answer concisely using your tools.",
+  tools: mathTools,
+  maxSteps: 4,
+})
+
+// 1. Run on the stock Efferent kernel engine:
+const onKernel = yield* Effect.flatMap(AgentEngine, (engine) =>
+  engine.run(tutor, { message: "Double 21." }),
+).pipe(
+  Effect.provide(Layer.merge(
+    kernelEngine.pipe(
+      Layer.provide(Layer.mergeAll(flatMemory, model)),
+      Layer.provide(sessions()),
+      Layer.provide(inProcessJournal()),
+      Layer.provide(kernel()),
+    ),
+    mathHandlers,
+  )),
+)
+
+// 2. Or bridge the exact same agent (tools, CurrentTurn, views, approvals) into a Promise loop or foreign SDK:
+const onForeign = yield* Effect.gen(function* () {
+  const bridged = yield* bridgeAgent(tutor)
+  const foreign = yield* promiseToolsOf(bridged)
+  return yield* Effect.promise(async () => {
+    await foreign.appendUser("Double 21.")
+    const tools = await foreign.tools()
+    const ran = await tools[0]!.execute({ n: 21 }, { toolCallId: "c1" })
+    await foreign.appendAssistant(`It is ${String(ran.result)}.`, [{ id: "c1", name: "double", params: { n: 21 } }])
+    return foreign.finish({ outcome: "completed", text: `It is ${String(ran.result)}.`, steps: 2, toolCalls: 1 })
+  })
+}).pipe(Effect.provide(mathHandlers))
+```
+
 ## Replacing a part
 
 A part is replaced by giving the program a different layer for it: the
@@ -3423,9 +3502,10 @@ fail on a careless plugin written for it.
 | `PassageStore` | `passageStoreConformance`, per-owner and per-source indexing, BM25 and cosine retrieval, UTF-16 offsets and generation-fenced erasure | |
 | `JournalErasure` | `journalErasureConformance`, session deletion and compare-and-set record redaction | |
 | `SessionIndex` | `sessionIndexConformance`, cursor-paged `owned` and `children` (`children`, `children-paged`) in `createdAt` then `codePointOrder` | |
-| `MediaStore` | `mediaStoreConformance`, at the store's own `maxBytes` | |
+| `MediaStore` | `mediaStoreConformance`, at the store's own `maxBytes`; `withMedia` passes `memoryWrapperConformance` | |
 | `Feed` | `feedConformance`, over a feed and the sessions that write to its store | |
-| `ModelSpend` | `modelSpendConformance` | |
+| `ModelSpend` | `modelSpendConformance` (`scopedModelSpend` and `withSpendCap` layer child sub-budgets over any parent ledger) | |
+| `AgentEngine` | `agentEngineConformance`, seven checks (`direct-answer`, `tool-loop`, `tool-failure-recovers`, `current-turn`, `progressive-skills`, `step-cap`, `multi-turn`) passed by `kernelEngine` and foreign engines over `bridgeAgent` | |
 | `Tasks` | none | one plugin, `tasks(run)`, held by its own tests; a kit comes with a second |
 | `TaskReports` | none | the host's sink, one call that puts a report in its queue: the tests hold the plugin's side (a delivery that waits keeps its task's slot) |
 | planned calls | none | nothing a host implements: a plan is Effect's, and `planned` a function over a stream. The scripted model fails as its script says |
@@ -3439,11 +3519,9 @@ session plugin and two memories, flat (with or without pointers) and summary. A 
 1. **Views beyond the first four.** A client draws `Text`, `List`, `Table`
    and `Card`; a richer vocabulary, or one a host extends, returns when a
    client needs it. (What the UI shows has returned: a record tagged `ui`,
-   `viewsOf`.)
-2. **Media in the conversation.** A record that names a store's key, an
-   image sent from it on the OpenAI-compatible wire, and a memory that
-   resolves the key as it builds a context. (The store has returned:
-   `MediaStore`, `inMemoryMedia`, `directoryMedia`.)
+   `viewsOf`; and conversation media has returned too: `MediaStore`,
+   `inMemoryMedia`, `directoryMedia`, `plugin.media.attached`, `attachMedia`,
+   `appendUserMedia`, and `withMedia`.)
 
 ## Open questions
 
