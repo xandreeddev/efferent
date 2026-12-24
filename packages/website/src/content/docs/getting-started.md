@@ -32,20 +32,28 @@ can take the final spend over that limit.
 
 ```ts
 import { Config, Effect, Layer, Schema } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { kernel, modelSpendMemory, Sessions, userMessage } from "@xandreed/core"
+import { kernel, modelSpendMemory, Sessions } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
-import { callTool, flatMemory, Memory, modelAnswer, recoverTurns, sessions } from "@xandreed/sdk"
+import { agent, defineTool, flatMemory, interpretAgent, nativeStepBackend, reactLoop, recoverTurns, sessions } from "@xandreed/sdk"
 import { directoryJournal, openAiCompatibleModel } from "@xandreed/sdk/node"
 
-// A tool: what it does, what it takes and what it gives. It is code, offered with every call and never stored.
-const Add = Tool.make("add", {
+// A portable Freer tool: pure schema + generator body, zero throw or async/await, never stored in the journal.
+const add = defineTool("add", {
   description: "Add two numbers.",
   parameters: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
   success: Schema.Number,
+  execute: function* ({ a, b }) {
+    return a + b
+  },
 })
-const tools = Toolkit.make(Add)
-const toolsLive = tools.toLayer({ add: ({ a, b }) => Effect.succeed(a + b) })
+
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + generator topology, independent of storage or engine.
+const calculator = agent("first-program")
+  .init({
+    tools: [add],
+    prompts: { system: "Use a tool when it helps." },
+  })
+  .loop(reactLoop({ maxSteps: 4 }))
 
 // The provider reserves each call's estimated maximum before sending it.
 // A sent call with no usable bill or token counts settles at that reservation.
@@ -60,22 +68,11 @@ const model = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey
   spend: { prices: { [MODEL]: { input: 0.25, output: 2 } }, caps: { total: 0.1 } },
 })))
 
-// One turn, the host's own loop: the message is stored, then the model answers or asks for tools, whose results are
-// stored before it is asked again. `modelAnswer` and `callTool` each store what they produce.
-const turn = (conversation: SessionId, message: string) => Effect.scoped(Effect.gen(function* () {
-  const memory = yield* Memory
-  const toolkit = yield* tools
-  const session = yield* (yield* Sessions).open(conversation)
-  yield* session.append(userMessage(message))
-  for (let step = 1; step <= 4; step++) {
-    const prompt = Prompt.make([{ role: "system", content: "Use a tool when it helps." }, ...(yield* memory.context(session))])
-    const stream = LanguageModel.streamText({ prompt, toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" })
-    const answer = yield* modelAnswer(stream, session)
-    if (answer.toolCalls.length === 0) return answer.text
-    for (const call of answer.toolCalls) yield* callTool(toolkit, call, session)
-  }
-  return "I stopped after 4 steps."
-}))
+// One turn: fold the AgentSpec on the active StepBackend (`nativeStepBackend` over Sessions, Memory, and LanguageModel).
+const turn = (conversation: SessionId, message: string) =>
+  Effect.map(interpretAgent(calculator, { session: conversation, message }), (result) =>
+    result.outcome === "step-cap" && result.text === "" ? "I stopped after 4 steps." : result.text,
+  )
 
 // The program: close a turn a killed run left open, then go on with the conversation the folder holds, or start one.
 const program = (message: string) => Effect.gen(function* () {
@@ -86,8 +83,9 @@ const program = (message: string) => Effect.gen(function* () {
   return yield* turn(conversation, message)
 })
 
-// The parts, each a layer whose type says what it needs. The journal is a folder, so the next run remembers.
-const agent = (directory: string) => Layer.mergeAll(flatMemory, toolsLive, model).pipe(
+// The parts, each a layer whose type says what it needs. Swap `nativeStepBackend` without changing `calculator`.
+const stack = (directory: string) => nativeStepBackend.pipe(
+  Layer.provideMerge(Layer.merge(flatMemory, model)),
   Layer.provideMerge(sessions()),
   Layer.provideMerge(directoryJournal({ directory })),
   Layer.provideMerge(Layer.merge(kernel(), modelSpendMemory)),
@@ -98,12 +96,16 @@ Run it with the model's key in the environment (`OPENAI_API_KEY`), on Node 24
 or Bun, from a file of your own that ends with:
 
 ```ts
-const reply = await Effect.runPromise(program(process.argv[2] ?? "What is 2 + 3?").pipe(Effect.provide(agent(".agent"))))
+const reply = await Effect.runPromise(program(process.argv[2] ?? "What is 2 + 3?").pipe(Effect.provide(stack(".agent"))))
 console.log(reply)
 ```
 
 What each part does:
 
+- **The agent and its tool** (`defineTool` and `agent("first-program")`) are
+  pure data and `function*` generators with zero storage or engine imports:
+  `reactLoop({ maxSteps: 4 })` specifies the step topology, and `calculator`
+  stays unchanged whatever `StepBackend` runs it.
 - **The journal** (`directoryJournal`) keeps every session in the folder, a
   line per record, durable when an append returns. Its layer takes the folder
   as it is built and refuses it while another live process holds it.
@@ -117,9 +119,10 @@ What each part does:
   journal: the whole conversation, unbounded, oldest first. It stores
   nothing, and each request starts with the one before it, so a provider's
   prompt cache reuses all of it.
-- **The loop** is `turn`: `modelAnswer` reads the model's stream and stores
-  its answer with the tool calls it made; `callTool` runs one call and stores
-  its result, a failure included, which the model reads and goes on from.
+- **The runtime & backend** (`interpretAgent` over `nativeStepBackend`) fold
+  each step of `calculator` onto the kernel's `modelAnswer` (which reads the
+  stream and stores the answer with its tool calls) and `callTool` / `runTool`
+  (which executes each tool call and stores its result, a failure included).
 
 Each part is replaced by providing another layer: `sqliteJournal` or
 multi-writer `postgresJournal` for the folder, `anthropicModel` for the

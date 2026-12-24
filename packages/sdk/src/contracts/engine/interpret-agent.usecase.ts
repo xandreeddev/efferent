@@ -2,12 +2,15 @@ import { Clock, Context, Effect, Match, Option, Predicate, Ref, Result } from "e
 import { Tool, Toolkit } from "effect/ai"
 import {
   makeScopedModelSpend,
+  messageOf,
   ModelSpend,
   toolResult,
+  userMessage,
 } from "@xandreed/core"
 import type { StoredDraft, TurnStop, Usage } from "@xandreed/core"
 import { grantsOf } from "../approval/approval.entity.functions.js"
-import { estimateContext, estimateTokens, hostNote } from "../memory/memory.entity.functions.js"
+import { estimateContext, estimateTokens, hostNote, messageText } from "../memory/memory.entity.functions.js"
+import { QueueId } from "../queue/queue.entity.js"
 import { steerable } from "../queue/queue.entity.functions.js"
 import { progressEvent } from "../render/render.entity.js"
 import { showView, viewsOf } from "../render/render.entity.functions.js"
@@ -16,7 +19,6 @@ import { SentWhole } from "../turn/sent-whole.port.js"
 import { spendRefusalOf } from "../turn/spend-refusal.entity.functions.js"
 import { refusedArguments, runCheckedTool } from "../turn/tool-call.entity.functions.js"
 import type { ModelToolCall, ToolExecution } from "../turn/tool-call.entity.functions.js"
-import type { AgentPlan, PlanAst } from "./agent-plan.entity.js"
 import { composeSystemPrompt, mergeUsage } from "./engine.entity.functions.js"
 import { AgentEngineError } from "./engine.entity.js"
 import type { AgentOutcome, BridgedTool } from "./engine.entity.js"
@@ -31,13 +33,14 @@ import {
 } from "./prompt-part.entity.functions.js"
 import { LOAD_PROMPT_PART } from "./prompt-part.entity.js"
 import type { PromptPartId } from "./prompt-part.entity.js"
-import { inspectAgent, makeToolMiddlewareContext } from "./step-algebra.entity.functions.js"
+import { makeToolMiddlewareContext } from "./step-algebra.entity.functions.js"
 import { PromptTicketId } from "./step-algebra.entity.js"
 import type {
   AgentLifecycleEventName,
   AgentLifecycleEvents,
   AgentSpec,
   AnyAgentSpec,
+  DrainedSteer,
   InferInterceptorEntry,
   InferMiddlewareContext,
   MiddlewarePacket,
@@ -309,13 +312,27 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
   const ambient = yield* Effect.context<Req>()
   const owner = input.owner ?? "agent"
   const attachments = input.attachments ?? []
+  if (input.message === undefined && input.draft === undefined) {
+    return yield* Effect.fail(
+      new AgentEngineError({
+        reason: "InvalidDefinition",
+        message: "interpretAgent requires either message or draft",
+      }),
+    )
+  }
+  const primaryMessage =
+    input.message ??
+    (input.draft !== undefined ? Option.match(messageOf(input.draft), { onNone: () => "", onSome: messageText }) : "")
 
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const turn = yield* backend.openTurn({
         session: Option.fromNullishOr(input.session),
+        openSession: Option.fromNullishOr(input.openSession),
         owner,
-        message: input.message,
+        message: primaryMessage,
+        extraMessages: input.messages ?? [],
+        initialDraft: Option.fromNullishOr(input.draft),
         attachments,
       })
 
@@ -324,7 +341,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
         spec.instantiate({
           sessionId: turn.sessionId,
           owner,
-          request: input.message,
+          request: primaryMessage,
           history: initialRecords,
           attachments,
         }),
@@ -356,7 +373,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
       yield* emitLifecycle("TurnStarted", {
         sessionId: turn.sessionId,
         owner,
-        request: input.message,
+        request: primaryMessage,
       })
 
       const promptLoaderTool = Option.map(spec.promptParts, (src) => src.loaderTool)
@@ -729,10 +746,34 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
 
         drainSteers: Effect.fnUntraced(function* () {
           const records = yield* turn.records
-          if (!steerable(records)) {
-            return []
+          const queued = steerable(records) ? yield* turn.drainSteersStep() : []
+          if (input.drainSteers === undefined) {
+            return queued
           }
-          return yield* turn.drainSteersStep()
+          const hostSteers = yield* Effect.mapError(
+            input.drainSteers,
+            (cause) =>
+              new AgentEngineError({
+                reason: "ExecutionFailed",
+                message: "host drainSteers failed",
+                cause,
+              }),
+          )
+          if (hostSteers.length === 0) {
+            return queued
+          }
+          const appended: Array<DrainedSteer> = [...queued]
+          let hostIdx = 0
+          for (const text of hostSteers) {
+            hostIdx += 1
+            const stored = yield* turn.append(userMessage(text))
+            appended.push({
+              queueId: QueueId.make(`host-steer-${stepCounter}-${hostIdx}`),
+              text,
+              seq: stored.seq,
+            })
+          }
+          return appended
         }),
 
         emitView: (packet) =>
@@ -931,47 +972,3 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
     }),
   )
 })
-
-/**
- * Lift a Tier 1 `AgentSpec` turn directly into a multi-agent `AgentPlan` workflow tree (`ADR 0053`), preserving static
- * `inspectPlan` visibility (agent name, tools, skills, promptParts, and `maxSteps`) alongside `StepBackend` execution.
- *
- * @public
- */
-export const planSpecTurn = <
-  Tools extends Record<string, Tool.Any>,
-  State,
-  Req,
->(
-  spec: AgentSpec<Tools, State, Req>,
-  input: InterpretAgentInput,
-): AgentPlan<InterpretedTurnResult<State>, StepBackend | Req> => {
-  const info = inspectAgent(spec)
-  const ast: PlanAst = {
-    _tag: "Turn",
-    agentName: Option.some(info.name),
-    baseTools: info.baseTools,
-    hasSkills: info.usesSkills,
-    promptParts: info.promptParts,
-    maxSteps: Option.some(info.maxSteps),
-  }
-  return {
-    ast,
-    interpret: Effect.fn("agent_plan.spec_turn")(function* (env) {
-      const mergedInput: InterpretAgentInput = {
-        ...input,
-        ...(input.session !== undefined
-          ? { session: input.session }
-          : Option.isSome(env.session)
-            ? { session: env.session.value }
-            : {}),
-        ...(input.owner !== undefined
-          ? { owner: input.owner }
-          : Option.isSome(env.owner)
-            ? { owner: env.owner.value }
-            : {}),
-      }
-      return yield* interpretAgent(spec, mergedInput)
-    }),
-  }
-}

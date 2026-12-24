@@ -8,6 +8,38 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Breaking
+
+- `@xandreed/sdk`: unify high-level agent authoring onto the 3-Tier
+  Free-Algebra DSL (`agent`, `defineTool`, `freerToolkit`, `inspectAgent`,
+  `interpretAgent`, and `StepBackend` / `stepBackendConformance`) and remove
+  the superseded 0.28.0 intermediate engine and workflow surfaces (`defineAgent`,
+  `AgentDefinition`, `LoopOptions`, `checkedLoopOptions`, `AgentEngine`,
+  `agentEngineConformance`, `kernelEngine`, `engineFromStepDriver`,
+  `promiseStepEngine`, `foreignTurnEngine`, `engineFromStepBackend`,
+  `bridgeAgent`, `promiseToolsOf`, `AgentPlan`, `PlanAst`, `planPure`,
+  `planTurn`, `planSpecTurn`, `planMap`, `planChain`, `planPipe`,
+  `planSequence`, `planAll`, `planZip`, `planWithBudget`, `planIsolated`,
+  `planAround`, `inspectPlan`, and `runPlan`). Migrate `defineAgent` +
+  `kernelEngine` / `promiseStepEngine` / `bridgeAgent` callers to
+  `agent(name).init(...).loop(...)` + `defineTool` + `interpretAgent` over
+  `nativeStepBackend` or `promiseForeignStepBackend`.
+
+### Added
+
+- `@xandreed/sdk`: `freerToolkit(...tools)` lifting `defineTool` definitions
+  into `{ toolkit, handlers }` bundles for `skills(...)` and `defineSkill`,
+  optional zero-parameter `defineTool` overload, mixed
+  `.init({ tools, toolkit })` composition alongside stock kernel `Toolkit`s,
+  `plannedStepBackend(plan)` and `streamStepBackend(transform)` for
+  `ExecutionPlan` stream retries on `StepBackend`, `messages` / `draft` /
+  `openSession` / `drainSteers` turn options on `interpretAgent`, and ambient
+  `Sessions` / `Memory` journal sharing on `foreignStepBackend` /
+  `promiseForeignStepBackend` when present in context.
+- `@xandreed/website`: migrate all 21 interactive `/learn` browser lessons,
+  the live landing-page workbench, and documentation guides onto the unified
+  3-Tier Free-Algebra DSL.
+
 ## 0.28.0 — 2026-12-24
 
 ### Added

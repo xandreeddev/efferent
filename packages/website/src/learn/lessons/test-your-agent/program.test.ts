@@ -142,9 +142,9 @@ describe("lesson 12's displayed program", () => {
     })
     expect(DEFAULT_AGENT).toContain(EXPORTED)
     expect(DEFAULT_AGENT.split("\n")).toHaveLength(BASE_AGENT.split("\n").length + 1)
-    // Nothing in the loop changes: one turn, from its comment to the program's, is the base's text.
-    const loopOf = (agent: string) => agent.slice(agent.indexOf("// One turn: a loop."), agent.indexOf("// The program: it runs as long as the page is open."))
-    expect(loopOf(BASE_AGENT).length).toBeGreaterThan(1500)
+    // Nothing in the agent or the turn changes: from the agent's comment to the program's, the text is the base's.
+    const loopOf = (agent: string) => agent.slice(agent.indexOf("// The agent:"), agent.indexOf("// The program: it runs as long as the page is open."))
+    expect(loopOf(BASE_AGENT).length).toBeGreaterThan(500)
     expect(loopOf(DEFAULT_AGENT)).toBe(loopOf(BASE_AGENT))
     // Nor does main: from its comment to the end, the base's text. The comment is where the typed module is cut.
     expect(times(DEFAULT_AGENT, RUN_IT)).toBe(1)
@@ -250,11 +250,16 @@ const probe = Effect.gen(function* () {
     expect(CHECKS_IMPORTS.split("\n")).toEqual([
       'import { Effect, Fiber, Option, Queue } from "effect"',
       'import { ConformanceFailure, kernel, Sessions } from "@xandreed/core"',
-      'import { inProcessJournal, scriptedModel, sessions, turnsOf } from "@xandreed/sdk"',
+      "import {",
+      "  inProcessJournal,",
+      "  nativeStepBackend,",
+      "  scriptedModel,",
+      "  sessions,",
+      "  turnsOf,",
+      '} from "@xandreed/sdk"',
       'import { program } from "./agent.ts"',
       'import { Chat, chatOn } from "./chat.ts"',
       'import { flatMemory } from "./memory.ts"',
-      'import { toolsLive } from "./tools.ts"',
     ])
     expect(checksDocumentOf(DEFAULT_CHECKS)).toBe(`${CHECKS_IMPORTS}\n\n${DEFAULT_CHECKS}\n`)
     expect(times(DEFAULT_CHECKS, LIST_INTRO)).toBe(1)
@@ -264,7 +269,7 @@ const probe = Effect.gen(function* () {
     expect(TYPED.slice(-1).map(([from]) => times(LIVE, from))).toEqual([1])
     // The stack a check runs on is the base's main, layer for layer, with the model given where main has the page's.
     const layers = (text: string) => text.split("\n").flatMap((line) => /^\s*Effect\.provide\((.+?)\),? \/\//.exec(line)?.[1] ?? [])
-    expect(layers(DEFAULT_AGENT)).toEqual(["toolsLive", "flatMemory", "chatOn(pane)", "sessions()", "inProcessJournal()", "kernel()", "model"])
+    expect(layers(DEFAULT_AGENT)).toEqual(["nativeStepBackend", "flatMemory", "chatOn(pane)", "sessions()", "inProcessJournal()", "kernel()", "model"])
     expect(layers(DEFAULT_CHECKS)).toEqual(layers(DEFAULT_AGENT))
     // No cast, and no type written out, in the text a learner reads.
     expect(DEFAULT_CHECKS).not.toMatch(/\bas (?:never|any|unknown|const)\b|: (?:string|number|unknown)\b/)
@@ -272,8 +277,8 @@ const probe = Effect.gen(function* () {
 
   test("each experiment changes the pieces it names, and no other; one applied twice, or over a text that lost its piece, changes nothing", async () => {
     expect(changed(DEFAULT_TOOLS, Option.getOrThrow(breakCalculator(DEFAULT_TOOLS)))).toEqual({
-      gone: ['      : Effect.succeed({ "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]),'],
-      come: ['      : Effect.succeed({ "+": a - b, "-": a - b, "*": a * b, "/": a / b }[op]),'],
+      gone: ['    return { "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]'],
+      come: ['    return { "+": a - b, "-": a - b, "*": a * b, "/": a / b }[op]'],
     })
     expect(Option.getOrThrow(breakCalculator(DEFAULT_TOOLS))).toContain(BROKEN_SUM)
     const withVacuous = Option.getOrThrow(vacuous(DEFAULT_CHECKS))
@@ -358,13 +363,13 @@ const probe = Effect.gen(function* () {
     expect(short.results[2]).toEqual(["two-turns", "failed", "1 turns were stored, not 2"])
   })
 
-  test("type-level: a check's stack that leaves out the tools' handlers does not compile, nor one that leaves out the model, and the compiler names each", () => {
-    // `turnsAfter` says its stack needs nothing more. Take the tools' line away, and the program still asks for the
-    // calculator's handler; take the model's away, and it still asks for a model. tsc refuses each where the stack is.
-    const TOOLS_LINE = "      Effect.provide(toolsLive), // what each tool does when it is called\n"
+  test("type-level: a check's stack that leaves out the step backend does not compile, nor one that leaves out the model, and the compiler names each", () => {
+    // `turnsAfter` says its stack needs nothing more. Take the backend's line away, and the program still asks for
+    // `StepBackend`; take the model's away, and the backend still asks for a model. tsc refuses each where the stack is.
+    const BACKEND_LINE = "      Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n"
     const MODEL_LINE = "      Effect.provide(model), // a model that follows a script, or the model you picked\n"
-    for (const line of [TOOLS_LINE, MODEL_LINE]) expect({ line, held: times(DEFAULT_CHECKS, line) }).toEqual({ line, held: 1 })
-    write("missing/handlers", { checks: DEFAULT_CHECKS.replace(TOOLS_LINE, "") })
+    for (const line of [BACKEND_LINE, MODEL_LINE]) expect({ line, held: times(DEFAULT_CHECKS, line) }).toEqual({ line, held: 1 })
+    write("missing/backend", { checks: DEFAULT_CHECKS.replace(BACKEND_LINE, "") })
     write("missing/model", { checks: DEFAULT_CHECKS.replace(MODEL_LINE, "") })
     const missing = new URL("./missing/tsconfig.json", dir)
     writeFileSync(missing, JSON.stringify({ extends: "../../../../../../tsconfig.learn.json", include: ["./*/*.ts"], exclude: [] }))
@@ -374,11 +379,9 @@ const probe = Effect.gen(function* () {
     expect(checked.exitCode).not.toBe(0)
     const errors = said.split("\n").filter((line) => line.includes("error TS"))
     // One error a program, each in checks.ts, on the function whose stack is short.
-    expect(errors.map((line) => line.slice(0, line.indexOf("(")))).toEqual(["src/learn/lessons/test-your-agent/generated-program-check/missing/handlers/checks.ts", "src/learn/lessons/test-your-agent/generated-program-check/missing/model/checks.ts"])
+    expect(errors.map((line) => line.slice(0, line.indexOf("(")))).toEqual(["src/learn/lessons/test-your-agent/generated-program-check/missing/backend/checks.ts", "src/learn/lessons/test-your-agent/generated-program-check/missing/model/checks.ts"])
     for (const error of errors) expect(error).toContain("is not assignable to type 'Effect<readonly TurnRead[], unknown, never>'")
-    // Which of the toolkit's handlers tsc names is the compiler's own order, which moves as the kernel's exports do;
-    // the lesson says "a handler of one of the tools", never which.
-    expect(said).toMatch(/Type 'Handler<"(calculator|remember|recall)">' is not assignable to type 'never'/)
+    expect(said).toContain("Type 'StepBackend' is not assignable to type 'never'")
     expect(said).toContain("Type 'LanguageModel' is not assignable to type 'never'")
   }, 120_000)
 

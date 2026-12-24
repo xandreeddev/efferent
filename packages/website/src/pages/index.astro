@@ -4,7 +4,7 @@ import HeroWorkbench from "../components/home/HeroWorkbench.astro"
 import { href, GITHUB } from "../lib/nav"
 
 const modules = [
-  ["01", "Definition ≠ Engine", "Define instructions, typed tools & skills once (defineAgent); run on kernelEngine, your own loop, or a foreign SDK via bridgeAgent.", "/docs/concepts/philosophy"],
+  ["01", "AgentSpec ≠ StepBackend", "Author pure Free-Algebra agents & defineTool once; fold via interpretAgent on nativeStepBackend, durableReplayStepBackend, or promiseForeignStepBackend.", "/docs/concepts/philosophy"],
   ["02", "4-way Layer plugins", "Replace a Layer, wrap a contract, react with Core.on, or record in the journal — zero lifecycle hook soup.", "/docs/concepts/philosophy"],
   ["03", "Cache-stable & curated memory", "Preserve prompt caches with batch summaries, stateless pointers, multimodal MediaStore attachments, and post-turn entity + pgvector recall.", "/docs/concepts/lessons"],
   ["04", "Production Postgres & gates", "Multi-writer Postgres journals, expiring claims, scoped ModelSpend sub-budgets, SSE feeds, Foundry AST gates, and calibrated evals.", "/docs/concepts/production-host"],
@@ -17,7 +17,7 @@ const tracks = [
   ["12–14", "Tests, evals & retries", "Scripted turnsOf, Wilson eval gates, ExecutionPlan retries", "/learn/test-your-agent"],
   ["15–17", "Branches, files & tasks", "Closed-turn forks, confined workspace, background tasks", "/learn/branches"],
   ["18–20", "Curated knowledge", "Entity curation, grader calibration, BM25 + vector recall", "/learn/connected-memory"],
-  ["21", "Portable agents & engines", "defineAgent, swappable AgentEngine, bridgeAgent & kit checks", "/learn/portable-agents"],
+  ["21", "Portable agents & backends", "3-Tier Free-Algebra AgentSpec, swappable StepBackend & stepBackendConformance", "/learn/portable-agents"],
 ]
 ---
 <BaseLayout title="Efferent — compose the agent" description="An Effect-native agent framework for Browser, Node 24 & Bun: a small session/journal/spend kernel, swappable Layer plugins & engines, and 21 interactive browser lessons." hasMain>

@@ -3,39 +3,41 @@
 // every note. The page is who it asks: `approvalOn(pane)` puts the question
 // in the chat, and the answer is a record of the turn.
 import { Effect, Layer, Option, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { CONVERSATION_VOCABULARY, Core, messageOf, vocabularyOf, readJournal, Sessions, toolResult, turnStartedEvent, userMessage } from "@xandreed/core"
-import { Approval, approve, approveIn, autoApprove, callTool, CurrentTurn, Memory, modelAnswer, paired, promptMessage } from "@xandreed/sdk"
-import { named, programOf, run, runStatements } from "../../evaluate.ts"
+import { CONVERSATION_VOCABULARY, Core, messageOf, readJournal, turnStartedEvent, vocabularyOf } from "@xandreed/core"
+import { agent, autoApprove, defineTool, interpretAgent, Memory, nativeStepBackend, paired, promptMessage, reactLoop } from "@xandreed/sdk"
+import { programOf, run, runStatements } from "../../evaluate.ts"
 import type { Lesson, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_MEMORY, MEMORY_INTRO, memoryDocumentOf } from "../tools/memory.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { askInLoop, autoApproved, noApproval, noAsk } from "./config-edit.ts"
-import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "./tools.source.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "./tools.source.ts"
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit, Approval, approve, CurrentTurn }
+const toolsNames = { Effect, Schema, defineTool }
 
-const agentNames = (parts: PageParts, flatMemory: unknown, tools: unknown, toolsLive: unknown) => ({
-  Effect, Stream, LanguageModel, Prompt,
-  Core, Sessions, toolResult, turnStartedEvent, userMessage, approveIn, autoApprove, callTool, Memory, modelAnswer, Chat,
+const agentNames = (parts: PageParts, flatMemory: unknown, tools: unknown) => ({
+  Effect, Stream,
+  Core, turnStartedEvent,
+  agent, autoApprove, interpretAgent, nativeStepBackend, reactLoop,
+  Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
   // Named by no import: the page's, as `pane` and `model` are. Who is asked is the host's part.
   approvalOn: parts.approvalOn,
-  flatMemory, tools, toolsLive, pane: parts.pane, model: parts.model,
+  flatMemory, tools, pane: parts.pane, model: parts.model,
 })
+
+export const BAD_TOOLS_LIST =
+  "tools.ts did not run: tools is not a list of tools. It should be [calculator, remember, recall, forget], each made with defineTool."
 
 /** memory.ts, tools.ts, then agent.ts, as the page runs them: main, ready to run. */
 export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Result<Effect.Effect<unknown, unknown>, string> =>
   Result.flatMap(run("memory.ts did not run: ", sources.memory ?? "", memoryNames), (memory) => {
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-      const tools = named(made, "tools")
-      const toolsLive = named(made, "toolsLive")
-      if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
-      return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, parts.watchMemory(memory), tools, toolsLive)), (main) =>
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return Result.fail(BAD_TOOLS_LIST)
+      return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, parts.watchMemory(memory), tools)), (main) =>
         // The learner's code is untyped JavaScript: what main needs is checked when it runs, a missing module as a defect the page reports.
         programOf(main))
     })

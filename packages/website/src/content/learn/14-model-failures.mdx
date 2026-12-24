@@ -39,7 +39,7 @@ With DeepSeek V4.1 Flash picked through the gateway, "What is 2 + 2?" was sent. 
 
 <Step n={3} id="plan" title="A plan" focus="code" file="agent">
 
-**agent.ts** declares `plan` above the turn. It is Effect's `ExecutionPlan`: a list of steps, each of which provides a model and says how often to try it.
+**agent.ts** declares `plan` above the agent. It is Effect's `ExecutionPlan`: a list of steps, each of which provides a model and says how often to try it.
 
 - `provide: model`: the model you picked.
 - `attempts: 3`: up to three tries on this step, the first one included.
@@ -52,15 +52,15 @@ When a step gives up, the call goes to the next step. The second step here is `{
 
 <Step n={4} id="call" title="The call under the plan" focus="code" file="agent">
 
-The loop asks for its answer as before, with one change:
+The agent's definition and its turn are unchanged from the base program. In `main`, `nativeStepBackend` is replaced with `streamStepBackend`, which wraps every model call's stream before it is read:
 
 ```ts
-LanguageModel.streamText({ … }).pipe(planned(plan))
+Effect.provide(streamStepBackend((stream) => stream.pipe(planned(plan))))
 ```
 
-The loop no longer takes the model as a service, and `main` provides no model. The model each call reads is the one the plan's step provides. `planned` comes from the kernel. It runs the stream under the plan and adds one rule of its own, the next step's subject.
+`main` provides no model at the bottom. The model each call reads is the one the plan's step provides. `planned` comes from the kernel. It runs the stream under the plan and adds one rule of its own, the next step's subject.
 
-In TypeScript the compiler holds this together. A step without `provide` does not compile: "Property 'provide' is missing". A plan whose steps provide something other than a model does not compile, and neither does a call without `planned(plan)` while `main` provides none: "Type 'LanguageModel' is not assignable to type 'never'". The call needs a model, and nothing gives it one.
+In TypeScript the compiler holds this together. A step without `provide` does not compile: "Property 'provide' is missing". A plan whose steps provide something other than a model does not compile, and neither does a backend without `planned(plan)` while `main` provides none: "Type 'LanguageModel' is not assignable to type 'never'". The call needs a model, and nothing gives it one.
 
 The page runs your code as JavaScript, so none of these is refused before it runs. Each builds, and the first message stops the program. Without `planned(plan)` the chat says "Your program stopped: nothing in the stack provides LanguageModel, and a part above it needs it (Service not found: effect/ai/LanguageModel)." A step with no `provide` stops it with a TypeError, and a step that provides something other than a model stops it with the same words as above. A missing model inside a plan is a **defect**, a failure from a bug in the program and not in the model, and no step tries a defect again: the plan's first try fails, and the spare's step is not tried.
 

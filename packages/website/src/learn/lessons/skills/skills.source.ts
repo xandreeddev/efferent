@@ -1,24 +1,24 @@
 // Lesson 10's skills.ts: two skills, and the one value that holds them with
 // the agent's tools. A skill is instructions and tools the model is not sent
-// until it asks: `units` has a tool of its own, `haiku` is instructions
-// alone. The file is statements, as tools.ts is: `skills(…)` is made once,
-// as the file runs, so a set it refuses refuses the build. The learner edits
-// all of it; the page runs it as written, and program.test.ts compiles and
-// runs it.
+// until it asks: `units` has a `defineTool` tool lifted via `freerToolkit`,
+// `haiku` is instructions alone (`Toolkit.empty`). The file is statements, as
+// tools.ts is: `skills(…)` is made once, as the file runs, so a set it refuses
+// refuses the build. The learner edits all of it; the page runs it as written,
+// and program.test.ts compiles and runs it.
 
-/** Read-only: what the skills import. `tools` is tools.ts's toolkit: the tools the agent always has. */
-export const SKILLS_IMPORTS = `import { Effect, Schema } from "effect"
-import { Tool, Toolkit } from "effect/ai"
-import { defineSkill, skills } from "@xandreed/sdk"
+/** Read-only: what the skills import. `tools` is tools.ts's list of `defineTool` tools. */
+export const SKILLS_IMPORTS = `import { Schema } from "effect"
+import { Toolkit } from "effect/ai"
+import { defineSkill, defineTool, freerToolkit, skills } from "@xandreed/sdk"
 import { tools } from "./tools.ts"`
 
 /** Everything before the editable part. */
 export const SKILLS_HEADER = `${SKILLS_IMPORTS}\n\n`
 
-/** The skill with a tool of its own: the tool, the skill, and what the tool does. */
+/** The skill with a tool of its own: the tool, its toolkit bundle, the skill, and its handler layer. */
 export const UNITS = `// A skill is a value: a name, one line for the catalogue, instructions, and tools of its own.
 // Neither the instructions nor the tool below is sent to the model until it loads the skill.
-const convert = Tool.make("convert", {
+const convert = defineTool("convert", {
   description: "Convert a length from one unit to another.",
   parameters: Schema.Struct({
     value: Schema.Number,
@@ -26,7 +26,12 @@ const convert = Tool.make("convert", {
     to: Schema.Literals(["km", "mi"]),
   }),
   success: Schema.Number,
+  execute: function* ({ value, from, to }) {
+    return from === to ? value : from === "km" ? value / 1.609344 : value * 1.609344
+  },
 })
+
+const unitTools = freerToolkit(convert)
 
 export const units = defineSkill({
   id: "units",
@@ -38,14 +43,11 @@ export const units = defineSkill({
     "Give it the number as it was written, and each unit as km or mi.",
     "Answer with the number and its unit, to one decimal.",
   ].join("\\n"),
-  tools: Toolkit.make(convert),
+  tools: unitTools.toolkit,
 })
 
 // What the skill's tool does when it is called. main provides it, loaded or not.
-export const unitsLive = units.tools.toLayer({
-  convert: ({ value, from, to }) =>
-    Effect.succeed(from === to ? value : from === "km" ? value / 1.609344 : value * 1.609344),
-})
+export const unitsLive = unitTools.handlers
 `
 
 /** The skill that is instructions alone. */
@@ -61,10 +63,14 @@ export const haiku = defineSkill({
 })
 `
 
-/** The one value over the tools and the skills. */
-export const SKILL_SET = `// One value over the tools and the skills. The whole toolkit, the catalogue, loadSkill's handler
+/** The base toolkit bundle and the one value over the tools and the skills. */
+export const SKILL_SET = `// Lift tools.ts's tools into a toolkit and its handlers, for skills(...) and main.
+const base = freerToolkit(...tools)
+export const baseLive = base.handlers
+
+// One value over the tools and the skills. The whole toolkit, the catalogue, loadSkill's handler
 // and what to offer at each step all come from it, so the tools and the skills cannot disagree.
-export const skillSet = skills(tools, units, haiku)`
+export const skillSet = skills(base.toolkit, units, haiku)`
 
 /** What the learner edits: the two skills and the one value. Plain JavaScript, so the page runs it as written. */
 export const DEFAULT_SKILLS = `${UNITS}\n${HAIKU}\n${SKILL_SET}`

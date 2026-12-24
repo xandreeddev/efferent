@@ -23,7 +23,7 @@ Here is how the stock `@xandreed/core`, `@xandreed/sdk`, and
 flowchart TD
   Client["Browser / Mobile Client"] -->|"POST /turns, POST /queue, POST /cancel"| API["Stateless Node 24 / Bun Worker"]
   Client -->|"GET /sessions/:id/feed (Last-Event-ID)"| Feed["Feed + sseNodePeer (403 on wrong owner)"]
-  API --> Engine["Your Turn Loop or AgentEngine (kernelEngine)"]
+  API --> Engine["interpretAgent + nativeStepBackend (or Your Turn Loop)"]
   Engine -->|"scopedModelSpend({ total })"| Spend["ModelSpend Ledger"]
   Engine -->|"sessions({ claim, admit })"| PGJ["erasablePostgresJournal (Postgres)"]
   Engine -->|"withMedia + withOwnedKnowledgeByMeaning"| Mem["Memory Stack"]
@@ -120,15 +120,14 @@ sending HTTP bytes, and `isSpendRefusal(error)` (exported from both
 ```ts
 import { Effect } from "effect"
 import { scopedModelSpend } from "@xandreed/core"
-import { AgentEngine, isSpendRefusal, spendRefusalOf } from "@xandreed/sdk"
-import type { AgentDefinition, OwnAgentTools } from "@xandreed/sdk"
-import type { Tool } from "effect/ai"
+import { interpretAgent, isSpendRefusal, spendRefusalOf } from "@xandreed/sdk"
+import type { AnyAgentSpec } from "@xandreed/sdk"
 
-export const runCappedTurn = <Tools extends Record<string, Tool.Any>>(
-  agent: AgentDefinition<Tools> & OwnAgentTools<Tools>,
+export const runCappedTurn = <Req>(
+  spec: AnyAgentSpec<Req>,
   message: string,
 ) =>
-  Effect.flatMap(AgentEngine, (engine) => engine.run(agent, { message })).pipe(
+  interpretAgent(spec, { message }).pipe(
     // Cap this turn at $0.05 while rolling settled spend into the parent ledger:
     Effect.provide(scopedModelSpend({ total: 0.05 })),
     Effect.catchTag("AgentEngineError", (err) =>

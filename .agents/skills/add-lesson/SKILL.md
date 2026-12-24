@@ -38,16 +38,16 @@ checks.
   copying it, and add a test that the earlier text still holds each `from`
   once (a silent `replace` miss shows the wrong program).
 - A new lesson's `agent.ts` derives from `lessons/base/agent.source.ts`
-  (`BASE_AGENT`, `IMPORTS`, `typedModule`): lesson 2's program on the
-  kernel's two functions. Its loop reads the model's stream with
-  `modelAnswer(stream, session, { onText })` and runs each call with
-  `callTool(toolkit, call, session)`; neither block is written by hand
-  after lesson 2. A program of another shape (lesson 4's `loop.ts`) is a
-  text of its own, on the same two functions.
-- A tool's handler that reaches its turn declares
-  `dependencies: [CurrentTurn]` and takes it with `yield* CurrentTurn`:
-  `callTool` provides it. Its `append` and `publish` cannot fail in their
-  type, so the handler needs no `Effect.orDie`.
+  (`BASE_AGENT`, `IMPORTS`, `typedModule`): lesson 2's program on
+  `agent(...)`, `reactLoop`, and `interpretAgent` over `nativeStepBackend`
+  (which runs the kernel's `modelAnswer` and `callTool` / `runTool` under the
+  hood). Neither `customLoop` nor hand-written stream/tool blocks are repeated
+  after lesson 2 unless the lesson is specifically teaching a custom topology
+  or a helper runner (lesson 4's `loop.ts`).
+- Learner tools are authored with `defineTool(name, { ..., execute: function* (params, ctx) })`,
+  reaching services, approvals and views via `ctx.port`, `ctx.approve`,
+  `ctx.emitView` and `ctx.publishProgress` (or composed alongside stock kernel
+  `Toolkit`s with `.init({ tools, toolkit })` / `freerToolkit`).
 - `lesson.ts` gives each file the names its shown imports list, no more and
   no fewer.
 - Every starter text is tidy: the page's Format button changes none

@@ -1,18 +1,21 @@
-// Lesson 2's tools.ts: the tools, declared with Effect AI's Tool and
-// Toolkit, and what each does when it is called. The learner edits all of
-// it; the page runs it as written, and program.test.ts compiles and runs it.
+// Lesson 2's tools.ts: the tools, declared with `defineTool`, and what each
+// does when it is called. The learner edits all of it; the page runs it as
+// written, and program.test.ts compiles and runs it.
 
 /** Read-only: what the tools import. */
 export const TOOLS_IMPORTS = `import { Effect, Schema } from "effect"
-import { Tool, Toolkit } from "effect/ai"`
+import { defineTool } from "@xandreed/sdk"`
 
 /** Everything before the editable part. */
 export const TOOLS_HEADER = `${TOOLS_IMPORTS}\n\n`
 
-/** What the learner edits: the tools and their handlers. Plain JavaScript, so the page runs it as written. */
+/** What the learner edits: the tools and their list. Plain JavaScript, so the page runs it as written. */
 export const DEFAULT_TOOLS = `// The tools: what each is called, what it does, what it takes and returns.
 // Code, like the system text: offered to the model in every call, never stored.
-const calculator = Tool.make("calculator", {
+// The notes live in this file, not in the journal: Rebuild runs it again, and they are gone.
+const notes = []
+
+export const calculator = defineTool("calculator", {
   description: "Work out a op b, where op is +, -, * or /.",
   parameters: Schema.Struct({
     a: Schema.Number,
@@ -21,39 +24,32 @@ const calculator = Tool.make("calculator", {
   }),
   success: Schema.Number,
   failure: Schema.String,
-  // A failure goes back to the model as the tool's answer.
-  failureMode: "return",
+  // A failure goes back to the model as the tool's answer: no throw, no try/catch.
+  execute: function* ({ a, op, b }, ctx) {
+    if (op === "/" && b === 0) return yield* ctx.fail("cannot divide by zero")
+    return { "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]
+  },
 })
 
-const remember = Tool.make("remember", {
+export const remember = defineTool("remember", {
   description: "Save a note, to read later with recall.",
   parameters: Schema.Struct({ note: Schema.String }),
   success: Schema.String,
+  execute: function* ({ note }) {
+    notes.push(note)
+    return \`Saved. \${notes.length} notes so far.\`
+  },
 })
 
-const recall = Tool.make("recall", {
+export const recall = defineTool("recall", {
   description: "Read every note saved with remember.",
   success: Schema.Array(Schema.String),
+  execute: function* () {
+    return [...notes]
+  },
 })
 
-export const tools = Toolkit.make(calculator, remember, recall)
-
-// What each tool does when it is called. It runs here, in your browser.
-// The notes live in this file, not in the journal: Rebuild runs it again, and they are gone.
-const notes = []
-
-export const toolsLive = tools.toLayer({
-  calculator: ({ a, op, b }) =>
-    op === "/" && b === 0
-      ? Effect.fail("cannot divide by zero")
-      : Effect.succeed({ "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]),
-  remember: ({ note }) =>
-    Effect.sync(() => {
-      notes.push(note)
-      return \`Saved. \${notes.length} notes so far.\`
-    }),
-  recall: () => Effect.sync(() => [...notes]),
-})`
+export const tools = [calculator, remember, recall]`
 
 /** The whole file as the learner reads it. */
 export const toolsDocumentOf = (tools: string): string => `${TOOLS_HEADER}${tools}\n`
@@ -64,3 +60,14 @@ export const toolsModuleOf = (tools: string): string =>
 
 /** The editable part as the page runs it: statements, without \`export\`. */
 export const toolsBodyOf = (tools: string): string => tools.replace(/^export /gm, "")
+
+/** Guard for an untyped list of `defineTool` definitions returned by a learner's `tools.ts`. */
+export const isDefinedToolsList = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.every(
+    (entry) =>
+      typeof entry === "object" &&
+      entry !== null &&
+      "_tag" in entry &&
+      entry._tag === "DefinedFreerTool",
+  )

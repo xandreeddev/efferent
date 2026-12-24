@@ -20,8 +20,19 @@ import type { Trace } from "../../runtime.ts"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_MEMORY, memoryModuleOf } from "../tools/memory.source.ts"
 import { DEFAULT_TOOLS, toolsModuleOf } from "../tools/tools.source.ts"
-import { DEFAULT_AGENT, documentOf, IMPORTS, LOADER_LINE, moduleOf, OFFERED, OPENING, REPLACED, REPLACED_IMPORTS, SYSTEM as SYSTEM_LINES, UNITS_LINE } from "./agent.source.ts"
-import { alwaysOn, noCatalogue, noHandlers, NO_UNITS_LINE, SYSTEM_ALONE, SYSTEM_WITH_INSTRUCTIONS, WHOLE_TOOLKIT } from "./config-edit.ts"
+import {
+  BASE_LIVE_LINE,
+  DEFAULT_AGENT,
+  documentOf,
+  IMPORTS,
+  INIT_SKILLS,
+  LOADER_LINE,
+  moduleOf,
+  REPLACED,
+  REPLACED_IMPORTS,
+  UNITS_LINE,
+} from "./agent.source.ts"
+import { alwaysOn, INIT_ALWAYS_ON, INIT_NO_CATALOGUE, noCatalogue, noHandlers, NO_UNITS_LINE } from "./config-edit.ts"
 import { skillsLesson } from "./lesson.ts"
 import { DEFAULT_SKILLS, HAIKU, SKILL_SET, SKILLS_IMPORTS, skillsDocumentOf, skillsModuleOf, UNITS } from "./skills.source.ts"
 
@@ -142,74 +153,66 @@ describe("lesson 10's displayed program", () => {
   test("the base program still holds what this lesson replaces in it, and nothing else differs", () => {
     for (const [from] of REPLACED) expect({ from, held: BASE_AGENT.split(from).length - 1 }).toEqual({ from, held: 1 })
     for (const [from] of REPLACED_IMPORTS) expect({ from, held: BASE_IMPORTS.split(from).length - 1 }).toEqual({ from, held: 1 })
-    // agent.ts beside the base: the system text under two names, where the toolkit is read, and two lines of main.
     expect(changed(BASE_AGENT, DEFAULT_AGENT)).toEqual({
-      gone: ["const system =", "      const toolkit = yield* tools"],
+      gone: ["  .init({ tools, prompts: { system } })"],
       come: [
-        "const opening =",
-        "// It ends with the catalogue: one line per skill, and how to load one. The catalogue names every",
-        "// skill and says nothing of which are loaded, so the system text is the same in every prompt.",
-        "const system = `${opening}\\n\\n${skillSet.catalogue}`",
-        "        // What is offered is read from the journal at each step: the tools no skill owns, then each",
-        "        // loaded skill's. The same toolkit goes to the model and to callTool.",
-        "        const toolkit = yield* skillSet.offered(yield* session.journal)",
+        "  // skills: skillSet adds skillSet.catalogue to system, and offers each skill's tools once loaded.",
+        "  .init({ skills: skillSet, prompts: { system } })",
+        "  Effect.provide(baseLive), // what each tool of tools.ts does when it is called",
         "  Effect.provide(unitsLive), // what the units skill's tool does, loaded or not",
         "  Effect.provide(skillSet.handlers), // what loadSkill does: it answers a skill's instructions",
       ],
     })
-    expect(DEFAULT_AGENT).toContain(`${OPENING}\n${SYSTEM_LINES}`)
-    // What to offer is read as each step starts, before the context: the first lines of the loop's body.
-    expect(DEFAULT_AGENT).toContain(`      for (let step = 1; step <= MAX_STEPS; step++) {\n${OFFERED}        const history = yield* memory.context(session)\n`)
-    // The same toolkit goes to the model and to callTool: the base's two uses of the name, unchanged.
-    expect(DEFAULT_AGENT).toContain("            toolkit,\n")
-    expect(DEFAULT_AGENT).toContain("          yield* callTool(toolkit, call, session)\n")
-    // The two modules are given to the program, right after the tools' handlers.
-    expect(DEFAULT_AGENT).toContain(`  Effect.provide(toolsLive), // what each tool does when it is called\n${UNITS_LINE}${LOADER_LINE}`)
-    // Its imports beside the base's: skills.ts's four names, and tools.ts's handlers without its toolkit.
+    expect(DEFAULT_AGENT).toContain(INIT_SKILLS)
+    expect(DEFAULT_AGENT).toContain(`  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n${BASE_LIVE_LINE}${UNITS_LINE}${LOADER_LINE}`)
     expect(changed(BASE_IMPORTS, IMPORTS)).toEqual({
-      gone: ['import { tools, toolsLive } from "./tools.ts"'],
-      come: ['import { haiku, skillSet, units, unitsLive } from "./skills.ts"', 'import { toolsLive } from "./tools.ts"'],
+      gone: ['import { tools } from "./tools.ts"'],
+      come: ['import { baseLive, haiku, skillSet, units, unitsLive } from "./skills.ts"'],
     })
     // The program as it starts names neither skill: only the always-on experiment does.
     expect(DEFAULT_AGENT).not.toMatch(/\b(?:units|haiku)\b(?!Live| skill)/)
     expect(documentOf(DEFAULT_AGENT).startsWith(`${IMPORTS}\n\n// The system text`)).toBe(true)
   })
 
-  test("skills.ts is the two skills and the one value over them and tools.ts's toolkit; tools.ts and memory.ts are lesson 2's", () => {
+  test("skills.ts lifts tools.ts and convert with freerToolkit and bundles them with skills; tools.ts and memory.ts are lesson 2's", () => {
     expect(DEFAULT_SKILLS).toBe(`${UNITS}\n${HAIKU}\n${SKILL_SET}`)
     expect(SKILLS_IMPORTS.split("\n")).toEqual([
-      'import { Effect, Schema } from "effect"',
-      'import { Tool, Toolkit } from "effect/ai"',
-      'import { defineSkill, skills } from "@xandreed/sdk"',
+      'import { Schema } from "effect"',
+      'import { Toolkit } from "effect/ai"',
+      'import { defineSkill, defineTool, freerToolkit, skills } from "@xandreed/sdk"',
       'import { tools } from "./tools.ts"',
     ])
     expect(skillsDocumentOf(DEFAULT_SKILLS)).toBe(`${SKILLS_IMPORTS}\n\n${DEFAULT_SKILLS}\n`)
-    expect(DEFAULT_SKILLS.endsWith("export const skillSet = skills(tools, units, haiku)")).toBe(true)
-    // The units skill owns its tool: convert is in no toolkit but the skill's, and its handlers are a layer of their own.
-    expect(UNITS).toContain("  tools: Toolkit.make(convert),\n")
-    expect(UNITS).toContain("export const unitsLive = units.tools.toLayer({\n")
+    expect(DEFAULT_SKILLS.endsWith("export const skillSet = skills(base.toolkit, units, haiku)")).toBe(true)
+    expect(UNITS).toContain("const unitTools = freerToolkit(convert)\n")
+    expect(UNITS).toContain("  tools: unitTools.toolkit,\n")
+    expect(UNITS).toContain("export const unitsLive = unitTools.handlers\n")
     expect(HAIKU).toContain("  tools: Toolkit.empty,\n")
+    expect(SKILL_SET).toContain("const base = freerToolkit(...tools)\n")
+    expect(SKILL_SET).toContain("export const baseLive = base.handlers\n")
     expect(DEFAULT_TOOLS).not.toContain("convert")
-    // Neither skill is annotated: `skills` takes each with its own type.
     expect(DEFAULT_SKILLS).not.toMatch(/: Skill\b|Toolkit\.Any/)
-    // The files the page shows beside them are lesson 2's own texts.
     const shown = Object.fromEntries(skillsLesson.files.map((file) => [file.id, file.defaultText]))
     expect([shown.tools, shown.memory, shown.skills, shown.agent]).toEqual([DEFAULT_TOOLS, DEFAULT_MEMORY, DEFAULT_SKILLS, DEFAULT_AGENT])
   })
 
   test("each experiment changes the lines it names, and no other", () => {
     expect(changed(DEFAULT_AGENT, Option.getOrThrow(alwaysOn(DEFAULT_AGENT)))).toEqual({
-      gone: [...SYSTEM_LINES.trimEnd().split("\n"), ...OFFERED.trimEnd().split("\n")],
-      come: [...SYSTEM_WITH_INSTRUCTIONS.trimEnd().split("\n"), ...WHOLE_TOOLKIT.trimEnd().split("\n")],
+      gone: INIT_SKILLS.trimEnd().split("\n"),
+      come: INIT_ALWAYS_ON.trimEnd().split("\n").slice(0, -1),
     })
-    expect(Option.getOrThrow(alwaysOn(DEFAULT_AGENT))).not.toContain("skillSet.catalogue")
-    expect(changed(DEFAULT_AGENT, Option.getOrThrow(noCatalogue(DEFAULT_AGENT)))).toEqual({ gone: SYSTEM_LINES.trimEnd().split("\n"), come: SYSTEM_ALONE.trimEnd().split("\n") })
-    expect(changed(DEFAULT_AGENT, Option.getOrThrow(noHandlers(DEFAULT_AGENT)))).toEqual({ gone: [UNITS_LINE.trimEnd()], come: [NO_UNITS_LINE.trimEnd()] })
+    expect(changed(DEFAULT_AGENT, Option.getOrThrow(noCatalogue(DEFAULT_AGENT)))).toEqual({
+      gone: INIT_SKILLS.trimEnd().split("\n"),
+      come: INIT_NO_CATALOGUE.trimEnd().split("\n"),
+    })
+    expect(changed(DEFAULT_AGENT, Option.getOrThrow(noHandlers(DEFAULT_AGENT)))).toEqual({
+      gone: [UNITS_LINE.trimEnd()],
+      come: [NO_UNITS_LINE.trimEnd()],
+    })
     expect(Option.getOrThrow(noHandlers(DEFAULT_AGENT))).not.toContain("unitsLive")
-    // A line the learner rewrote is left alone, and always-on changes both of its lines or neither.
-    expect(alwaysOn(DEFAULT_AGENT.replace("skillSet.offered(yield* session.journal)", "skillSet.offered(journal)"))).toEqual(Option.none())
-    expect(alwaysOn(DEFAULT_AGENT.replace("${skillSet.catalogue}", "${skillSet.catalogue}!"))).toEqual(Option.none())
-    expect(noCatalogue(DEFAULT_AGENT.replace("${skillSet.catalogue}", "${skillSet.catalogue}!"))).toEqual(Option.none())
+    // A line the learner rewrote is left alone.
+    expect(alwaysOn(DEFAULT_AGENT.replace("skills: skillSet", "skills: otherSet"))).toEqual(Option.none())
+    expect(noCatalogue(DEFAULT_AGENT.replace("skills: skillSet", "skills: otherSet"))).toEqual(Option.none())
     expect(noHandlers(DEFAULT_AGENT.replace("Effect.provide(unitsLive)", "Effect.provide(handlers)"))).toEqual(Option.none())
   })
 
@@ -256,19 +259,16 @@ describe("lesson 10's displayed program", () => {
     const result = await Effect.runPromise(runMain(write("unloaded"), ["How far is 5 km in miles?"], script))
     expect(result.shown.errors).toEqual([])
     expect(await offeredOnThePage(["How far is 5 km in miles?"], script)).toEqual([BASE, BASE, [...BASE, "convert"], [...BASE, "convert"]])
-    // The failed result, word for word: the toolkit that was offered holds no such tool, and names those it holds.
     expect(result.calls[1]?.slice(1)).toEqual([
       { role: "user", text: "How far is 5 km in miles?" },
       { role: "assistant", text: 'convert({"value":5,"from":"km","to":"mi"})' },
       { role: "tool", text: `→ failed: ${JSON.stringify(NOT_FOUND)}` },
     ])
-    // Asked for in the same step as its load: what is offered was read before the step, so it is not there yet.
     expect(result.calls[2]?.slice(4)).toEqual([
       { role: "assistant", text: 'loadSkill({"skill":"units"})convert({"value":5,"from":"km","to":"mi"})' },
       loadedResult("units", UNITS_INSTRUCTIONS),
       { role: "tool", text: `→ failed: ${JSON.stringify(NOT_FOUND)}` },
     ])
-    // From the step after the load the same call runs.
     expect(result.calls[3]?.at(-1)).toEqual({ role: "tool", text: `→ ${JSON.stringify(5 / 1.609344)}` })
   })
 
@@ -308,18 +308,18 @@ describe("lesson 10's displayed program", () => {
   })
 
   test("each line this lesson adds to the shown files fits 100 columns", () => {
-    const added = [DEFAULT_SKILLS, OPENING, SYSTEM_LINES, OFFERED, UNITS_LINE, LOADER_LINE, SYSTEM_WITH_INSTRUCTIONS, WHOLE_TOOLKIT, SYSTEM_ALONE, NO_UNITS_LINE]
+    const added = [DEFAULT_SKILLS, INIT_SKILLS, BASE_LIVE_LINE, UNITS_LINE, LOADER_LINE, INIT_ALWAYS_ON, INIT_NO_CATALOGUE, NO_UNITS_LINE]
     expect(added.flatMap((text) => text.split("\n")).filter((line) => line.length > 100)).toEqual([])
   })
 
-  test("type-level: the program that leaves out a skill's handlers, as the no-handlers experiment leaves it, does not compile, and the compiler names the handler; nor does one without loadSkill's", () => {
-    // `run` says its program needs nothing more. The toolkit a step offers is typed as every tool it could hold, so
-    // a call of it needs convert's handler whether the skill is loaded or not: take main's line away, and tsc
-    // refuses the program where its type is written out. The same holds for loadSkill's handler.
+  test("type-level: the program that leaves out a skill's handlers, as the no-handlers experiment leaves it, does not compile, and the compiler names the handler; nor does one without loadSkill's or baseLive", () => {
     write("missing/units", Option.getOrThrow(noHandlers(DEFAULT_AGENT)))
     const withoutLoader = DEFAULT_AGENT.replace(LOADER_LINE, "")
     expect(withoutLoader).not.toContain("skillSet.handlers")
     write("missing/loader", withoutLoader)
+    const withoutBase = DEFAULT_AGENT.replace(BASE_LIVE_LINE, "")
+    expect(withoutBase).not.toContain("baseLive)")
+    write("missing/base", withoutBase)
     const missing = new URL("./missing/tsconfig.json", dir)
     writeFileSync(missing, JSON.stringify({ extends: "../../../../../../tsconfig.learn.json", include: ["./*/*.ts"], exclude: [] }))
     const checked = Bun.spawnSync(["bunx", "tsc", "-p", fileURLToPath(missing)], { cwd: fileURLToPath(new URL("../../../../", import.meta.url)) })
@@ -327,10 +327,10 @@ describe("lesson 10's displayed program", () => {
     rmSync(new URL("./missing/", dir), { recursive: true, force: true })
     expect(checked.exitCode).not.toBe(0)
     const errors = said.split("\n").filter((line) => line.includes("error TS"))
-    // One error a program, each in its agent.ts: nothing else of the five files is wrong.
-    expect(errors).toHaveLength(2)
+    expect(errors).toHaveLength(3)
     expect(errors.find((line) => line.includes("missing/units/agent.ts"))).toContain("Handler<\"convert\">")
     expect(errors.find((line) => line.includes("missing/loader/agent.ts"))).toContain("Handler<\"loadSkill\">")
+    expect(errors.find((line) => line.includes("missing/base/agent.ts"))).toContain("Handler<\"calculator\">")
     expect(said).toContain("Type 'Handler<\"convert\">' is not assignable to type 'never'")
     expect(said).toContain("Type 'Handler<\"loadSkill\">' is not assignable to type 'never'")
   }, 120_000)

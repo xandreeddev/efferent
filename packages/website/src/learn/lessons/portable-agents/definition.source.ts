@@ -1,21 +1,60 @@
-// Lesson 21's definition.ts: purely what the agent has (name + progressive
-// skill set from skills.ts), kept apart from both the prompt and the loop
-// module that runs its turns (ADR 0053).
+// Lesson 21's definition.ts: Tier 1 Free-Algebra agent specification (`agent`,
+// `.init`, `.aroundTool`, `.loop`) with progressive `skills`, progressive
+// `promptParts` (auto-matched on "table" and pulled on demand via
+// `loadPromptPart`), and zero-IO static inspection (`inspectAgent`, ADR 0053).
 
 /** Read-only: what the definition imports. */
-export const DEFINITION_IMPORTS = `import { defineAgent } from "@xandreed/sdk"
+export const DEFINITION_IMPORTS = `import { agent, definePromptPart, inspectAgent, promptParts, reactLoop } from "@xandreed/sdk"
+import { Chat } from "./chat.ts"
 import { skillSet } from "./skills.ts"`
 
 /** Everything before the editable part. */
 export const DEFINITION_HEADER = `${DEFINITION_IMPORTS}\n\n`
 
-/** What the learner edits: the pure capability definition. */
-export const DEFAULT_DEFINITION = `// What the agent has: its name, and its progressive skills and tools.
-// Pure capability data: no prompt text and no loop limits live here.
-export const assistant = defineAgent({
-  name: "assistant",
-  skills: skillSet,
-})`
+/** What the learner edits: the pure Tier 1 agent specification. */
+export const DEFAULT_DEFINITION = `// Progressive prompt sections: matching parts auto-load at the tail from (history, request),
+// while unloaded parts show a 1-line index and can be pulled mid-turn via loadPromptPart.
+const styleParts = promptParts(
+  definePromptPart({
+    id: "table-layout",
+    summary: "Column guidelines when displaying tables with show.",
+    instructions: "Use clear, short headers when presenting a table.",
+    match: ({ request }) => /\\btable\\b/i.test(request),
+  }),
+  definePromptPart({
+    id: "concise-bullets",
+    summary: "Bullet-point rules for multi-part summaries.",
+    instructions: "Group multi-part summaries into short bullet points.",
+  }),
+)
+
+export const system =
+  "You are a helpful assistant. Use a tool when it helps, then answer in one short sentence."
+
+export const MAX_STEPS = 5
+
+// Tier 1: pure Free-Algebra agent specification — zero coupling to storage, LLM client or backend.
+export const assistant = agent("assistant")
+  .init({
+    skills: skillSet,
+    prompts: { system, parts: styleParts },
+  })
+  .aroundTool(
+    function* (call, next, ctx) {
+      yield* ctx.port(Chat, (chat) => chat.status(\`tool: \${call.name}\`))
+      return yield* next()
+    },
+    { label: "status-banner" },
+  )
+  .loop(
+    reactLoop({
+      maxSteps: MAX_STEPS,
+      stepCapNote: "Summarize what ran so far in one short sentence.",
+    }),
+  )
+
+// Zero-IO static inspection: topology, step bounds, tools, skills, prompt parts and interceptors.
+export const profile = inspectAgent(assistant)`
 
 /** The whole file as the learner reads it. */
 export const definitionDocumentOf = (definition: string): string => `${DEFINITION_HEADER}${definition}\n`

@@ -3230,111 +3230,101 @@ kept under the nearest span kept, and redacts or drops attributes as they are
 set. LangSmith takes the same export at its OTLP endpoint; ADR 0030 shows the
 options.
 
-## Portable agent definitions and swappable engines
+## Disconnected Free-Algebra agent specifications and swappable step backends
 
 Writing your own `Effect.gen` loop over `modelAnswer` and `callTool` gives a
-host full control over every step. When you want to compose multi-turn
-workflows as an inspectable syntax tree — or compare Efferent's kernel stack
-head-to-head against a custom loop or another framework inside
-`@xandreed/evals` without rewriting a single tool, skill, approval, UI view
-(`showView`), workspace layer, or `aroundTools` wrapper — separate **what the
-agent has** (`defineAgent` → `AgentDefinition`), **what the workflow does**
-(`AgentPlan` → `PlanAst` + `inspectPlan` + `runPlan`), and **what runs a turn**
-(`AgentEngine`,
-[ADR 0053](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)):
+host full control over every step. When you want to define an agent's tools,
+prompts, interceptors, and loop topology as pure inspectable data — or compare
+Efferent's kernel stack head-to-head against a checkpointed workflow backend, a
+simulator, or another framework inside `@xandreed/evals` without rewriting a
+single tool, skill, approval, UI view (`showView`), or workspace layer —
+separate **Tier 1 (what the agent specifies: `agent` + `defineTool` → `AgentSpec`)**,
+**Tier 2 (Effect 4.0.7's middle runtime: `interpretAgent`)**, and **Tier 3
+(what executes each step: `StepBackend`,
+[ADR 0053](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md))**:
 
-- `defineAgent({ name?, tools | skills })` returns a pure, capability-only
-  `AgentDefinition<Tools>` value with zero prompt text, zero loop bounds, and no
-  runtime dependency planner, keeping `OwnTools` and `ToolNeeds` checked at
-  compile time.
-- `kernelEngine({ system?, promptParts?, maxSteps?, stepCapNote? })` configures
-  the loop as a `Layer<AgentEngine, never, Sessions | Memory | LanguageModel>`
-  module: the base `system` prompt stays byte-stable across turns for prompt
-  caching, while `promptParts(definePromptPart({ id, summary, instructions, match? }), …)`
-  auto-loads partial prompts matching `(history, request)` at the prompt tail
-  and offers `loadPromptPart` so the model can pull deeper prompt sections
-  mid-turn on demand.
-- `engineFromStepDriver(driver, loopOptions)` and `promiseStepEngine(fn, loopOptions)`
-  factor the eight-law turn coalgebra away from the single primitive model-step
-  morphism (`generateStep`): external frameworks supply ~12 lines while
-  inheriting session continuity, progressive `skills`, progressive
-  `promptParts`, `CurrentTurn` UI views, `approve` grants, `aroundTools`, and
-  `stepCapNote` courtesy summaries automatically (`bridgeAgent` and
-  `promiseToolsOf` remain available as low-level primitives).
+- `defineTool(name, { description, parameters?, success, failure?, sentWhole?, execute: function* (params, ctx) })`
+  defines a portable Freer tool that yields typed port calls (`ctx.port`,
+  `ctx.portResult`, `ctx.approve`, `ctx.emitView`, `ctx.publishProgress`) and
+  returns expected failures as data (`ctx.fail`, `ctx.fromResult`) with zero
+  `throw`, zero `try/catch`, and zero `async/await`; `freerToolkit(...tools)`
+  lifts `defineTool` definitions into `{ toolkit, handlers }` for `skills(...)`
+  and `defineSkill`.
 - `agent(name).init(...).on(...).aroundPrompt(...).aroundInfer(...).aroundTool(...).loop(...)`
-  and `defineTool(name, { ..., execute: function* (params, ctx) })` reify tools,
-  immutable turn-state setup, passive co-algebraic `.on()` observers, outside-in
-  value-based `.around*()` Kleisli interceptors (`ctx.refuse(...)`), and the
-  turn loop itself (`reactLoop`, `parallelReadsSequentialWrites`,
-  `stateGraphLoop`, or `customLoop(function* (step))`) as a disconnected Free
-  Step Algebra (`inspectAgent(spec)`), folded by Effect 4.0.7's middle runtime
-  (`interpretAgent`) over any `Layer<StepBackend>`: `nativeStepBackend`,
-  `durableReplayStepBackend` (`StepCheckpointStore`, `inMemoryStepCheckpoints`),
-  `foreignStepBackend` / `promiseForeignStepBackend`, or `simulatorStepBackend`
-  / `simulateAgent` (`forkAtStep`), all held to `stepBackendConformance`.
-- `AgentPlan<A, R>` (`planPure`, `planTurn`, `planSpecTurn`, `planMap`, `planChain`, `planPipe`,
-  `planSequence`, `planAll`, `planZip`, `planWithBudget`, `planIsolated`,
-  `planAround`) pairs a reified `PlanAst` syntax tree folded statically with
-  zero IO via `inspectPlan(plan)` with polymorphic Effect interpretation via
-  `runPlan(plan)`.
-- `runTool`, `runningTurn`, and `memoryTurn` let any custom or foreign engine
-  execute `CurrentTurn`-dependent tools (`showView`, `approve`, `ReadResult`,
-  `fileTools`, `factTools`) outside `Sessions.open` with identical argument
-  validation, failure capture, and `tool.call` spans. Every `AgentEngine`
-  implementation is held to `agentEngineConformance`.
+  reifies tools/skills, progressive `promptParts(definePromptPart({ id, summary, instructions, match? }), …)`
+  (auto-loading partial prompts matching `(history, request)` at the tail while
+  offering `loadPromptPart` mid-turn so the base `system` prefix stays
+  byte-stable), immutable turn-state `setup`, passive co-algebraic `.on()`
+  observers, outside-in value-based `.around*()` Kleisli interceptors
+  (`ctx.refuse(...)`), and the turn topology (`reactLoop`,
+  `parallelReadsSequentialWrites`, `stateGraphLoop`, or
+  `customLoop(function* (step))`) over the 10-opcode Free Step Algebra,
+  statically inspectable with zero IO via `inspectAgent(spec)`.
+- `interpretAgent(spec, input)` folds any `AgentSpec` over `Layer<StepBackend>`:
+  `nativeStepBackend` (and `plannedStepBackend` / `streamStepBackend` for
+  `ExecutionPlan` stream retries), `durableReplayStepBackend`
+  (`StepCheckpointStore`, `inMemoryStepCheckpoints`), `foreignStepBackend` /
+  `promiseForeignStepBackend`, or `simulatorStepBackend` / `simulateAgent`
+  (`forkAtStep`), all held to `stepBackendConformance`.
+- `runTool`, `runningTurn`, and `memoryTurn` execute `CurrentTurn`-dependent
+  tools (`showView`, `approve`, `ReadResult`, `fileTools`, `factTools`) outside
+  `Sessions.open` with identical argument validation, failure capture, and
+  `tool.call` spans.
 
 ```ts
 import { Effect, Layer, Schema } from "effect"
-import { Tool, Toolkit } from "effect/ai"
 import { kernel, modelSpendMemory } from "@xandreed/core"
-import { defineAgent, flatMemory, inProcessJournal, inspectPlan, kernelEngine, planTurn, planWithBudget, promiseStepEngine, runPlan, sessions } from "@xandreed/sdk"
+import { agent, defineTool, flatMemory, inProcessJournal, inspectAgent, interpretAgent, nativeStepBackend, promiseForeignStepBackend, reactLoop, sessions } from "@xandreed/sdk"
 
-const Double = Tool.make("double", {
+const double = defineTool("double", {
   description: "Double a number.",
   parameters: Schema.Struct({ n: Schema.Number }),
   success: Schema.Number,
-})
-const mathTools = Toolkit.make(Double)
-const mathHandlers = mathTools.toLayer({ double: ({ n }) => Effect.succeed(n * 2) })
-
-// Pure capability definition: typed tools or skills only — zero prompt text and zero loop bounds.
-const tutor = defineAgent({
-  name: "math-tutor",
-  tools: mathTools,
+  execute: function* ({ n }) {
+    return n * 2
+  },
 })
 
-// Reified Free Workflow Algebra (`AgentPlan`): statically inspectable with zero IO before any engine runs.
-const workflow = planWithBudget(0.05, planTurn(tutor, { message: "Double 21." }, { maxSteps: 4 }))
-const profile = inspectPlan(workflow)
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + function* generators, statically inspectable with zero IO.
+const tutor = agent("math-tutor")
+  .init({
+    tools: [double],
+    prompts: { system: "Answer concisely using your tools." },
+    setup: function* () {
+      return { allowedMax: 100 }
+    },
+  })
+  .aroundTool("double", function* (call, next, ctx) {
+    const { allowedMax } = yield* ctx.state.get
+    if (call.params.n > allowedMax) return ctx.refuse(`Pick a number up to ${allowedMax}.`)
+    return yield* next()
+  }, { label: "bound-input" })
+  .loop(reactLoop({ maxSteps: 4 }))
 
-// 1. Interpret on Efferent's stock kernelEngine loop module:
-const loopOptions = {
-  system: "Answer concisely using your tools.",
-  maxSteps: 4,
-}
-const onKernel = yield* runPlan(workflow).pipe(
-  Effect.provide(Layer.mergeAll(
-    kernelEngine(loopOptions).pipe(
+const profile = inspectAgent(tutor)
+
+// 1. Fold on Efferent's native kernel StepBackend (Sessions + Memory + LanguageModel):
+const onNative = yield* interpretAgent(tutor, { message: "Double 21." }).pipe(
+  Effect.provide(
+    nativeStepBackend.pipe(
       Layer.provide(Layer.mergeAll(flatMemory, model)),
       Layer.provide(sessions()),
       Layer.provide(inProcessJournal()),
       Layer.provide(kernel()),
     ),
-    mathHandlers,
-    modelSpendMemory,
-  )),
+  ),
 )
 
-// 2. Or supply one ~10-line Promise step functor (`promiseStepEngine`) and fold the exact same AgentPlan:
+// 2. Or supply one ~10-line Promise StepBackend (`promiseForeignStepBackend`) and fold the exact same AgentSpec:
 let step = 0
-const foreignLoop = promiseStepEngine(async (req) => {
+const foreignBackend = promiseForeignStepBackend(async (req) => {
   step += 1
   return step === 1 && req.toolsCallable
     ? { text: "", toolCalls: [{ id: "c1", name: "double", params: { n: 21 } }] }
     : { text: "It is 42." }
-}, loopOptions)
-const onForeign = yield* runPlan(workflow).pipe(
-  Effect.provide(Layer.mergeAll(foreignLoop, mathHandlers, modelSpendMemory)),
+})
+const onForeign = yield* interpretAgent(tutor, { message: "Double 21." }).pipe(
+  Effect.provide(Layer.merge(foreignBackend, modelSpendMemory)),
 )
 ```
 
@@ -3411,8 +3401,7 @@ fail on a careless plugin written for it.
 | `MediaStore` | `mediaStoreConformance`, at the store's own `maxBytes`; `withMedia` passes `memoryWrapperConformance` | |
 | `Feed` | `feedConformance`, over a feed and the sessions that write to its store | |
 | `ModelSpend` | `modelSpendConformance` (`scopedModelSpend` and `withSpendCap` layer child sub-budgets over any parent ledger) | |
-| `AgentEngine` | `agentEngineConformance`, eight checks (`direct-answer`, `tool-loop`, `tool-failure-recovers`, `current-turn`, `progressive-skills`, `progressive-prompts`, `step-cap`, `multi-turn`) passed by `kernelEngine(options)`, `engineFromStepBackend(options)`, `engineFromStepDriver(driver, options)`, `promiseStepEngine(fn, options)`, and foreign engines over `bridgeAgent`; `promptParts(...).withMemory` passes `memoryWrapperConformance` | |
-| `StepBackend` | `stepBackendConformance`, seven checks (`direct-answer`, `kleisli-outside-in`, `parallel-pair-order`, `view-orthogonality`, `progressive-prompts`, `step-cap-courtesy`, `multi-turn`) passed by `nativeStepBackend`, `durableReplayStepBackend`, `promiseForeignStepBackend`, and `simulatorStepBackend` | |
+| `StepBackend` | `stepBackendConformance`, seven checks (`direct-answer`, `kleisli-outside-in`, `parallel-pair-order`, `view-orthogonality`, `progressive-prompts`, `step-cap-courtesy`, `multi-turn`) passed by `nativeStepBackend`, `plannedStepBackend`, `streamStepBackend`, `durableReplayStepBackend`, `promiseForeignStepBackend`, and `simulatorStepBackend`; `promptParts(...).withMemory` passes `memoryWrapperConformance` | |
 | `StepCheckpointStore` | `stepCheckpointStoreConformance`, four checks (`empty-run`, `roundtrip-receipts`, `run-isolation`, `clear-run`) passed by `inMemoryStepCheckpoints` | |
 | `Tasks` | none | one plugin, `tasks(run)`, held by its own tests; a kit comes with a second |
 | `TaskReports` | none | the host's sink, one call that puts a report in its queue: the tests hold the plugin's side (a delivery that waits keeps its task's slot) |

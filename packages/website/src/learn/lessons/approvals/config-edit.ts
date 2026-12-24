@@ -21,25 +21,25 @@ export const NOBODY_LINE = "  // No approval is given here: a tool that asks has
 /** agent.ts whose main provides no approval: the page runs it, and TypeScript would refuse it. */
 export const noApproval = swap(APPROVAL_LINE, NOBODY_LINE)
 
-/** The base's line that runs a call. */
-const RUN_CALL = "          yield* callTool(toolkit, call, session)\n"
+/** The base's line that seals the agent's loop. */
+const LOOP_LINE = "  .loop(reactLoop({ maxSteps: MAX_STEPS }))\n"
 
-/** The same step, asked for first: the loop asks before every call, and stores a refusal as the call's result. */
-export const ASK_THEN_RUN = `          // The loop asks before every call, whatever the tool. A refusal is stored as the call's
-          // result: a call with no result is not sent again, so the model would never read the no.
-          yield* approveIn(session, {
-            action: \`tool.\${call.name}\`,
-            detail: \`Call \${call.name} with \${JSON.stringify(call.params)}.\`,
-          }).pipe(
-            Effect.matchEffect({
-              onFailure: (refusal) => session.append(toolResult(call, refusal, true)),
-              onSuccess: () => callTool(toolkit, call, session),
-            }),
-          )
+/** An interceptor around every tool call: ask first, and return a refusal as the call's result on a no. */
+export const ASK_THEN_RUN = `  // Ask before every call, whatever the tool. A refusal is stored as the call's result: a call
+  // with no result is not sent again, so the model would never read the no.
+  .aroundTool(function* (call, next, ctx) {
+    const decision = yield* ctx.approve({
+      action: \`tool.\${call.name}\`,
+      detail: \`Call \${call.name} with \${JSON.stringify(call.params)}.\`,
+    })
+    if (decision._tag === "Refused") return ctx.refuse(decision.message)
+    return yield* next()
+  })
 `
 
-/** agent.ts whose loop asks before it runs any call: `forget` is then asked for twice, by the loop and by the tool. */
-export const askInLoop = swap(RUN_CALL, ASK_THEN_RUN)
+/** agent.ts whose agent asks before it runs any call: `forget` is then asked for twice, by `aroundTool` and by the tool. */
+export const askInLoop = (source: string): Option.Option<string> =>
+  source.includes(ASK_THEN_RUN) ? Option.none() : swap(LOOP_LINE, `${ASK_THEN_RUN}${LOOP_LINE}`)(source)
 
 /** tools.ts whose `forget` no longer asks: the notes are deleted on the model's word. */
 export const noAsk = swap(ASK, "")

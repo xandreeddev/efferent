@@ -1,11 +1,11 @@
 import { Effect, Layer, Option, Predicate, Ref } from "effect"
 import type { Scope } from "effect"
 import type { Prompt } from "effect/ai"
-import { assistantMessage, SessionId, userMessage } from "@xandreed/core"
-import type { StoredDraft, StoredEvent } from "@xandreed/core"
-import type { DriverStepReply, DriverStepRequest } from "../../contracts/engine/agent-plan.entity.js"
+import { assistantMessage, SessionId, Sessions, userMessage } from "@xandreed/core"
+import type { OpenSession, StoredDraft, StoredEvent } from "@xandreed/core"
 import { AgentEngineError } from "../../contracts/engine/engine.entity.js"
-import type { PromptTicket, StepToolOutcome } from "../../contracts/engine/step-algebra.entity.js"
+import type { DriverStepReply, DriverStepRequest } from "../../contracts/engine/engine.entity.js"
+import type { DrainedSteer, PromptTicket, StepToolOutcome } from "../../contracts/engine/step-algebra.entity.js"
 import type {
   BackendExecuteToolsInput,
   BackendInferInput,
@@ -16,8 +16,26 @@ import type {
 import { StepBackend } from "../../contracts/engine/step-backend.port.js"
 import { attachMedia } from "../../contracts/media/media.entity.functions.js"
 import { paired, promptMessage } from "../../contracts/memory/memory.entity.functions.js"
-import { memoryTurn } from "../../contracts/turn/running-turn.entity.functions.js"
-import type { PromiseBridgedTool } from "./kernel-engine.adapter.js"
+import { Memory } from "../../contracts/memory/memory.port.js"
+import { takeSteers } from "../../contracts/queue/queue.usecase.js"
+import { memoryTurn, runningTurn } from "../../contracts/turn/running-turn.entity.functions.js"
+import type { ToolExecution } from "../../contracts/turn/tool-call.entity.functions.js"
+
+/**
+ * One JSON-Schema tool handed to a Promise-based foreign runtime (`promiseForeignStepBackend`), exposing an `async`
+ * `execute` function with optional `AbortSignal` propagation.
+ *
+ * @public
+ */
+export interface PromiseBridgedTool {
+  readonly name: string
+  readonly description: string
+  readonly parameters: unknown
+  readonly execute: (
+    params: unknown,
+    options?: { readonly toolCallId?: string; readonly signal?: AbortSignal },
+  ) => Promise<ToolExecution>
+}
 
 const mapForeignStepError = (cause: unknown): AgentEngineError =>
   Predicate.isTagged(cause, "AgentEngineError")
@@ -69,8 +87,31 @@ export interface ForeignStepBackendDriver {
   ) => Effect.Effect<DriverStepReply, AgentEngineError>
 }
 
+const mapForeignSessionError = (cause: unknown): AgentEngineError =>
+  new AgentEngineError({
+    reason: "SessionFailed",
+    message:
+      Predicate.hasProperty(cause, "message") && Predicate.isString(cause.message) && cause.message.length > 0
+        ? cause.message
+        : "foreign session write failed",
+    cause,
+  })
+
+const mapForeignMemoryError = (cause: unknown): AgentEngineError =>
+  new AgentEngineError({
+    reason: "MemoryFailed",
+    message:
+      Predicate.hasProperty(cause, "message") && Predicate.isString(cause.message) && cause.message.length > 0
+        ? cause.message
+        : "foreign memory context projection failed",
+    cause,
+  })
+
 /**
  * Adapter C (`ADR 0053`): pluggable foreign-runtime `StepBackend` (`Layer<StepBackend>`).
+ * When `Sessions` (and optionally `Memory`) are provided to or present around the turn, writes directly to the shared
+ * `Sessions` journal so hosts can swap `nativeStepBackend` and `foreignStepBackend` mid-conversation without losing
+ * state; when no `Sessions` store is present, maintains an isolated in-memory `memoryTurn` store per session id.
  *
  * @public
  */
@@ -80,6 +121,8 @@ export const foreignStepBackend = (
   Layer.effect(
     StepBackend,
     Effect.gen(function* () {
+      const layerSessions = yield* Effect.serviceOption(Sessions)
+      const layerMemory = yield* Effect.serviceOption(Memory)
       const sessionsRef = yield* Ref.make<ReadonlyMap<string, ReadonlyArray<StoredEvent>>>(new Map())
       const counterRef = yield* Ref.make(0)
 
@@ -87,6 +130,142 @@ export const foreignStepBackend = (
         openTurn: Effect.fn("step_backend.foreign.open")(function* (
           init: StepBackendTurnInit,
         ): Effect.fn.Return<StepBackendTurn, AgentEngineError, Scope.Scope> {
+          const callSessions = yield* Effect.serviceOption(Sessions)
+          const callMemory = yield* Effect.serviceOption(Memory)
+          const activeSessions = Option.orElse(callSessions, () => layerSessions)
+          const activeMemory = Option.orElse(callMemory, () => layerMemory)
+
+          if (Option.isSome(activeSessions)) {
+            const allSessions = activeSessions.value
+            const preOpened = init.openSession ?? Option.none<OpenSession>()
+            const open: OpenSession = Option.isSome(preOpened)
+              ? preOpened.value
+              : yield* Effect.gen(function* () {
+                const id = Option.isSome(init.session)
+                  ? init.session.value
+                  : yield* Effect.mapError(allSessions.create({ owner: init.owner }), mapForeignSessionError)
+                return yield* Effect.mapError(allSessions.open(id), mapForeignSessionError)
+              })
+            const sessionId = open.id
+
+            const firstDraft = Option.isSome(init.initialDraft ?? Option.none())
+              ? Option.getOrThrow(init.initialDraft ?? Option.none())
+              : userMessage(init.message)
+            const storedUser = yield* Effect.mapError(open.append(firstDraft), mapForeignSessionError)
+            if (init.attachments.length > 0) {
+              yield* Effect.mapError(
+                open.append(attachMedia(init.attachments, { forSeq: storedUser.seq })),
+                mapForeignSessionError,
+              )
+            }
+            for (const extra of init.extraMessages ?? []) {
+              yield* Effect.mapError(open.append(userMessage(extra)), mapForeignSessionError)
+            }
+
+            const readRecords = Effect.mapError(open.journal, mapForeignSessionError)
+            const appendRecord = (draft: StoredDraft) => Effect.mapError(open.append(draft), mapForeignSessionError)
+
+            const inferStep = Effect.fn("step_backend.foreign.infer")(function* (
+              input: BackendInferInput,
+            ): Effect.fn.Return<BackendInferOutput, AgentEngineError> {
+              const records = yield* readRecords
+              const combinedTail = input.prompt.tailNotes.length > 0
+                ? Option.some(input.prompt.tailNotes.join("\n\n"))
+                : Option.none<string>()
+
+              const reply = yield* driver.generateStep({
+                prompt: input.prompt,
+                system: input.prompt.system,
+                records,
+                tailNote: combinedTail,
+                tools: input.bridgedTools,
+                toolsCallable: input.toolChoice !== "none",
+                onText: input.onText,
+                onReasoning: input.onReasoning,
+                onToolStart: input.onToolStart,
+                onToolParams: input.onToolParams,
+              })
+
+              const calls = reply.toolCalls ?? []
+              const usage = Option.fromNullishOr(reply.usage)
+              yield* appendRecord(
+                assistantMessage(reply.text, {
+                  toolCalls: calls,
+                  ...(Option.isSome(usage) ? { usage: usage.value } : {}),
+                }),
+              )
+
+              return {
+                text: reply.text,
+                calls,
+                usage,
+              }
+            })
+
+            const executeToolsStep = Effect.fn("step_backend.foreign.execute_tools")(function* ({
+              calls,
+              concurrency,
+              executeOne,
+            }: BackendExecuteToolsInput): Effect.fn.Return<ReadonlyArray<StepToolOutcome>, AgentEngineError> {
+              const executed = yield* Effect.forEach(calls, executeOne, { concurrency })
+              yield* Effect.forEach(
+                executed,
+                (entry) => appendRecord(entry.draft),
+                { concurrency: 1, discard: true },
+              )
+              return executed.map((entry) => entry.outcome)
+            })
+
+            const drainSteersStep = Effect.fn("step_backend.foreign.drain_steers")(function* (): Effect.fn.Return<
+              ReadonlyArray<DrainedSteer>,
+              AgentEngineError
+            > {
+              const waiting = yield* Effect.mapError(takeSteers(open), mapForeignSessionError)
+              return waiting.map(
+                (item): DrainedSteer => ({
+                  queueId: item.id,
+                  text: item.input.text,
+                  seq: item.seq,
+                }),
+              )
+            })
+
+            const prepareSubturnSession = Effect.fn("step_backend.foreign.subturn_session")(function* ({
+              mode,
+              owner,
+            }: {
+              readonly mode: "child" | "branch"
+              readonly owner: string
+            }): Effect.fn.Return<Option.Option<SessionId>, AgentEngineError> {
+              if (mode === "child") {
+                const childId = yield* Effect.mapError(
+                  allSessions.create({ owner, parent: sessionId }),
+                  mapForeignSessionError,
+                )
+                return Option.some(childId)
+              }
+              const forkedId = yield* Effect.mapError(allSessions.fork(sessionId), mapForeignSessionError)
+              return Option.some(forkedId)
+            })
+
+            return {
+              sessionId: Option.some(sessionId),
+              runningTurn: runningTurn(open),
+              closed: Option.some(open.closed),
+              providerChargesSpend: false,
+              records: readRecords,
+              append: appendRecord,
+              contextMessages: Option.match(activeMemory, {
+                onNone: () => Effect.map(readRecords, contextMessagesFromRecords),
+                onSome: (mem) => Effect.mapError(mem.context(open), mapForeignMemoryError),
+              }),
+              inferStep,
+              executeToolsStep,
+              drainSteersStep,
+              prepareSubturnSession,
+            }
+          }
+
           const minted = yield* Ref.updateAndGet(counterRef, (n) => n + 1)
           const sessionId = Option.getOrElse(init.session, () => SessionId.make(`foreign-session-${minted}`))
           const priorMap = yield* Ref.get(sessionsRef)
@@ -102,9 +281,15 @@ export const foreignStepBackend = (
                   return next
                 })))
 
-          const storedUser = yield* syncRecords(buf.append(userMessage(init.message)))
+          const firstDraft = Option.isSome(init.initialDraft ?? Option.none())
+            ? Option.getOrThrow(init.initialDraft ?? Option.none())
+            : userMessage(init.message)
+          const storedUser = yield* syncRecords(buf.append(firstDraft))
           if (init.attachments.length > 0) {
             yield* syncRecords(buf.append(attachMedia(init.attachments, { forSeq: storedUser.seq })))
+          }
+          for (const extra of init.extraMessages ?? []) {
+            yield* syncRecords(buf.append(userMessage(extra)))
           }
 
           const inferStep = Effect.fn("step_backend.foreign.infer")(function* (

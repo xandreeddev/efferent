@@ -9,7 +9,7 @@ import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { SqlClient } from "effect/sql"
 import { PgClient } from "@effect/sql-pg"
 import { assistantMessage, Core, inspectionOf, isSessionBusy, JournalStorage, journalStorageConformance, kernel, ModelSpend, modelSpendMemory, scopedModelSpend, sessionRefusalReasonOf, Sessions, sessionsConformance, userMessage, withSpendCap } from "@xandreed/core"
-import { afterOf, agent, AgentEngine, agentEngineConformance, appendUserMedia, composeSystemPrompt, Curator, curatorConformance, defineAgent, definePromptPart, defineTool, Feed, FeedEvent, feed, feedConformance, inMemoryStepCheckpoints, inspectAgent, inspectPlan, isSpendRefusal as sdkIsSpendRefusal, kernelEngine, modelCurator, planTurn, planWithBudget, promiseForeignStepBackend, promiseStepEngine, promptParts, reactLoop, resetSourcesOf, runPlan, serveSse, simulateAgent, StepBackend, stepBackendConformance, StepCheckpointStore, stepCheckpointStoreConformance, withMedia } from "@xandreed/sdk"
+import { afterOf, agent, appendUserMedia, composeSystemPrompt, Curator, curatorConformance, definePromptPart, defineTool, Feed, FeedEvent, feed, feedConformance, freerToolkit, inMemoryStepCheckpoints, inspectAgent, interpretAgent, isSpendRefusal as sdkIsSpendRefusal, modelCurator, nativeStepBackend, promiseForeignStepBackend, promptParts, reactLoop, resetSourcesOf, serveSse, simulateAgent, StepBackend, stepBackendConformance, StepCheckpointStore, stepCheckpointStoreConformance, withMedia } from "@xandreed/sdk"
 import { sseNodePeer } from "@xandreed/sdk/node"
 import { aroundTools, callTool, childrenPageOf, COST_ATTRIBUTE, COST_BASIS_ATTRIBUTE, Embedder, embedderConformance, Files, inMemoryMedia, MediaStore, mediaStoreConformance, filesConformance, filesSearch, flatMemory, flatMemoryWith, Inbox, inbox, inMemoryFiles, inMemoryVectors, inProcessJournal, knowledgeSession, Memory, memoryConformance, modelAnswer, ownedKnowledgeSession, OwnerId, recallKnowledgeByMeaning, recallOwnedKnowledgeByMeaning, recordedEmbedder, recoverTurns, scriptedModel, Search, searchConformance, sessions, Shell, shellConformance, VectorStore, vectorStoreConformance, webStorageJournal, Summarizer, summaryMemory } from "@xandreed/sdk"
 import { erasableInProcessJournal, inMemoryPassages, inMemoryVectorSpaces, JournalErasure, journalErasureConformance, PassageStore, passageStoreConformance, SessionIndex, sessionIndexConformance, VectorSpaces, vectorSpacesConformance } from "@xandreed/sdk"
@@ -648,14 +648,19 @@ const mediaPrompt = await Effect.runPromise(Effect.scoped(Effect.gen(function* (
 ))))
 assert.equal(mediaPrompt.length, 1)
 
-const engineKit = await run(agentEngineConformance({
-  open: (script, kitLoopOptions) => Effect.gen(function* () {
+const sampleParts = promptParts(definePromptPart({ id: "sample", summary: "Sample part.", instructions: "Follow sample." }))
+assert.ok(Option.isSome(composeSystemPrompt({ system: "Hello", promptCatalogue: Option.some(sampleParts.catalogue) })))
+
+const nativeStepKit = await run(stepBackendConformance({
+  open: (script) => Effect.gen(function* () {
     const observedRows = []
+    let cursor = 0
     const model = yield* LanguageModel.make({
       generateText: () => Effect.die("stream only"),
       streamText: (opts) => Stream.suspend(() => {
-        const idx = Math.min(observedRows.length, Math.max(0, script.length - 1))
-        const step = script[idx] ?? {}
+        const idx = cursor
+        cursor += 1
+        const step = script[idx] ?? { pieces: [""] }
         const toolsCallable = opts.toolChoice !== "none"
         observedRows.push({
           offeredTools: opts.tools.map((t) => t.name),
@@ -667,81 +672,51 @@ const engineKit = await run(agentEngineConformance({
           { type: "text-start", id: "t" },
           ...(step.pieces ?? []).map((delta) => ({ type: "text-delta", id: "t", delta })),
           { type: "text-end", id: "t" },
-          ...calls.map((c, i) => ({ type: "tool-call", id: `c-${observedRows.length}-${i}`, name: c.name, params: c.params })),
+          ...calls.map((c, i) => ({ type: "tool-call", id: `c-${idx}-${i}`, name: c.name, params: c.params })),
           { type: "finish", reason: calls.length > 0 ? "tool-calls" : "stop", usage: { inputTokens: { total: 5, uncached: 5, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 2, text: 2, reasoning: 0 } } },
         ])
       }),
     })
-    const engine = yield* built(
-      AgentEngine,
-      kernelEngine(kitLoopOptions),
+    const backend = yield* built(
+      StepBackend,
+      nativeStepBackend,
       Layer.mergeAll(flatMemory, Layer.succeed(LanguageModel.LanguageModel, model)).pipe(
         Layer.provideMerge(sessions()),
         Layer.provideMerge(inProcessJournal()),
         Layer.provideMerge(kernel()),
       ),
     )
-    return { engine, observed: Effect.sync(() => [...observedRows]) }
+    return { backend, observed: Effect.sync(() => [...observedRows]) }
   }),
 }))
-assert.deepEqual(engineKit.failed, [], "agentEngineConformance failed on kernelEngine")
-assert.equal(engineKit.checks, 8)
-ran.agentEngine = engineKit
-const promiseEngineKit = await run(agentEngineConformance({
-  open: (script, kitLoopOptions) => Effect.gen(function* () {
-    const observedRows = []
-    const engine = yield* built(
-      AgentEngine,
-      promiseStepEngine(async (req) => {
-        const idx = Math.min(observedRows.length, Math.max(0, script.length - 1))
-        const step = script[idx] ?? {}
-        const promptLines = [
-          ...(req.system === undefined ? [] : [`system: ${req.system}`]),
-          ...req.records.map((e) => `${e.name}: ${JSON.stringify(e.message ?? e.data)}`),
-          ...(req.tailNote === undefined ? [] : [`user: ${req.tailNote}`]),
-        ]
-        observedRows.push({
-          offeredTools: req.tools.map((t) => t.name),
-          promptText: promptLines.join("\n"),
-          toolsCallable: req.toolsCallable,
-        })
-        const calls = req.toolsCallable ? (step.calls ?? []) : []
-        const text = (step.pieces ?? []).join("")
-        if (req.onText !== undefined) {
-          for (const piece of step.pieces ?? []) await req.onText(piece)
-        }
-        return {
-          text,
-          toolCalls: calls.map((c, i) => ({ id: `p-${observedRows.length}-${i}`, name: c.name, params: c.params })),
-          usage: { inputTokens: 5, outputTokens: 2 },
-        }
-      }, kitLoopOptions),
-      Layer.empty,
-    )
-    return { engine, observed: Effect.sync(() => [...observedRows]) }
+assert.deepEqual(nativeStepKit.failed, [], "stepBackendConformance failed on nativeStepBackend")
+assert.equal(nativeStepKit.checks, 7)
+ran.nativeStepBackend = nativeStepKit
+
+const freerBundle = freerToolkit(
+  defineTool("consumerAdd", {
+    description: "Add two numbers.",
+    parameters: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
+    success: Schema.Number,
+    execute: function* ({ a, b }) {
+      return a + b
+    },
   }),
-}))
-assert.deepEqual(promiseEngineKit.failed, [], "agentEngineConformance failed on promiseStepEngine")
-assert.equal(promiseEngineKit.checks, 8)
-ran.promiseStepEngine = promiseEngineKit
-const sampleParts = promptParts(definePromptPart({ id: "sample", summary: "Sample part.", instructions: "Follow sample." }))
-assert.ok(Option.isSome(composeSystemPrompt({ system: "Hello", promptCatalogue: Option.some(sampleParts.catalogue) })))
-const consumerAgent = defineAgent({ name: "consumer-adder", tools })
-const consumerPlan = planWithBudget(0.05, planTurn(consumerAgent, { message: "Add 2 and 3." }, { promptParts: sampleParts, maxSteps: 3 }))
-const consumerProfile = inspectPlan(consumerPlan)
-assert.equal(consumerProfile.turnCount, 1)
-assert.equal(Option.getOrNull(consumerProfile.maxStepsBound), 3)
-assert.equal(Option.getOrNull(consumerProfile.rootBudgetUsd), 0.05)
-const consumerPlanResult = await Effect.runPromise(
-  runPlan(consumerPlan).pipe(
-    Effect.provide(Layer.mergeAll(
-      promiseStepEngine(async () => ({ text: "5" }), { maxSteps: 3 }),
-      toolsLive,
-      modelSpendMemory,
-    )),
+)
+const consumerBundleSpec = agent("consumer-bundle")
+  .init({ toolkit: freerBundle.toolkit, prompts: { system: "Add." } })
+  .loop(reactLoop({ maxSteps: 3 }))
+const consumerBundleOut = await Effect.runPromise(
+  interpretAgent(consumerBundleSpec, { message: "Add 2 and 3." }).pipe(
+    Effect.provide(
+      Layer.merge(
+        freerBundle.handlers,
+        promiseForeignStepBackend(async () => ({ text: "5" })),
+      ),
+    ),
   ),
 )
-assert.equal(consumerPlanResult.text, "5")
+assert.equal(consumerBundleOut.text, "5")
 
 const checkpointKit = await run(stepCheckpointStoreConformance({
   open: built(StepCheckpointStore, inMemoryStepCheckpoints(), Layer.empty),

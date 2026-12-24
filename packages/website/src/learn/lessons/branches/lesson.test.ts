@@ -541,7 +541,7 @@ describe("lesson 15 on the page (the kernel, Echo)", () => {
   test("every experiment finds its line in the starter code", () => {
     expect(Object.keys(branches.experiments)).toEqual(["latest", "open-turn", "slow-calculator", "resume-ignores"])
     // The slow calculator takes four seconds, as its text says.
-    expect(Option.getOrThrow(branches.experiments["slow-calculator"]!.apply(SOURCES.tools ?? ""))).toContain('.pipe(Effect.delay("4 seconds"))')
+    expect(Option.getOrThrow(branches.experiments["slow-calculator"]!.apply(SOURCES.tools ?? ""))).toContain('yield* ctx.effect(Effect.sleep("4 seconds"))')
     for (const [id, experiment] of Object.entries(branches.experiments)) {
       const source = SOURCES[experiment.file] ?? ""
       const next = experiment.apply(source)

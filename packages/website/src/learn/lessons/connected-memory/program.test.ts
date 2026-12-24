@@ -26,7 +26,7 @@ import { CONTROLS, REVIEW_ON, reviewOn, WALK_ZERO, walkZero } from "./config-edi
 import { CURATOR_IMPORTS, curatorDocumentOf, curatorModuleOf, DEFAULT_CURATOR, REVIEW_LINE } from "./curator.source.ts"
 import { ANA, connectedMemory, QUESTION } from "./lesson.ts"
 import { DEFAULT_MEMORY, INTRO, MEMORY_IMPORTS, memoryDocumentOf, memoryModuleOf, STOP_WORDS, WALK_LINE, WRAPPED } from "./memory.source.ts"
-import { DEFAULT_TOOLS, HANDLERS_START, REPLACED as REPLACED_TOOLS, TOOLKIT, TOOLS_IMPORTS, toolsDocumentOf, toolsModuleOf } from "./tools.source.ts"
+import { DEFAULT_TOOLS, REPLACED as REPLACED_TOOLS, TOOLS_IMPORTS, TOOLS_LIST, toolsDocumentOf, toolsModuleOf } from "./tools.source.ts"
 
 const dir = new URL("./generated-program-check/", import.meta.url)
 const tsconfig = new URL("./tsconfig.json", dir)
@@ -177,7 +177,6 @@ describe("lesson 18's displayed program", () => {
         "    yield* core.on(turnStartedEvent, ({ data }) => chat.status(`turn ${data.turn}`), {",
         '      name: "boot",',
         "      wait: true,",
-        "    })",
         "    // Then, on each message you send: one turn, in order.",
         "// `pane` and `model` come from the page: the chat on the right, and the model you picked.",
         "  Effect.provide(flatMemory), // what of the journal the model sees",
@@ -203,11 +202,11 @@ describe("lesson 18's displayed program", () => {
     })
     expect(DEFAULT_AGENT).toContain(CHAT_HOOK)
     expect(DEFAULT_AGENT).toContain(EACH_KEPT)
-    // The memory and the curator are given right after the tools, and before the chat and the sessions they need.
-    expect(DEFAULT_AGENT).toContain(`  Effect.provide(toolsLive), // what each tool does when it is called\n${MEMORY_LINE}${CURATOR_LINE}  Effect.provide(chatOn(pane)), // the chat pane: your messages in, answers out\n`)
-    // Nothing in the loop changes: one turn, from its comment to the program's, is the base's text.
-    const loopOf = (agent: string) => agent.slice(agent.indexOf("// One turn: a loop."), agent.indexOf("// The program: it runs as long as the page is open."))
-    expect(loopOf(BASE_AGENT).length).toBeGreaterThan(1500)
+    // The memory and the curator are given right after nativeStepBackend, and before the chat and the sessions they need.
+    expect(DEFAULT_AGENT).toContain(`  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n${MEMORY_LINE}${CURATOR_LINE}  Effect.provide(chatOn(pane)), // the chat pane: your messages in, answers out\n`)
+    // Nothing in the agent definition or turn function changes: from the agent's comment to the program's is the base's text.
+    const loopOf = (agent: string) => agent.slice(agent.indexOf("// The agent:"), agent.indexOf("// The program: it runs as long as the page is open."))
+    expect(loopOf(BASE_AGENT).length).toBeGreaterThan(500)
     expect(loopOf(DEFAULT_AGENT)).toBe(loopOf(BASE_AGENT))
     expect(changed(BASE_IMPORTS, IMPORTS)).toEqual({
       gone: ['import { flatMemory } from "./memory.ts"'],
@@ -220,24 +219,15 @@ describe("lesson 18's displayed program", () => {
     for (const [from] of REPLACED_TOOLS) expect({ from, held: FACT_TOOLS.split(from).length - 1 }).toEqual({ from, held: 1 })
     expect(changed(FACT_TOOLS, DEFAULT_TOOLS)).toEqual({
       gone: [
-        "// The agent's own tool, and the kernel's two that remember: one toolkit, each tool with its own",
-        "// type. rememberFact stores a fact in the memory session, and forgetFact says that one no longer",
-        "// stands.",
-        "export const tools = Toolkit.merge(Toolkit.make(calculator), factTools)",
-        "// What the agent's own tool does when it is called. It runs here, in your browser.",
-        "// What the kernel's two tools do is the kernel's: agent.ts provides it, as factHandlers.",
-        "export const toolsLive = Toolkit.make(calculator).toLayer({",
+        "// The agent's own tool. The kernel's two that remember across sessions (factTools) join it in",
+        "// agent.ts: rememberFact stores a fact in the memory session, and forgetFact forgets one.",
       ],
       come: [
         "// The agent's one tool. No tool remembers anything: what the agent knows is kept by the curator",
         "// after each turn (curator.ts), and memory.ts sends it with each request.",
-        "export const tools = Toolkit.make(calculator)",
-        "// What the tool does when it is called. It runs here, in your browser.",
-        "export const toolsLive = tools.toLayer({",
       ],
     })
-    expect(DEFAULT_TOOLS).toContain(TOOLKIT)
-    expect(DEFAULT_TOOLS).toContain(`${HANDLERS_START}  calculator: ({ a, op, b }) =>\n`)
+    expect(DEFAULT_TOOLS).toContain(TOOLS_LIST)
     expect(TOOLS_IMPORTS).toBe(NOTE_IMPORTS)
     expect(toolsDocumentOf(DEFAULT_TOOLS)).toBe(`${TOOLS_IMPORTS}\n\n${DEFAULT_TOOLS}\n`)
   })

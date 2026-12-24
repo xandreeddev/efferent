@@ -1,6 +1,6 @@
 ---
 title: Tools
-description: Give your agent tools. Its turn becomes a loop over steps, tool failures become answers, and a message you send while it works steers it.
+description: Give your agent tools with defineTool. Its loop steps through executeTools and drainSteers, tool failures become answers, and a message you send while it works steers it.
 minutes: 25
 ---
 
@@ -16,7 +16,7 @@ In lesson 1, a turn called the model once. With **tools**, the model can ask for
 2. if it asked for tools, run them, store their results, and go back to 1;
 3. if it only answered, the turn is done.
 
-Nothing new is hidden behind this. Effect AI is the part of the Effect library for language models. The tools are its own `Tool` and `Toolkit`, a group of tools given to the model together, declared in **tools.ts**. The loop is yours, in **agent.ts**. The kernel only stores what happened: the model's calls and the tools' results, as records of the conversation.
+Nothing is hidden behind this. You declare the tools in **tools.ts** with `defineTool`, and write out the loop in **agent.ts** over the step algebra's five operations (`assemblePrompt`, `infer`, `executeTools`, `drainSteers`, `finish`). `nativeStepBackend` stores what happened: the model's calls and the tools' results, as records of the conversation.
 
 </Step>
 
@@ -37,11 +37,11 @@ DeepSeek V4.1 Flash, through the gateway, called the calculator tool (step 3 sho
 
 <Step n={3} id="tools" title="The tools" focus="code" file="tools">
 
-**tools.ts** declares each tool with `Tool.make`: its name, a description the model reads, what it takes (`parameters`) and what it returns (`success`, and `failure` for one that can fail).
+**tools.ts** declares each tool with `defineTool`: its name, a description the model reads, what it takes (`parameters`), what it returns (`success`, and `failure` for one that can fail), and `execute: function* (params, ctx) { … }`, what it does here in your browser when called.
 
-`Toolkit.make` groups them. `tools.toLayer({ … })` says what each does when called, and runs here in your browser.
+Inside `execute`, a tool never throws an exception for an expected failure: `return yield* ctx.fail("cannot divide by zero")` returns the failure as data so the model reads it as the tool's answer.
 
-Like the system text, the tools are **code**. They are offered to the model in every call, given with it as tools it may ask for, and never stored.
+`export const tools = [calculator, remember, recall]` lists them for `.init({ tools, … })`. Like the system text, the tools are **code**. They are offered to the model in every call, given with it as tools it may ask for, and never stored.
 
 The notes live in the file, in `notes`, not in the journal. Rebuild runs the file again, and they are gone. That is a tool's own state: the journal holds the conversation, and what the tools keep is theirs.
 
@@ -49,16 +49,16 @@ The notes live in the file, in `notes`, not in the journal. Rebuild runs the fil
 
 <Step n={4} id="loop" title="The turn is a loop" focus="code">
 
-Read `turn` in **agent.ts**. Each time round the loop is a **step**:
+Read `assistant` in **agent.ts**. `.on("ToolStarted", …)` sets the chat's status line (`step 1: calculator`) as each call starts. Inside `customLoop`, each time round the loop is a **step**:
 
-1. **memory builds the context**, exactly as in lesson 1;
-2. **the model is called** with `toolkit` and `disableToolCallResolution: true`: the model sees the tools, but effect/ai runs none, because your loop does. `toolCallValidation: "deferred"` lets a call the model got wrong through, so it can be answered;
-3. **the answer is stored** with the calls it made (`assistantMessage(text, { toolCalls })`). No call means the turn is done;
-4. **each call runs** through `runTool`, and **its result is stored** (`toolResult`). A tool that fails, an unknown tool, or wrong parameters all come back as a result marked as a failure. The model reads it like any other answer, and the turn goes on.
+1. **`step.assemblePrompt()`** asks memory for the context and puts the system text first, just as in lesson 1;
+2. **`step.infer(prompt)`** calls the model with the tools offered. Under `nativeStepBackend`, `modelAnswer(stream, session)` reads the stream, shows each piece, and stores the answer with any calls it made (`assistantMessage(text, { toolCalls })`). No call means `step.finish("completed", reply.text)` ends the turn;
+3. **`step.executeTools(reply.calls)`** runs each call (under `nativeStepBackend`, through the kernel's tool runner `callTool`, which sets `CurrentTurn` and stores `toolResult`). A tool failure, an unknown tool, or wrong parameters all come back as a result marked failed: the model reads it like any other answer, and the turn goes on;
+4. **`step.drainSteers()`** takes any messages sent while the tools ran and stores them before the next step.
 
 `MAX_STEPS` stops a model that keeps asking.
 
-You wrote two blocks by hand here: reading the model's stream, and running a call. Every agent needs both, so the kernel has them as functions: `modelAnswer` reads the stream, shows each piece and stores the answer, and `callTool` runs a call in its turn and stores the result. From lesson 3 on, the program uses them, and is shorter for it.
+You wrote those five step operations out in `customLoop` here so you can see the whole loop. Every standard tool-using agent runs that exact loop, so the SDK gives it a one-line name: `reactLoop({ maxSteps: MAX_STEPS })`. From lesson 3 on, the program uses `reactLoop`, and is shorter for it.
 
 </Step>
 
@@ -76,7 +76,7 @@ Then ask **"What is 1 / 0?"**: the failure is the tool's answer, and the turn go
 
 An agent on a long task may run fifty steps over ten minutes. You need to tell it something without waiting for it to finish. To **steer** a turn is to change what it does while it runs.
 
-At the end of each step, the turn takes every message you sent meanwhile (`chat.drain`) and stores them in the same turn. The model sees them at its next call.
+At the end of each step, `step.drainSteers()` calls the `drainSteers: chat.drain` you passed to `interpretAgent` and stores every message you sent meanwhile in the same turn. The model sees them at its next call.
 
 <p class="learn-try"><button class="btn btn-primary" type="button" data-exp="slow-calculator">Make the calculator slow</button></p>
 

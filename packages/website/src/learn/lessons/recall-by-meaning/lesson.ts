@@ -66,8 +66,8 @@ const chatFor = (parts: PageParts) => (pane: unknown): Layer.Layer<Chat, never, 
   }))).pipe(Layer.provide(parts.chatOn(pane)))
 
 /** What agent.ts is handed: lesson 18's names, this lesson's chat, and the page's embedder and store of vectors. */
-const agentNames = (parts: PageParts, memory: unknown, tools: unknown, toolsLive: unknown, curatorOn: unknown, keep: unknown) => ({
-  ...wordsAgentNames(parts, memory, tools, toolsLive, curatorOn, keep),
+const agentNames = (parts: PageParts, memory: unknown, tools: unknown, curatorOn: unknown, keep: unknown) => ({
+  ...wordsAgentNames(parts, memory, tools, curatorOn, keep),
   chatOn: chatFor(parts),
   // Given by the page, as `model` is: none on a page that does not build them, and the program then fails as it starts.
   embedder: parts.meaning._tag === "Some" ? parts.meaning.value.embedder : Layer.empty,

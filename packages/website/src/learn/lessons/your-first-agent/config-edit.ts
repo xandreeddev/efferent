@@ -24,17 +24,17 @@ const swap = (from: string, to: string) => (source: string): Option.Option<strin
 
 /** A reminder sent after the context in every prompt, never stored. */
 export const withReminder = swap(
-  `const prompt = Prompt.make([{ role: "system", content: system }, ...history])`,
-  `const prompt = Prompt.make([
-        { role: "system", content: system },
-        ...history,
-        // A reminder after the context: sent every time, stored never.
-        { role: "user", content: "Answer in one sentence." },
-      ])`,
+  `  .init({ prompts: { system } })`,
+  `  .init({ prompts: { system } })
+  .aroundPrompt(function* (_prompt, next) {
+    const built = yield* next()
+    // A reminder after the context: sent every time, stored never.
+    return { ...built, tailNotes: [...built.tailNotes, "Answer in one sentence."] }
+  })`,
 )
 
 /** The reply shown in capitals; what is stored stays as the model wrote it. */
-export const shouting = swap("      return answer\n", "      return answer.toUpperCase()\n")
+export const shouting = swap("    return result.text\n", "    return result.text.toUpperCase()\n")
 
 /** main without its memory module. */
 export const withoutMemory = (agent: string): Option.Option<string> => {

@@ -4,7 +4,7 @@ import type { Tool } from "effect/ai"
 import type { ModelSpend, StoredEvent } from "@xandreed/core"
 import { showView } from "../render/render.entity.functions.js"
 import { AgentEngineError, DEFAULT_MAX_STEPS } from "./engine.entity.js"
-import type { AgentDefinition, AgentOutcome, AgentSkillSource } from "./engine.entity.js"
+import type { AgentOutcome, AgentSkillSource } from "./engine.entity.js"
 import {
   eraseToolkitWithHandler,
   freerApproveOp,
@@ -267,14 +267,10 @@ function* lowerReactTopology<State>(
     const reply = yield* step.infer(prompt)
     lastText = reply.text
     if (reply.calls.length === 0) {
-      if (topology.drainSteers) {
-        const steers = yield* step.drainSteers()
-        if (steers.length > 0 && i < topology.maxSteps) continue
-      }
       return yield* step.finish("completed", reply.text)
     }
     yield* step.executeTools(reply.calls, { concurrency: 1 })
-    if (topology.drainSteers) {
+    if (topology.drainSteers && (i < topology.maxSteps || Option.isSome(topology.stepCapNote))) {
       yield* step.drainSteers()
     }
   }
@@ -297,10 +293,6 @@ function* lowerReadWriteTopology<State>(
     const reply = yield* step.infer(prompt)
     lastText = reply.text
     if (reply.calls.length === 0) {
-      if (topology.drainSteers) {
-        const steers = yield* step.drainSteers()
-        if (steers.length > 0 && i < topology.maxSteps) continue
-      }
       return yield* step.finish("completed", reply.text)
     }
     const reads = reply.calls.filter((c) => readSet.has(c.name))
@@ -322,7 +314,7 @@ function* lowerReadWriteTopology<State>(
         })
       }
     }
-    if (topology.drainSteers) {
+    if (topology.drainSteers && (i < topology.maxSteps || Option.isSome(topology.stepCapNote))) {
       yield* step.drainSteers()
     }
   }
@@ -516,6 +508,7 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     None: () => [],
     FreerTools: ({ tools }) => tools.map((t) => t.name),
     EffectToolkit: ({ toolkit }) => Object.keys(toolkit.tools),
+    FreerAndEffectToolkit: ({ baseNames }) => baseNames,
     EffectSkills: ({ skills }) => Object.keys(skills.offered([]).tools),
   })
   const usesSkills = internal.binding._tag === "EffectSkills"
@@ -542,6 +535,11 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
             names: Object.keys(kit.tools),
           })),
         EffectToolkit: ({ resolve }) =>
+          Effect.map(Effect.provide(resolve, ambient), (kit) => ({
+            toolkit: kit,
+            names: Object.keys(kit.tools),
+          })),
+        FreerAndEffectToolkit: ({ resolve }) =>
           Effect.map(Effect.provide(resolve, ambient), (kit) => ({
             toolkit: kit,
             names: Object.keys(kit.tools),
@@ -728,6 +726,17 @@ interface RawInitConfig<InitReq> {
   readonly setup?: ((input: AgentSetupInput, ctx: typeof freerPortOps) => Generator<RunEffectPacket<InitReq>, unknown, unknown>) | undefined
 }
 
+const mergeErasedToolkits = (
+  first: Toolkit.WithHandler<Record<string, BoundErasedTool>>,
+  second: Toolkit.WithHandler<Record<string, BoundErasedTool>>,
+): Toolkit.WithHandler<Record<string, BoundErasedTool>> => ({
+  tools: { ...first.tools, ...second.tools },
+  handle: (name, params, toolCallId, options) =>
+    Object.hasOwn(first.tools, name)
+      ? first.handle(name, params, toolCallId, options)
+      : second.handle(name, params, toolCallId, options),
+})
+
 const buildRawInitialized = <InitReq = never>(
   trimmed: string,
   config?: RawInitConfig<InitReq>,
@@ -739,7 +748,23 @@ const buildRawInitialized = <InitReq = never>(
     : Option.some((input: AgentSetupInput) => setupFn(input, freerPortOps))
 
   const binding: AgentToolBinding<Record<string, Tool.Any>, InitReq> =
-    config?.tools !== undefined
+    config?.tools !== undefined && config?.toolkit !== undefined
+      ? {
+        _tag: "FreerAndEffectToolkit",
+        baseNames: [
+          ...config.tools.map((t) => t.name),
+          ...Object.keys(config.toolkit.tools).filter((k) => !config.tools!.some((t) => t.name === k)),
+        ],
+        resolve: Effect.flatMap(Effect.context<InitReq>(), (amb) =>
+          Effect.flatMap(materializeFreerToolkit(config.tools!), (freerKit) =>
+            Effect.map(config.toolkit!, (extraKit) =>
+              mergeErasedToolkits(freerKit, eraseToolkitWithHandler(extraKit, amb))))) as Effect.Effect<
+          Toolkit.WithHandler<Record<string, BoundErasedTool>>,
+          never,
+          InitReq
+        >,
+      }
+      : config?.tools !== undefined
       ? {
         _tag: "FreerTools",
         tools: config.tools,
@@ -941,19 +966,4 @@ export const makeToolMiddlewareContext = <State>(callId: string, toolName: strin
   approve: freerApproveOp,
   emitView: (id, view) =>
     liftTurnEffectOp("CurrentTurn.showView", (turn) => turn.append(showView(id, view)).pipe(Effect.asVoid)),
-})
-
-/**
- * Project a Tier 1 `AgentSpec` into an `AgentDefinition` capability descriptor for `bridgeAgent` interoperability.
- *
- * @public
- */
-export const specCapabilitiesOf = <Tools extends Record<string, Tool.Any>, State, Req>(
-  spec: AgentSpec<Tools, State, Req>,
-  toolkit: Toolkit.Toolkit<Tools>,
-): AgentDefinition<Tools> => ({
-  name: Option.some(spec.name),
-  toolkit,
-  catalogue: spec.skillCatalogue,
-  offered: () => toolkit,
 })

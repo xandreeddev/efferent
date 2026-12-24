@@ -1,17 +1,16 @@
-// Lesson 8's tools.ts: `lookup`, a tool whose answer is long (one of three
-// articles the file holds), and the kernel's `ReadResult` with its handler,
-// the tool a model reads on with from a pointer. The learner edits all of
+// Lesson 8's tools.ts: `lookup`, declared with `defineTool`, whose answer is
+// long (one of three articles the file holds). The kernel's `ReadResult` is
+// added beside it in agent.ts (`toolkit: readTools`). The learner edits all of
 // it; the page runs it as written, and program.test.ts compiles and runs it.
 
 /** Read-only: what the tools import. */
-export const TOOLS_IMPORTS = `import { Effect, Schema } from "effect"
-import { Tool, Toolkit } from "effect/ai"
-import { ReadResult, readResult } from "@xandreed/sdk"`
+export const TOOLS_IMPORTS = `import { Schema } from "effect"
+import { defineTool } from "@xandreed/sdk"`
 
 /** Everything before the editable part. */
 export const TOOLS_HEADER = `${TOOLS_IMPORTS}\n\n`
 
-/** What the learner edits: the articles, the tools and their handlers. Plain JavaScript, so the page runs it as written. */
+/** What the learner edits: the articles and lookup. Plain JavaScript, so the page runs it as written. */
 export const DEFAULT_TOOLS = `// What lookup answers with: three articles, each long on purpose.
 const articles = {
   tides: \`Tides are the regular rise and fall of the sea along a coast. Most shores see two high
@@ -118,34 +117,27 @@ lose a large share of their hives each winter. Planting flowers that bloom at di
 the year helps.\`,
 }
 
-// The tools: what each is called, what it does, what it takes and returns.
 // lookup answers with a whole article: a result too long to send in every prompt.
-const lookup = Tool.make("lookup", {
+const lookup = defineTool("lookup", {
   description: "Look up an article. The topics are tides, volcanoes and honeybees.",
   parameters: Schema.Struct({ topic: Schema.String }),
   success: Schema.String,
   failure: Schema.String,
   // A failure goes back to the model as the tool's answer.
-  failureMode: "return",
-})
-
-// ReadResult is the kernel's tool: it reads a part of a stored result, from the place a pointer
-// names. A program whose memory sends pointers offers it beside its own tools.
-export const tools = Toolkit.make(lookup, ReadResult)
-
-// What each tool does when it is called. It runs here, in your browser.
-export const toolsLive = tools.toLayer({
-  lookup: ({ topic }) => {
+  execute: function* ({ topic }, ctx) {
     const name = topic.trim().toLowerCase()
     const article = Object.hasOwn(articles, name) ? articles[name] : undefined
     // A topic there is no article on is a failure the model reads: it names the three there are.
-    return article === undefined
-      ? Effect.fail(\`No article on "\${topic}". The topics are tides, volcanoes and honeybees.\`)
-      : Effect.succeed(article)
+    if (article === undefined) {
+      return yield* ctx.fail(
+        \`No article on "\${topic}". The topics are tides, volcanoes and honeybees.\`,
+      )
+    }
+    return article
   },
-  // The kernel's handler: it reads the result from the journal of the turn its call runs in.
-  readResult,
-})`
+})
+
+export const tools = [lookup]`
 
 /** The whole file as the learner reads it. */
 export const toolsDocumentOf = (tools: string): string => `${TOOLS_HEADER}${tools}\n`

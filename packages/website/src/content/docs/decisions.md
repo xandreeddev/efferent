@@ -59,4 +59,4 @@ record it amends or supersedes. The guide,
 | [0050](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0050-composition-and-erasure-parity-across-the-kernel.md) | Composition and erasure parity across the kernel | accepted |
 | [0051](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md) | Child session indexing, model call span cost and reasoning counts, and standalone recall by meaning | accepted |
 | [0052](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0052-consistent-reads-for-journals-and-passages.md) | Consistent reads for journals and passages | proposed |
-| [0053](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md) | An agent's definition is apart from the configured loop module that runs it | accepted |
+| [0053](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md) | An agent's definition is apart from the step backend that runs it | accepted |

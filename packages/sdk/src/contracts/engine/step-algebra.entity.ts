@@ -11,12 +11,13 @@ import type { View, ViewId } from "../render/render.entity.js"
 import type { SkillId } from "../skill/skill.entity.js"
 import type { CurrentTurn } from "../turn/current-turn.port.js"
 import type { ModelToolCall, OwnTools } from "../turn/tool-call.entity.functions.js"
-import type { IsolationMode, PlanPromptPartInfo } from "./agent-plan.entity.js"
 import type {
   AgentEngineError,
   AgentOutcome,
   AgentServices,
   AgentSkillSource,
+  InspectedPromptPartInfo,
+  IsolationMode,
 } from "./engine.entity.js"
 import type {
   BoundErasedTool,
@@ -637,6 +638,11 @@ export type AgentToolBinding<Tools extends Record<string, Tool.Any>, Req = never
     readonly resolve: Effect.Effect<Toolkit.WithHandler<Record<string, BoundErasedTool>>, never, Req>
   }
   | {
+    readonly _tag: "FreerAndEffectToolkit"
+    readonly baseNames: ReadonlyArray<string>
+    readonly resolve: Effect.Effect<Toolkit.WithHandler<Record<string, BoundErasedTool>>, never, Req>
+  }
+  | {
     readonly _tag: "EffectSkills"
     readonly skills: AgentSkillSource<Tools>
     readonly allToolkit: Toolkit.Toolkit<Tools>
@@ -786,6 +792,27 @@ export interface InitializedAgentBuilder<
 export interface UninitializedAgentBuilder {
   readonly name: string
   readonly init: {
+    /** Initialize with both portable `defineTool(...)` Freer tools and an Effect AI `Toolkit` (`fileTools`, `factTools`, `taskTools`, `Toolkit.make(ReadResult)`). */
+    <
+      const List extends ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>,
+      ExtraTools extends Record<string, Tool.Any>,
+      State = void,
+      SetupYield = never,
+    >(config: {
+      readonly tools: List
+      readonly toolkit: Toolkit.Toolkit<ExtraTools> & OwnTools<ExtraTools>
+      readonly skills?: undefined
+      readonly prompts?: AgentPromptsConfig
+      readonly setup?: (
+        input: AgentSetupInput,
+        ctx: FreerPortOps,
+      ) => Generator<SetupYield, State, unknown>
+    }): InitializedAgentBuilder<
+      FreerToolsMap<List> & ExtraTools,
+      State,
+      FreerToolsReq<List> | AgentServices<ExtraTools> | ReqOfGenerator<Generator<SetupYield, State, unknown>>
+    >
+
     /** Initialize with portable `defineTool(...)` Freer tools. */
     <
       const List extends ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>,
@@ -895,7 +922,7 @@ export interface AgentInspection {
   readonly maxSubturns: number
   readonly baseTools: ReadonlyArray<string>
   readonly usesSkills: boolean
-  readonly promptParts: ReadonlyArray<PlanPromptPartInfo>
+  readonly promptParts: ReadonlyArray<InspectedPromptPartInfo>
   readonly observers: ReadonlyArray<AgentLifecycleEventName>
   readonly interceptors: {
     readonly prompt: ReadonlyArray<string>

@@ -3,21 +3,21 @@
 // last conversation again when the page loads and closes a turn the page
 // before it left open, and everything stored is drawn again from the journal.
 import { Array as Arr, Clock, Context, Effect, Layer, Option, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import {
   byCreation, CONVERSATION_VOCABULARY, Core, currentFormat, JournalStorage, JournalStorageError, journalStorageConformance, messageOf,
-  readJournal, Seq, SessionHeader, Sessions, StoredEvent, turnStartedEvent, userMessage, vocabularyOf,
+  readJournal, Seq, SessionHeader, Sessions, StoredEvent, turnStartedEvent, vocabularyOf,
 } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
-import { callTool, Memory, modelAnswer, paired, promptMessage } from "@xandreed/sdk"
+import { agent, defineTool, interpretAgent, Memory, nativeStepBackend, paired, promptMessage, reactLoop } from "@xandreed/sdk"
 import type { KeyValueStore } from "@xandreed/sdk"
-import { named, programOf, run, runStatements } from "../../evaluate.ts"
+import { programOf, run, runStatements } from "../../evaluate.ts"
 import type { Lesson, LessonControl, LessonKit, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { readSystem, writeSystem } from "../your-first-agent/config-edit.ts"
 import { slowCalculator } from "../tools/config-edit.ts"
+import { BAD_TOOLS_LIST } from "../tools/lesson.ts"
 import { DEFAULT_MEMORY, MEMORY_INTRO, memoryDocumentOf } from "../tools/memory.source.ts"
-import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { CHAT_INTRO, chatDocumentOf, DEFAULT_RESUME } from "./chat.source.ts"
 import { forgetsEvents, noPlaceCheck, noRecover } from "./config-edit.ts"
@@ -27,15 +27,17 @@ import { DEFAULT_STORE, STORE_HEADER, STORE_IMPORTS, storeBodyOf, storeDocumentO
 export const STORAGE_PREFIX = "efferent-learn:keep-the-conversation:"
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit }
+const toolsNames = { Effect, Schema, defineTool }
 const storeNames = { Arr, Clock, Effect, Layer, Schema, byCreation, JournalStorage, JournalStorageError, Seq, SessionHeader, StoredEvent }
 const resumeNames = { Effect, Result, currentFormat, Sessions }
 
 type Store = (storage: KeyValueStore, options: { readonly prefix: string }) => Layer.Layer<JournalStorage>
 
-const agentNames = (parts: PageParts, store: Store, resume: Effect.Effect<SessionId, { readonly message: string }, Sessions>, flatMemory: unknown, tools: unknown, toolsLive: unknown) => ({
-  Effect, Stream, LanguageModel, Prompt,
-  Core, Sessions, turnStartedEvent, userMessage, callTool, Memory, modelAnswer, Chat,
+const agentNames = (parts: PageParts, store: Store, resume: Effect.Effect<SessionId, { readonly message: string }, Sessions>, flatMemory: unknown, tools: unknown) => ({
+  Effect, Stream,
+  Core, turnStartedEvent,
+  agent, interpretAgent, nativeStepBackend, reactLoop,
+  Chat,
   kernel: parts.kernel, sessions: parts.sessions,
   // The learner's store, built as written; the page's base goes through it from then on.
   store: (storage: KeyValueStore, options: { readonly prefix: string }) => parts.storeOn(store(storage, options)),
@@ -43,7 +45,7 @@ const agentNames = (parts: PageParts, store: Store, resume: Effect.Effect<Sessio
   localStorage: parts.storage,
   // The chat is the page's, and the conversation it shows is the one the learner's `resume` gives.
   chatOn: () => parts.chatWith(resume),
-  flatMemory, tools, toolsLive, pane: parts.pane, model: parts.model,
+  flatMemory, tools, pane: parts.pane, model: parts.model,
 })
 
 /**
@@ -59,15 +61,13 @@ export const storeOf = (sources: Sources): Result.Result<Store, string> =>
 export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Result<Effect.Effect<unknown, unknown>, string> =>
   Result.flatMap(run("memory.ts did not run: ", sources.memory ?? "", memoryNames), (memory) => {
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-      const tools = named(made, "tools")
-      const toolsLive = named(made, "toolsLive")
-      if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return Result.fail(BAD_TOOLS_LIST)
       return Result.flatMap(storeOf(sources), (store) =>
         Result.flatMap(run("chat.ts did not run: ", sources.chat ?? "", resumeNames), (resume) => {
           if (!Effect.isEffect(resume)) return Result.fail("chat.ts did not run: resume is not an Effect. It should give the conversation to go on with.")
           // That `resume` gives a conversation's id is said here, as the store's type is: it is checked when it runs.
-          const names = agentNames(parts, store, resume as Effect.Effect<SessionId, { readonly message: string }, Sessions>, parts.watchMemory(memory), tools, toolsLive)
+          const names = agentNames(parts, store, resume as Effect.Effect<SessionId, { readonly message: string }, Sessions>, parts.watchMemory(memory), tools)
           return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", names), (main) =>
             programOf(main))
         }))

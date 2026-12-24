@@ -98,20 +98,25 @@ the build, the link check) and `bun test packages/website/src/learn`.
     file that makes the wrong kind of thing to a refusal in words that
     name the file: its table is compared with the lesson list, and every
     file a learner can edit has at least one case.
-- **The loop's two blocks.** Lesson 2 writes them by hand: reading the
-  model's stream, and running a tool call. From lesson 3 on a program uses
-  the kernel's functions, `modelAnswer(stream, session, { onText })` and
-  `callTool(toolkit, call, session)`: each stores what it read or ran, and
-  provides `CurrentTurn` while it does.
-  - `lessons/base/agent.source.ts` is lesson 2's `agent.ts` on those two
-    functions (`BASE_AGENT`): no lesson, no page. A lesson's `agent.ts`
-    derives from it by named pieces, with the test that the base holds
-    each; `base/program.test.ts` runs the base beside lesson 2's program
-    and pins their one difference.
-  - A tool's handler that must reach its turn declares
-    `dependencies: [CurrentTurn]` and reads it with `yield* CurrentTurn`.
-    Its `append` and `publish` cannot fail in their type, so the handler
-    writes no `Effect.orDie`.
+- **The step algebra and `reactLoop`.** Lesson 1 writes a single-step
+  `customLoop` (`assemblePrompt`, `infer`, `finish`) over `agent("tutor")`
+  and runs it with `interpretAgent` on `nativeStepBackend`; lesson 2 defines
+  tools with `defineTool` and writes out the full multi-step `customLoop`
+  (`assemblePrompt`, `infer`, `executeTools`, `drainSteers`, `finish`). From
+  lesson 3 on a program uses `reactLoop({ maxSteps: MAX_STEPS })`, which lowers
+  into those exact step operations while `nativeStepBackend` runs `modelAnswer`
+  and `callTool` / `runTool` under `CurrentTurn`.
+  - `lessons/base/agent.source.ts` is lesson 2's `agent.ts` on `reactLoop`
+    (`BASE_AGENT`): no lesson, no page. A lesson's `agent.ts` derives from it
+    by named pieces, with the test that the base holds each; `base/program.test.ts`
+    runs the base beside lesson 2's `customLoop` program and verifies identical
+    prompts, journal records and replies.
+  - Tools are defined with `defineTool(name, { ..., execute: function* (params, ctx) })`,
+    reaching ports, approvals and UI views via `ctx.port`, `ctx.approve`,
+    `ctx.emitView` and `ctx.publishProgress` (`freerToolkit` lifts `defineTool`
+    definitions into `{ toolkit, handlers }` for `skills(...)`, and
+    `.init({ tools, toolkit })` mixes `defineTool` arrays with stock kernel
+    `Toolkit`s).
   - `lesson.ts` gives each file exactly the names its imports list
     (`agentNames`, `toolsNames`, …): a name added to shown imports is added
     there, and one removed is removed. What the page gives and no import

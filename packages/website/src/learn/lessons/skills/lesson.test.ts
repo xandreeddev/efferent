@@ -252,7 +252,7 @@ describe("lesson 10 on the page (the kernel, Echo)", () => {
     // Two skills under one name, and a tool two of them have, are refused as the file runs too.
     const twice = SOURCES.skills!.replace('id: "haiku"', 'id: "units"')
     expect(await runtime.start({ ...SOURCES, skills: twice })).toEqual({ _tag: "Refused", message: "skills.ts did not run: two skills are named units: a skill is loaded by its name" })
-    const shared = SOURCES.skills!.replace("tools: Toolkit.empty", "tools: Toolkit.make(convert)")
+    const shared = SOURCES.skills!.replace("tools: Toolkit.empty", "tools: unitTools.toolkit")
     expect(await runtime.start({ ...SOURCES, skills: shared })).toEqual({
       _tag: "Refused", message: "skills.ts did not run: the tool convert is in the skill units and in the skill haiku: a tool belongs to one skill, or to none",
     })

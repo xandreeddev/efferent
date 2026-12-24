@@ -90,8 +90,8 @@ describe("lesson 4 on the page (the kernel, Echo)", () => {
   test("the parent is the session of the turn delegate ran in, not the chat's: a turn in another session is the helper's parent", async () => {
     // The same program, but its turn runs in a session of its own making, not the one the chat shows.
     const elsewhere = DEFAULT_AGENT.replace(
-      "        const session = yield* sessions.open(chat.session)\n",
-      "        const session = yield* sessions.open(yield* sessions.create({ owner: \"another\" }))\n",
+      "          session: chat.session,\n",
+      "          session: yield* Effect.flatMap(Sessions, (all) => all.create({ owner: \"another\" })),\n",
     )
     expect(elsewhere).not.toBe(DEFAULT_AGENT)
     const { lesson, headerOf } = withParts()
@@ -105,8 +105,8 @@ describe("lesson 4 on the page (the kernel, Echo)", () => {
     expect(await headerOf(caller!)).toMatchObject({ owner: "another" })
     expect(await headerOf(helper!)).toMatchObject({ owner: "helper", parent: caller })
     // delegate takes the session from the turn its call runs in, and the helper is created under what it is given.
-    expect(DEFAULT_TOOLS).toContain("dependencies: [CurrentTurn]")
-    expect(DEFAULT_TOOLS).toContain("return yield* helper.ask(task, turn.id)")
+    expect(DEFAULT_TOOLS).toContain("yield* ctx.effect(CurrentTurn)")
+    expect(DEFAULT_TOOLS).toContain("return yield* ctx.port(Helper, (helper) => helper.ask(task, turn.id))")
     expect(DEFAULT_AGENT).toContain("const session = yield* sessions.create({ owner: \"helper\", parent })")
   })
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Context, Effect, Layer, Option, Order, Ref, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt } from "effect/ai"
+import { Array as Arr, Context, Effect, ExecutionPlan, Layer, Option, Order, Ref, Result, Schedule, Schema, Stream } from "effect"
+import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import type { Response } from "effect/ai"
 import {
   kernel,
@@ -15,12 +15,11 @@ import { framed, messageText } from "../memory/memory.entity.functions.js"
 import { QueueId } from "../queue/queue.entity.js"
 import { enqueue } from "../queue/queue.usecase.js"
 import { ViewId } from "../render/render.entity.js"
-import type { EngineObservedStep, EngineScriptStep } from "./engine.conformance.js"
-import { agentEngineConformance } from "./engine.conformance.js"
-import { AgentEngine } from "./engine.port.js"
+import { defineSkill } from "../skill/skill.entity.functions.js"
+import { retryable } from "../turn/planned.entity.functions.js"
 import { AgentEngineError } from "./engine.entity.js"
 import { defineTool } from "./freer.entity.functions.js"
-import { interpretAgent, planSpecTurn } from "./interpret-agent.usecase.js"
+import { interpretAgent } from "./interpret-agent.usecase.js"
 import { definePromptPart } from "./prompt-part.entity.functions.js"
 import {
   agent,
@@ -32,24 +31,30 @@ import {
 } from "./step-algebra.entity.functions.js"
 import { DurableRunId } from "./step-algebra.entity.js"
 import { stepBackendConformance } from "./step-backend.conformance.js"
-import type { StepBackendSubject } from "./step-backend.conformance.js"
+import type {
+  StepBackendObservedStep,
+  StepBackendScriptStep,
+  StepBackendSubject,
+} from "./step-backend.conformance.js"
 import { StepBackend } from "./step-backend.port.js"
 import { stepCheckpointStoreConformance } from "./step-checkpoint.conformance.js"
 import type { StepCheckpointStoreSubject } from "./step-checkpoint.conformance.js"
 import { StepCheckpointStore } from "./step-checkpoint.port.js"
-import { inspectPlan, planAll, planWithBudget, runPlan } from "./agent-plan.entity.functions.js"
 import { durableReplayStepBackend, inMemoryStepCheckpoints } from "../../plugins/engine/durable-replay-backend.adapter.js"
 import {
   foreignStepBackend,
   promiseForeignStepBackend,
 } from "../../plugins/engine/foreign-step-backend.adapter.js"
-import { engineFromStepBackend, nativeStepBackend } from "../../plugins/engine/native-step-backend.adapter.js"
+import { freerToolkit } from "../../plugins/engine/freer-toolkit.adapter.js"
+import { nativeStepBackend, plannedStepBackend } from "../../plugins/engine/native-step-backend.adapter.js"
 import { promptParts } from "../../plugins/engine/prompt-parts.adapter.js"
 import { simulateAgent, simulatorStepBackend } from "../../plugins/engine/simulator-backend.adapter.js"
 import type { SimulationRule } from "../../plugins/engine/simulator-backend.adapter.js"
 import { flatMemory } from "../../plugins/memory-flat/flat.adapter.js"
+import { scriptedModel } from "../../plugins/model-scripted/scripted-model.adapter.js"
 import { inProcessJournal } from "../../plugins/journal-in-process/journal.adapter.js"
 import { sessions } from "../../plugins/session/sessions.adapter.js"
+import { skills } from "../../plugins/skills/skills.adapter.js"
 import { CanvasDoc } from "./testing.port.js"
 
 const ids = (checks: ReadonlyArray<ConformanceCheck>) => checks.map((c) => c.id)
@@ -79,8 +84,8 @@ const promptTextOf = (prompt: Prompt.Prompt): string =>
     .join("\n")
 
 const makeRecordingLanguageModel = (
-  script: ReadonlyArray<EngineScriptStep>,
-  observedRef: Ref.Ref<ReadonlyArray<EngineObservedStep>>,
+  script: ReadonlyArray<StepBackendScriptStep>,
+  observedRef: Ref.Ref<ReadonlyArray<StepBackendObservedStep>>,
 ): Layer.Layer<LanguageModel.LanguageModel> =>
   Layer.effect(
     LanguageModel.LanguageModel,
@@ -210,7 +215,7 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
   const nativeSubject: StepBackendSubject = {
     open: (script) =>
       Effect.gen(function* () {
-        const observedRef = yield* Ref.make<ReadonlyArray<EngineObservedStep>>([])
+        const observedRef = yield* Ref.make<ReadonlyArray<StepBackendObservedStep>>([])
         const stack = nativeStepBackend.pipe(
           Layer.provideMerge(flatMemory),
           Layer.provideMerge(sessions()),
@@ -229,7 +234,7 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
   const durableSubject: StepBackendSubject = {
     open: (script) =>
       Effect.gen(function* () {
-        const observedRef = yield* Ref.make<ReadonlyArray<EngineObservedStep>>([])
+        const observedRef = yield* Ref.make<ReadonlyArray<StepBackendObservedStep>>([])
         const runCounter = yield* Ref.make(0)
         const innerStack = nativeStepBackend.pipe(
           Layer.provideMerge(flatMemory),
@@ -272,7 +277,7 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
   const foreignPromiseSubject: StepBackendSubject = {
     open: (script) =>
       Effect.gen(function* () {
-        const observedRef = yield* Ref.make<ReadonlyArray<EngineObservedStep>>([])
+        const observedRef = yield* Ref.make<ReadonlyArray<StepBackendObservedStep>>([])
         let cursor = 0
         const layer = promiseForeignStepBackend(async (req) => {
           const idx = cursor
@@ -336,7 +341,7 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
               text: (s.pieces ?? []).join(""),
               ...(s.pieces === undefined ? {} : { pieces: s.pieces }),
             })
-        const framesRef = yield* Ref.make<ReadonlyArray<EngineObservedStep>>([])
+        const framesRef = yield* Ref.make<ReadonlyArray<StepBackendObservedStep>>([])
         const simServices = yield* Layer.build(simulatorStepBackend(rules))
         const rawSim = Context.get(simServices, StepBackend)
 
@@ -440,27 +445,102 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
     expect(await failedChecks(stepBackendConformance(outOfOrderSubject))).toEqual(["parallel-pair-order"])
   })
 
-  test("engineFromStepBackend over nativeStepBackend passes all 8 agentEngineConformance checks", async () => {
-    const checks = agentEngineConformance({
-      open: (script, loopOptions) =>
-        Effect.gen(function* () {
-          const observedRef = yield* Ref.make<ReadonlyArray<EngineObservedStep>>([])
-          const stack = engineFromStepBackend(loopOptions).pipe(
-            Layer.provideMerge(nativeStepBackend),
-            Layer.provideMerge(flatMemory),
-            Layer.provideMerge(sessions()),
-            Layer.provideMerge(inProcessJournal()),
-            Layer.provideMerge(kernel()),
-            Layer.provideMerge(makeRecordingLanguageModel(script, observedRef)),
-          )
-          const services = yield* Layer.build(stack)
-          return {
-            engine: Context.get(services, AgentEngine),
-            observed: Ref.get(observedRef),
-          }
-        }),
+  test("freerToolkit, mixed { tools, toolkit }, and plannedStepBackend compose cleanly on nativeStepBackend", async () => {
+    const ping = defineTool("ping", {
+      description: "Zero-arg ping.",
+      success: Schema.String,
+      execute: function* () {
+        return "pong"
+      },
     })
-    expect(await failedChecks(checks)).toEqual([])
+    const double = defineTool("double", {
+      description: "Double n.",
+      parameters: Schema.Struct({ n: Schema.Number }),
+      success: Schema.Number,
+      execute: function* ({ n }) {
+        return n * 2
+      },
+    })
+    const Triple = Tool.make("triple", {
+      description: "Triple n.",
+      parameters: Schema.Struct({ n: Schema.Number }),
+      success: Schema.Number,
+    })
+    const extraToolkit = Toolkit.make(Triple)
+    const extraLive = extraToolkit.toLayer({ triple: ({ n }) => Effect.succeed(n * 3) })
+
+    const baseBundle = freerToolkit(ping)
+    const doubleBundle = freerToolkit(double)
+    const mathSkill = defineSkill({
+      id: "math",
+      summary: "Double numbers.",
+      instructions: "Use double.",
+      tools: doubleBundle.toolkit,
+    })
+    const skillSet = skills(baseBundle.toolkit, mathSkill)
+
+    const mixedSpec = agent("mixed-tools")
+      .init({
+        tools: [ping],
+        toolkit: extraToolkit,
+        prompts: { system: "Mix tools." },
+      })
+      .loop(reactLoop({ maxSteps: 3 }))
+
+    const skillSpec = agent("skill-freer")
+      .init({
+        skills: skillSet,
+        prompts: { system: "Use skills." },
+      })
+      .loop(reactLoop({ maxSteps: 4 }))
+
+    const out = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const failing = yield* scriptedModel([
+            { _tag: "Fails", retryable: true },
+            { _tag: "Calls", pieces: [], calls: [{ name: "triple", params: { n: 7 } }] },
+            { _tag: "Answers", pieces: ["21"] },
+          ])
+          const spare = yield* scriptedModel([{ _tag: "Answers", pieces: ["spare"] }])
+          const plan = ExecutionPlan.make(
+            { provide: failing.model, attempts: 2, schedule: Schedule.spaced("1 millis"), while: retryable },
+            { provide: spare.model },
+          )
+          const mixedRes = yield* interpretAgent(mixedSpec, {
+            message: "First.",
+            messages: ["Triple 7."],
+          }).pipe(
+            Effect.provide(
+              Layer.merge(
+                extraLive,
+                plannedStepBackend(plan).pipe(
+                  Layer.provideMerge(flatMemory),
+                  Layer.provideMerge(sessions()),
+                  Layer.provideMerge(inProcessJournal()),
+                  Layer.provideMerge(kernel()),
+                ),
+              ),
+            ),
+          )
+
+          const skillTrace = yield* simulateAgent(skillSpec, {
+            message: "Double 6.",
+            rules: [
+              { _tag: "CallTools", calls: [{ id: "k1", name: "loadSkill", params: { skill: "math" } }] },
+              { _tag: "CallTools", calls: [{ id: "k2", name: "double", params: { n: 6 } }] },
+              { _tag: "Answer", text: "12" },
+            ],
+          }).pipe(
+            Effect.provide(Layer.mergeAll(baseBundle.handlers, doubleBundle.handlers, skillSet.handlers)),
+          )
+
+          return { mixedText: mixedRes.text, skillText: skillTrace.result.text }
+        }),
+      ),
+    )
+
+    expect(out).toEqual({ mixedText: "21", skillText: "12" })
   })
 })
 
@@ -769,30 +849,17 @@ describe("3-Tier Domain Archetypes, Durable Crash-Replay, Counterfactual Simulat
     expect(specInfo.graphStates).toEqual(["infer", "tools", "steer", "done"])
     expect(specInfo.graphEdges.length).toBe(5)
 
-    const workflow = planWithBudget(
-      0.15,
-      planAll([planSpecTurn(graphAgent, { message: "Check monoid laws" })], { concurrency: 2 }),
-    )
-    const planInfo = inspectPlan(workflow)
-    expect(planInfo.turnCount).toBe(1)
-    expect(planInfo.rootBudgetUsd).toEqual(Option.some(0.15))
-
-    const dummyEngineLayer = Layer.succeed(
-      AgentEngine,
-      AgentEngine.of({ run: () => Effect.die("unused by planSpecTurn") }),
-    )
-    const results = await Effect.runPromise(
-      runPlan(workflow).pipe(
+    const result = await Effect.runPromise(
+      interpretAgent(graphAgent, { message: "Check monoid laws" }).pipe(
         Effect.provide(
-          Layer.mergeAll(
-            dummyEngineLayer,
+          Layer.merge(
             simulatorStepBackend([{ _tag: "Answer", text: "Monoid laws verified." }]),
-            withSpendCap(0.50)(modelSpendMemory),
+            withSpendCap(0.15)(modelSpendMemory),
           ),
         ),
       ),
     )
-    expect(results[0]?.text).toBe("Monoid laws verified.")
+    expect(result.text).toBe("Monoid laws verified.")
   })
 
   test("Law D4: DrainSteers claims queued mid-turn steers on nativeStepBackend between steps", async () => {
@@ -809,7 +876,7 @@ describe("3-Tier Domain Archetypes, Durable Crash-Replay, Counterfactual Simulat
       .init({ tools: [ping], prompts: { system: "Listen for steers." } })
       .loop(reactLoop({ maxSteps: 4, drainSteers: true }))
 
-    const observedRef = await Effect.runPromise(Ref.make<ReadonlyArray<EngineObservedStep>>([]))
+    const observedRef = await Effect.runPromise(Ref.make<ReadonlyArray<StepBackendObservedStep>>([]))
     const fullStack = nativeStepBackend.pipe(
       Layer.provideMerge(flatMemory),
       Layer.provideMerge(sessions()),

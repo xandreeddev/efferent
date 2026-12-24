@@ -7,15 +7,14 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Context, Deferred, Effect, Fiber, Layer, Option, Ref, Schema } from "effect"
-import { Tool, Toolkit } from "effect/ai"
 import type { LanguageModel } from "effect/ai"
 import { CONVERSATION_VOCABULARY, messageOf, readJournal, vocabularyOf } from "@xandreed/core"
-import { Memory, paired, pointed, promptMessage, ReadResult, readResult, scriptedModel } from "@xandreed/sdk"
+import { defineTool, Memory, paired, pointed, promptMessage, scriptedModel } from "@xandreed/sdk"
 import { evaluateStatements } from "../../evaluate.ts"
-import { BASE_AGENT } from "../base/agent.source.ts"
+import { BASE_AGENT, IMPORTS as BASE_IMPORTS } from "../base/agent.source.ts"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_MEMORY as FLAT_MEMORY, MEMORY_IMPORTS as FLAT_IMPORTS, MEMORY_INTRO as FLAT_INTRO } from "../tools/memory.source.ts"
-import { DEFAULT_AGENT, moduleOf, REPLACED as AGENT_REPLACED } from "./agent.source.ts"
+import { DEFAULT_AGENT, moduleOf, READ_RESULT_LINE, REPLACED as AGENT_REPLACED, REPLACED_IMPORTS as AGENT_REPLACED_IMPORTS } from "./agent.source.ts"
 import { noPointers, noReadResult, olderTurns } from "./config-edit.ts"
 import { DEFAULT_MEMORY, FLAT_DECLARATION, MEMORY_HEADER, memoryBodyOf, memoryDocumentOf, memoryModuleOf, NEW_COMMENT, REPLACED, REPLACED_DECLARATION, REPLACED_IMPORTS, RULE } from "./memory.source.ts"
 import { DEFAULT_TOOLS, toolsBodyOf, toolsModuleOf } from "./tools.source.ts"
@@ -30,13 +29,13 @@ interface Shown {
   readonly status: ReadonlyArray<string>
 }
 
-const write = (name: string, memory: string = DEFAULT_MEMORY, tools: string = DEFAULT_TOOLS) => {
+const write = (name: string, memory: string = DEFAULT_MEMORY, agent: string = DEFAULT_AGENT) => {
   const at = new URL(`./${name}/`, dir)
   mkdirSync(at, { recursive: true })
-  writeFileSync(new URL("./agent.ts", at), moduleOf(DEFAULT_AGENT))
+  writeFileSync(new URL("./agent.ts", at), moduleOf(agent))
   writeFileSync(new URL("./chat.ts", at), CHAT)
   writeFileSync(new URL("./memory.ts", at), memoryModuleOf(memory))
-  writeFileSync(new URL("./tools.ts", at), toolsModuleOf(tools))
+  writeFileSync(new URL("./tools.ts", at), toolsModuleOf(DEFAULT_TOOLS))
   return new URL("./agent.ts", at)
 }
 
@@ -76,7 +75,7 @@ afterAll(() => { rmSync(dir, { recursive: true, force: true }) })
 const SYSTEM = "You are a helpful assistant. Use a tool when it helps, then answer in one short sentence."
 
 /** The articles of the shown tools.ts, read from the text the page runs. */
-const articles = evaluateStatements(toolsBodyOf(DEFAULT_TOOLS), "articles", { Effect, Schema, Tool, Toolkit, ReadResult, readResult }) as Record<"tides" | "volcanoes" | "honeybees", string>
+const articles = evaluateStatements(toolsBodyOf(DEFAULT_TOOLS), "articles", { Schema, defineTool }) as Record<"tides" | "volcanoes" | "honeybees", string>
 const tides = articles.tides
 
 /** The pointer the model is sent for the article on tides, stored at place 4: its first 160 characters, and the note. */
@@ -102,6 +101,7 @@ describe("lesson 8's displayed program", () => {
     expect(FLAT_INTRO).toBe(`${FLAT_IMPORTS}\n\n${FLAT_DECLARATION}`)
     expect(FLAT_DECLARATION.endsWith("\nexport const flatMemory = ")).toBe(true)
     for (const [from] of AGENT_REPLACED) expect({ from, held: BASE_AGENT.split(from).length - 1 }).toEqual({ from, held: 1 })
+    for (const [from] of AGENT_REPLACED_IMPORTS) expect({ from, held: BASE_IMPORTS.split(from).length - 1 }).toEqual({ from, held: 1 })
     // The whole file beside lesson 2's: the rule's statement, the line that says so, one import and the line that reads each record.
     const ours = memoryDocumentOf(DEFAULT_MEMORY).split("\n")
     const flat = `${FLAT_INTRO}${FLAT_MEMORY}\n`.split("\n")
@@ -132,10 +132,9 @@ describe("lesson 8's displayed program", () => {
     expect(older.startsWith(RULE)).toBe(true)
     expect(older).not.toContain(NEW_COMMENT)
     expect(older).toContain("Option.toArray(record.turn < session.turn ? sent(record) : messageOf(record)),")
-    // agent.ts is the base's loop: the kernel's two functions, and one comment of main changed.
-    expect(DEFAULT_AGENT.split("\n").filter((line) => !BASE_AGENT.split("\n").includes(line))).toEqual(["  Effect.provide(flatMemory), // what of the journal the model sees: a long result as a pointer"])
-    expect(DEFAULT_AGENT).toContain("yield* modelAnswer(")
-    expect(DEFAULT_AGENT).toContain("yield* callTool(toolkit, call, session)")
+    // agent.ts is the base's reactLoop with ReadResult offered beside tools.ts's lookup.
+    expect(DEFAULT_AGENT).toContain("reactLoop({ maxSteps: MAX_STEPS })")
+    expect(DEFAULT_AGENT).toContain(".init({ tools, toolkit: readTools, prompts: { system } })")
   })
 
   test("the rule is made once, as the file runs, and not again for each context; numbers it refuses are refused then", () => {
@@ -199,8 +198,8 @@ describe("lesson 8's displayed program", () => {
     expect(result.calls[3]?.slice(0, 4)).not.toEqual([...result.calls[1]!])
   })
 
-  test("without ReadResult in the toolkit, a model that follows the pointer calls a tool the program does not have, and reads a failure", async () => {
-    const result = await tell(write("no-tool", DEFAULT_MEMORY, Option.getOrThrow(noReadResult(DEFAULT_TOOLS))))
+  test("without ReadResult on the agent, a model that follows the pointer calls a tool the program does not have, and reads a failure", async () => {
+    const result = await tell(write("no-tool", DEFAULT_MEMORY, Option.getOrThrow(noReadResult(DEFAULT_AGENT))))
     expect(result.calls[1]?.at(-1)).toEqual({ role: "tool", text: `→ ${JSON.stringify(POINTER)}` })
     const answer = result.calls[2]?.at(-1)
     expect(answer?.role).toBe("tool")
@@ -234,11 +233,25 @@ describe("lesson 8's displayed program", () => {
     expect([RULE, NEW_COMMENT, ...REPLACED.map(([, to]) => to)].flatMap((text) => text.split("\n")).filter((line) => line.length > 100)).toEqual([])
   })
 
+  test("type-level: leaving out ReadResult's handler from main does not compile, and the compiler names it", () => {
+    const withoutHandler = DEFAULT_AGENT.replace(READ_RESULT_LINE, "")
+    expect(withoutHandler).not.toBe(DEFAULT_AGENT)
+    write("missing/read-result", DEFAULT_MEMORY, withoutHandler)
+    const missing = new URL("./missing/tsconfig.json", dir)
+    writeFileSync(missing, JSON.stringify({ extends: "../../../../../../tsconfig.learn.json", include: ["./*/*.ts"], exclude: [] }))
+    const checked = Bun.spawnSync(["bunx", "tsc", "-p", fileURLToPath(missing)], { cwd: fileURLToPath(new URL("../../../../", import.meta.url)) })
+    const said = `${checked.stdout.toString()}${checked.stderr.toString()}`
+    rmSync(new URL("./missing/", dir), { recursive: true, force: true })
+    expect(checked.exitCode).not.toBe(0)
+    expect(said).toContain("agent.ts")
+    expect(said).toContain('Handler<"readResult">')
+  }, 120_000)
+
   test("type-checks as TypeScript, all four files, as shown and as each experiment leaves them", () => {
     write("typed")
     write("typed-whole", Option.getOrThrow(noPointers(DEFAULT_MEMORY)))
     write("typed-older", Option.getOrThrow(olderTurns(DEFAULT_MEMORY)))
-    write("typed-no-tool", DEFAULT_MEMORY, Option.getOrThrow(noReadResult(DEFAULT_TOOLS)))
+    write("typed-no-tool", DEFAULT_MEMORY, Option.getOrThrow(noReadResult(DEFAULT_AGENT)))
     writeFileSync(tsconfig, JSON.stringify({ extends: "../../../../../tsconfig.learn.json", include: ["./*/*.ts"], exclude: [] }))
     const checked = Bun.spawnSync(["bunx", "tsc", "-p", fileURLToPath(tsconfig)], { cwd: fileURLToPath(new URL("../../../../", import.meta.url)) })
     expect(`${checked.stdout.toString()}${checked.stderr.toString()}`).toBe("")

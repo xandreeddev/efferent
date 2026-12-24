@@ -18,8 +18,8 @@ interface Arc {
 const arcs: ReadonlyArray<Arc> = [
   {
     code: "ARC I · LESSONS 1–4",
-    title: "Kernel foundations & Neovim-style plugins",
-    summary: "Sessions, the journal, modelAnswer and callTool, Core.on event plugins, higher-order Memory wrappers, and child-session sub-agents.",
+    title: "Step algebra foundations & Neovim-style plugins",
+    summary: "Sessions, the journal, agent/defineTool/interpretAgent over nativeStepBackend, Core.on event plugins, higher-order Memory wrappers, and child-session sub-agents.",
     from: 0,
     to: 4,
   },
@@ -60,8 +60,8 @@ const arcs: ReadonlyArray<Arc> = [
   },
   {
     code: "ARC VII · LESSON 21",
-    title: "Portable agent definitions & swappable engines",
-    summary: "Pure AgentDefinition values (defineAgent), swappable AgentEngine layers (kernelEngine vs async Promise loops over bridgeAgent and promiseToolsOf), and agentEngineConformance.",
+    title: "3-Tier Free-Algebra agents & swappable StepBackends",
+    summary: "Disconnected AgentSpec values (agent, defineTool, promptParts, inspectAgent), interpretAgent, swappable StepBackend layers (nativeStepBackend, durableReplayStepBackend, promiseForeignStepBackend), and stepBackendConformance.",
     from: 20,
     to: 21,
   },

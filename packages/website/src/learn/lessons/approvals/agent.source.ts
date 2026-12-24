@@ -1,25 +1,36 @@
 // The one source of truth for lesson 9's agent.ts: the base program (lesson
-// 2's, on the kernel's modelAnswer and callTool) with one line more in main.
-// A tool of tools.ts asks before it acts, and the program that calls it is
-// the one that needs somebody to ask: main provides the page's approval,
-// `approvalOn(pane)`. Nothing in the loop changes. The page shows IMPORTS
-// (read-only, folded) above the code the learner edits; program.test.ts
-// compiles and runs this exact text.
+// 2's, on the SDK's reactLoop) with one line more in main. A tool of tools.ts
+// asks before it acts, and the program that runs the agent is the one that
+// needs somebody to ask: main provides the page's approval, `approvalOn(pane)`.
+// Nothing in the agent's definition changes. The page shows IMPORTS (read-only,
+// folded) above the code the learner edits; program.test.ts compiles and runs
+// this exact text.
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"
 
 /**
- * What this lesson replaces in the base's imports, as `[from, to]`. The program as it starts uses none of the three
- * names: two experiments do (`autoApprove`, a policy before the person; `approveIn` and `toolResult`, a loop that
- * asks before every call), and an experiment edits only the code under the imports.
+ * What this lesson replaces in the base's imports, as `[from, to]`. The program as it starts does not use
+ * `autoApprove`: the `auto-approve` experiment does (a policy before the person), and an experiment edits only the
+ * code under the imports.
  */
 export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
   [
-    'import { Core, kernel, Sessions, turnStartedEvent, userMessage } from "@xandreed/core"',
-    'import { Core, kernel, Sessions, toolResult, turnStartedEvent, userMessage } from "@xandreed/core"',
-  ],
-  [
-    'import { callTool, inProcessJournal, Memory, modelAnswer, sessions } from "@xandreed/sdk"',
-    'import { approveIn, autoApprove, callTool, inProcessJournal, Memory, modelAnswer, sessions } from "@xandreed/sdk"',
+    `import {
+  agent,
+  inProcessJournal,
+  interpretAgent,
+  nativeStepBackend,
+  reactLoop,
+  sessions,
+} from "@xandreed/sdk"`,
+    `import {
+  agent,
+  autoApprove,
+  inProcessJournal,
+  interpretAgent,
+  nativeStepBackend,
+  reactLoop,
+  sessions,
+} from "@xandreed/sdk"`,
   ],
 ]
 
@@ -28,7 +39,7 @@ const PAGE_COMMENT = "// `pane` and `model` come from the page: the chat on the 
 /** The line this lesson adds under the base's comment on what the page gives. */
 export const APPROVAL_COMMENT = "// So does `approvalOn`: who a tool asks is the host's part, and here the host is this page.\n"
 
-const TOOLS_LINE = "  Effect.provide(toolsLive), // what each tool does when it is called\n"
+const BACKEND_LINE = "  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n"
 
 /** The line this lesson adds to main: the page's approval, given to the program that calls the tools. */
 export const APPROVAL_LINE = "  Effect.provide(approvalOn(pane)), // who a tool asks before it acts: you, in the chat\n"
@@ -36,7 +47,7 @@ export const APPROVAL_LINE = "  Effect.provide(approvalOn(pane)), // who a tool 
 /** What this lesson replaces in the base's program, as `[from, to]`: one comment line more, and one module more. */
 export const REPLACED: ReadonlyArray<readonly [string, string]> = [
   [PAGE_COMMENT, `${PAGE_COMMENT}${APPROVAL_COMMENT}`],
-  [TOOLS_LINE, `${TOOLS_LINE}${APPROVAL_LINE}`],
+  [BACKEND_LINE, `${BACKEND_LINE}${APPROVAL_LINE}`],
 ]
 
 /** Read-only: what the program imports. */

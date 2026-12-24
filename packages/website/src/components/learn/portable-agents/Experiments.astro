@@ -1,22 +1,22 @@
 ---
 const experiments = [
   {
-    id: "promise-engine",
-    title: "Swap the loop module to an async Promise loop",
-    button: "Replace kernelEngine with an async loop over bridgeAgent",
-    text: "engine.ts now implements makeLoop with a plain JavaScript async/await loop over bridgeAgent and promiseToolsOf, calling neither modelAnswer nor callTool. Ask \"How far is 5 km in miles?\", \"Load prompt part table-layout.\", and \"Show a table of squares to 4.\": skills unlock, progressive promptParts auto-match and load on demand, CurrentTurn stores the table view, and Run the kit passes all eight checks without changing definition.ts.",
+    id: "promise-backend",
+    title: "Swap to a foreign Promise driver (promiseForeignStepBackend)",
+    button: "Replace nativeStepBackend with promiseForeignStepBackend",
+    text: "engine.ts now implements makeBackend with a plain JavaScript async (req) => … driver over promiseForeignStepBackend, with zero Sessions, Memory, modelAnswer or callTool in the driver. Ask \"How far is 5 km in miles?\", \"Load prompt part concise-bullets.\", and \"Show a table of squares to 4.\": skills, progressive promptParts, .aroundTool status banners and show views all run unchanged. Open Context: step hints switch to session.append(assistantMessage(…)) and toolkit.handle(call.name, call.params), and Run kit passes all seven checks.",
   },
   {
-    id: "drop-around",
-    title: "A loop module that drops tool wrappers",
-    button: "Drop input.around in engine.ts",
-    text: "engine.ts now strips input.around before running a turn. Ask \"What is 144 / 12?\": the calculator still answers, but the status line no longer announces \"tool: calculator\". Press Run the kit: tool-loop fails at once and names the broken invariant.",
+    id: "durable-backend",
+    title: "Wrap with durable checkpoint replay (durableReplayStepBackend)",
+    button: "Wrap nativeStepBackend with durableReplayStepBackend",
+    text: "engine.ts now wraps nativeStepBackend with durableReplayStepBackend and inMemoryStepCheckpoints(). Each turn records deterministic opFingerprint receipts for Infer and ExecuteTools steps so an interrupted run resumed under the same DurableRunId fast-forwards committed steps with zero duplicate model calls or tool side effects, and Run kit passes all seven checks.",
   },
   {
-    id: "one-step-cap",
-    title: "Reach the loop's step cap cleanly",
-    button: "Set maxSteps to 1 in engine.ts",
-    text: "Converting units takes two tool steps (loadSkill, then convert). With maxSteps set to 1 on loopOptions in engine.ts, ask \"How far is 5 km in miles?\": step 1 loads the units skill, hits the cap, and the loop makes one closing call with tools off and stepCapNote so the turn ends cleanly.",
+    id: "broken-backend",
+    title: "Break a backend invariant (parallel-pair-order)",
+    button: "Commit concurrent tool results out of calls[] order",
+    text: "engine.ts now wraps nativeStepBackend with a buggy executeToolsStep that appends each tool result as soon as its fiber finishes instead of calls[] index order. Single-tool chat turns look fine, but press Run kit: parallel-pair-order fails at once and names the broken invariant.",
   },
 ]
 ---
@@ -33,6 +33,6 @@ const experiments = [
   }
 </ol>
 <p class="learn-try">
-  <button class="btn btn-primary" type="button" data-kit="engine">Run the kit</button>
+  <button class="btn btn-primary" type="button" data-kit="backend">Run kit</button>
 </p>
-<ul class="learn-kit" data-kit-results="engine" hidden></ul>
+<ul class="learn-kit" data-kit-results="backend" hidden></ul>

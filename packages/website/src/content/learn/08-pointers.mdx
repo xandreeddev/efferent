@@ -66,13 +66,13 @@ The pointer names the record's **place** (lesson 7) in the journal, 4, not the c
 
 <Step n={5} id="read" title="Read on" focus="code" file="tools">
 
-**tools.ts** lists two tools. `lookup` is yours. `ReadResult` is the kernel's, with `readResult` as its handler: you add both where you list your own, and there is no **registry**, a central list where tools are entered by name.
+**tools.ts** defines `lookup` with `defineTool`. In **agent.ts**, `ReadResult` is the kernel's tool, added beside `tools` with `toolkit: readTools` and `readTools.toLayer({ readResult })` in `main`: you list both where you build the agent, and there is no **registry**, a central list where tools are entered by name.
 
 `readResult({ result, from, length })` returns a part of a stored result's text: `text`, the characters from `from` up to `to`, and `total`, the result's length. It reads the journal of the turn its call runs in, at most 2,000 characters a call.
 
 Press **Read more.** Echo calls `readResult` with the pointer's two numbers and a length of 400, and answers *Characters 160 to 560 of 2347*, with the first whole sentence of the part. Press it again: it goes on from 560. Six parts read this article to its end.
 
-A part the model read is conversation like any result: stored, and sent in every later prompt. It is never pointed. `ReadResult` carries the **annotation** `SentWhole`, a label on its declaration that other code reads: `callTool` stores it on the result as `whole`, and the rule leaves such a result alone. So reading on costs what you read: each part of 400 characters is 116 tokens in every prompt from then on.
+A part the model read is conversation like any result: stored, and sent in every later prompt. It is never pointed. `ReadResult` carries the **annotation** `SentWhole`, a label on its declaration that other code reads: `interpretAgent` stores it on the result as `whole`, and the rule leaves such a result alone. So reading on costs what you read: each part of 400 characters is 116 tokens in every prompt from then on.
 
 </Step>
 

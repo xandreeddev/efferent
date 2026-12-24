@@ -1,13 +1,12 @@
 import type { Effect, Option } from "effect"
-import type { Prompt, Tool, Toolkit } from "effect/ai"
-import type { SessionId, StoredDraft, StoredEvent, TurnStop, Usage } from "@xandreed/core"
+import type { Prompt, Toolkit } from "effect/ai"
+import type { OpenSession, SessionId, StoredDraft, StoredEvent, TurnStop, Usage } from "@xandreed/core"
 import type { MediaAttachment } from "../media/media.entity.js"
 import type { Shown } from "../render/render.entity.functions.js"
 import type { RunningTurn } from "../turn/current-turn.port.js"
 import type { ToolCallStart, ToolParamsPiece } from "../turn/model-answer.entity.js"
 import type { ModelToolCall } from "../turn/tool-call.entity.functions.js"
-import type { IsolationMode } from "./agent-plan.entity.js"
-import type { AgentEngineError, AgentOutcome, BridgedTool } from "./engine.entity.js"
+import type { AgentEngineError, AgentOutcome, BridgedTool, IsolationMode } from "./engine.entity.js"
 import type { BoundErasedTool } from "./freer.entity.js"
 import type {
   DrainedSteer,
@@ -22,8 +21,11 @@ import type {
  */
 export interface StepBackendTurnInit {
   readonly session: Option.Option<SessionId>
+  readonly openSession?: Option.Option<OpenSession>
   readonly owner: string
   readonly message: string
+  readonly extraMessages?: ReadonlyArray<string>
+  readonly initialDraft?: Option.Option<StoredDraft>
   readonly attachments: ReadonlyArray<MediaAttachment>
 }
 
@@ -120,10 +122,18 @@ export interface StepBackendTurn {
  * @public
  */
 export interface InterpretAgentInput {
-  readonly message: string
+  readonly message?: string
+  /** Extra waiting user messages to append into the turn right behind `message` / `draft`. */
+  readonly messages?: ReadonlyArray<string>
+  /** Optional custom initial conversation draft (such as `taskReport(report)`) in place of `userMessage(message)`. */
+  readonly draft?: StoredDraft
   readonly session?: SessionId
+  /** Optional already-opened `OpenSession` (such as a background `TaskRun`'s child session). */
+  readonly openSession?: OpenSession
   readonly owner?: string
   readonly attachments?: ReadonlyArray<MediaAttachment>
+  /** Optional single-process host steer queue drained alongside `StepBackendTurn.drainSteersStep`. */
+  readonly drainSteers?: Effect.Effect<ReadonlyArray<string>>
   readonly onText?: (piece: string) => Effect.Effect<void>
   readonly onReasoning?: (piece: string) => Effect.Effect<void>
   readonly onToolStart?: (call: ToolCallStart) => Effect.Effect<void>
@@ -131,8 +141,8 @@ export interface InterpretAgentInput {
 }
 
 /**
- * Turn result returned by `interpretAgent(spec, input)`: extends `AgentRunResult` with the final immutable `state`
- * produced by `.init({ setup })` and any `state.update` transitions across `.around*` and `.loop`.
+ * Turn result returned by `interpretAgent(spec, input)`, carrying the final outcome, reply text, step and tool counts,
+ * folded `ui` views, stored journal records, session id, accumulated usage, and final immutable `State`.
  *
  * @public
  */

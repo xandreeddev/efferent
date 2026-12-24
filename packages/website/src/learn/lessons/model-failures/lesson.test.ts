@@ -413,7 +413,7 @@ describe("lesson 14 on the page (the kernel, Echo picked, Echo as the spare)", (
 
   test("an experiment of failures.ts pressed over plan-alone's agent.ts, without Reset, runs on that agent.ts: cut makes the answer twice", async () => {
     const sources = applied("cut", applied("plan-alone"))
-    expect(sources.agent).toContain("}).pipe(Stream.withExecutionPlan(plan)),")
+    expect(sources.agent).toContain("stream.pipe(Stream.withExecutionPlan(plan))")
     const { say, replies } = await page(sources)
     await say("Hello.")
     expect(replies()).toEqual([`Half ${HELLO}`])
@@ -421,7 +421,7 @@ describe("lesson 14 on the page (the kernel, Echo picked, Echo as the spare)", (
 
   test("plan-alone: Effect's plan without planned tries the call again after a word; the chat shows the word, then the whole next answer, and modelAnswer stores both as one text", async () => {
     const sources = applied("plan-alone")
-    expect(sources.agent).toContain("}).pipe(Stream.withExecutionPlan(plan)),")
+    expect(sources.agent).toContain("stream.pipe(Stream.withExecutionPlan(plan))")
     expect(sources.failures).toBe('[{ retryable: true, pieces: ["Half "] }]')
     const { say, prompts, failures, said, replies, rows, journal, view } = await page(sources)
     const started = performance.now()
@@ -489,7 +489,7 @@ describe("lesson 14 on the page (the kernel, Echo picked, Echo as the spare)", (
   })
 
   test("the page runs untyped code: a plan whose step provides a part that is no model builds, and the first message stops the program: nothing provides the model, and no step tries again", async () => {
-    const agent = SOURCES.agent!.replace("    provide: model,\n", "    provide: toolsLive,\n")
+    const agent = SOURCES.agent!.replace("    provide: model,\n", "    provide: flatMemory,\n")
     expect(agent).not.toBe(SOURCES.agent)
     const { say, prompts, said, rows } = await page({ ...SOURCES, agent })
     await say("Hello.")
@@ -498,8 +498,11 @@ describe("lesson 14 on the page (the kernel, Echo picked, Echo as the spare)", (
     expect(rows().at(-1)).toBe("error*: Your program stopped: nothing in the stack provides LanguageModel, and a part above it needs it (Service not found: effect/ai/LanguageModel). Fix your code, then press Rebuild.")
   })
 
-  test("the page runs untyped code: the call without planned(plan), while main provides no model, builds, and the first message stops the program: nothing provides the model", async () => {
-    const agent = SOURCES.agent!.replace("          }).pipe(planned(plan)),\n", "          }),\n")
+  test("the page runs untyped code: the backend without planned(plan), while main provides no model, builds, and the first message stops the program: nothing provides the model", async () => {
+    const agent = SOURCES.agent!.replace(
+      "  Effect.provide(streamStepBackend((stream) => stream.pipe(planned(plan)))),\n",
+      "  Effect.provide(streamStepBackend((stream) => stream)),\n",
+    )
     expect(agent).not.toBe(SOURCES.agent)
     const { result, say, prompts, rows } = await page({ ...SOURCES, agent })
     expect(result).toEqual({ _tag: "Built" })

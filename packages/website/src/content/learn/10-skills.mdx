@@ -50,9 +50,9 @@ DeepSeek V4.1 Flash, through the gateway, loaded the units skill first for "Conv
 - `instructions`: your own text, which loading the skill gives the model;
 - `tools`: a toolkit of the skill's own tools.
 
-`units` has one tool, `convert`, and `unitsLive` is what that tool does. `haiku` is instructions alone: its toolkit is `Toolkit.empty`.
+`convert` is declared with `defineTool`, and `freerToolkit(convert)` turns it into `{ toolkit, handlers }`: `units` takes `unitTools.toolkit`, and `unitsLive` is `unitTools.handlers`. `haiku` is instructions alone: its toolkit is `Toolkit.empty`.
 
-The last line makes one value of your tools and your skills: `skills(tools, units, haiku)`. `tools` is tools.ts's toolkit, lesson 2's three tools, which the agent always has. Everything the program needs of the skills comes from that one value, so a list of skills and a toolkit cannot disagree.
+`const base = freerToolkit(...tools)` lifts lesson 2's three tools into `base.toolkit` and `baseLive = base.handlers`, and the last line makes one value of your tools and your skills: `skills(base.toolkit, units, haiku)`. Everything the program needs of the skills comes from that one value, so a list of skills and a toolkit cannot disagree.
 
 There is no registry: skills are arguments. `skills` refuses a set that makes no sense where it is written, as the file runs. Change `id: "units"` to `id: "Units"` and press **Rebuild**: the build is refused, and the line at the foot of the Code pane says why, in the kernel's words: "skills.ts did not run: a skill's id is lower-case words joined by hyphens, at most 64 characters, such as "unit-converter": "Units" is none". Two skills under one name are refused the same way, and so is a tool that two skills have. No program runs until a build passes, and the conversation is untouched. Change the id back to `"units"` and press **Rebuild**: the program runs again, over the same conversation.
 
@@ -60,7 +60,7 @@ There is no registry: skills are arguments. `skills` refuses a set that makes no
 
 <Step n={4} id="catalogue" title="The catalogue" focus="code" file="agent">
 
-**agent.ts** is the base program with three changes. The first is the system text, which now ends with `skillSet.catalogue`.
+**agent.ts** is the base program with two changes. The first is `.init({ skills: skillSet, prompts: { system } })`, where the base passed `tools`. When `interpretAgent` builds each step's prompt, it appends `skillSet.catalogue` after `system`.
 
 Here the catalogue is three lines. The first is the kernel's own: "You have skills: instructions and tools you are not given until you load them. Before you do something a skill covers, call loadSkill with its name and follow what it returns." Then comes one line for each skill, its `id` and its `summary`: `- units: Convert a length between kilometres and miles.` and `- haiku: Answer in a haiku.`
 
@@ -72,7 +72,7 @@ The model also has one tool more than tools.ts lists: `loadSkill`, the kernel's,
 
 <Step n={5} id="load" title="Loading is a tool call" focus="context" wide={true}>
 
-The second change is in the loop. The base read its toolkit once, before the loop. This loop reads what to offer as each step starts: `const toolkit = yield* skillSet.offered(yield* session.journal)`. The same toolkit goes to the model and to `callTool`.
+As `interpretAgent` walks `reactLoop`, each `assemblePrompt` and `executeTools` step asks `skillSet.offered(records)` for the tools currently unlocked in the journal. Only those tools are offered to the model and runnable at that step.
 
 Open **Context** at turn 1, the conversion. The turn called the model three times: pick a call under **Model call**. The *tools* row is the first row of the **Prompt** column. The column opens at its newest rows, so scroll it to the top to read that row.
 
@@ -81,7 +81,7 @@ Open **Context** at turn 1, the conversion. The turn called the model three time
 - **Prompt**, call 2: the last row is that result, from record 4. The instructions reach the model as a tool's answer, among the messages, and never in the system text. The *tools* row now ends with `convert`.
 - **Prompt**, call 3: the same five tools, and `convert`'s number as the last row.
 
-The third change is in `main`, which provides two modules more: `unitsLive`, the handlers of the skill's tool, and `skillSet.handlers`, the handler of `loadSkill`.
+The second change in **agent.ts** is in `main`, which provides the three handler layers: `baseLive` for tools.ts's tools, `unitsLive` for the `units` skill's tool, and `skillSet.handlers` for `loadSkill`.
 
 </Step>
 

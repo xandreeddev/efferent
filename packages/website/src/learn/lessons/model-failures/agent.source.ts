@@ -1,56 +1,39 @@
 // The one source of truth for lesson 14's agent.ts: the base program (lesson
-// 2's, on the kernel's modelAnswer and callTool) with the model call asked
-// for under a plan. Three pieces change: the loop no longer takes the model
-// as a service and asks for its answer through `planned(plan)`; a `plan` is
-// declared above the turn, Effect's `ExecutionPlan`, whose steps provide the
-// model you picked and a spare; and main provides no model, since the plan
-// does. The page shows IMPORTS (read-only, folded) above the code the
-// learner edits; program.test.ts compiles and runs this exact text.
+// 2's, on the SDK's reactLoop) with every model call run under a plan. Three
+// pieces change: a `plan` is declared above the agent, Effect's `ExecutionPlan`,
+// whose steps provide the model you picked and a spare; `main` replaces
+// `nativeStepBackend` with `streamStepBackend((stream) => stream.pipe(planned(plan)))`;
+// and `main` provides no model at the bottom, since the plan gives one to each
+// call. The page shows IMPORTS (read-only, folded) above the code the learner
+// edits; program.test.ts compiles and runs this exact text.
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"
 
-/** What this lesson replaces in the base's imports, as `[from, to]`: Effect's plan and schedule, and the kernel's two names for a plan. */
+/** What this lesson replaces in the base's imports, as `[from, to]`: Effect's plan and schedule, and the SDK's names for a planned backend. */
 export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
   ['import { Effect, Stream } from "effect"', 'import { Effect, ExecutionPlan, Schedule, Stream } from "effect"'],
   [
-    'import { callTool, inProcessJournal, Memory, modelAnswer, sessions } from "@xandreed/sdk"',
-    'import { callTool, inProcessJournal, Memory, modelAnswer, planned, retryable, sessions } from "@xandreed/sdk"',
+    `import {
+  agent,
+  inProcessJournal,
+  interpretAgent,
+  nativeStepBackend,
+  reactLoop,
+  sessions,
+} from "@xandreed/sdk"`,
+    `import {
+  agent,
+  inProcessJournal,
+  interpretAgent,
+  planned,
+  reactLoop,
+  retryable,
+  sessions,
+  streamStepBackend,
+} from "@xandreed/sdk"`,
   ],
 ]
 
-/** The base's line that takes the model as a service: the loop no longer does, the plan's step provides it. */
-export const MODEL_SERVICE = "      const model = yield* LanguageModel.LanguageModel\n"
-
-/** The base's call of the model, with its comment. */
-const BASE_CALL = `        // Ask the model, with the tools offered but not run: this loop runs the calls. A call the
-        // model got wrong comes through as it is ("deferred"), so it can be answered as a failure.
-        // modelAnswer reads the stream for this turn: it shows each piece as it arrives, and stores
-        // the answer with the calls it made and what it cost.
-        const answer = yield* modelAnswer(
-          model.streamText({
-            prompt,
-            toolkit,
-            disableToolCallResolution: true,
-            toolCallValidation: "deferred",
-          }),
-`
-
-/** The same call, under the plan. */
-export const PLANNED_CALL = `        // Ask for the answer under the plan: the model is whichever the plan's step provides. The
-        // tools are offered but not run: this loop runs the calls. A call the model got wrong comes
-        // through as it is ("deferred"), so it can be answered as a failure. planned holds one rule
-        // of its own: an answer is made once. Once a word of it was shown, a failure is final.
-        // modelAnswer reads the stream for this turn: it shows each piece as it arrives, and stores
-        // the answer with the calls it made and what it cost.
-        const answer = yield* modelAnswer(
-          LanguageModel.streamText({
-            prompt,
-            toolkit,
-            disableToolCallResolution: true,
-            toolCallValidation: "deferred",
-          }).pipe(planned(plan)),
-`
-
-/** Where the plan goes: after the step limit, above the turn that uses it. */
+/** Where the plan goes: after the step limit, above the agent that uses it. */
 const STEP_LIMIT = "const MAX_STEPS = 5\n\n"
 
 /** The plan: the lesson's subject, one comment per field. */
@@ -74,6 +57,15 @@ const plan = ExecutionPlan.make(
 
 `
 
+/** The base's backend line in main. */
+export const BACKEND_LINE = "  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n"
+
+/** The backend that runs every model call's stream under the plan. */
+export const PLANNED_BACKEND = `  // Run every model call's stream under the plan: the model is whichever the plan's step provides.
+  // planned holds one rule of its own: once a word of an answer was shown, a failure is final.
+  Effect.provide(streamStepBackend((stream) => stream.pipe(planned(plan)))),
+`
+
 /** The base's comment on what the page gives. */
 const PAGE_COMMENT = "// `pane` and `model` come from the page: the chat on the right, and the model you picked.\n"
 
@@ -90,9 +82,8 @@ export const NO_MODEL = "  // No model here: the plan provides one to each model
 
 /** What this lesson replaces in the base's program, as `[from, to]`. program.test.ts fails when the base no longer holds one. */
 export const REPLACED: ReadonlyArray<readonly [string, string]> = [
-  [MODEL_SERVICE, ""],
-  [BASE_CALL, PLANNED_CALL],
   [STEP_LIMIT, `${STEP_LIMIT}${PLAN}`],
+  [BACKEND_LINE, PLANNED_BACKEND],
   [PAGE_COMMENT, SPARE_COMMENT],
   [PROVIDE_MODEL, NO_MODEL],
 ]
@@ -112,7 +103,7 @@ export const documentOf = (agent: string): string => `${HEADER}${agent}\n`
 /**
  * The same file as a module a test can compile and run, as the base's: `spare` is a parameter of `run` beside
  * `pane` and `model`, a model as `model` is. `run` still states that its program needs nothing more, so a plan
- * whose steps provide no model, or a call that is not planned while main provides none, does not compile.
+ * whose steps provide no model, or a backend that is not planned while main provides none, does not compile.
  */
 export const moduleOf = (agent: string): string =>
   typedModule(IMPORTS, agent).replace(

@@ -9,7 +9,7 @@ afterEach(async () => {
 })
 
 describe("landing page HeroWorkbench controller", () => {
-  test("seeds turn 1 with progressive skill unlocking and swaps live between kernelEngine and bridgeAgent without losing state", async () => {
+  test("seeds turn 1 with progressive skill unlocking and swaps live between nativeStepBackend and promiseForeignStepBackend without losing state", async () => {
     const wb = await createHeroWorkbench({ stepDelayMs: 0 })
     active.push(wb)
 
@@ -24,8 +24,8 @@ describe("landing page HeroWorkbench controller", () => {
     expect(initial.meteredCalls).toBe(2)
     expect(initial.meteredTokens).toBeGreaterThan(0)
 
-    // Swap engine live from kernelEngine to bridgeAgent Promise loop!
-    await wb.setToggles({ engine: "bridge" })
+    // Swap StepBackend live from nativeStepBackend to promiseForeignStepBackend!
+    await wb.setToggles({ engine: "foreign" })
     const turn2 = await wb.send("Show a table of squares to 4.")
     expect(turn2.turnCount).toBe(2)
     expect(turn2.cacheStable).toBe(true)

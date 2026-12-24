@@ -11,7 +11,14 @@ const opened: Array<LessonRuntime> = []
 afterEach(async () => { await Promise.all(opened.splice(0).map((runtime) => runtime.dispose())) })
 
 const NO_MEMORY = "memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …)."
-const NO_HANDLERS = "tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … })."
+const BAD_TOOLS_LIST =
+  "tools.ts did not run: tools is not a list of tools. It should be [calculator, remember, recall], each made with defineTool."
+const BAD_RENDER_TOOLS_LIST =
+  "tools.ts did not run: tools is not a list of tools. It should be [calculator, remember, recall, show], each made with defineTool."
+const BAD_APPROVAL_TOOLS_LIST =
+  "tools.ts did not run: tools is not a list of tools. It should be [calculator, remember, recall, forget], each made with defineTool."
+const BAD_CALC_TOOLS_LIST =
+  "tools.ts did not run: tools is not a list of tools. It should be [calculator], made with defineTool."
 const NO_PROGRAM = "agent.ts did not run: main is not an Effect. It should be the program, given its modules with Effect.provide."
 const NO_EXPORTED_PROGRAM = "agent.ts did not run: program is not an Effect. It should be the program main runs, exported so that checks.ts runs the same one."
 const NO_CHECKS = "checks.ts did not run: checks is not a list of checks. It should be an array, each entry made with check(id, name, script, messages, holds)."
@@ -23,20 +30,22 @@ const NO_LABELS = "labels.ts did not run: labels is not a list of labelled answe
 const NO_GRADERS = 'graders.ts did not run: graders is not a list of graders. It should be an array, each entry { id, version, kind, metrics, run }, kind "code" or "model".'
 /** Lesson 13's evals.ts with a dataset of no case: what the cases after it change is held alone. */
 const EMPTY_SET = 'const dataset = { id: "d", version: "1", input: Schema.String, reference: Schema.String, cases: [] }'
-/** tools.ts making two names that are no toolkit and no layer. */
-const TWO_NUMBERS = "const tools = 1\nconst toolsLive = 2"
-
-/** skills.ts with two skills written as plain objects, the first under a name no skill may have, and handlers that are no layer. */
-const BY_HAND = `const units = { id: "Units", summary: "Convert.", instructions: "Convert.", tools: Toolkit.empty }
-const haiku = { id: "haiku", summary: "Answer in a haiku.", instructions: "Three lines.", tools: Toolkit.empty }
-const unitsLive = 3`
 
 /** Each lesson's files, each made to give the wrong kind of thing: `[file, its text, what the build says]`. */
 const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = {
-  "your-first-agent": [["memory", "42", NO_MEMORY], ["agent", "const main = 42", NO_PROGRAM]],
-  tools: [["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS], ["agent", "const main = 42", NO_PROGRAM]],
+  "your-first-agent": [
+    ["memory", "42", NO_MEMORY],
+    ["agent", "const main = 42", NO_PROGRAM],
+  ],
+  tools: [
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = 42", BAD_TOOLS_LIST],
+    ["tools", "const tools = [1]", BAD_TOOLS_LIST],
+    ["agent", "const main = 42", NO_PROGRAM],
+  ],
   "your-own-plugin": [
-    ["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS],
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = 42", BAD_TOOLS_LIST],
     ["plugin", "const meter = 1\nconst withClock = 2", "plugin.ts did not run: meter is not a layer. It should be Layer.effectDiscard(…)."],
     ["plugin", "const meter = Layer.empty\nconst withClock = 2", "plugin.ts did not run: withClock is not a function. It should take the memory it wraps and return a layer."],
     ["agent", "const main = 42", NO_PROGRAM],
@@ -44,35 +53,68 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
   "sub-agents": [
     ["memory", "42", NO_MEMORY],
     ["loop", "const runAgent = 1", "loop.ts did not run: runAgent is not a function. It should take an agent and return its turn."],
-    ["tools", "const Helper = 1, helperTools = 1, tools = 1, helperToolsLive = 1, delegateLive = 1", "tools.ts did not run: helperToolsLive and delegateLive should be layers, made with toLayer."],
+    ["tools", "const Helper = 1, helperTools = [], tools = []", 'tools.ts did not run: Helper is not a service contract. It should be class Helper extends Context.Service()("lesson/Helper") {}.'],
+    ["tools", 'class Helper extends Context.Service()("lesson/Helper") {}\nconst helperTools = 1, tools = 2', "tools.ts did not run: helperTools and tools should be lists of tools, each made with defineTool."],
     ["agent", "const main = 42", NO_PROGRAM],
   ],
   compaction: [
     ["memory", "42", "memory.ts did not run: memory is not a layer. It should be summaryMemory({ … })."],
     ["summarizer", "42", "summarizer.ts did not run: summarizerLive is not a layer. It should be Layer.effect(Summarizer, …)."],
-    ["tools", TWO_NUMBERS, NO_HANDLERS], ["agent", "const main = 42", NO_PROGRAM],
+    ["tools", "const tools = 42", BAD_TOOLS_LIST],
+    ["agent", "const main = 42", NO_PROGRAM],
   ],
-  render: [["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS], ["agent", "const main = 42", NO_PROGRAM]],
+  render: [
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = 42", BAD_RENDER_TOOLS_LIST],
+    ["agent", "const main = 42", NO_PROGRAM],
+  ],
   "keep-the-conversation": [
-    ["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS],
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = [1]", BAD_TOOLS_LIST],
     ["store", "const store = 1", "store.ts did not run: store is not a function. It should take the storage and its options, and give a layer."],
     ["chat", "42", "chat.ts did not run: resume is not an Effect. It should give the conversation to go on with."],
     ["agent", "const main = 42", NO_PROGRAM],
   ],
-  pointers: [["memory", "const flatMemory = 42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS], ["agent", "const main = 42", NO_PROGRAM]],
-  approvals: [["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS], ["agent", "const main = 42", NO_PROGRAM]],
+  pointers: [
+    ["memory", "const flatMemory = 42", NO_MEMORY],
+    ["tools", "const tools = 1", "tools.ts did not run: tools is not a list of tools. It should be [lookup], made with defineTool."],
+    ["agent", "const main = 42", NO_PROGRAM],
+  ],
+  approvals: [
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = 42", BAD_APPROVAL_TOOLS_LIST],
+    ["tools", "const tools = [42]", BAD_APPROVAL_TOOLS_LIST],
+    ["agent", "const main = 42", NO_PROGRAM],
+  ],
   skills: [
-    ["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS],
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = 42", BAD_TOOLS_LIST],
     // A skill written by hand, never through defineSkill, that is none: `skills` checks it, and refuses in the kernel's words.
     [
-      "skills", `${BY_HAND}\nconst skillSet = skills(tools, units, haiku)`,
+      "skills",
+      'const base = freerToolkit(...tools), baseLive = base.handlers\nconst units = { id: "Units", summary: "Convert.", instructions: "Convert.", tools: Toolkit.empty }, haiku = { id: "haiku", summary: "Answer in a haiku.", instructions: "Three lines.", tools: Toolkit.empty }, unitsLive = 3\nconst skillSet = skills(base.toolkit, units, haiku)',
       'skills.ts did not run: a skill\'s id is lower-case words joined by hyphens, at most 64 characters, such as "unit-converter": "Units" is none',
     ],
-    ["skills", "const units = 1, haiku = 2, unitsLive = 3\nconst skillSet = skills(tools, units, haiku)", "skills.ts did not run: a skill is made with defineSkill({ id, summary, instructions, tools })"],
-    // Values that never went through `skills` or `toLayer`.
-    ["skills", "const units = 1, haiku = 2, unitsLive = 3, skillSet = 4", "skills.ts did not run: skillSet is not a skill set. It should be skills(tools, units, haiku)."],
-    ["skills", `${BY_HAND}\nconst skillSet = { catalogue: "", offered: () => 1, handlers: 2, toolkit: tools }`, "skills.ts did not run: skillSet is not a skill set. It should be skills(tools, units, haiku)."],
-    ["skills", `${BY_HAND.replace('"Units"', '"units"')}\nconst skillSet = skills(tools, units, haiku)`, "skills.ts did not run: unitsLive is not a layer. It should be units.tools.toLayer({ … })."],
+    [
+      "skills",
+      "const base = freerToolkit(...tools), baseLive = base.handlers, units = 1, haiku = 2, unitsLive = 3\nconst skillSet = skills(base.toolkit, units, haiku)",
+      "skills.ts did not run: a skill is made with defineSkill({ id, summary, instructions, tools })",
+    ],
+    [
+      "skills",
+      "const baseLive = 1, units = 1, haiku = 2, unitsLive = 3, skillSet = 4",
+      "skills.ts did not run: skillSet is not a skill set. It should be skills(base.toolkit, units, haiku).",
+    ],
+    [
+      "skills",
+      'const base = freerToolkit(...tools), baseLive = 1\nconst units = defineSkill({ id: "units", summary: "Convert.", instructions: "Convert.", tools: Toolkit.empty })\nconst haiku = defineSkill({ id: "haiku", summary: "Answer in a haiku.", instructions: "Three lines.", tools: Toolkit.empty })\nconst unitsLive = base.handlers\nconst skillSet = skills(base.toolkit, units, haiku)',
+      "skills.ts did not run: baseLive is not a layer. It should be base.handlers, from freerToolkit(...tools).",
+    ],
+    [
+      "skills",
+      'const base = freerToolkit(...tools), baseLive = base.handlers\nconst units = defineSkill({ id: "units", summary: "Convert.", instructions: "Convert.", tools: Toolkit.empty })\nconst haiku = defineSkill({ id: "haiku", summary: "Answer in a haiku.", instructions: "Three lines.", tools: Toolkit.empty })\nconst unitsLive = 3\nconst skillSet = skills(base.toolkit, units, haiku)',
+      "skills.ts did not run: unitsLive is not a layer. It should be unitTools.handlers, from freerToolkit(convert).",
+    ],
     ["agent", "const main = 42", NO_PROGRAM],
   ],
   remember: [
@@ -83,16 +125,17 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     ["memory", "const memory = withFacts({ limit: 0 })(flatMemory)", "memory.ts did not run: withFacts needs a limit, a whole number of at least 1: the most facts a request is sent. It was given 0"],
     ["memory", "const memory = withFacts({ limit: 1.5 })(flatMemory)", "memory.ts did not run: withFacts needs a limit, a whole number of at least 1: the most facts a request is sent. It was given 1.5"],
     ["memory", "const memory = withFacts(flatMemory)", "memory.ts did not run: withFacts needs a limit, a whole number of at least 1: the most facts a request is sent. It was given undefined"],
-    ["tools", TWO_NUMBERS, "tools.ts did not run: tools is not a toolkit. It should be Toolkit.merge(Toolkit.make(calculator), factTools)."],
-    // A toolkit's tools by themselves are no toolkit: nothing yields its handlers.
-    ["tools", "const tools = factTools.tools\nconst toolsLive = 2", "tools.ts did not run: tools is not a toolkit. It should be Toolkit.merge(Toolkit.make(calculator), factTools)."],
-    ["tools", "const tools = factTools\nconst toolsLive = 2", "tools.ts did not run: toolsLive is not a layer. It should be Toolkit.make(calculator).toLayer({ … })."],
+    ["tools", "const tools = 1", BAD_CALC_TOOLS_LIST],
+    ["tools", "const tools = [1]", BAD_CALC_TOOLS_LIST],
     ["agent", "const main = 42", NO_PROGRAM],
   ],
   "test-your-agent": [
-    ["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS], ["agent", "const main = 42", NO_PROGRAM],
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = [1]", BAD_TOOLS_LIST],
+    ["agent", "const main = 42", NO_PROGRAM],
     // agent.ts makes two names, and checks.ts runs the second: a `program` that is no Effect, or that the file no longer makes, is refused too.
-    ["agent", "const program = 42\nconst main = Effect.void", NO_EXPORTED_PROGRAM], ["agent", "const main = Effect.void", NO_EXPORTED_PROGRAM],
+    ["agent", "const program = 42\nconst main = Effect.void", NO_EXPORTED_PROGRAM],
+    ["agent", "const main = Effect.void", NO_EXPORTED_PROGRAM],
     ["checks", "const checks = 42", NO_CHECKS],
     // The function that makes a check, never called, is no list.
     ["checks", "const checks = () => []", NO_CHECKS],
@@ -103,7 +146,7 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     ],
   ],
   evals: [
-    ["tools", TWO_NUMBERS, NO_HANDLERS],
+    ["tools", "const tools = [1]", BAD_TOOLS_LIST],
     // evals.ts makes four names, each held to its kind before anything of the eval runs.
     ["evals", "const dataset = 1, evaluators = [], repetitions = 5, gates = []", NO_DATASET],
     ["evals", "const dataset = { id: \"d\", version: \"1\", input: 1, reference: 2, cases: [] }, evaluators = [], repetitions = 5, gates = []", NO_DATASET],
@@ -126,7 +169,10 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     ["evals", `${EMPTY_SET}, evaluators = [], repetitions = 5, gates = [{ grader: "answer@1", metric: "holds", minimum: 0.8, aggregate: "average" }]`, "evals.ts did not run: gates is not a list of gates. It should be an array, each entry { grader, metric, minimum } or { grader, metric, maximum }, each bound a number; aggregate (\"passRate\" or \"mean\"), mode (\"blocking\" or \"diagnostic\") and requiresReviewedReference (true or false) may be given too."],
   ],
   "model-failures": [
-    ["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS], ["agent", "const main = 42", NO_PROGRAM],
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = 42", BAD_TOOLS_LIST],
+    ["tools", "const tools = [42]", BAD_TOOLS_LIST],
+    ["agent", "const main = 42", NO_PROGRAM],
     // failures.ts is one list, of entries each with retryable, pieces, both or neither.
     ["failures", "{ retryable: true }", NO_FAILURES],
     ["failures", '"[{ retryable: true }]"', NO_FAILURES],
@@ -137,7 +183,9 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     ["failures", "[{ pieces: [1] }]", 'failures.ts did not run: entry 1 of failures has pieces that are not a list of words, such as ["Half "].'],
   ],
   branches: [
-    ["memory", "42", NO_MEMORY], ["tools", TWO_NUMBERS, NO_HANDLERS], ["agent", "const main = 42", NO_PROGRAM],
+    ["memory", "42", NO_MEMORY],
+    ["tools", "const tools = [1]", BAD_TOOLS_LIST],
+    ["agent", "const main = 42", NO_PROGRAM],
     ["chat", "42", "chat.ts did not run: resume is not an Effect. It should give the conversation to go on with."],
     // branch.ts makes one function, which the page calls when a branch is asked for: a value that is none refuses the build.
     ["branch", "const branchFrom = 1", "branch.ts did not run: branchFrom is not a function. It should take the conversation and a turn, and give the branch Sessions.fork makes."],
@@ -172,8 +220,7 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     ["curator", "const curatorOn = 42\nconst keep = Effect.void", "curator.ts did not run: curatorOn is not a function. It should be (model) => Layer.effect(Curator, …).pipe(Layer.provide(model))."],
     ["curator", "const curatorOn = (model) => model.name\nconst keep = Effect.void", "curator.ts did not run: curatorOn(model) is not a layer. It should be Layer.effect(Curator, …).pipe(Layer.provide(model))."],
     ["curator", "const curatorOn = (model) => model\nconst keep = () => 1", "curator.ts did not run: keep is not an Effect. It should be Effect.gen(function* () { … })."],
-    ["tools", TWO_NUMBERS, "tools.ts did not run: tools is not a toolkit. It should be Toolkit.make(calculator)."],
-    ["tools", "const tools = Toolkit.make()\nconst toolsLive = 2", "tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … })."],
+    ["tools", "const tools = 1", BAD_CALC_TOOLS_LIST],
     ["agent", "const main = 42", NO_PROGRAM],
   ],
   "grade-the-grader": [
@@ -204,18 +251,42 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     ["memory", "const memory = withKnowledgeByMeaning({ floor: 1.5 })(flatMemory)", "memory.ts did not run: withKnowledgeByMeaning's floor is a number from 0 to 1: the least cosine a memory needs to be in the list by meaning. It was given 1.5"],
     // The other files are lesson 18's, refused as there.
     ["curator", "const curatorOn = 42\nconst keep = Effect.void", "curator.ts did not run: curatorOn is not a function. It should be (model) => Layer.effect(Curator, …).pipe(Layer.provide(model))."],
-    ["tools", TWO_NUMBERS, "tools.ts did not run: tools is not a toolkit. It should be Toolkit.make(calculator)."],
+    ["tools", "const tools = 1", BAD_CALC_TOOLS_LIST],
     ["agent", "const main = 42", NO_PROGRAM],
   ],
   "portable-agents": [
     ["memory", "42", NO_MEMORY],
-    ["tools", TWO_NUMBERS, "tools.ts did not run: tools is not a toolkit. It should be Toolkit.make(calculator, show)."],
-    ["tools", "const tools = Toolkit.make()\nconst toolsLive = 2", NO_HANDLERS],
-    ["skills", "const units = 1, haiku = 2, unitsLive = 3, skillSet = 4", "skills.ts did not run: skillSet is not a skill set. It should be skills(tools, units, haiku)."],
-    ["definition", "const assistant = 42", 'definition.ts did not run: assistant is not an agent definition. It should be defineAgent({ name: "assistant", skills: skillSet }).'],
-    ["definition", 'const assistant = defineAgent({ name: "   " })', "definition.ts did not run: defineAgent name, when given, must be 1 to 120 non-whitespace characters"],
-    ["engine", "const engineLive = 42\nconst makeLoop = () => engineLive", "engine.ts did not run: engineLive is not a layer. It should be makeLoop(), or kernelEngine(loopOptions)."],
-    ["engine", "const engineLive = kernelEngine({ maxSteps: 0 })\nconst makeLoop = () => engineLive", "engine.ts did not run: loop maxSteps must be a whole number of 1 or more; it was given 0"],
+    ["tools", "const tools = 42", BAD_RENDER_TOOLS_LIST],
+    [
+      "skills",
+      "const baseLive = 1, units = 1, haiku = 2, unitsLive = 3, skillSet = 4",
+      "skills.ts did not run: skillSet is not a skill set. It should be skills(base.toolkit, units, haiku).",
+    ],
+    [
+      "definition",
+      "const assistant = 42",
+      'definition.ts did not run: assistant is not an agent specification. It should be agent("assistant").init(…).loop(…).',
+    ],
+    [
+      "definition",
+      'const assistant = agent("   ").init().loop(reactLoop())',
+      "definition.ts did not run: agent(name) requires a non-empty agent name",
+    ],
+    [
+      "definition",
+      'const assistant = agent("assistant").init().loop(reactLoop({ maxSteps: 0 }))',
+      "definition.ts did not run: reactLoop.maxSteps must be a positive integer (>= 1); received 0",
+    ],
+    [
+      "engine",
+      "const backendLive = 42\nconst makeBackend = () => backendLive",
+      "engine.ts did not run: backendLive is not a layer. It should be makeBackend(), or nativeStepBackend.",
+    ],
+    [
+      "engine",
+      "const backendLive = nativeStepBackend\nconst makeBackend = 42",
+      "engine.ts did not run: makeBackend is not a function. It should be () => nativeStepBackend.",
+    ],
     ["agent", "const main = 42", NO_PROGRAM],
   ],
 }

@@ -30,20 +30,20 @@ DeepSeek V4.1 Flash, through the gateway, called `show` with `{"id":"squares-1-5
 
 <Step n={3} id="tool" title="A tool that shows" focus="code" file="tools">
 
-**tools.ts** declares `show`. It takes three small things: an `id`, which `table` (`squares`, `cubes` or `times`) and `n`. The **id is the model's**: showing again under the same id replaces the table, keeping its place in the chat. The rows are the handler's own work, from `kinds`, which says for each kind of table its title, its columns and how to work out a row.
+**tools.ts** adds `show` to lesson 2's tools, declared with `defineTool`. It takes three small things: an `id` (`ViewId`), which `table` (`squares`, `cubes` or `times`) and `n`. The **id is the model's**: showing again under the same id replaces the table, keeping its place in the chat. The rows are the tool's own work, from `kinds`, which says for each kind of table its title, its columns and how to work out a row.
 
-Its handler needs one thing, which it lists in `dependencies`: **`CurrentTurn`**, the turn its call runs in. Through it the handler does two things:
+Inside `execute: function* ({ id, table, n }, ctx)`, `ctx` reaches **`CurrentTurn`**, the open turn the call runs in, to do two things:
 
-- it `append`s the view, which is stored;
-- it `publish`es progress as it goes, which is live and stored nowhere.
+- `yield* ctx.publishProgress({ id, done: i, total: count })` publishes live progress as it goes, stored nowhere;
+- `yield* ctx.emitView(id, { _tag: "Table", title, columns, rows })` appends the `ui`-tagged view record in the turn's journal.
 
 A call the model gets wrong, such as `n` of 50, is a failure the model reads, and nothing is shown.
 
 </Step>
 
-<Step n={4} id="loop" title="The loop gives each call its turn" focus="code" file="agent">
+<Step n={4} id="loop" title="The step backend gives each call its turn" focus="code" file="agent">
 
-**agent.ts** is lesson 2's program on the kernel's `modelAnswer` and `callTool`, with a system text that names `show`. Its loop runs each call with `callTool(toolkit, call, session)`. The loop holds the open turn, and `callTool` gives each call its turn: a tool that declares `CurrentTurn` always has it, and a tool that declares nothing never notices. There is no line here to forget.
+**agent.ts** is lesson 2's program on `reactLoop` and `interpretAgent`, with a system text that names `show`. As `nativeStepBackend` runs each step's tool calls, it opens the turn and supplies `CurrentTurn` automatically: `ctx.publishProgress` and `ctx.emitView` reach that turn, while calling `show.run(…)` outside a turn will not compile because `CurrentTurn` is missing. There is no line in **agent.ts** to forget.
 
 </Step>
 

@@ -6,7 +6,6 @@ import { ViewId } from "../render/render.entity.js"
 import { SentWhole } from "../turn/sent-whole.port.js"
 import { runCheckedTool } from "../turn/tool-call.entity.functions.js"
 import { Tool, Toolkit } from "effect/ai"
-import type { EngineObservedStep, EngineScriptStep } from "./engine.conformance.js"
 import { defineTool } from "./freer.entity.functions.js"
 import { interpretAgent } from "./interpret-agent.usecase.js"
 import { definePromptPart, noPromptPartNamed, promptPartCatalogue } from "./prompt-part.entity.functions.js"
@@ -14,6 +13,27 @@ import { LOAD_PROMPT_PART, LoadedPromptPart } from "./prompt-part.entity.js"
 import type { PromptPart, PromptPartSource } from "./prompt-part.entity.js"
 import { agent, customLoop, reactLoop } from "./step-algebra.entity.functions.js"
 import { StepBackend } from "./step-backend.port.js"
+
+/**
+ * One scripted model step supplied by `stepBackendConformance` to a `StepBackendSubject.open(script)` harness.
+ *
+ * @public
+ */
+export interface StepBackendScriptStep {
+  readonly pieces?: ReadonlyArray<string>
+  readonly calls?: ReadonlyArray<{ readonly name: string; readonly params: unknown }>
+}
+
+/**
+ * One model call observed by a `StepBackendSubject` while running `stepBackendConformance`.
+ *
+ * @public
+ */
+export interface StepBackendObservedStep {
+  readonly offeredTools: ReadonlyArray<string>
+  readonly promptText: string
+  readonly toolsCallable: boolean
+}
 
 type StepBackendShape = Context.Service.Shape<typeof StepBackend>
 
@@ -59,11 +79,11 @@ const kitPromptParts = (list: ReadonlyArray<PromptPart>): PromptPartSource => {
 export interface StepBackendSubject {
   readonly statefulSessions?: boolean
   readonly open: (
-    script: ReadonlyArray<EngineScriptStep>,
+    script: ReadonlyArray<StepBackendScriptStep>,
   ) => Effect.Effect<
     {
       readonly backend: StepBackendShape
-      readonly observed: Effect.Effect<ReadonlyArray<EngineObservedStep>>
+      readonly observed: Effect.Effect<ReadonlyArray<StepBackendObservedStep>>
     },
     { readonly _tag: string; readonly message: string },
     Scope.Scope
@@ -89,10 +109,10 @@ export const stepBackendConformance = (
   const check = (
     id: string,
     name: string,
-    script: ReadonlyArray<EngineScriptStep>,
+    script: ReadonlyArray<StepBackendScriptStep>,
     body: (
       backendLayer: Layer.Layer<StepBackend>,
-      observed: Effect.Effect<ReadonlyArray<EngineObservedStep>>,
+      observed: Effect.Effect<ReadonlyArray<StepBackendObservedStep>>,
     ) => Effect.Effect<void, { readonly _tag: string; readonly message: string }, Scope.Scope>,
   ): ConformanceCheck => ({
     id,

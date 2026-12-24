@@ -11,7 +11,7 @@ import Experiments from '../../components/learn/background-tasks/Experiments.ast
 
 In [lesson 4](/learn/sub-agents/) a helper worked in a session of its own, but the call that asked it waited for its answer, and so did the conversation. This lesson hands work to a helper that works **in the background**: the turn that starts it ends at once, you go on chatting, and the helper's answer comes back later as a message of its own. That work is a **task**: work for a helper in the background, not lesson 13's eval task.
 
-The program is the base one, lesson 2's loop on the kernel's `modelAnswer` and `callTool`, with the kernel's two task tools added to the tools it offers. One file is new, **helper.ts**: the work of one task.
+The program is the base one, lesson 2's agent on `reactLoop`, with the kernel's two task tools added to the tools it offers. One file is new, **helper.ts**: the work of one task.
 
 Send **In the background, what is 6 * 7?** Echo answers at once: *Started task t1: its answer comes as a message of its own.* A chip above the chat reads *t1 running*. Send **What is 2 + 2?** while it runs: *The tool answered: calculator says 4.*
 
@@ -44,13 +44,13 @@ DeepSeek V4.1 Flash, through the gateway, called `startTask` for "In the backgro
 
 **agent.ts** is the base program with these changes:
 
-- the loop offers and calls `Toolkit.merge(tools, taskTools)`: tools.ts's three tools and the kernel's two, **startTask** and **cancelTask**;
-- main provides `taskHandlers`, what the two tools do, and `tasks(helper)`, the kernel's tasks plugin over **helper.ts**'s helper. These come before `toolsLive`: the helper calls tools.ts's tools too, and a module can use only the ones given after it;
+- `assistant` initializes with `.init({ tools, toolkit: taskTools, prompts: { system } })`: tools.ts's three tools and the kernel's two, **startTask** and **cancelTask**;
+- main provides `taskHandlers`, what the two tools do, and `tasks(helper)`, the kernel's tasks plugin over **helper.ts**'s helper. These come before `nativeStepBackend`: the helper runs `interpretAgent` too, and a module can use only the ones given after it;
 - main provides `reportsOn(pane)`, the page's: where a task's report goes. Step 4 is about it.
 
 `startTask` asks the plugin to start a task, and answers at once with the task's id and its session. The plugin creates a session, a child of the chat's that its owner says is the plugin's (`plugin.tasks`), and runs one turn in it, on a fiber of its own (a separate line of work the program runs at the same time as others): the turn that called `startTask` goes on, and ends. Open **Context** and pick **Task 1: what is 6 * 7?** in the row of sessions: the task's turn, drawn as lesson 4's helper's is, with its tool step: it was offered calculator, remember and recall, called the calculator, and answered from the result. Its words stay out of the chat.
 
-**helper.ts** is that turn's work, a `TaskRun`: it stores the task as the first message of its own session, waits three seconds, then runs a small loop, lesson 4's helper agent on the kernel's `modelAnswer` and `callTool`. The model answers, or asks for tools.ts's tools; their results are stored in the task's session, and the model is asked again, three times at most. The helper's model is sent only the task's text, never the conversation. Its tools are tools.ts's, the same the chat uses, so it reads and writes the same notes. On Echo a helper answers at once, so without the wait its report would land right behind the turn that started it and you would see nothing happen meanwhile.
+**helper.ts** is that turn's work, a `TaskRun`: it defines `helperAgent` over tools.ts's tools on `reactLoop({ maxSteps: 3 })`, waits three seconds, and runs `interpretAgent(helperAgent, { message: task, openSession: session })`. Passing `openSession: session` runs the agent directly inside the task session the plugin already opened: the task is stored as the first message of its own session, the model answers or asks for tools.ts's tools, their results are stored in the task's session, and the model is asked again, three times at most. The helper's model is sent only the task's text, never the conversation. Its tools are tools.ts's, the same the chat uses, so it reads and writes the same notes. On Echo a helper answers at once, so without the wait its report would land right behind the turn that started it and you would see nothing happen meanwhile.
 
 A task running is not a turn running. While only tasks run, the status chip reads *waiting for a message*, Send is on, and the chips above the chat say how each task stands.
 
@@ -64,8 +64,8 @@ When a task's work ends, the plugin hands its report to `TaskReports.deliver`, w
 
 **chat.ts** is lesson 1's chat with that one queue. `inputs` gives what comes in, one at a time, in the order it came: a message you sent, or a report. The loop takes one input and runs one turn for it, and only then takes the next:
 
-- your message is stored in the chat's session with `userMessage`, as before;
-- a report is stored with `taskReport(report)` in the session that started the task, `report.parent`. It is a user message whose `from` is the task's session.
+- your message is passed to `interpretAgent` as `message: input.text` on `chat.session`, as before;
+- a report is passed as `draft: taskReport(input.report)` on the session that started the task, `input.report.parent`. It stores a user message whose `from` is the task's session.
 
 That `from` tells the report apart from your words. The chat draws it as a report row, not as a message you typed. Echo does not count it among what you said: after a report, **What did I say earlier?** lists your messages and no report.
 

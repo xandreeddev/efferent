@@ -4,16 +4,17 @@
 // the program would.
 import { describe, expect, test } from "bun:test"
 import { Config, ConfigProvider, Duration, Effect, ExecutionPlan, Layer, Schedule, Schema } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
+import { Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
-import { kernel, ModelSpend, modelSpendMemory, Sessions, userMessage, withSpendCap } from "@xandreed/core"
+import { kernel, ModelSpend, modelSpendMemory, Sessions, withSpendCap } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import {
-  autoApprove, bridgeAgent, callTool, defineAgent, definePromptPart, defineSkill, factHandlers, factTools, feed,
-  fileHandlers, fileTools, filesSearch, flatMemory, flatMemoryWith, inMemoryMedia, inspectPlan, kernelEngine, Memory,
-  modelAnswer, modelCurator, planned, planTurn, planWithBudget, promiseStepEngine, promiseToolsOf, promptParts,
-  ReadResult, readResult, recoverTurns, retryable, runPlan, searchHandlers, searchTools, sessions, shellHandlers,
-  shellTools, skills, summaryMemory, turnsOf, withFacts, withMedia, withOwnedKnowledgeByMeaning,
+  agent, autoApprove, definePromptPart, defineSkill, defineTool, durableReplayStepBackend, DurableRunId,
+  factHandlers, factTools, feed, fileHandlers, fileTools, filesSearch, flatMemory, flatMemoryWith, inMemoryMedia,
+  inMemoryStepCheckpoints, inspectAgent, interpretAgent, modelCurator, nativeStepBackend, planned,
+  promiseForeignStepBackend, promptParts, reactLoop, ReadResult, readResult, recoverTurns, retryable, searchHandlers,
+  searchTools, sessions, shellHandlers, shellTools, simulateAgent, skills, summaryMemory, turnsOf, withFacts,
+  withMedia, withOwnedKnowledgeByMeaning,
 } from "../index.js"
 import {
   anthropicModel, directoryJournal, diskFiles, erasablePostgresJournal, erasableSqliteJournal, openAiCompatibleEmbedder,
@@ -22,14 +23,23 @@ import {
 import { scratch } from "./testing.js"
 
 // #region first-program
-// A tool: what it does, what it takes and what it gives. It is code, offered with every call and never stored.
-const Add = Tool.make("add", {
+// A portable Freer tool: pure schema + generator body, zero throw or async/await, never stored in the journal.
+const add = defineTool("add", {
   description: "Add two numbers.",
   parameters: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
   success: Schema.Number,
+  execute: function* ({ a, b }) {
+    return a + b
+  },
 })
-const tools = Toolkit.make(Add)
-const toolsLive = tools.toLayer({ add: ({ a, b }) => Effect.succeed(a + b) })
+
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + generator topology, independent of storage or engine.
+const calculator = agent("first-program")
+  .init({
+    tools: [add],
+    prompts: { system: "Use a tool when it helps." },
+  })
+  .loop(reactLoop({ maxSteps: 4 }))
 
 // The provider reserves each call's estimated maximum before sending it.
 // A sent call with no usable bill or token counts settles at that reservation.
@@ -44,22 +54,11 @@ const model = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey
   spend: { prices: { [MODEL]: { input: 0.25, output: 2 } }, caps: { total: 0.1 } },
 })))
 
-// One turn, the host's own loop: the message is stored, then the model answers or asks for tools, whose results are
-// stored before it is asked again. `modelAnswer` and `callTool` each store what they produce.
-const turn = (conversation: SessionId, message: string) => Effect.scoped(Effect.gen(function* () {
-  const memory = yield* Memory
-  const toolkit = yield* tools
-  const session = yield* (yield* Sessions).open(conversation)
-  yield* session.append(userMessage(message))
-  for (let step = 1; step <= 4; step++) {
-    const prompt = Prompt.make([{ role: "system", content: "Use a tool when it helps." }, ...(yield* memory.context(session))])
-    const stream = LanguageModel.streamText({ prompt, toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" })
-    const answer = yield* modelAnswer(stream, session)
-    if (answer.toolCalls.length === 0) return answer.text
-    for (const call of answer.toolCalls) yield* callTool(toolkit, call, session)
-  }
-  return "I stopped after 4 steps."
-}))
+// One turn: fold the AgentSpec on the active StepBackend (`nativeStepBackend` over Sessions, Memory, and LanguageModel).
+const turn = (conversation: SessionId, message: string) =>
+  Effect.map(interpretAgent(calculator, { session: conversation, message }), (result) =>
+    result.outcome === "step-cap" && result.text === "" ? "I stopped after 4 steps." : result.text,
+  )
 
 // The program: close a turn a killed run left open, then go on with the conversation the folder holds, or start one.
 const program = (message: string) => Effect.gen(function* () {
@@ -70,8 +69,9 @@ const program = (message: string) => Effect.gen(function* () {
   return yield* turn(conversation, message)
 })
 
-// The parts, each a layer whose type says what it needs. The journal is a folder, so the next run remembers.
-const agent = (directory: string) => Layer.mergeAll(flatMemory, toolsLive, model).pipe(
+// The parts, each a layer whose type says what it needs. Swap `nativeStepBackend` without changing `calculator`.
+const stack = (directory: string) => nativeStepBackend.pipe(
+  Layer.provideMerge(Layer.merge(flatMemory, model)),
   Layer.provideMerge(sessions()),
   Layer.provideMerge(directoryJournal({ directory })),
   Layer.provideMerge(Layer.merge(kernel(), modelSpendMemory)),
@@ -109,7 +109,7 @@ const runIn = (directory: string, fetch: ReturnType<typeof endpoint>["fetch"], m
     const turns = first === undefined ? [] : turnsOf((yield* conversations.read(first.id)).events)
     return { reply, turns: turns.length, steps: turns.map((one) => one.steps.length), settled: Math.round((yield* (yield* ModelSpend).totals).settled * 1e6) / 1e6 }
   }).pipe(
-    Effect.provide(agent(directory)),
+    Effect.provide(stack(directory)),
     Effect.provideService(ConfigProvider.ConfigProvider, configured),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
   )
@@ -259,12 +259,6 @@ void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, works
   // --- end-recipe-4 ---
 
   // --- recipe-5 ---
-// Pure capability definition: progressive skills/tools only — zero prompt text and zero loop bounds.
-const portableCoder = defineAgent({
-  name: "portable-coder",
-  skills: codingKit,
-})
-
 // Hybrid progressive promptParts: auto-load matching partial prompts from (history, request) at the tail
 // without mutating the cached base system prefix, and let the agent pull deeper parts mid-turn via loadPromptPart:
 const coderPrompts = promptParts(
@@ -281,27 +275,42 @@ const coderPrompts = promptParts(
   }),
 )
 
-// Configure the loop module once (`system`, `promptParts`, `maxSteps`, `stepCapNote`):
-const loopOptions = {
-  system: "Inspect workspace files carefully and summarize findings concisely.",
-  promptParts: coderPrompts,
-  maxSteps: 6,
-  stepCapNote: "Summarize what ran so far and what remains.",
-}
-const loopLive = kernelEngine(loopOptions)
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + function* generators, statically inspectable via inspectAgent:
+const portableCoder = agent("portable-coder")
+  .init({
+    skills: codingKit,
+    prompts: {
+      system: "Inspect workspace files carefully and summarize findings concisely.",
+      parts: coderPrompts,
+    },
+    setup: function* () {
+      return { editsMade: 0 }
+    },
+  })
+  .aroundTool("writeFile", function* (call, next, ctx) {
+    if (call.params.path.startsWith("docs/")) return ctx.refuse("docs/ is read-only during triage.")
+    const out = yield* next()
+    if (out._tag === "Executed") yield* ctx.state.update((s) => ({ editsMade: s.editsMade + 1 }))
+    return out
+  }, { label: "guard-docs" })
+  .loop(reactLoop({ maxSteps: 6, stepCapNote: "Summarize what ran so far and what remains." }))
 
-// Reified Free Workflow Algebra (`AgentPlan`): statically inspectable with zero IO, then interpretable on any engine:
-const triagePlan = (message: string) =>
-  planWithBudget(0.05, planTurn(portableCoder, { message }, { promptParts: coderPrompts, maxSteps: 6 }))
-const staticAudit = inspectPlan(triagePlan("Investigate failing CI test"))
+const staticAudit = inspectAgent(portableCoder)
 
-// Multimodal memory + stock curator + 10-line step-functor interpreter (`promiseStepEngine`) or low-level `bridgeAgent`:
+// Fold the exact same AgentSpec on nativeStepBackend, durableReplayStepBackend, promiseForeignStepBackend, or simulateAgent:
 const mediaMemory = withMedia(flatMemory).pipe(Layer.provide(inMemoryMedia()))
 const turnBudget = withSpendCap(0.05)(modelSpendMemory)
-const foreignStepLive = promiseStepEngine(async () => ({ text: "ok" }), loopOptions)
-const runOnAnyEngine = (message: string) => runPlan(triagePlan(message))
-const exportForForeignEngine = bridgeAgent(portableCoder, loopOptions).pipe(Effect.flatMap(promiseToolsOf))
-void [loopLive, staticAudit, mediaMemory, turnBudget, modelCurator(), foreignStepLive, runOnAnyEngine, exportForForeignEngine]
+const durableBackend = durableReplayStepBackend({ runId: DurableRunId.make("triage-42") }).pipe(
+  Layer.provideMerge(inMemoryStepCheckpoints()),
+  Layer.provideMerge(nativeStepBackend),
+)
+const foreignStepLive = promiseForeignStepBackend(async () => ({ text: "ok" }))
+const runOnAnyBackend = (message: string) => interpretAgent(portableCoder, { message })
+const runCounterfactual = simulateAgent(portableCoder, {
+  message: "Investigate failing CI test",
+  rules: [{ _tag: "Answer", text: "Isolated failure." }],
+})
+void [staticAudit, mediaMemory, turnBudget, modelCurator(), durableBackend, foreignStepLive, runOnAnyBackend, runCounterfactual]
   // --- end-recipe-5 ---
 }
 void readmeSetupRecipes
