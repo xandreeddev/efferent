@@ -1,17 +1,17 @@
 ---
-// Controls bound to definition.ts in lesson 21 (`data-control`).
+// Controls bound to loopOptions in engine.ts in lesson 21 (`data-control`).
 ---
 
 <div class="learn-controls">
   <label>
     <span>Max steps</span>
     <input type="number" min="1" max="20" step="1" data-control="maxSteps" />
-    <small>The <code>maxSteps</code> line of definition.ts: how many model steps one turn may take before running <code>stepCapNote</code>.</small>
+    <small>The <code>maxSteps</code> line of <code>loopOptions</code> in engine.ts: how many steps one turn may take before running <code>stepCapNote</code>.</small>
   </label>
   <label class="wide">
-    <span>Instructions</span>
-    <textarea data-control="instructions" rows="2"></textarea>
-    <small>The <code>const instructions</code> line of definition.ts, combined with <code>skillSet.catalogue</code> into <code>assistant.systemPrompt</code>.</small>
+    <span>Loop system prompt</span>
+    <textarea data-control="system" rows="2"></textarea>
+    <small>The fixed <code>system</code> line of <code>loopOptions</code> in engine.ts (cache-stable across turns; combined with skill and prompt-part catalogues).</small>
   </label>
 </div>
 <p class="learn-note" data-controls-note hidden>

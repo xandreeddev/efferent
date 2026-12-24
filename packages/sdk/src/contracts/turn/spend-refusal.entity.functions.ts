@@ -19,9 +19,13 @@ export const spendRefusalOf = (error: unknown): Option.Option<ModelSpendExceeded
       ? Option.map(decodeCarried(error.reason.metadata), (carried) => carried[REFUSAL_KEY])
       : Option.none()
   }
-  return Predicate.isTagged(error, "EmbedFailed") && Predicate.hasProperty(error, "cause")
-    ? decodeRefusal(error.cause)
-    : Option.none()
+  if (
+    (Predicate.isTagged(error, "EmbedFailed") || Predicate.isTagged(error, "AgentEngineError")) &&
+    Predicate.hasProperty(error, "cause")
+  ) {
+    return Option.orElse(decodeRefusal(error.cause), () => spendRefusalOf(error.cause))
+  }
+  return Option.none()
 }
 
 /**

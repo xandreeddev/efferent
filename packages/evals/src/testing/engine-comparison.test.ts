@@ -1,6 +1,7 @@
-// Comparing two `AgentEngine` implementations (`kernelEngine` vs a foreign Promise/JSON-Schema loop over
-// `bridgeAgent` and `promiseToolsOf`) as `@xandreed/evals` candidates running the exact same `AgentDefinition`,
-// progressive `skills`, workspace `Files`, `Approval` policy, and `GraderAssessment` (ADR 0053).
+// Comparing two configured loop modules (`kernelEngine(loopOptions)` vs a foreign Promise/JSON-Schema loop over
+// `bridgeAgent` and `promiseToolsOf`) as `@xandreed/evals` candidates running the exact same capability-only
+// `AgentDefinition`, hybrid progressive `promptParts` (auto-loaded from `(history, request)` + on-demand
+// `loadPromptPart`), progressive `skills`, workspace `Files`, and `Approval` policy (ADR 0053).
 import { expect, test } from "bun:test"
 import { Context, Effect, Layer, Option, Predicate, Schema } from "effect"
 import { Toolkit } from "effect/ai"
@@ -13,6 +14,7 @@ import {
   autoApprove,
   bridgeAgent,
   defineAgent,
+  definePromptPart,
   defineSkill,
   fileHandlers,
   FilePath,
@@ -23,11 +25,12 @@ import {
   inProcessJournal,
   kernelEngine,
   promiseToolsOf,
+  promptParts,
   scriptedModel,
   sessions,
   skills,
 } from "@xandreed/sdk"
-import type { AgentDefinition, AgentRunInput, AgentRunResult, OwnAgentTools } from "@xandreed/sdk"
+import type { AgentDefinition, AgentRunInput, AgentRunResult, LoopOptions, OwnAgentTools } from "@xandreed/sdk"
 import {
   defineRunnable,
   EvalId,
@@ -45,7 +48,7 @@ import {
 } from "../index.js"
 import type { EvaluationApp, ScriptedStep } from "./engine-comparison.types.testing.js"
 
-const NotesRunnable = runnableExecutionPort<string, string, { readonly toolCalls: number }, Files["Service"]>("notes-agent")
+const NotesRunnable = runnableExecutionPort<string, string, { readonly toolCalls: number; readonly tailSeen: boolean }, Files["Service"]>("notes-agent")
 const NotesEnvironment = evaluationEnvironmentPort<string, Files["Service"]>("notes-workspace")
 
 const notesSkill = defineSkill({
@@ -56,13 +59,30 @@ const notesSkill = defineSkill({
 })
 const notesSkillSet = skills(Toolkit.empty, notesSkill)
 
-/** One portable agent definition shared verbatim across every engine candidate under evaluation. */
+/** Pure capability definition — zero prompt text and zero loop bounds. */
 const portableReleaseAgent = defineAgent({
   name: "release-notes-agent",
-  instructions: "Prepare workspace release notes accurately.",
   skills: notesSkillSet,
-  maxSteps: 4,
 })
+
+/** Shared loop configuration: fixed base system prompt + hybrid progressive promptParts + step bound. */
+const releaseLoopOptions: LoopOptions = {
+  system: "Prepare workspace release notes accurately.",
+  promptParts: promptParts(
+    definePromptPart({
+      id: "changelog-format",
+      summary: "Markdown heading rules for release notes.",
+      instructions: "FORMAT_RULE: begin release notes with # Release.",
+      match: ({ request }) => /\brelease\b/i.test(request),
+    }),
+    definePromptPart({
+      id: "breaking-changes",
+      summary: "Migration checklist when breaking changes exist.",
+      instructions: "MIGRATION_RULE: list every removed export.",
+    }),
+  ),
+  maxSteps: 4,
+}
 
 const plannedSteps: ReadonlyArray<ScriptedStep> = [
   { calls: [{ name: "loadSkill", params: { skill: "release-notes" } }] },
@@ -70,7 +90,11 @@ const plannedSteps: ReadonlyArray<ScriptedStep> = [
   { pieces: ["Wrote notes/release.md."] },
 ]
 
-const foreignPromiseEngineLayer = (steps: ReadonlyArray<ScriptedStep>): Layer.Layer<AgentEngine> =>
+const foreignPromiseEngineLayer = (
+  steps: ReadonlyArray<ScriptedStep>,
+  loopOptions: LoopOptions,
+  onTail: (tail: string) => void,
+): Layer.Layer<AgentEngine> =>
   Layer.succeed(
     AgentEngine,
     AgentEngine.of({
@@ -78,11 +102,16 @@ const foreignPromiseEngineLayer = (steps: ReadonlyArray<ScriptedStep>): Layer.La
         agent: AgentDefinition<Tools> & OwnAgentTools<Tools>,
         input: AgentRunInput<Tools>,
       ) => Effect.gen(function* () {
-        const bridged = yield* bridgeAgent(agent, input.around === undefined ? {} : { around: input.around })
+        const bridged = yield* bridgeAgent(agent, {
+          ...loopOptions,
+          ...(input.around === undefined ? {} : { around: input.around }),
+        })
         const promiseBridge = yield* promiseToolsOf(bridged)
         return yield* Effect.tryPromise({
           try: async (): Promise<AgentRunResult> => {
             await promiseBridge.appendUser(input.message)
+            const firstTail = await promiseBridge.tailNote()
+            onTail(firstTail ?? "")
             let callsCount = 0
             for (let step = 1; step <= promiseBridge.maxSteps; step += 1) {
               const tools = await promiseBridge.tools()
@@ -119,21 +148,34 @@ const foreignPromiseEngineLayer = (steps: ReadonlyArray<ScriptedStep>): Layer.La
     }),
   )
 
-const kernelEngineCandidateLayer = Layer.unwrap(Effect.gen(function* () {
-  const { model } = yield* scriptedModel([
-    { _tag: "Calls", pieces: [], calls: [...(plannedSteps[0]?.calls ?? [])] },
-    { _tag: "Calls", pieces: [], calls: [...(plannedSteps[1]?.calls ?? [])] },
-    { _tag: "Answers", pieces: [...(plannedSteps[2]?.pieces ?? [])] },
-  ])
-  return kernelEngine.pipe(
-    Layer.provide(Layer.mergeAll(flatMemory, model)),
-    Layer.provide(sessions()),
-    Layer.provide(inProcessJournal()),
-    Layer.provide(kernel()),
-  )
-}))
+const kernelEngineCandidateLayer = (loopOptions: LoopOptions, onTail: (tail: string) => void) =>
+  Layer.unwrap(Effect.gen(function* () {
+    const { model, calls } = yield* scriptedModel([
+      { _tag: "Calls", pieces: [], calls: [...(plannedSteps[0]?.calls ?? [])] },
+      { _tag: "Calls", pieces: [], calls: [...(plannedSteps[1]?.calls ?? [])] },
+      { _tag: "Answers", pieces: [...(plannedSteps[2]?.pieces ?? [])] },
+    ])
+    const base = kernelEngine(loopOptions).pipe(
+      Layer.provide(Layer.mergeAll(flatMemory, model)),
+      Layer.provide(sessions()),
+      Layer.provide(inProcessJournal()),
+      Layer.provide(kernel()),
+    )
+    return Layer.effect(
+      AgentEngine,
+      Effect.map(AgentEngine, (inner) =>
+        AgentEngine.of({
+          run: (agent, input) =>
+            Effect.tap(inner.run(agent, input), () =>
+              Effect.map(calls, (recorded) => {
+                const tailText = recorded[0]?.at(-1)?.text ?? ""
+                onTail(tailText)
+              })),
+        })),
+    ).pipe(Layer.provide(base))
+  }))
 
-test("runEvaluation compares kernelEngine and a foreign Promise engine head-to-head on the exact same AgentDefinition", async () => {
+test("runEvaluation compares configured kernelEngine and foreign Promise loop modules on one capability-only AgentDefinition with progressive promptParts", async () => {
   const approvalPolicy = autoApprove(() => true)(
     Layer.succeed(Approval, Approval.of({ ask: () => Effect.succeed({ _tag: "Refused" as const }) })),
   )
@@ -149,11 +191,12 @@ test("runEvaluation compares kernelEngine and a foreign Promise engine head-to-h
   const runnableLayer = Layer.succeed(NotesRunnable, {
     execute: (input, candidate, files) => Effect.gen(function* () {
       const recorder = yield* TrialRecorder
+      let tailSeen = false
       const isForeign = Predicate.hasProperty(candidate.configuration, "engine")
         && candidate.configuration.engine === "foreign-promise"
       const engineLayer = isForeign
-        ? foreignPromiseEngineLayer(plannedSteps)
-        : kernelEngineCandidateLayer
+        ? foreignPromiseEngineLayer(plannedSteps, releaseLoopOptions, (t) => { tailSeen = t.includes("FORMAT_RULE") && !t.includes("MIGRATION_RULE") })
+        : kernelEngineCandidateLayer(releaseLoopOptions, (t) => { tailSeen = t.includes("FORMAT_RULE") && !t.includes("MIGRATION_RULE") })
       const toolStack = Layer.mergeAll(fileHandlers, notesSkillSet.handlers, approvalPolicy).pipe(
         Layer.provideMerge(Layer.succeed(Files, files)),
       )
@@ -166,7 +209,7 @@ test("runEvaluation compares kernelEngine and a foreign Promise engine head-to-h
         Effect.provide(Layer.merge(engineLayer, toolStack)),
         Effect.mapError((cause) => new EvaluationError({ code: "execution", message: cause.message, cause })),
       )
-      return { output: result.text, evidence: { toolCalls: result.toolCalls } }
+      return { output: result.text, evidence: { toolCalls: result.toolCalls, tailSeen } }
     }),
   })
 
@@ -180,7 +223,7 @@ test("runEvaluation compares kernelEngine and a foreign Promise engine head-to-h
         id: EvalId.make("portable-harness"),
         version: "1",
         purpose: "regression",
-        description: "Compare swappable AgentEngine implementations on one AgentDefinition",
+        description: "Compare swappable loop modules on one capability-only AgentDefinition",
         repetitions: 1,
         concurrency: 2,
         timeoutMs: 5000,
@@ -222,7 +265,7 @@ test("runEvaluation compares kernelEngine and a foreign Promise engine head-to-h
         definition: { id: EvalId.make("notes-agent"), version: "1", description: "portable agent", fingerprints: {} },
         input: Schema.String,
         output: Schema.String,
-        evidence: Schema.Struct({ toolCalls: Schema.Number }),
+        evidence: Schema.Struct({ toolCalls: Schema.Number, tailSeen: Schema.Boolean }),
         runnable: NotesRunnable,
         environment: NotesEnvironment,
         layer: runnableLayer,
@@ -232,7 +275,7 @@ test("runEvaluation compares kernelEngine and a foreign Promise engine head-to-h
     environmentFor: { "notes-agent": "memory" },
     projections: [
       {
-        definition: { id: EvalId.make("workspace-projection"), version: "1", budget: { maxBytes: 512, reservedBytes: 32 } },
+        definition: { id: EvalId.make("workspace-projection"), version: "1", budget: { maxBytes: 768, reservedBytes: 32 } },
         layer: Layer.succeed(EvidenceProjector, {
           project: (trial) =>
             gradingContext({
@@ -240,11 +283,12 @@ test("runEvaluation compares kernelEngine and a foreign Promise engine head-to-h
               version: "1",
               input: {
                 output: Option.getOrNull(trial.output),
+                evidence: Option.getOrNull(trial.evidence),
                 outcome: Option.getOrNull(trial.outcome)?.state,
                 tools: trial.transcript.map((e) => (e.data as { readonly tool?: string }).tool),
               },
               schema: Schema.Unknown,
-              budget: { maxBytes: 512, reservedBytes: 32 },
+              budget: { maxBytes: 768, reservedBytes: 32 },
               references: [trial.id],
               omissions: [],
             }),
@@ -258,16 +302,18 @@ test("runEvaluation compares kernelEngine and a foreign Promise engine head-to-h
           assess: (context) => {
             const projected = context.input as {
               readonly output?: unknown
+              readonly evidence?: { readonly tailSeen?: boolean }
               readonly outcome?: { readonly summary?: string }
               readonly tools?: ReadonlyArray<string | undefined>
             }
             const passed = projected.output === "Wrote notes/release.md."
               && projected.outcome?.summary === "# Release\nVerified portable harness."
               && (projected.tools ?? []).join(",") === "loadSkill,writeFile"
+              && projected.evidence?.tailSeen === true
             return Effect.succeed({
               status: "scored",
               metrics: [{ kind: "boolean", name: "accurate", value: passed }],
-              reason: passed ? "both engines wrote identical file and tool trace" : "mismatch",
+              reason: passed ? "both loop modules auto-loaded the matching partial prompt and wrote identical files" : "mismatch",
               usage: unknownEvaluationUsage,
               metadata: {},
             })

@@ -1,14 +1,15 @@
 import { Schema } from "effect"
 import type { Effect, Option } from "effect"
-import type { Tool, Toolkit } from "effect/ai"
+import type { Prompt, Tool, Toolkit } from "effect/ai"
 import type { AssistantMessageData, OpenSession, SessionId, StoredEvent, Usage } from "@xandreed/core"
 import type { Shown } from "../render/render.entity.functions.js"
 import type { RunningTurn } from "../turn/current-turn.port.js"
 import type { ToolCallStart, ToolParamsPiece } from "../turn/model-answer.entity.js"
 import type { ModelToolCall, OwnTools, ToolExecution, ToolNeeds, ToolWrapper } from "../turn/tool-call.entity.functions.js"
+import type { PromptPartSource } from "./prompt-part.entity.js"
 
 /**
- * Default maximum number of model steps an `AgentDefinition` takes per turn when `maxSteps` is omitted.
+ * Default maximum number of model steps a loop module takes per turn when `maxSteps` is omitted.
  *
  * @public
  */
@@ -16,7 +17,7 @@ export const DEFAULT_MAX_STEPS = 8
 
 /**
  * How a turn executed by an `AgentEngine` ended: `completed` when the model answered without requesting tools, or
- * `step-cap` when the turn reached `agent.maxSteps` (after running its optional `stepCapNote` courtesy summary).
+ * `step-cap` when the turn reached the loop's `maxSteps` (after running its optional `stepCapNote` courtesy summary).
  *
  * @public
  */
@@ -34,6 +35,7 @@ export const AgentEngineErrorReason = Schema.Literals([
   "MemoryFailed",
   "ModelFailed",
   "ExecutionFailed",
+  "ReplayDiverged",
 ])
 export type AgentEngineErrorReason = typeof AgentEngineErrorReason.Type
 
@@ -57,6 +59,7 @@ export class AgentEngineError extends Schema.TaggedError<AgentEngineError>()("Ag
  * @public
  */
 export interface AgentSkillSource<Tools extends Record<string, Tool.Any>> {
+  readonly toolkit?: Toolkit.Toolkit<Tools>
   readonly catalogue: string
   readonly offered: (journal: ReadonlyArray<StoredEvent>) => Toolkit.Toolkit<Tools>
 }
@@ -81,66 +84,84 @@ export type AgentServices<Tools extends Record<string, Tool.Any>> =
 export type OwnAgentTools<Tools extends Record<string, Tool.Any>> = OwnTools<Tools>
 
 /**
- * Engine-independent agent definition (`ADR 0053`): holds the agent's instructions, typed tools or progressive skills,
- * and step policy as a pure value with zero dependency on which `AgentEngine` executes the loop.
+ * Pure capability definition of an agent (`ADR 0053`): holds only its optional `name`, any progressive skill
+ * `catalogue`, and its step-level toolkit selector `offered(records)` — with zero prompt text and zero loop policy
+ * (`system`, `promptParts`, `maxSteps`, and `stepCapNote` belong to the loop module `kernelEngine(...)` /
+ * `bridgeAgent(...)`).
  *
  * @public
  */
 export interface AgentDefinition<Tools extends Record<string, Tool.Any> = Record<string, never>> {
   readonly name: Option.Option<string>
-  /** Base instructions before any skill catalogue is appended. */
-  readonly instructions: string
-  /** Complete system prompt (`instructions` plus the skill catalogue when built with `skills`). */
-  readonly systemPrompt: string
+  /** Complete toolkit (base tools, `loadSkill`, and every skill's tools) for static registration in foreign turn runtimes. */
+  readonly toolkit: Toolkit.Toolkit<Tools>
+  /** Skill catalogue appended to the loop's base system prompt when built with progressive `skills`, else `Option.none()`. */
+  readonly catalogue: Option.Option<string>
   /** Step-level toolkit selector (`skills.offered(records)` when progressive skills are used, else all tools). */
   readonly offered: (records: ReadonlyArray<StoredEvent>) => Toolkit.Toolkit<Tools>
-  /** Maximum tool-calling steps per turn (>= 1). */
-  readonly maxSteps: number
-  /**
-   * Optional closing guidance sent on one final tool-free (`toolChoice: "none"`) request when `maxSteps` is reached, so
-   * the user receives a concise summary of what ran and what remains.
-   */
-  readonly stepCapNote: Option.Option<string>
 }
 
 /**
  * Options for `defineAgent` (`ADR 0053`): supply `tools` (a `Toolkit`), `skills` (a `SkillSet` from `skills(...)`), or
- * neither (for a tool-free conversational agent).
+ * neither (for a tool-free conversational agent). Prompts and loop policies configure on the loop module
+ * (`kernelEngine(options)`).
  *
  * @public
  */
 export interface DefineAgentWithTools<Tools extends Record<string, Tool.Any>> {
   readonly name?: string
-  readonly instructions: string
   readonly tools: Toolkit.Toolkit<Tools> & OwnTools<Tools>
   readonly skills?: undefined
-  readonly maxSteps?: number
-  readonly stepCapNote?: string
 }
 
 /** @public */
 export interface DefineAgentWithSkills<Tools extends Record<string, Tool.Any>> {
   readonly name?: string
-  readonly instructions: string
   readonly skills: AgentSkillSource<Tools> & OwnTools<Tools>
   readonly tools?: undefined
-  readonly maxSteps?: number
-  readonly stepCapNote?: string
 }
 
 /** @public */
 export interface DefineAgentWithoutTools {
   readonly name?: string
-  readonly instructions: string
   readonly tools?: undefined
   readonly skills?: undefined
+}
+
+/**
+ * Configuration of a loop module (`kernelEngine(options)`, `bridgeAgent(agent, options)`, `ADR 0053`): sets the fixed,
+ * cache-stable base `system` prompt, optional hybrid progressive `promptParts` (auto-matched from `(history, request)`
+ * at the prompt tail + on-demand `loadPromptPart`), `maxSteps` bound, and optional `stepCapNote` courtesy summary.
+ *
+ * @public
+ */
+export interface LoopOptions {
+  /** Fixed base system prompt sent first in every request (byte-stable across turns so prompt-cache prefixes hit). */
+  readonly system?: string
+  /** Progressive prompt sections (`promptParts(...)`): auto-loads matching parts from `(history, request)` and offers `loadPromptPart` mid-turn. */
+  readonly promptParts?: PromptPartSource
+  /** Maximum tool-calling steps per turn (>= 1, default `DEFAULT_MAX_STEPS` = 8). */
   readonly maxSteps?: number
+  /** Optional closing guidance sent on one final tool-free (`toolChoice: "none"`) request when `maxSteps` is reached. */
   readonly stepCapNote?: string
 }
 
 /**
- * Input to `AgentEngine.run(agent, input)`: the user's message, optional conversation `session` (or `owner` when
- * creating one), optional per-step dynamic tail `note`, optional `aroundTools` wrapper, and streaming callbacks.
+ * Validated loop module policy produced by `checkedLoopOptions`.
+ *
+ * @public
+ */
+export interface CheckedLoopOptions {
+  readonly system: Option.Option<string>
+  readonly promptParts: Option.Option<PromptPartSource>
+  readonly maxSteps: number
+  readonly stepCapNote: Option.Option<string>
+}
+
+/**
+ * Input to `AgentEngine.run(agent, input)`: just the turn's request (`message`, optional `session` or `owner`, optional
+ * transient `note`, `aroundTools` wrapper, and streaming callbacks). Base prompts and loop bounds live on the loop
+ * module.
  *
  * @public
  */
@@ -190,30 +211,37 @@ export interface BridgedTool {
 }
 
 /**
- * Options when bridging an `AgentDefinition` to an external engine (`bridgeAgent`). Pass `session` to record into an
- * open Efferent `Sessions` turn, or omit it to use an isolated in-memory `RunningTurn` buffer (`memoryTurn`).
+ * Options when bridging an `AgentDefinition` to an external engine (`bridgeAgent`): includes `LoopOptions` (`system`,
+ * `promptParts`, `maxSteps`, `stepCapNote`) plus optional `session` (or `initial` records for `memoryTurn`) and
+ * `around`.
  *
  * @public
  */
-export interface BridgeAgentOptions<Tools extends Record<string, Tool.Any>> {
+export interface BridgeAgentOptions<Tools extends Record<string, Tool.Any>> extends LoopOptions {
   readonly session?: OpenSession
   readonly initial?: ReadonlyArray<StoredEvent>
   readonly around?: ToolWrapper<Tools>
 }
 
 /**
- * Portable harness over an `AgentDefinition` (`bridgeAgent`, `ADR 0053`): exposes the complete system prompt, step
- * policy, active JSON-Schema tools (re-evaluated dynamically as `loadSkill` unlocks skills), `CurrentTurn` buffer, and
- * folded UI `views`.
+ * Portable harness over an `AgentDefinition` (`bridgeAgent`, `ADR 0053`): exposes the cache-stable base `systemPrompt`,
+ * per-step progressive `promptTailNote`, step policy, active JSON-Schema tools (including `loadSkill` and
+ * `loadPromptPart`, re-evaluated dynamically each step), `CurrentTurn` buffer, and folded UI `views`.
  *
  * @public
  */
 export interface BridgedAgent {
-  readonly systemPrompt: string
+  readonly systemPrompt: Option.Option<string>
+  readonly promptTailNote: (context?: ReadonlyArray<Prompt.MessageEncoded>) => Effect.Effect<Option.Option<string>>
   readonly maxSteps: number
   readonly stepCapNote: Option.Option<string>
   readonly turn: RunningTurn
+  /** Complete set of bridged tools (base, `loadSkill`, skill tools, and `loadPromptPart`) wired through `runCall`. */
+  readonly allTools: Effect.Effect<ReadonlyArray<BridgedTool>>
+  /** Tools currently unlocked at this step of the journal. */
   readonly offeredTools: Effect.Effect<ReadonlyArray<BridgedTool>>
+  /** Names of the tools currently unlocked at this step of the journal. */
+  readonly activeToolNames: Effect.Effect<ReadonlyArray<string>>
   readonly runCall: (call: ModelToolCall) => Effect.Effect<ToolExecution>
   readonly appendUser: (text: string) => Effect.Effect<StoredEvent>
   readonly appendAssistant: (

@@ -11,9 +11,13 @@ import { catalogue, defineSkill, loadedOf, noSkillNamed, offeredBy, rankOf } fro
 import { LOAD_SKILL, LoadedSkill } from "../skill/skill.entity.js"
 import { CurrentTurn } from "../turn/current-turn.port.js"
 import { SentWhole } from "../turn/sent-whole.port.js"
+import { runCheckedTool } from "../turn/tool-call.entity.functions.js"
 import { defineAgent } from "./engine.entity.functions.js"
-import type { AgentSkillSource } from "./engine.entity.js"
+import type { AgentSkillSource, LoopOptions } from "./engine.entity.js"
 import type { AgentEngine } from "./engine.port.js"
+import { definePromptPart, noPromptPartNamed, promptPartCatalogue } from "./prompt-part.entity.functions.js"
+import { LOAD_PROMPT_PART, LoadedPromptPart } from "./prompt-part.entity.js"
+import type { PromptPart, PromptPartSource } from "./prompt-part.entity.js"
 
 type AgentEngineShape = Context.Service.Shape<typeof AgentEngine>
 
@@ -28,9 +32,10 @@ export interface EngineScriptStep {
 }
 
 /**
- * What an `AgentEngineSubject` records at each model request so `agentEngineConformance` can verify progressive skill
- * unlocking, tool-result feedback, `stepCapNote` framing, and multi-turn memory regardless of which underlying model
- * client the engine uses.
+ * What an `AgentEngineSubject` records at each model request so `agentEngineConformance` can verify loop-configured
+ * `system` prompts, progressive `promptParts` (auto-matching + on-demand `loadPromptPart`), progressive `skills`,
+ * tool-result feedback, `stepCapNote` framing, and multi-turn memory regardless of which underlying model client the
+ * loop module uses.
  *
  * @public
  */
@@ -41,8 +46,9 @@ export interface EngineObservedStep {
 }
 
 /**
- * An `AgentEngine` under test (`agentEngineConformance`): opens a fresh engine instance driven by `script`, whether the
- * engine is `kernelEngine`, a custom Effect loop, or a foreign Promise/JSON-Schema framework adapter.
+ * A loop module (`AgentEngine`) under test (`agentEngineConformance`): opens a fresh engine instance configured with
+ * `loopOptions` (`system`, `promptParts`, `maxSteps`, `stepCapNote`) and driven by `script`, whether the engine is
+ * `kernelEngine(loopOptions)`, a custom Effect loop, or a foreign Promise/JSON-Schema framework adapter.
  *
  * @public
  */
@@ -50,6 +56,7 @@ export interface AgentEngineSubject {
   readonly statefulSessions?: boolean
   readonly open: (
     script: ReadonlyArray<EngineScriptStep>,
+    loopOptions?: LoopOptions,
   ) => Effect.Effect<{
     readonly engine: AgentEngineShape
     readonly observed: Effect.Effect<ReadonlyArray<EngineObservedStep>>
@@ -93,14 +100,45 @@ const KitLoadSkill = Tool.make(LOAD_SKILL, {
   failureMode: "return",
 }).annotate(SentWhole, true)
 
+const KitLoadPromptPart = Tool.make(LOAD_PROMPT_PART, {
+  description: "Load a prompt part by name.",
+  parameters: Schema.Struct({ part: Schema.String }),
+  success: LoadedPromptPart,
+  failure: Schema.String,
+  failureMode: "return",
+}).annotate(SentWhole, true)
+
+const kitPromptSource = (parts: ReadonlyArray<PromptPart>): PromptPartSource => {
+  const kit = Toolkit.make(KitLoadPromptPart)
+  const layer = kit.toLayer({
+    loadPromptPart: ({ part }) =>
+      Option.match(Option.fromNullishOr(parts.find((one) => one.id === part)), {
+        onNone: () => Effect.fail(noPromptPartNamed(part, parts)),
+        onSome: (found) => Effect.succeed({ part: found.id, instructions: found.instructions }),
+      }),
+  })
+  return {
+    parts,
+    catalogue: promptPartCatalogue(parts),
+    loaderTool: {
+      name: KitLoadPromptPart.name,
+      description: Tool.getDescription(KitLoadPromptPart) ?? "",
+      parametersJsonSchema: Tool.getJsonSchema(KitLoadPromptPart),
+      run: (call, turn) =>
+        Effect.flatMap(kit.pipe(Effect.provide(layer)), (withHandler) => runCheckedTool(withHandler, call, turn)),
+    },
+  }
+}
+
 /**
- * The `AgentEngine` contract (`ADR 0053`) as seven runnable behavioral checks:
- * - `direct-answer`: streams `onText` pieces in order and finishes in 1 step when no tool is called
+ * The `AgentEngine` loop-module contract (`ADR 0053`) as eight runnable behavioral checks:
+ * - `direct-answer`: sends the loop module's base `system` prompt, streams `onText` pieces in order, and finishes in 1 step
  * - `tool-loop`: runs tool calls across steps, feeds results back to the model, and preserves `aroundTools`
  * - `tool-failure-recovers`: captures tool handler failures as failed tool results so the model recovers on the next step
  * - `current-turn`: supplies `CurrentTurn` so `showView` populates `result.views` and `approve` persists `"Always"` grants
  * - `progressive-skills`: offers only base tools and `loadSkill` initially, unlocking a skill's tools once loaded
- * - `step-cap`: stops at `maxSteps` (`outcome: "step-cap"`) and runs one tool-free closing summary when `stepCapNote` is set
+ * - `progressive-prompts`: auto-loads partial prompts matching `(history, request)` at the tail while keeping base `system` fixed, and lets the model load additional parts mid-turn via `loadPromptPart`
+ * - `step-cap`: stops at the loop module's `maxSteps` (`outcome: "step-cap"`) and runs one tool-free closing summary when `stepCapNote` is set
  * - `multi-turn`: preserves prior turn context when `result.session` is passed back to a stateful engine
  *
  * @public
@@ -110,6 +148,7 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
     id: string,
     name: string,
     script: ReadonlyArray<EngineScriptStep>,
+    loopOptions: LoopOptions,
     body: (
       engine: AgentEngineShape,
       observed: Effect.Effect<ReadonlyArray<EngineObservedStep>>,
@@ -118,29 +157,48 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
     id,
     name,
     run: Effect.scoped(Effect.gen(function* () {
-      const opened = yield* subject.open(script)
+      const opened = yield* subject.open(script, loopOptions)
       yield* body(opened.engine, opened.observed)
     })).pipe(unexpected(id)),
+  })
+
+  const proofsPart = definePromptPart({
+    id: "proofs",
+    summary: "Rigorous step-by-step proof rubric.",
+    instructions: "PROOF_RUBRIC: cite the definition used at every deduction step.",
+    match: ({ request }) => /\bprove\b/i.test(request),
+  })
+  const hintsPart = definePromptPart({
+    id: "socratic-hints",
+    summary: "Nudging Socratic hints when a learner asks for help.",
+    instructions: "HINT_PLAYBOOK: ask one guiding question without giving away the final answer.",
   })
 
   return [
     check(
       "direct-answer",
-      "streams text pieces in order and completes in one step when no tool is called",
+      "sends the loop module's base system prompt, streams text pieces in order, and completes in one step",
       [{ pieces: ["Hello, ", "world!"] }],
-      (engine) => Effect.gen(function* () {
+      { system: "Reply warmly in two words." },
+      (engine, observed) => Effect.gen(function* () {
         const streamed: Array<string> = []
-        const agent = defineAgent({ instructions: "Be helpful." })
+        const agent = defineAgent()
         const result = yield* engine.run(agent, {
           message: "Say hi.",
           onText: (piece) => Effect.sync(() => { streamed.push(piece) }),
         })
+        const steps = yield* observed
         yield* expect(
           "direct-answer",
           result.outcome === "completed" && result.text === "Hello, world!" && result.steps === 1 && result.toolCalls === 0,
           `unexpected direct-answer result: ${show(result)}`,
         )
         yield* expect("direct-answer", show(streamed) === show(["Hello, ", "world!"]), `streamed pieces out of order: ${show(streamed)}`)
+        yield* expect(
+          "direct-answer",
+          (steps[0]?.promptText ?? "").includes("Reply warmly in two words."),
+          `loop module system prompt was not sent to the model: ${show(steps)}`,
+        )
       }),
     ),
 
@@ -151,11 +209,12 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
         { pieces: [], calls: [{ name: "add", params: { a: 19, b: 23 } }] },
         { pieces: ["The sum is 42."] },
       ],
+      { system: "Use add.", maxSteps: 4 },
       (engine, observed) => Effect.gen(function* () {
         const wrappedCalls: Array<string> = []
         const tools = Toolkit.make(Add)
         const handlers = tools.toLayer({ add: ({ a, b }) => Effect.succeed(a + b) })
-        const agent = defineAgent({ instructions: "Use add.", tools, maxSteps: 4 })
+        const agent = defineAgent({ tools })
         const result = yield* engine.run(agent, {
           message: "What is 19 + 23?",
           around: (run, call) => Effect.tap(run, () => Effect.sync(() => { wrappedCalls.push(call.name) })),
@@ -179,12 +238,13 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
         { pieces: [], calls: [{ name: "divide", params: { a: 10, b: 2 } }] },
         { pieces: ["10 / 2 = 5."] },
       ],
+      { system: "Divide safely.", maxSteps: 5 },
       (engine, observed) => Effect.gen(function* () {
         const tools = Toolkit.make(Divide)
         const handlers = tools.toLayer({
           divide: ({ a, b }) => b === 0 ? Effect.fail("Cannot divide by zero; pass a non-zero divisor.") : Effect.succeed(a / b),
         })
-        const agent = defineAgent({ instructions: "Divide safely.", tools, maxSteps: 5 })
+        const agent = defineAgent({ tools })
         const result = yield* engine.run(agent, { message: "Divide 10 by 0, then 10 by 2." }).pipe(Effect.provide(handlers))
         const steps = yield* observed
         yield* expect(
@@ -207,6 +267,7 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
         { pieces: [], calls: [{ name: "publishCard", params: { title: "First" } }, { name: "publishCard", params: { title: "Second" } }] },
         { pieces: ["Published both cards."] },
       ],
+      { system: "Publish cards." },
       (engine) => Effect.gen(function* () {
         const asks = yield* Ref.make(0)
         const approvalLive = Layer.succeed(Approval, Approval.of({
@@ -221,7 +282,7 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
             return `Published ${title}`
           }),
         })
-        const agent = defineAgent({ instructions: "Publish cards.", tools })
+        const agent = defineAgent({ tools })
         const result = yield* engine.run(agent, { message: "Publish First and Second." }).pipe(
           Effect.provide(Layer.merge(handlers, approvalLive)),
         )
@@ -241,12 +302,13 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
 
     check(
       "progressive-skills",
-      "offers only base tools and loadSkill until a skill is loaded, then unlocks the skill's tools",
+      "combines the loop's base system prompt with the skill catalogue and unlocks a skill's tools after loadSkill",
       [
         { pieces: [], calls: [{ name: LOAD_SKILL, params: { skill: "units" } }] },
         { pieces: [], calls: [{ name: "convertUnits", params: { km: 5 } }] },
         { pieces: ["5 km is 3.1 miles."] },
       ],
+      { system: "Use skills when needed.", maxSteps: 5 },
       (engine, observed) => Effect.gen(function* () {
         const base = Toolkit.make(Add)
         const unitsSkill = defineSkill({
@@ -271,7 +333,7 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
               : Effect.fail(noSkillNamed(skill, skillList)),
           }),
         )
-        const agent = defineAgent({ instructions: "Use skills when needed.", skills: skillSource, maxSteps: 5 })
+        const agent = defineAgent({ skills: skillSource })
         const result = yield* engine.run(agent, { message: "Convert 5 km to miles." }).pipe(Effect.provide(handlers))
         const steps = yield* observed
         yield* expect(
@@ -279,27 +341,70 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
           show(steps[0]?.offeredTools) === show(["add", LOAD_SKILL]) && show(steps[1]?.offeredTools) === show(["add", LOAD_SKILL, "convertUnits"]),
           `progressive skill tools were not unlocked after loadSkill: ${show(steps.map((s) => s.offeredTools))}`,
         )
+        yield* expect(
+          "progressive-skills",
+          (steps[0]?.promptText ?? "").includes("Use skills when needed.") && (steps[0]?.promptText ?? "").includes("Convert kilometres to miles."),
+          `step 1 prompt did not combine loop system text with skill catalogue: ${show(steps[0])}`,
+        )
         yield* expect("progressive-skills", result.outcome === "completed" && result.text === "5 km is 3.1 miles.", `unexpected result: ${show(result)}`)
       }),
     ),
 
     check(
+      "progressive-prompts",
+      "auto-loads partial prompts matching (history, request) at the tail without mutating base system, and loads additional parts mid-turn via loadPromptPart",
+      [
+        { pieces: [], calls: [{ name: LOAD_PROMPT_PART, params: { part: "socratic-hints" } }] },
+        { pieces: ["Start by assuming sqrt(2) = p/q in lowest terms."] },
+      ],
+      {
+        system: "You are a concise math tutor.",
+        promptParts: kitPromptSource([proofsPart, hintsPart]),
+        maxSteps: 4,
+      },
+      (engine, observed) => Effect.gen(function* () {
+        const agent = defineAgent({ name: "tutor" })
+        const result = yield* engine.run(agent, { message: "Help me prove sqrt(2) is irrational." })
+        const steps = yield* observed
+        const step1 = steps[0]?.promptText ?? ""
+        const step2 = steps[1]?.promptText ?? ""
+        yield* expect(
+          "progressive-prompts",
+          (steps[0]?.offeredTools ?? []).includes(LOAD_PROMPT_PART),
+          `loadPromptPart was not offered by the loop module: ${show(steps[0]?.offeredTools)}`,
+        )
+        // Step 1: `proofs` auto-loaded via `match({ history, request })`, while `socratic-hints` only showed its 1-line summary!
+        yield* expect(
+          "progressive-prompts",
+          step1.includes("PROOF_RUBRIC") && !step1.includes("HINT_PLAYBOOK") && step1.includes("- socratic-hints:"),
+          `step 1 did not auto-load matching proofs part while withholding unloaded socratic-hints body: ${show(step1)}`,
+        )
+        // Step 2: after `loadPromptPart({ part: "socratic-hints" })`, BOTH `PROOF_RUBRIC` and `HINT_PLAYBOOK` are active!
+        yield* expect(
+          "progressive-prompts",
+          step2.includes("PROOF_RUBRIC") && step2.includes("HINT_PLAYBOOK") && result.outcome === "completed",
+          `step 2 did not retain auto-loaded proofs alongside on-demand loaded socratic-hints: ${show({ step2, result })}`,
+        )
+      }),
+    ),
+
+    check(
       "step-cap",
-      "stops at maxSteps with outcome step-cap and sends stepCapNote with tools disabled for a courtesy summary",
+      "stops at the loop module's maxSteps with outcome step-cap and sends stepCapNote with tools disabled",
       [
         { pieces: [], calls: [{ name: "add", params: { a: 1, b: 1 } }] },
         { pieces: [], calls: [{ name: "add", params: { a: 2, b: 2 } }] },
         { pieces: ["Completed two additions; ask continue for the rest."] },
       ],
+      {
+        system: "Keep adding.",
+        maxSteps: 2,
+        stepCapNote: "Summarize what ran so far and stop.",
+      },
       (engine, observed) => Effect.gen(function* () {
         const tools = Toolkit.make(Add)
         const handlers = tools.toLayer({ add: ({ a, b }) => Effect.succeed(a + b) })
-        const agent = defineAgent({
-          instructions: "Keep adding.",
-          tools,
-          maxSteps: 2,
-          stepCapNote: "Summarize what ran so far and stop.",
-        })
+        const agent = defineAgent({ tools })
         const result = yield* engine.run(agent, { message: "Add numbers." }).pipe(Effect.provide(handlers))
         const steps = yield* observed
         yield* expect(
@@ -323,8 +428,9 @@ export const agentEngineConformance = (subject: AgentEngineSubject): ReadonlyArr
           { pieces: ["Nice to meet you, Ana."] },
           { pieces: ["Your name is Ana."] },
         ],
+        { system: "Remember the conversation." },
         (engine, observed) => Effect.gen(function* () {
-          const agent = defineAgent({ instructions: "Remember the conversation." })
+          const agent = defineAgent()
           const first = yield* engine.run(agent, { message: "Hi, my name is Ana." })
           const sessionId = Option.getOrUndefined(first.session)
           yield* expect("multi-turn", sessionId !== undefined, `stateful engine returned no session id: ${show(first)}`)

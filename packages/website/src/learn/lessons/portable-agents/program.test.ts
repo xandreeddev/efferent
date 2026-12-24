@@ -11,7 +11,7 @@ import type { Prompt, Response } from "effect/ai"
 import { kernel } from "@xandreed/core"
 import type { Sessions } from "@xandreed/core"
 import { AgentEngine, agentEngineConformance, flatMemory, inProcessJournal, sessions } from "@xandreed/sdk"
-import type { EngineObservedStep, EngineScriptStep, Memory } from "@xandreed/sdk"
+import type { EngineObservedStep, EngineScriptStep, LoopOptions, Memory } from "@xandreed/sdk"
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS } from "../base/agent.source.ts"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_MEMORY, memoryModuleOf } from "../tools/memory.source.ts"
@@ -93,15 +93,16 @@ const observedModel = (script: ReadonlyArray<EngineScriptStep>) => Effect.gen(fu
 })
 
 type EngineLayer = Layer.Layer<AgentEngine, never, Sessions | Memory | LanguageModel.LanguageModel>
+type MakeLoop = (options?: LoopOptions) => EngineLayer
 
-const failedChecks = (engineLayer: EngineLayer) =>
+const failedChecks = (makeLoop: MakeLoop) =>
   Effect.runPromise(
     Effect.forEach(
       agentEngineConformance({
-        open: (script) => Effect.gen(function* () {
+        open: (script, kitLoopOptions) => Effect.gen(function* () {
           const { model, observed } = yield* observedModel(script)
           const built = yield* Layer.build(
-            engineLayer.pipe(
+            makeLoop(kitLoopOptions).pipe(
               Layer.provide(Layer.mergeAll(flatMemory, model)),
               Layer.provide(sessions()),
               Layer.provide(inProcessJournal()),
@@ -135,21 +136,21 @@ describe("lesson 21's displayed program", () => {
     expect(DEFAULT_AGENT).not.toMatch(/\bmodelAnswer\b|\bcallTool\b/)
   })
 
-  test("both starter kernelEngine and the async Promise-loop engine pass all seven agentEngineConformance checks, while drop-around fails tool-loop", async () => {
+  test("both starter kernelEngine and the async Promise-loop module pass all eight agentEngineConformance checks, while drop-around fails tool-loop", async () => {
     const stockAt = write("stock")
-    const { engineLive: stockEngine } = (await import(new URL("./engine.ts", stockAt).href)) as { engineLive: EngineLayer }
-    expect(await failedChecks(stockEngine)).toEqual([])
+    const { makeLoop: stockLoop } = (await import(new URL("./engine.ts", stockAt).href)) as { makeLoop: MakeLoop }
+    expect(await failedChecks(stockLoop)).toEqual([])
 
     const promiseAt = write("promise", { engine: Option.getOrThrow(promiseEngine(DEFAULT_ENGINE)) })
-    const { engineLive: asyncEngine } = (await import(new URL("./engine.ts", promiseAt).href)) as { engineLive: EngineLayer }
-    expect(await failedChecks(asyncEngine)).toEqual([])
+    const { makeLoop: asyncLoop } = (await import(new URL("./engine.ts", promiseAt).href)) as { makeLoop: MakeLoop }
+    expect(await failedChecks(asyncLoop)).toEqual([])
 
     const brokenAt = write("broken", { engine: Option.getOrThrow(dropAround(DEFAULT_ENGINE)) })
-    const { engineLive: brokenEngine } = (await import(new URL("./engine.ts", brokenAt).href)) as { engineLive: EngineLayer }
-    expect(await failedChecks(brokenEngine)).toEqual(["tool-loop"])
+    const { makeLoop: brokenLoop } = (await import(new URL("./engine.ts", brokenAt).href)) as { makeLoop: MakeLoop }
+    expect(await failedChecks(brokenLoop)).toEqual(["tool-loop"])
   })
 
-  test("type-checks all seven files for both starter kernelEngine and the async Promise-loop engine", () => {
+  test("type-checks all seven files for both starter kernelEngine and the async Promise-loop module", () => {
     write("typed-stock")
     write("typed-promise", { engine: Option.getOrThrow(promiseEngine(DEFAULT_ENGINE)) })
     const checked = runTsc(["./typed-stock/*.ts", "./typed-promise/*.ts"])
@@ -159,7 +160,7 @@ describe("lesson 21's displayed program", () => {
 
   test("type-level: dropping engineLive or unitsLive from main is rejected by tsc naming the missing service", () => {
     write("missing-engine", {
-      agent: DEFAULT_AGENT.replace("  Effect.provide(engineLive), // how a turn runs: swap engine.ts without changing definition.ts\n", ""),
+      agent: DEFAULT_AGENT.replace("  Effect.provide(engineLive), // the loop module: swap engine.ts without changing definition.ts\n", ""),
     })
     const noEngine = runTsc(["./missing-engine/*.ts"])
     expect(noEngine.exitCode).not.toBe(0)

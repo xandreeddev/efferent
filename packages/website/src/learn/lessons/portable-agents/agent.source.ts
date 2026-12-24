@@ -1,7 +1,7 @@
 // The one source of truth for lesson 21's agent.ts: derived from the base
 // program by replacing the inline system text, step limit and hand-wired turn
-// loop with a single call to `AgentEngine.run(assistant, …)` over
-// definition.ts's portable `assistant` and engine.ts's swappable `engineLive`.
+// loop with `AgentEngine.run(assistant, …)` over definition.ts's capability
+// definition and engine.ts's configured loop module (`engineLive`).
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"
 
 /** What this lesson replaces in the base's imports, as `[from, to]`. */
@@ -90,7 +90,7 @@ const turn = (message) =>
     }),
   )`
 
-const ENGINE_TURN_SECTION = `// One turn: hand the agent's definition to whichever AgentEngine main provides.
+const ENGINE_TURN_SECTION = `// One turn: hand the agent's definition and the user's message to the configured loop module.
 const turn = (message) =>
   Effect.gen(function* () {
     const chat = yield* Chat
@@ -108,7 +108,7 @@ const turn = (message) =>
 
 const TOOLS_LINE = "  Effect.provide(toolsLive), // what each tool does when it is called\n"
 
-const PORTABLE_LAYERS = `  Effect.provide(engineLive), // how a turn runs: swap engine.ts without changing definition.ts
+const PORTABLE_LAYERS = `  Effect.provide(engineLive), // the loop module: swap engine.ts without changing definition.ts
   Effect.provide(toolsLive), // what each tool does when it is called
   Effect.provide(unitsLive), // what the units skill's tool does, loaded or not
   Effect.provide(skillSet.handlers), // what loadSkill does: it answers a skill's instructions

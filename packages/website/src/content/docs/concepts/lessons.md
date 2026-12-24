@@ -201,13 +201,13 @@ fair A/B comparisons across execution engines — or reusing their tested harnes
 when experimenting with another runtime.
 
 - **What replaced it ([ADR 0053](/docs/decisions/)):** `defineAgent` captures an
-  agent's instructions, typed `Toolkit` or `SkillSet`, and step policy as a pure
+  agent's typed `Toolkit` or `SkillSet` alone as a pure, capability-only
   `AgentDefinition` value with full compile-time `OwnTools` and `ToolNeeds`
-  safety and zero runtime dependency planner. `AgentEngine` (`kernelEngine`, a
-  custom host loop, or an adapter over another framework via `bridgeAgent`,
-  `promiseToolsOf`, `runTool`, and `memoryTurn`) executes the turn and is held
-  to `agentEngineConformance`. In `@xandreed/evals`, two `Candidate`s can swap
-  only the `AgentEngine` layer and compare accuracy, latency, and cost on the
-  exact same tasks, tools, and graders.
+  safety and zero prompt text or loop bounds. Prompts and step bounds configure
+  once on the loop module (`kernelEngine({ system, promptParts, maxSteps, stepCapNote })`),
+  where `promptParts` auto-loads partial prompts matching `(history, request)`
+  at the tail (preserving prompt-cache prefixes) and offers `loadPromptPart` so
+  the model can pull deeper sections mid-turn, all held to the eight-check
+  `agentEngineConformance` kit across `kernelEngine` and foreign bridges.
 - **Try it live:** [21. Portable agents](/learn/portable-agents) ·
   [Production multi-tenant host](/docs/concepts/production-host/)

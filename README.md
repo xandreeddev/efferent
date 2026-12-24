@@ -7,10 +7,13 @@ modal editors like Neovim, a small kernel (`@xandreed/core`) owns only what
 every agent has — **sessions, an append-only journal, events, and a spend
 ledger** — while every workflow capability (`@xandreed/sdk` and
 `@xandreed/sdk/node`) is a plain Effect `Layer` you can replace or wrap. Write
-your turn loop directly over `modelAnswer` and `callTool`, or capture a
-portable `AgentDefinition` (`defineAgent`) and swap the execution engine
-(`kernelEngine`, your own loop, or a foreign framework via `bridgeAgent`)
-without changing a single tool, skill, approval, UI view, or workspace layer.
+your turn loop directly over `modelAnswer` and `callTool`, or author a
+disconnected Free-Algebra `AgentSpec` (`agent(name).init(...).loop(...)` +
+`defineTool`) and fold it on Effect 4.0.7's middle runtime (`interpretAgent`)
+across swappable `StepBackend` layers (`nativeStepBackend`,
+`durableReplayStepBackend`, `foreignStepBackend`, or `simulatorStepBackend` /
+`simulateAgent`) without changing a single tool, skill, approval, UI view, or
+workspace layer.
 
 **[Live workbench & site](https://xandreeddev.github.io/efferent/)** · **[Architecture explorer](https://xandreeddev.github.io/efferent/architecture/)** · **[Learn (21 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Production Postgres guide](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[ADRs (0001–0053)](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Changelog](CHANGELOG.md)**
 
@@ -63,7 +66,7 @@ npm install effect @xandreed/core @xandreed/sdk
 | Entry | Runtime | What it provides |
 | --- | --- | --- |
 | `@xandreed/core` | Browser, Node 24, Bun | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions` (`isSessionBusy`, `sessionRefusalReasonOf`), `Core` (`publish`, `on`, `events`), `ModelSpend` (`withSpendCap`, `scopedModelSpend`), and core conformance kits |
-| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, `modelAnswer`, `callTool`, `runTool`, `memoryTurn` & `aroundTools`, `defineAgent` / `AgentEngine` / `kernelEngine` / `bridgeAgent` / `promiseToolsOf`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `withMedia` / `appendUserMedia`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`modelCurator`, `recallOwnedKnowledgeByMeaning`, `resetSourcesOf`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `isSpendRefusal`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
+| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, `agent` / `defineTool` / `interpretAgent` / `StepBackend` (`nativeStepBackend`, `durableReplayStepBackend`, `foreignStepBackend`, `simulatorStepBackend`, `simulateAgent`), `modelAnswer`, `callTool`, `runTool`, `memoryTurn` & `aroundTools`, `defineAgent` / `AgentPlan` (`inspectPlan`, `runPlan`) / `kernelEngine` / `promiseStepEngine` / `promptParts` / `AgentEngine` / `bridgeAgent` / `promiseToolsOf`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `withMedia` / `appendUserMedia`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`modelCurator`, `recallOwnedKnowledgeByMeaning`, `resetSourcesOf`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `isSpendRefusal`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
 | `@xandreed/sdk/node` | Node ≥ 24, Bun ≥ 1.3 | `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, multi-writer `postgresJournal`, `erasablePostgresJournal`, `postgresSessionIndex` & `postgresJournalErasure`, `postgresVectors` & `postgresPassages` (`pgvector`), `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, and `otlpTelemetry` / `otlpTelemetryFromEnv` |
 
 `effect` (`4.0.7` or later `4.x`) and `@xandreed/core` are peer dependencies so
@@ -328,44 +331,70 @@ const telemetryLive = otlpTelemetryFromEnv()
 void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
 ```
 
-### 5. Portable agent definitions, swappable engines, multimodal media & sub-budgets
+### 5. Capability-only agent definitions, Free Workflow Algebra (`AgentPlan`), step-functor engines, progressive `promptParts` & sub-budgets
 
-Separate **what your agent is** (`defineAgent`) from **the engine that runs it**
-(`AgentEngine`, [ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)):
-run on `kernelEngine`, cap per-turn spend with `withSpendCap`, attach images or
-PDFs via `withMedia`, or bridge your unmodified tools, progressive skills,
-`showView` UI records, and approvals into an external framework loop via
-`bridgeAgent` + `promiseToolsOf` to benchmark engines head-to-head in
-`@xandreed/evals`:
+Keep **what your agent has** (`defineAgent`, capability-only) separate from
+**what your workflow does** (`AgentPlan` → `inspectPlan` + `runPlan`) and **the
+configured loop module that runs its turns** (`kernelEngine` or a 10-line
+`promiseStepEngine`, [ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)):
+keep a small, cache-stable base `system` prompt, auto-load partial prompts matching
+`(history, request)` at the prompt tail while letting the model pull deeper
+sections mid-turn via `loadPromptPart`, audit budgets and step bounds statically
+with `inspectPlan`, attach images or PDFs via `withMedia`, or swap in an
+external framework loop via `promiseStepEngine` / `bridgeAgent`:
 
 ```ts
 import { Effect, Layer } from "effect"
-import { modelSpendMemory, scopedModelSpend, withSpendCap } from "@xandreed/core"
+import { modelSpendMemory, withSpendCap } from "@xandreed/core"
 import {
-  AgentEngine, bridgeAgent, defineAgent, flatMemory,
-  inMemoryMedia, kernelEngine, modelCurator, promiseToolsOf, withMedia,
+  bridgeAgent, defineAgent, definePromptPart, flatMemory, inMemoryMedia,
+  inspectPlan, kernelEngine, modelCurator, planTurn, planWithBudget,
+  promiseStepEngine, promiseToolsOf, promptParts, runPlan, withMedia,
 } from "@xandreed/sdk"
 
-// Pure portable definition: instructions, progressive skills/tools, and step policy — independent of the engine.
+// Pure capability definition: progressive skills/tools only — zero prompt text and zero loop bounds.
 const portableCoder = defineAgent({
   name: "portable-coder",
-  instructions: "Inspect files before running checks, and summarize results concisely.",
   skills: codingKit,
-  maxSteps: 6,
-  stepCapNote: "Summarize what ran so far and what remains.",
 })
 
-// Multimodal memory + stock curator + per-turn $0.05 sub-budget over the outer ModelSpend ledger:
+// Hybrid progressive promptParts: auto-load matching partial prompts from (history, request) at the tail
+// without mutating the cached base system prefix, and let the agent pull deeper parts mid-turn via loadPromptPart:
+const coderPrompts = promptParts(
+  definePromptPart({
+    id: "test-triage",
+    summary: "How to isolate and verify failing test suites.",
+    instructions: "Run the narrowest failing test file first before touching production code.",
+    match: ({ request }) => /\b(test|fail|ci)\b/i.test(request),
+  }),
+  definePromptPart({
+    id: "sql-migrations",
+    summary: "Transactional Postgres migration checklist.",
+    instructions: "Keep DDL backward-compatible and avoid long table locks.",
+  }),
+)
+
+// Configure the loop module once (`system`, `promptParts`, `maxSteps`, `stepCapNote`):
+const loopOptions = {
+  system: "Inspect workspace files carefully and summarize findings concisely.",
+  promptParts: coderPrompts,
+  maxSteps: 6,
+  stepCapNote: "Summarize what ran so far and what remains.",
+}
+const loopLive = kernelEngine(loopOptions)
+
+// Reified Free Workflow Algebra (`AgentPlan`): statically inspectable with zero IO, then interpretable on any engine:
+const triagePlan = (message: string) =>
+  planWithBudget(0.05, planTurn(portableCoder, { message }, { promptParts: coderPrompts, maxSteps: 6 }))
+const staticAudit = inspectPlan(triagePlan("Investigate failing CI test"))
+
+// Multimodal memory + stock curator + 10-line step-functor interpreter (`promiseStepEngine`) or low-level `bridgeAgent`:
 const mediaMemory = withMedia(flatMemory).pipe(Layer.provide(inMemoryMedia()))
 const turnBudget = withSpendCap(0.05)(modelSpendMemory)
-const runOnKernel = (message: string) =>
-  Effect.flatMap(AgentEngine, (engine) => engine.run(portableCoder, { message })).pipe(
-    Effect.provide(scopedModelSpend({ total: 0.05 })),
-  )
-
-// Or export the exact same agent (skills, CurrentTurn views, approvals, workspace) to a Promise loop or foreign SDK:
-const exportForForeignEngine = bridgeAgent(portableCoder).pipe(Effect.flatMap(promiseToolsOf))
-void [portableCoder, mediaMemory, turnBudget, modelCurator(), kernelEngine, runOnKernel, exportForForeignEngine]
+const foreignStepLive = promiseStepEngine(async () => ({ text: "ok" }), loopOptions)
+const runOnAnyEngine = (message: string) => runPlan(triagePlan(message))
+const exportForForeignEngine = bridgeAgent(portableCoder, loopOptions).pipe(Effect.flatMap(promiseToolsOf))
+void [loopLive, staticAudit, mediaMemory, turnBudget, modelCurator(), foreignStepLive, runOnAnyEngine, exportForForeignEngine]
 ```
 
 ---

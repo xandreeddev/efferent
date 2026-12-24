@@ -5,7 +5,7 @@
 import { Effect, Stream } from "effect"
 import type { Prompt } from "effect/ai"
 import {
-  APPROVAL_REFUSED, CANCEL_TASK, catalogue, EDIT_FILE, factsNote, FORGET_FACT, LIST_FILES, LOAD_SKILL, READ_FILE, REMEMBER_FACT, START_TASK, WRITE_FILE,
+  APPROVAL_REFUSED, CANCEL_TASK, catalogue, EDIT_FILE, factsNote, FORGET_FACT, LIST_FILES, LOAD_PROMPT_PART, LOAD_SKILL, READ_FILE, REMEMBER_FACT, START_TASK, WRITE_FILE,
 } from "@xandreed/sdk"
 import type { ChatMessage } from "../prompt-map.ts"
 import { reportIn } from "../reports.ts"
@@ -44,8 +44,14 @@ const isFactsNote = (text: string): boolean => text.startsWith(FACTS_OPEN) && te
 const isFacts = (message: ChatMessage): boolean => message.role === "user" && isFactsNote(message.content)
 /** The note of memories (lesson 18, `withKnowledge`): code's, as the facts' is, and not a message of the conversation. */
 const isMemories = (message: ChatMessage): boolean => message.role === "user" && isMemoriesNote(message.content)
-/** What a wrapper added for this request and never stored: the clock's note, the facts' or the memories'. */
-const isAdded = (message: ChatMessage): boolean => isClock(message) || isFacts(message) || isMemories(message)
+/** The note of active or compacted prompt parts (lesson 21, `promptParts`): code's, not a message of the conversation. */
+const isPromptParts = (message: ChatMessage): boolean =>
+  message.role === "user" && (
+    message.content.startsWith("[Host note: these prompt parts apply to this request:")
+    || message.content.startsWith("[Host note: these prompt parts were loaded earlier,")
+  )
+/** What a wrapper added for this request and never stored: the clock's note, the facts', the memories' or prompt parts'. */
+const isAdded = (message: ChatMessage): boolean => isClock(message) || isFacts(message) || isMemories(message) || isPromptParts(message)
 /**
  * A background task's report (lesson 17), known by the kernel's words: a message of the conversation, but not one
  * the person said, and no note that older turns were condensed.
@@ -259,8 +265,17 @@ const loadedBy = (part: ResultPart): string | undefined =>
     ? part.result.skill
     : undefined
 
+/** The prompt part a successful result of `loadPromptPart` names. */
+const promptPartLoadedBy = (part: ResultPart): string | undefined =>
+  part.name === LOAD_PROMPT_PART && !part.isFailure && typeof part.result === "object" && part.result !== null && "part" in part.result && typeof part.result.part === "string"
+    ? part.result.part
+    : undefined
+
+/** The prompt part a message asks for by name: "load prompt part table-layout". */
+const promptPartToLoad = (asked: string): string | undefined => /\bload\s+(?:the\s+)?prompt\s+part\s+([a-z][a-z0-9-]*)\b/i.exec(asked)?.[1]?.toLowerCase()
+
 /** The skill a message asks for by name: "load units", "load the units skill". The word after "load", in lower case. */
-const namedToLoad = (asked: string): string | undefined => /\bload\s+(?:the\s+)?([a-z][a-z0-9-]*)\b/i.exec(asked)?.[1]?.toLowerCase()
+const namedToLoad = (asked: string): string | undefined => promptPartToLoad(asked) !== undefined ? undefined : /\bload\s+(?:the\s+)?([a-z][a-z0-9-]*)\b/i.exec(asked)?.[1]?.toLowerCase()
 
 /** A length and the unit to convert it to: "5 km in miles", "26.2 miles to km". */
 const LENGTH = /(-?\d+(?:\.\d+)?)\s*(km|kilometres?|kilometers?|mi|miles?)\b.*?\b(?:in|to|into)\s+(km|kilometres?|kilometers?|mi|miles?)\b/i
@@ -362,6 +377,8 @@ const readingOf = (part: ResultPart, paramsOf: (part: object) => unknown): strin
   if (file !== undefined) return file
   const loaded = loadedBy(part)
   if (loaded !== undefined) return `Loaded ${loaded}.`
+  const loadedPart = promptPartLoadedBy(part)
+  if (loadedPart !== undefined) return `Loaded prompt part ${loadedPart}.`
   const remembered = rememberedBy(part)
   if (remembered !== undefined) return `I will remember that: it is fact ${remembered}.`
   if (part.name === "convert" && typeof part.result === "number") {
@@ -646,6 +663,9 @@ export const echoStep = (sent: Prompt.Prompt, offered: ReadonlyArray<string>): {
     // "Use convert without loading": a call of the units skill's tool whether or not it is offered, as a model that
     // skips the load would make. It goes before the catalogue's rule, which the word "convert" would wake.
     if (UNLOADED_CALL.test(asked) && offered.includes(LOAD_SKILL)) return [{ name: "convert", params: { value: 5, from: "km", to: "mi" } }]
+    // "Load prompt part table-layout": loadPromptPart with the part named (lesson 21).
+    const partByName = promptPartToLoad(asked)
+    if (partByName !== undefined && offered.includes(LOAD_PROMPT_PART)) return [{ name: LOAD_PROMPT_PART, params: { part: partByName } }]
     // "Load units", "load the haiku skill": the skill named, and no other the message's words might cover.
     const byName = namedToLoad(asked)
     if (byName !== undefined && offered.includes(LOAD_SKILL)) return [{ name: LOAD_SKILL, params: { skill: byName } }]

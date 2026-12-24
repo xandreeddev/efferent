@@ -1,8 +1,8 @@
 import { Cause, Effect, Exit, Layer, Option, Predicate } from "effect"
 import { LanguageModel, Prompt } from "effect/ai"
-import type { Tool } from "effect/ai"
+import type { Tool, Toolkit } from "effect/ai"
 import { Sessions, userMessage } from "@xandreed/core"
-import type { AssistantMessageData, StoredEvent, Usage } from "@xandreed/core"
+import type { AssistantMessageData, SessionId, StoredEvent, Usage } from "@xandreed/core"
 import { AgentEngine } from "../../contracts/engine/engine.port.js"
 import { AgentEngineError } from "../../contracts/engine/engine.entity.js"
 import type {
@@ -11,14 +11,20 @@ import type {
   AgentRunInput,
   AgentRunResult,
   BridgedAgent,
+  BridgedTool,
+  LoopOptions,
   OwnAgentTools,
 } from "../../contracts/engine/engine.entity.js"
-import { mergeUsage, stepCapNoteText } from "../../contracts/engine/engine.entity.functions.js"
+import { checkedLoopOptions, composeSystemPrompt, mergeUsage, stepCapNoteText } from "../../contracts/engine/engine.entity.functions.js"
+import { promptPartsTailNote } from "../../contracts/engine/prompt-part.entity.functions.js"
+import { LOAD_PROMPT_PART } from "../../contracts/engine/prompt-part.entity.js"
 import { Memory } from "../../contracts/memory/memory.port.js"
 import { viewsOf } from "../../contracts/render/render.entity.functions.js"
 import { modelAnswer } from "../../contracts/turn/model-answer.entity.functions.js"
+import { runningTurn } from "../../contracts/turn/running-turn.entity.functions.js"
 import { callCheckedTool, wrapKnownTools } from "../../contracts/turn/tool-call.entity.functions.js"
 import type { ModelToolCall, ToolExecution } from "../../contracts/turn/tool-call.entity.functions.js"
+import { LoadPromptPart } from "./prompt-parts.adapter.js"
 
 const wordsOf = (error: unknown, fallback: string): string =>
   Predicate.hasProperty(error, "message") && Predicate.isString(error.message) && error.message.length > 0
@@ -37,17 +43,23 @@ const modelFailed = (cause: unknown) =>
   new AgentEngineError({ reason: "ModelFailed", message: wordsOf(cause, "the model call failed"), cause })
 
 /**
- * Stock `AgentEngine` plugin over the Efferent kernel (`ADR 0053`): executes any `AgentDefinition` over `Sessions`,
- * `Memory`, `LanguageModel`, `modelAnswer` and `callTool`, preserving progressive `skills`, `CurrentTurn` (`showView`,
- * `approve`, `ReadResult`), `aroundTools`, prompt-cache prefixes, and optional `stepCapNote` courtesy summaries.
+ * Stock configurable loop module (`Layer<AgentEngine>`, `ADR 0053`) over the Efferent kernel: holds the fixed,
+ * cache-stable base `system` prompt, optional hybrid progressive `promptParts` (auto-matched from `(history, request)`
+ * at the prompt tail + on-demand `loadPromptPart` mid-turn), `maxSteps` bound, and optional `stepCapNote` courtesy
+ * summary, while running any `AgentDefinition` over `Sessions`, `Memory`, `LanguageModel`, `modelAnswer` and
+ * `callTool`.
  *
  * @public
  */
-export const kernelEngine: Layer.Layer<AgentEngine, never, Sessions | Memory | LanguageModel.LanguageModel> =
-  Layer.effect(AgentEngine, Effect.gen(function* () {
+export const kernelEngine = (
+  options: LoopOptions = {},
+): Layer.Layer<AgentEngine, never, Sessions | Memory | LanguageModel.LanguageModel> => {
+  const loop = checkedLoopOptions(options)
+  return Layer.effect(AgentEngine, Effect.gen(function* () {
     const allSessions = yield* Sessions
     const memory = yield* Memory
     const model = yield* LanguageModel.LanguageModel
+    const promptLoaderTool = Option.map(loop.promptParts, (source) => source.loaderTool)
 
     return AgentEngine.of({
       run: <Tools extends Record<string, Tool.Any>>(
@@ -60,31 +72,56 @@ export const kernelEngine: Layer.Layer<AgentEngine, never, Sessions | Memory | L
         const session = yield* Effect.mapError(allSessions.open(sessionId), sessionFailed)
         yield* Effect.mapError(session.append(userMessage(input.message)), sessionFailed)
 
+        const effectiveSystem = composeSystemPrompt({
+          system: loop.system,
+          skillCatalogue: agent.catalogue,
+          promptCatalogue: Option.map(loop.promptParts, (p) => p.catalogue),
+        })
+
         let text = ""
         let toolCalls = 0
         let usage = Option.none<Usage>()
 
-        const buildStepPrompt = (extraTailNote?: string) => Effect.gen(function* () {
+        const buildStepPrompt = (events: ReadonlyArray<StoredEvent>, extraTailNote?: string) => Effect.gen(function* () {
           const context = yield* Effect.mapError(memory.context(session), memoryFailed)
+          const partsNote = Option.match(loop.promptParts, {
+            onNone: () => "",
+            onSome: (source) => Option.getOrElse(promptPartsTailNote(source.parts, events, context), () => ""),
+          })
           const dynamicNote = input.note === undefined ? "" : (yield* input.note)
-          const combinedTail = [dynamicNote, ...(extraTailNote === undefined ? [] : [extraTailNote])]
+          const combinedTail = [partsNote, dynamicNote, ...(extraTailNote === undefined ? [] : [extraTailNote])]
             .filter((part) => part.length > 0)
             .join("\n\n")
           return Prompt.make([
-            { role: "system", content: agent.systemPrompt },
+            ...Option.match(effectiveSystem, {
+              onNone: () => [],
+              onSome: (content) => [{ role: "system" as const, content }],
+            }),
             ...context,
             ...(combinedTail.length === 0 ? [] : [{ role: "user" as const, content: combinedTail }]),
           ])
         })
 
-        for (let step = 1; step <= agent.maxSteps; step += 1) {
+        const stepSchemaToolkit = <T extends Record<string, Tool.Any>>(
+          offered: Toolkit.WithHandler<T>,
+        ): Toolkit.WithHandler<T> => {
+          if (Option.isNone(promptLoaderTool) || Object.hasOwn(offered.tools, LOAD_PROMPT_PART)) {
+            return offered
+          }
+          const tools: T = { ...offered.tools }
+          Reflect.set(tools, LOAD_PROMPT_PART, LoadPromptPart)
+          return { ...offered, tools }
+        }
+
+        for (let step = 1; step <= loop.maxSteps; step += 1) {
           const events = yield* Effect.mapError(session.journal, sessionFailed)
           const offered = yield* agent.offered(events)
           const executable = input.around === undefined ? offered : wrapKnownTools(input.around, offered)
-          const prompt = yield* buildStepPrompt()
+          const addsPromptLoader = Option.isSome(promptLoaderTool) && !Object.hasOwn(offered.tools, LOAD_PROMPT_PART)
+          const prompt = yield* buildStepPrompt(events)
           const stream = model.streamText({
             prompt,
-            toolkit: offered,
+            toolkit: stepSchemaToolkit(offered),
             disableToolCallResolution: true,
             toolCallValidation: "deferred",
           })
@@ -115,22 +152,27 @@ export const kernelEngine: Layer.Layer<AgentEngine, never, Sessions | Memory | L
 
           for (const call of answer.toolCalls) {
             toolCalls += 1
-            yield* Effect.mapError(callCheckedTool(executable, call, session), sessionFailed)
+            if (addsPromptLoader && call.name === LOAD_PROMPT_PART && Option.isSome(promptLoaderTool)) {
+              const exec = yield* promptLoaderTool.value.run(call, runningTurn(session))
+              yield* Effect.mapError(session.append(exec.draft), sessionFailed)
+            } else {
+              yield* Effect.mapError(callCheckedTool(executable, call, session), sessionFailed)
+            }
           }
         }
 
         // Optional courtesy summary at the step cap with `toolChoice: "none"` and the same offered tools so the prompt
         // cache prefix holds.
-        let stepsTaken = agent.maxSteps
-        if (Option.isSome(agent.stepCapNote)) {
+        let stepsTaken = loop.maxSteps
+        if (Option.isSome(loop.stepCapNote)) {
           const events = yield* Effect.mapError(session.journal, sessionFailed)
           const offered = yield* agent.offered(events)
-          const prompt = yield* buildStepPrompt(stepCapNoteText(agent.stepCapNote.value))
+          const prompt = yield* buildStepPrompt(events, stepCapNoteText(loop.stepCapNote.value))
           const closingExit = yield* Effect.exit(
             modelAnswer(
               model.streamText({
                 prompt,
-                toolkit: offered,
+                toolkit: stepSchemaToolkit(offered),
                 toolChoice: "none",
                 disableToolCallResolution: true,
                 toolCallValidation: "deferred",
@@ -169,13 +211,14 @@ export const kernelEngine: Layer.Layer<AgentEngine, never, Sessions | Memory | L
       })).pipe(
         Effect.withSpan("agent_engine.run", {
           attributes: Option.match(agent.name, {
-            onNone: () => ({ "efferent.agent.max_steps": agent.maxSteps }),
-            onSome: (name) => ({ "efferent.agent.name": name, "efferent.agent.max_steps": agent.maxSteps }),
+            onNone: () => ({ "efferent.agent.max_steps": loop.maxSteps }),
+            onSome: (name) => ({ "efferent.agent.name": name, "efferent.agent.max_steps": loop.maxSteps }),
           }),
         }),
       ),
     })
   }))
+}
 
 /**
  * One tool exported to a Promise-based foreign agent framework (`promiseToolsOf`): JSON Schema `parameters` plus an
@@ -195,16 +238,19 @@ export interface PromiseBridgedTool {
 
 /**
  * Promise-based adapter around a `BridgedAgent` (`ADR 0053`) so external JavaScript/TypeScript frameworks (Vercel AI
- * SDK, OpenAI Agents SDK, Anthropic Claude SDK, LangGraph) can drive an unmodified Efferent `AgentDefinition` and
- * inspect the resulting `AgentRunResult`.
+ * SDK, OpenAI Agents SDK, Anthropic Claude SDK, LangGraph) can drive an unmodified Efferent `AgentDefinition` with
+ * hybrid progressive `promptParts` and inspect the resulting `AgentRunResult`.
  *
  * @public
  */
 export interface PromiseAgentBridge {
-  readonly systemPrompt: string
+  readonly systemPrompt: string | undefined
+  readonly tailNote: (context?: ReadonlyArray<Prompt.MessageEncoded>) => Promise<string | undefined>
   readonly maxSteps: number
   readonly stepCapNote: Option.Option<string>
+  readonly allTools: () => Promise<ReadonlyArray<PromiseBridgedTool>>
   readonly tools: () => Promise<ReadonlyArray<PromiseBridgedTool>>
+  readonly activeToolNames: () => Promise<ReadonlyArray<string>>
   readonly appendUser: (text: string) => Promise<StoredEvent>
   readonly appendAssistant: (
     text: string,
@@ -216,7 +262,7 @@ export interface PromiseAgentBridge {
     readonly text: string
     readonly steps: number
     readonly toolCalls: number
-    readonly session?: Option.Option<import("@xandreed/core").SessionId>
+    readonly session?: Option.Option<SessionId>
     readonly usage?: Option.Option<Usage>
   }) => Promise<AgentRunResult>
 }
@@ -232,20 +278,22 @@ export const promiseToolsOf = Effect.fnUntraced(function* (
 ): Effect.fn.Return<PromiseAgentBridge> {
   const services = yield* Effect.context<never>()
   const run = Effect.runPromiseWith(services)
+  const mapTools = (list: ReadonlyArray<BridgedTool>): ReadonlyArray<PromiseBridgedTool> =>
+    list.map((tool): PromiseBridgedTool => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parametersJsonSchema,
+      execute: (params, options) =>
+        run(tool.execute(params, options?.toolCallId), options?.signal === undefined ? undefined : { signal: options.signal }),
+    }))
   return {
-    systemPrompt: bridged.systemPrompt,
+    systemPrompt: Option.getOrUndefined(bridged.systemPrompt),
+    tailNote: async (context) => Option.getOrUndefined(await run(bridged.promptTailNote(context))),
     maxSteps: bridged.maxSteps,
     stepCapNote: bridged.stepCapNote,
-    tools: async () => {
-      const current = await run(bridged.offeredTools)
-      return current.map((tool): PromiseBridgedTool => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parametersJsonSchema,
-        execute: (params, options) =>
-          run(tool.execute(params, options?.toolCallId), options?.signal === undefined ? undefined : { signal: options.signal }),
-      }))
-    },
+    allTools: async () => mapTools(await run(bridged.allTools)),
+    tools: async () => mapTools(await run(bridged.offeredTools)),
+    activeToolNames: () => run(bridged.activeToolNames),
     appendUser: (text) => run(bridged.appendUser(text)),
     appendAssistant: (text, calls, meta) => run(bridged.appendAssistant(text, calls, meta)),
     finish: async (summary) => {

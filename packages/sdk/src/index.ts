@@ -182,7 +182,12 @@ export type { ModelToolCall, OwnTools, ToolExecution, ToolNeeds, ToolWrapper, Wr
 export { memoryTurn, runningTurn } from "./contracts/turn/running-turn.entity.functions.js"
 export type { MemoryTurn, MemoryTurnOptions } from "./contracts/turn/running-turn.entity.functions.js"
 export { AgentEngine } from "./contracts/engine/engine.port.js"
-export { AgentEngineError, AgentEngineErrorReason, AgentOutcome, DEFAULT_MAX_STEPS } from "./contracts/engine/engine.entity.js"
+export {
+  AgentEngineError,
+  AgentEngineErrorReason,
+  AgentOutcome,
+  DEFAULT_MAX_STEPS,
+} from "./contracts/engine/engine.entity.js"
 export type {
   AgentDefinition,
   AgentRunInput,
@@ -192,17 +197,194 @@ export type {
   BridgeAgentOptions,
   BridgedAgent,
   BridgedTool,
+  CheckedLoopOptions,
   DefineAgentWithoutTools,
   DefineAgentWithSkills,
   DefineAgentWithTools,
+  LoopOptions,
   OwnAgentTools,
 } from "./contracts/engine/engine.entity.js"
-export { defineAgent, mergeUsage, stepCapNoteText } from "./contracts/engine/engine.entity.functions.js"
+export { checkedLoopOptions, composeSystemPrompt, defineAgent, mergeUsage, stepCapNoteText } from "./contracts/engine/engine.entity.functions.js"
+export { LOAD_PROMPT_PART, LoadedPromptPart, PROMPT_PART_SUMMARY_LIMIT, PromptPartId } from "./contracts/engine/prompt-part.entity.js"
+export type { PromptPart, PromptPartLoaderTool, PromptPartMatchInput, PromptPartOptions, PromptPartSource } from "./contracts/engine/prompt-part.entity.js"
+export {
+  activePromptPartsNote,
+  definePromptPart,
+  loadedPromptPartsOf,
+  matchedPromptPartsOf,
+  noPromptPartNamed,
+  promptPartCatalogue,
+  promptPartInstructionsIn,
+  promptPartsProblem,
+  promptPartsReloadNote,
+  promptPartsTailNote,
+} from "./contracts/engine/prompt-part.entity.functions.js"
+export { IsolationMode } from "./contracts/engine/agent-plan.entity.js"
+export type {
+  AgentPlan,
+  AgentStepDriver,
+  DriverStepReply,
+  DriverStepRequest,
+  PlanAst,
+  PlanEnv,
+  PlanInspection,
+  PlanPromptPartInfo,
+  PlanToolMiddleware,
+  PlanWrappedToolCall,
+  RunPlanOptions,
+} from "./contracts/engine/agent-plan.entity.js"
+export {
+  inspectPlan,
+  planAll,
+  planAround,
+  planChain,
+  planIsolated,
+  planMap,
+  planPipe,
+  planPure,
+  planSequence,
+  planTurn,
+  planWithBudget,
+  planZip,
+  runPlan,
+} from "./contracts/engine/agent-plan.entity.functions.js"
 export { bridgeAgent } from "./contracts/engine/engine-bridge.usecase.js"
 export { agentEngineConformance } from "./contracts/engine/engine.conformance.js"
 export type { AgentEngineSubject, EngineObservedStep, EngineScriptStep } from "./contracts/engine/engine.conformance.js"
 export { kernelEngine, promiseToolsOf } from "./plugins/engine/kernel-engine.adapter.js"
 export type { PromiseAgentBridge, PromiseBridgedTool } from "./plugins/engine/kernel-engine.adapter.js"
+export { engineFromStepDriver, foreignTurnEngine, promiseStepEngine } from "./plugins/engine/step-engine.adapter.js"
+export type { ForeignTurnContext, ForeignTurnOutput, PromiseStepRequest } from "./plugins/engine/step-engine.adapter.js"
+export { LoadPromptPart, promptParts } from "./plugins/engine/prompt-parts.adapter.js"
+export type { PromptPartSet } from "./plugins/engine/prompt-parts.adapter.js"
+export type {
+  BoundErasedTool,
+  DefinedFreerTool,
+  DefineFreerToolOptions,
+  FailToolPacket,
+  FreerApprovalOutcome,
+  FreerOp,
+  FreerPortOps,
+  FreerReqCarrier,
+  FreerStateOps,
+  FreerToolContext,
+  FreerToolsMap,
+  FreerToolsReq,
+  ReqOfGenerator,
+  ReqOfPacket,
+  RunEffectPacket,
+  StateOpPacket,
+  ToolGeneratorPacket,
+} from "./contracts/engine/freer.entity.js"
+export {
+  defineTool,
+  eraseToolkitWithHandler,
+  freerApproveOp,
+  freerPortOps,
+  liftEffectOp,
+  liftTurnEffectOp,
+  makeFreerStateOps,
+  materializeFreerToolkit,
+} from "./contracts/engine/freer.entity.functions.js"
+export { DurableRunId, PromptTicketId, StepOpTag } from "./contracts/engine/step-algebra.entity.js"
+export type {
+  AgentInspection,
+  AgentLifecycleEventName,
+  AgentLifecycleEvents,
+  AgentObserverEntry,
+  AgentPromptsConfig,
+  AgentSetupInput,
+  AgentSpec,
+  AgentToolBinding,
+  AnyAgentSpec,
+  AssemblePromptInput,
+  DrainedSteer,
+  ExecuteToolsOptions,
+  ForbidCurrentTurn,
+  InferInterceptorEntry,
+  InferMiddlewareContext,
+  InitializedAgentBuilder,
+  InspectedGraphEdge,
+  InstantiatedSpecSession,
+  InterceptedToolCall,
+  LoadPromptPartOpInput,
+  LoopTopology,
+  MiddlewarePacket,
+  NotePacket,
+  PromptInterceptorEntry,
+  PromptMiddlewareContext,
+  PromptTicket,
+  StateGraphGuard,
+  StateGraphNode,
+  StateGraphTransition,
+  StepDsl,
+  StepInferReply,
+  StepInferRequest,
+  StepOpInterpreter,
+  StepOpPacket,
+  StepProgramPacket,
+  StepToolOutcome,
+  SubturnOutcome,
+  SubturnRequest,
+  ToolInterceptorEntry,
+  ToolMiddlewareContext,
+  TurnExit,
+  TurnStateSnapshot,
+  UninitializedAgentBuilder,
+  ViewPacket,
+} from "./contracts/engine/step-algebra.entity.js"
+export {
+  agent,
+  customLoop,
+  inspectAgent,
+  lowerTopology,
+  makeStepDsl,
+  makeToolMiddlewareContext,
+  parallelReadSequentialWriteLoop,
+  parallelReadsSequentialWrites,
+  reactLoop,
+  specCapabilitiesOf,
+  stateGraphLoop,
+} from "./contracts/engine/step-algebra.entity.functions.js"
+export { StepBackend } from "./contracts/engine/step-backend.port.js"
+export type {
+  BackendExecuteToolsInput,
+  BackendInferInput,
+  BackendInferOutput,
+  BackendToolRunner,
+  InterpretAgentInput,
+  InterpretedTurnResult,
+  StepBackendTurn,
+  StepBackendTurnInit,
+} from "./contracts/engine/step-backend.entity.js"
+export { stepBackendConformance } from "./contracts/engine/step-backend.conformance.js"
+export type { StepBackendSubject } from "./contracts/engine/step-backend.conformance.js"
+export { StepCheckpointStore } from "./contracts/engine/step-checkpoint.port.js"
+export type {
+  CommittedInferReceipt,
+  CommittedToolsReceipt,
+  DurableRunReceipts,
+} from "./contracts/engine/step-checkpoint.entity.js"
+export { stepCheckpointStoreConformance } from "./contracts/engine/step-checkpoint.conformance.js"
+export type { StepCheckpointStoreSubject } from "./contracts/engine/step-checkpoint.conformance.js"
+export { interpretAgent, planSpecTurn } from "./contracts/engine/interpret-agent.usecase.js"
+export { engineFromStepBackend, nativeStepBackend } from "./plugins/engine/native-step-backend.adapter.js"
+export { durableReplayStepBackend, inMemoryStepCheckpoints } from "./plugins/engine/durable-replay-backend.adapter.js"
+export {
+  foreignStepBackend,
+  promiseForeignStepBackend,
+} from "./plugins/engine/foreign-step-backend.adapter.js"
+export type {
+  ForeignStepBackendDriver,
+  PromiseForeignStepRequest,
+} from "./plugins/engine/foreign-step-backend.adapter.js"
+export { simulateAgent, simulatorStepBackend } from "./plugins/engine/simulator-backend.adapter.js"
+export type {
+  CounterfactualForkOptions,
+  SimulationFrame,
+  SimulationRule,
+  SimulationTrace,
+} from "./plugins/engine/simulator-backend.adapter.js"
 export { modelAnswer } from "./contracts/turn/model-answer.entity.functions.js"
 export type { Answered } from "./contracts/turn/model-answer.entity.functions.js"
 export { ModelAnswerFailed } from "./contracts/turn/model-answer.entity.js"

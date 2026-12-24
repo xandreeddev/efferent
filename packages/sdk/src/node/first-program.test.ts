@@ -6,14 +6,14 @@ import { describe, expect, test } from "bun:test"
 import { Config, ConfigProvider, Duration, Effect, ExecutionPlan, Layer, Schedule, Schema } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
-import { kernel, ModelSpend, modelSpendMemory, scopedModelSpend, Sessions, userMessage, withSpendCap } from "@xandreed/core"
+import { kernel, ModelSpend, modelSpendMemory, Sessions, userMessage, withSpendCap } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import {
-  AgentEngine, autoApprove, bridgeAgent, callTool, defineAgent, defineSkill, factHandlers, factTools, feed,
-  fileHandlers, fileTools, filesSearch, flatMemory, flatMemoryWith, inMemoryMedia, kernelEngine, Memory, modelAnswer,
-  modelCurator, planned, promiseToolsOf, ReadResult, readResult, recoverTurns, retryable, searchHandlers, searchTools,
-  sessions, shellHandlers, shellTools, skills, summaryMemory, turnsOf, withFacts, withMedia,
-  withOwnedKnowledgeByMeaning,
+  autoApprove, bridgeAgent, callTool, defineAgent, definePromptPart, defineSkill, factHandlers, factTools, feed,
+  fileHandlers, fileTools, filesSearch, flatMemory, flatMemoryWith, inMemoryMedia, inspectPlan, kernelEngine, Memory,
+  modelAnswer, modelCurator, planned, planTurn, planWithBudget, promiseStepEngine, promiseToolsOf, promptParts,
+  ReadResult, readResult, recoverTurns, retryable, runPlan, searchHandlers, searchTools, sessions, shellHandlers,
+  shellTools, skills, summaryMemory, turnsOf, withFacts, withMedia, withOwnedKnowledgeByMeaning,
 } from "../index.js"
 import {
   anthropicModel, directoryJournal, diskFiles, erasablePostgresJournal, erasableSqliteJournal, openAiCompatibleEmbedder,
@@ -259,26 +259,49 @@ void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, works
   // --- end-recipe-4 ---
 
   // --- recipe-5 ---
-// Pure portable definition: instructions, progressive skills/tools, and step policy — independent of the engine.
+// Pure capability definition: progressive skills/tools only — zero prompt text and zero loop bounds.
 const portableCoder = defineAgent({
   name: "portable-coder",
-  instructions: "Inspect files before running checks, and summarize results concisely.",
   skills: codingKit,
-  maxSteps: 6,
-  stepCapNote: "Summarize what ran so far and what remains.",
 })
 
-// Multimodal memory + stock curator + per-turn $0.05 sub-budget over the outer ModelSpend ledger:
+// Hybrid progressive promptParts: auto-load matching partial prompts from (history, request) at the tail
+// without mutating the cached base system prefix, and let the agent pull deeper parts mid-turn via loadPromptPart:
+const coderPrompts = promptParts(
+  definePromptPart({
+    id: "test-triage",
+    summary: "How to isolate and verify failing test suites.",
+    instructions: "Run the narrowest failing test file first before touching production code.",
+    match: ({ request }) => /\b(test|fail|ci)\b/i.test(request),
+  }),
+  definePromptPart({
+    id: "sql-migrations",
+    summary: "Transactional Postgres migration checklist.",
+    instructions: "Keep DDL backward-compatible and avoid long table locks.",
+  }),
+)
+
+// Configure the loop module once (`system`, `promptParts`, `maxSteps`, `stepCapNote`):
+const loopOptions = {
+  system: "Inspect workspace files carefully and summarize findings concisely.",
+  promptParts: coderPrompts,
+  maxSteps: 6,
+  stepCapNote: "Summarize what ran so far and what remains.",
+}
+const loopLive = kernelEngine(loopOptions)
+
+// Reified Free Workflow Algebra (`AgentPlan`): statically inspectable with zero IO, then interpretable on any engine:
+const triagePlan = (message: string) =>
+  planWithBudget(0.05, planTurn(portableCoder, { message }, { promptParts: coderPrompts, maxSteps: 6 }))
+const staticAudit = inspectPlan(triagePlan("Investigate failing CI test"))
+
+// Multimodal memory + stock curator + 10-line step-functor interpreter (`promiseStepEngine`) or low-level `bridgeAgent`:
 const mediaMemory = withMedia(flatMemory).pipe(Layer.provide(inMemoryMedia()))
 const turnBudget = withSpendCap(0.05)(modelSpendMemory)
-const runOnKernel = (message: string) =>
-  Effect.flatMap(AgentEngine, (engine) => engine.run(portableCoder, { message })).pipe(
-    Effect.provide(scopedModelSpend({ total: 0.05 })),
-  )
-
-// Or export the exact same agent (skills, CurrentTurn views, approvals, workspace) to a Promise loop or foreign SDK:
-const exportForForeignEngine = bridgeAgent(portableCoder).pipe(Effect.flatMap(promiseToolsOf))
-void [portableCoder, mediaMemory, turnBudget, modelCurator(), kernelEngine, runOnKernel, exportForForeignEngine]
+const foreignStepLive = promiseStepEngine(async () => ({ text: "ok" }), loopOptions)
+const runOnAnyEngine = (message: string) => runPlan(triagePlan(message))
+const exportForForeignEngine = bridgeAgent(portableCoder, loopOptions).pipe(Effect.flatMap(promiseToolsOf))
+void [loopLive, staticAudit, mediaMemory, turnBudget, modelCurator(), foreignStepLive, runOnAnyEngine, exportForForeignEngine]
   // --- end-recipe-5 ---
 }
 void readmeSetupRecipes

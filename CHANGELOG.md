@@ -10,19 +10,44 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
-- `@xandreed/sdk`: portable agent definitions and swappable turn engines
-  (ADR 0053) — `defineAgent` (`AgentDefinition`, `AgentSkillSource`,
-  `AgentServices`, `OwnAgentTools`, `DEFAULT_MAX_STEPS`, `stepCapNoteText`,
-  `mergeUsage`), the `AgentEngine` port (`AgentRunInput`, `AgentRunResult`,
-  `AgentOutcome`, `AgentEngineError`, `AgentEngineErrorReason`), the seven-check
-  `agentEngineConformance` kit, the stock `kernelEngine` plugin, standalone
-  `runTool` (`ToolExecution`), `runningTurn`, and `memoryTurn` (`MemoryTurn`,
-  `MemoryTurnOptions`) so `CurrentTurn`-dependent tools run identically outside
-  `Sessions.open`, and `bridgeAgent` (`BridgedAgent`, `BridgedTool`,
-  `BridgeAgentOptions`) with `promiseToolsOf` (`PromiseAgentBridge`,
-  `PromiseBridgedTool`) to run unmodified Efferent agents and tools inside
-  custom loops or external frameworks and compare engines head-to-head in
-  `@xandreed/evals`.
+- `@xandreed/sdk`: 3-tier disconnected Free-Algebra agent & loop DSL, Effect
+  4.0.7 middle runtime, capability-only portable agent definitions, configurable
+  loop modules, hybrid progressive prompt parts, the reified `AgentPlan` Free
+  Workflow Algebra, and swappable turn/step backends (ADR 0053) — Tier 1 pure
+  Freer authoring (`defineTool`, `agent(name).init(...).on(...).aroundPrompt(...).aroundInfer(...).aroundTool(...).loop(...)`,
+  `AgentSpec`, `inspectAgent`, closed static topologies `reactLoop`,
+  `parallelReadsSequentialWrites`, `stateGraphLoop`, and imperative
+  `customLoop(function* (step))` lowering homomorphically via `lowerTopology`
+  over the 10-opcode `StepOpTag` signature with value-based `ctx.refuse`
+  middleware and zero `throw` or `async`), Tier 2's `interpretAgent` and
+  `planSpecTurn` middle runtime (fault-isolated co-algebraic `.on()` observers,
+  outside-in `.around*()` Kleisli chains, external two-phase `ModelSpend`
+  reservations, and isolated child/branch `Subturn` execution with non-aborting
+  scoped sub-budgets), Tier 3's `StepBackend` (`stepBackendConformance`) and
+  `StepCheckpointStore` (`stepCheckpointStoreConformance`) ports with four stock
+  adapters (`nativeStepBackend`, `engineFromStepBackend`,
+  `durableReplayStepBackend` + `inMemoryStepCheckpoints`,
+  `foreignStepBackend` / `promiseForeignStepBackend`, and
+  `simulatorStepBackend` / `simulateAgent` with counterfactual `forkAtStep`),
+  `defineAgent` (`AgentDefinition`, `AgentSkillSource`, `AgentServices`,
+  `OwnAgentTools`), `LoopOptions` (`CheckedLoopOptions`, `DEFAULT_MAX_STEPS`,
+  `checkedLoopOptions`, `composeSystemPrompt`, `stepCapNoteText`, `mergeUsage`),
+  progressive prompt parts (`definePromptPart`, `PromptPart`,
+  `PromptPartOptions`, `PromptPartId`, `PromptPartMatchInput`,
+  `PromptPartSource`, `PROMPT_PART_SUMMARY_LIMIT`, `LOAD_PROMPT_PART`,
+  `LoadedPromptPart`, `promptPartCatalogue`, `loadedPromptPartsOf`,
+  `promptPartInstructionsIn`, `matchedPromptPartsOf`, `activePromptPartsNote`,
+  `promptPartsReloadNote`, `promptPartsTailNote`, `noPromptPartNamed`,
+  `promptPartsProblem`, `LoadPromptPart`, `promptParts`, `PromptPartSet`, with
+  `withMemory` passing `memoryWrapperConformance`), the reified `AgentPlan` Free
+  Workflow Algebra (`PlanAst`, `PlanInspection`, `PlanPromptPartInfo`,
+  `IsolationMode`, `PlanToolMiddleware`, `PlanEnv`, `RunPlanOptions`,
+  `planPure`, `planTurn`, `planMap`, `planChain`, `planPipe`, `planSequence`,
+  `planAll`, `planZip`, `planWithBudget`, `planIsolated`, `planAround`,
+  `inspectPlan`, `runPlan`), `AgentEngine` (`agentEngineConformance`,
+  `kernelEngine`, `foreignTurnEngine`, `engineFromStepDriver`,
+  `promiseStepEngine`, `bridgeAgent`, `promiseToolsOf`), and standalone
+  `runTool` (`ToolExecution`), `runningTurn`, and `memoryTurn`.
 - `@xandreed/core`: scoped spend sub-budgets (`makeScopedModelSpend`,
   `scopedModelSpend`, `withSpendCap`) rolling child holds and settlements into
   an outer `ModelSpend` ledger, and `SessionRefused` guards

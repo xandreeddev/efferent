@@ -5,16 +5,18 @@ import { hostNote } from "../memory/memory.entity.functions.js"
 import { DEFAULT_MAX_STEPS } from "./engine.entity.js"
 import type {
   AgentDefinition,
+  CheckedLoopOptions,
   DefineAgentWithoutTools,
   DefineAgentWithSkills,
   DefineAgentWithTools,
+  LoopOptions,
 } from "./engine.entity.js"
 
 const checkedMaxSteps = (maxSteps: number | undefined): Result.Result<number, string> => {
   const steps = maxSteps ?? DEFAULT_MAX_STEPS
   return Number.isInteger(steps) && steps >= 1
     ? Result.succeed(steps)
-    : Result.fail(`defineAgent requires maxSteps to be a whole number of 1 or more; it was given ${String(maxSteps)}`)
+    : Result.fail(`loop maxSteps must be a whole number of 1 or more; it was given ${String(maxSteps)}`)
 }
 
 const checkedName = (name: string | undefined): Result.Result<Option.Option<string>, string> => {
@@ -23,6 +25,55 @@ const checkedName = (name: string | undefined): Result.Result<Option.Option<stri
   return trimmed.length > 0 && trimmed.length <= 120
     ? Result.succeed(Option.some(trimmed))
     : Result.fail("defineAgent name, when given, must be 1 to 120 non-whitespace characters")
+}
+
+/**
+ * Validate `LoopOptions` where a loop module (`kernelEngine(options)` or `bridgeAgent(agent, options)`) is constructed.
+ *
+ * @public
+ */
+export const checkedLoopOptions = (options: LoopOptions = {}): CheckedLoopOptions => {
+  if (options.system !== undefined && !Predicate.isString(options.system)) {
+    return Result.getOrThrowWith(Result.fail("loop system option, when given, must be a string"), (msg) => new Error(msg))
+  }
+  const maxSteps = Result.getOrThrowWith(checkedMaxSteps(options.maxSteps), (msg) => new Error(msg))
+  const trimmedSys = options.system === undefined ? "" : options.system.trim()
+  const system = trimmedSys.length === 0 ? Option.none<string>() : Option.some(trimmedSys)
+  const stepCapNote = options.stepCapNote === undefined || options.stepCapNote.trim().length === 0
+    ? Option.none<string>()
+    : Option.some(options.stepCapNote.trim())
+  const promptParts = options.promptParts === undefined ? Option.none() : Option.some(options.promptParts)
+  return { system, promptParts, maxSteps, stepCapNote }
+}
+
+/**
+ * Assemble the loop's fixed, cache-stable `system` prompt from the loop's base `system` text, the agent's optional
+ * skill `catalogue`, and any `promptParts` `catalogue`, avoiding duplicate sections and returning `Option.none()` when
+ * none is present.
+ *
+ * @public
+ */
+export const composeSystemPrompt = (parts: {
+  readonly system?: Option.Option<string> | string
+  readonly skillCatalogue?: Option.Option<string>
+  readonly promptCatalogue?: Option.Option<string>
+}): Option.Option<string> => {
+  const base = typeof parts.system === "string"
+    ? parts.system.trim()
+    : parts.system === undefined
+      ? ""
+      : Option.getOrElse(parts.system, () => "").trim()
+  const sections: Array<string> = []
+  if (base.length > 0) sections.push(base)
+  for (const extra of [parts.skillCatalogue, parts.promptCatalogue]) {
+    if (extra !== undefined && Option.isSome(extra)) {
+      const trimmed = extra.value.trim()
+      if (trimmed.length > 0 && !sections.some((existing) => existing.includes(trimmed))) {
+        sections.push(extra.value)
+      }
+    }
+  }
+  return sections.length === 0 ? Option.none() : Option.some(sections.join("\n\n"))
 }
 
 /**
@@ -61,9 +112,9 @@ export const mergeUsage = (
   })
 
 /**
- * Define an engine-independent agent (`ADR 0053`): its instructions, typed `Toolkit` or progressive `SkillSet`,
- * `maxSteps` bound, and optional `stepCapNote`. Returns a pure `AgentDefinition` value that can run unchanged on
- * `kernelEngine`, a custom host loop, or an external framework adapter via `bridgeAgent` / `promiseToolsOf`.
+ * Define a pure, portable agent harness (`ADR 0053`): only its optional `name` and its typed `Toolkit` or progressive
+ * `SkillSet`. Prompts (`system` and progressive `promptParts`) and loop bounds (`maxSteps`, `stepCapNote`) belong to
+ * the loop module (`kernelEngine(options)`).
  *
  * @public
  */
@@ -74,14 +125,11 @@ export function defineAgent<Tools extends Record<string, Tool.Any>>(
   options: DefineAgentWithSkills<Tools>,
 ): AgentDefinition<Tools>
 export function defineAgent(
-  options: DefineAgentWithoutTools,
+  options?: DefineAgentWithoutTools,
 ): AgentDefinition<Toolkit.Tools<typeof Toolkit.empty>>
 export function defineAgent<Tools extends Record<string, Tool.Any>>(
-  options: DefineAgentWithTools<Tools> | DefineAgentWithSkills<Tools> | DefineAgentWithoutTools,
+  options: DefineAgentWithTools<Tools> | DefineAgentWithSkills<Tools> | DefineAgentWithoutTools = {},
 ): AgentDefinition<Tools> | AgentDefinition<Toolkit.Tools<typeof Toolkit.empty>> {
-  if (!Predicate.isString(options.instructions)) {
-    return Result.getOrThrowWith(Result.fail("defineAgent requires instructions as a string"), (msg) => new Error(msg))
-  }
   if (options.tools !== undefined && options.skills !== undefined) {
     return Result.getOrThrowWith(
       Result.fail("defineAgent accepts either tools or skills, never both: pass base tools as skills(baseTools, ...)"),
@@ -89,23 +137,17 @@ export function defineAgent<Tools extends Record<string, Tool.Any>>(
     )
   }
   const name = Result.getOrThrowWith(checkedName(options.name), (msg) => new Error(msg))
-  const maxSteps = Result.getOrThrowWith(checkedMaxSteps(options.maxSteps), (msg) => new Error(msg))
-  const stepCapNote = options.stepCapNote === undefined || options.stepCapNote.trim().length === 0
-    ? Option.none<string>()
-    : Option.some(options.stepCapNote.trim())
 
   if (options.skills !== undefined) {
     const skillSource = options.skills
-    const systemPrompt = options.instructions.length === 0
-      ? skillSource.catalogue
-      : `${options.instructions}\n\n${skillSource.catalogue}`
+    const catalogue = skillSource.catalogue.trim().length === 0
+      ? Option.none<string>()
+      : Option.some(skillSource.catalogue)
     return {
       name,
-      instructions: options.instructions,
-      systemPrompt,
+      toolkit: skillSource.toolkit ?? skillSource.offered([]),
+      catalogue,
       offered: (records) => skillSource.offered(records),
-      maxSteps,
-      stepCapNote,
     }
   }
 
@@ -113,20 +155,16 @@ export function defineAgent<Tools extends Record<string, Tool.Any>>(
     const toolkit = options.tools
     return {
       name,
-      instructions: options.instructions,
-      systemPrompt: options.instructions,
+      toolkit,
+      catalogue: Option.none(),
       offered: () => toolkit,
-      maxSteps,
-      stepCapNote,
     }
   }
 
   return {
     name,
-    instructions: options.instructions,
-    systemPrompt: options.instructions,
+    toolkit: Toolkit.empty,
+    catalogue: Option.none(),
     offered: () => Toolkit.empty,
-    maxSteps,
-    stepCapNote,
   }
 }

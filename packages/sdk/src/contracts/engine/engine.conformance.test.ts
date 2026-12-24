@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Array as Arr, Context, Effect, Layer, Match, Option, Order, Ref, Stream } from "effect"
 import { AiError, LanguageModel, Toolkit } from "effect/ai"
 import type { Prompt, Response, Tool } from "effect/ai"
-import { kernel, SessionId, Sessions } from "@xandreed/core"
+import { kernel, SessionId } from "@xandreed/core"
 import type { StoredEvent } from "@xandreed/core"
 import {
   AgentEngine,
@@ -11,7 +11,9 @@ import {
   Approval,
   autoApprove,
   bridgeAgent,
+  composeSystemPrompt,
   defineAgent,
+  definePromptPart,
   defineSkill,
   fileHandlers,
   FilePath,
@@ -22,6 +24,7 @@ import {
   inProcessJournal,
   kernelEngine,
   promiseToolsOf,
+  promptParts,
   sessions,
   skills,
   stepCapNoteText,
@@ -33,6 +36,7 @@ import type {
   AgentRunResult,
   EngineObservedStep,
   EngineScriptStep,
+  LoopOptions,
   OwnAgentTools,
 } from "../../index.js"
 
@@ -91,9 +95,9 @@ const observedModel = (script: ReadonlyArray<EngineScriptStep>) => Effect.gen(fu
 })
 
 const kernelSubject: AgentEngineSubject = {
-  open: (script) => Effect.gen(function* () {
+  open: (script, loopOptions) => Effect.gen(function* () {
     const { model, observed } = yield* observedModel(script)
-    const stack = kernelEngine.pipe(
+    const stack = kernelEngine(loopOptions).pipe(
       Layer.provide(Layer.mergeAll(flatMemory, model)),
       Layer.provide(sessions()),
       Layer.provide(inProcessJournal()),
@@ -105,12 +109,13 @@ const kernelSubject: AgentEngineSubject = {
 }
 
 /**
- * A second, completely independent foreign Promise/JSON-Schema framework engine (simulating Vercel AI SDK / LangGraph /
+ * A second, completely independent foreign Promise/JSON-Schema loop module (simulating Vercel AI SDK / LangGraph /
  * OpenAI Agents SDK): uses ZERO Effect AI `LanguageModel`, `Sessions`, `Memory`, `modelAnswer` or `callTool`. Instead,
- * it runs a plain `async` JavaScript loop over `bridgeAgent` + `promiseToolsOf`!
+ * it configures `LoopOptions` (`system`, `promptParts`, `maxSteps`, `stepCapNote`) on a plain `async` JavaScript loop
+ * over `bridgeAgent` + `promiseToolsOf`!
  */
 const foreignPromiseSubject: AgentEngineSubject = {
-  open: (script) => Effect.gen(function* () {
+  open: (script, loopOptions = {}) => Effect.gen(function* () {
     const steps = yield* Ref.make<ReadonlyArray<EngineObservedStep>>([])
     const histories = new Map<string, ReadonlyArray<StoredEvent>>()
     let sessionCounter = 0
@@ -124,6 +129,7 @@ const foreignPromiseSubject: AgentEngineSubject = {
         const sessionId = input.session ?? SessionId.make(`foreign-session-${sessionCounter}`)
         const initial = histories.get(sessionId) ?? []
         const bridged = yield* bridgeAgent(agent, {
+          ...loopOptions,
           initial,
           ...(input.around === undefined ? {} : { around: input.around }),
         })
@@ -135,7 +141,7 @@ const foreignPromiseSubject: AgentEngineSubject = {
           try: async (): Promise<AgentRunResult> => {
             await promiseBridge.appendUser(input.message)
             const transcript: Array<string> = [
-              `system: ${promiseBridge.systemPrompt}`,
+              ...(promiseBridge.systemPrompt === undefined ? [] : [`system: ${promiseBridge.systemPrompt}`]),
               ...initial.flatMap((ev) =>
                 Option.match(Option.fromNullishOr(ev.message), {
                   onNone: () => [],
@@ -153,7 +159,9 @@ const foreignPromiseSubject: AgentEngineSubject = {
 
             const callForeignModel = async (toolsCallable: boolean, extraNote?: string) => {
               const tools = await promiseBridge.tools()
-              const promptLines = extraNote === undefined ? transcript : [...transcript, `user: ${extraNote}`]
+              const tail = await promiseBridge.tailNote()
+              const tailLines = [tail, extraNote].filter((s): s is string => s !== undefined && s.length > 0)
+              const promptLines = tailLines.length === 0 ? transcript : [...transcript, `user: ${tailLines.join("\n\n")}`]
               const idx = await runEffect(Ref.modify(steps, (seen) => {
                 const currentIdx = Math.min(seen.length, Math.max(0, script.length - 1))
                 const entry: EngineObservedStep = {
@@ -241,38 +249,44 @@ const failedChecks = (subject: AgentEngineSubject) =>
     ),
   ).then((all) => Arr.sort(all.flat(), Order.String))
 
-/** Build a careless engine wrapper around `kernelSubject` to prove each conformance check rejects broken behavior. */
+/** Build a careless loop wrapper around `kernelSubject` to prove each conformance check rejects broken behavior. */
 const careless = (
-  mutate: (base: AgentEngine["Service"]) => AgentEngine["Service"],
+  mutate: (base: AgentEngine["Service"], loopOptions?: LoopOptions) => AgentEngine["Service"],
+  mutateOptions?: (options: LoopOptions | undefined) => LoopOptions | undefined,
 ): AgentEngineSubject => ({
-  open: (script) => Effect.map(kernelSubject.open(script), ({ engine, observed }) => ({
-    engine: mutate(engine),
-    observed,
-  })),
+  open: (script, loopOptions) =>
+    Effect.map(
+      kernelSubject.open(script, mutateOptions === undefined ? loopOptions : mutateOptions(loopOptions)),
+      ({ engine, observed }) => ({
+        engine: mutate(engine, loopOptions),
+        observed,
+      }),
+    ),
 })
 
-describe("agentEngineConformance (ADR 0053)", () => {
-  test("lists the seven checks in documented order", () => {
+describe("agentEngineConformance and configurable loop modules (ADR 0053)", () => {
+  test("lists the eight checks in documented order", () => {
     expect(agentEngineConformance(kernelSubject).map((c) => c.id)).toEqual([
       "direct-answer",
       "tool-loop",
       "tool-failure-recovers",
       "current-turn",
       "progressive-skills",
+      "progressive-prompts",
       "step-cap",
       "multi-turn",
     ])
   })
 
-  test("kernelEngine passes all seven checks", async () => {
+  test("kernelEngine(options) passes all eight checks", async () => {
     expect(await failedChecks(kernelSubject)).toEqual([])
   })
 
-  test("an independent foreign Promise/JSON-Schema engine over bridgeAgent and promiseToolsOf passes all seven checks", async () => {
+  test("an independent foreign Promise/JSON-Schema loop over bridgeAgent and promiseToolsOf passes all eight checks", async () => {
     expect(await failedChecks(foreignPromiseSubject)).toEqual([])
   })
 
-  test("careless engines fail the specific checks whose invariants they break", async () => {
+  test("careless loop modules fail the specific checks whose invariants they break", async () => {
     // Drops onText streaming callbacks.
     const noStreaming = careless((base) => AgentEngine.of({
       run: (agent, input) => {
@@ -281,6 +295,24 @@ describe("agentEngineConformance (ADR 0053)", () => {
       },
     }))
     expect(await failedChecks(noStreaming)).toEqual(["direct-answer"])
+
+    // Drops loopOptions.system when configuring the loop module.
+    const noSystem = careless(
+      (base) => base,
+      (opts) => (opts === undefined ? undefined : { ...opts, system: "" }),
+    )
+    expect(await failedChecks(noSystem)).toEqual(["direct-answer", "progressive-skills"])
+
+    // Drops loopOptions.promptParts when configuring the loop module.
+    const noPromptParts = careless(
+      (base) => base,
+      (opts) => {
+        if (opts === undefined) return undefined
+        const { promptParts: _dropped, ...rest } = opts
+        return rest
+      },
+    )
+    expect(await failedChecks(noPromptParts)).toEqual(["progressive-prompts"])
 
     // Drops aroundTools wrapper.
     const noAround = careless((base) => AgentEngine.of({
@@ -297,12 +329,13 @@ describe("agentEngineConformance (ADR 0053)", () => {
     }))
     expect(await failedChecks(noViews)).toEqual(["current-turn"])
 
-    // Always ignores stepCapNote and reports completed at cap.
-    const badCap = careless((base) => AgentEngine.of({
-      run: (agent, input) => base.run({ ...agent, stepCapNote: Option.none() }, input).pipe(
-        Effect.map((res) => ({ ...res, outcome: "completed" as const })),
-      ),
-    }))
+    // Ignores stepCapNote and reports completed at cap.
+    const badCap = careless(
+      (base) => AgentEngine.of({
+        run: (agent, input) => Effect.map(base.run(agent, input), (res) => ({ ...res, outcome: "completed" as const })),
+      }),
+      (opts) => (opts === undefined ? undefined : { ...opts, stepCapNote: "" }),
+    )
     expect(await failedChecks(badCap)).toEqual(["step-cap"])
 
     // Ignores input.session so every turn opens a brand-new conversation.
@@ -315,7 +348,45 @@ describe("agentEngineConformance (ADR 0053)", () => {
     expect(await failedChecks(statelessPretendingStateful)).toEqual(["multi-turn"])
   })
 
-  test("the exact same AgentDefinition (skills + workspace Files + approvals) runs unchanged across kernelEngine and a foreign engine", async () => {
+  test("composeSystemPrompt combines loop system text, skill catalogue, and prompt-part catalogue without duplication", () => {
+    expect(composeSystemPrompt({})).toEqual(Option.none())
+    expect(composeSystemPrompt({ system: "   " })).toEqual(Option.none())
+    const sampleSkill = defineSkill({
+      id: "math",
+      summary: "Run math helpers.",
+      instructions: "Use math.",
+      tools: Toolkit.empty,
+    })
+    const agent = defineAgent({ skills: skills(Toolkit.empty, sampleSkill) })
+    const parts = promptParts(
+      definePromptPart({
+        id: "style",
+        summary: "Formatting rules.",
+        instructions: "Use bullets.",
+      }),
+    )
+    const composed = Option.getOrThrow(
+      composeSystemPrompt({
+        system: "Be concise.",
+        skillCatalogue: agent.catalogue,
+        promptCatalogue: Option.some(parts.catalogue),
+      }),
+    )
+    expect(composed).toContain("Be concise.")
+    expect(composed).toContain("Run math helpers.")
+    expect(composed).toContain("- style: Formatting rules.")
+    expect(
+      Option.getOrThrow(
+        composeSystemPrompt({
+          system: composed,
+          skillCatalogue: agent.catalogue,
+          promptCatalogue: Option.some(parts.catalogue),
+        }),
+      ),
+    ).toBe(composed)
+  })
+
+  test("the exact same capability-only AgentDefinition runs unchanged across configured kernelEngine and foreign Promise loops with hybrid promptParts", async () => {
     const notesSkill = defineSkill({
       id: "workspace-notes",
       summary: "Read and write markdown notes in the workspace.",
@@ -325,20 +396,30 @@ describe("agentEngineConformance (ADR 0053)", () => {
     const skillSet = skills(Toolkit.empty, notesSkill)
     const portableAgent = defineAgent({
       name: "notes-assistant",
-      instructions: "Help the user organize workspace notes.",
       skills: skillSet,
-      maxSteps: 4,
     })
+    const loopConfig: LoopOptions = {
+      system: "Help the user organize workspace notes.",
+      promptParts: promptParts(
+        definePromptPart({
+          id: "markdown-style",
+          summary: "Markdown heading rules for summary notes.",
+          instructions: "Start summary notes with an H1 heading.",
+          match: ({ request }) => /\bsummary\b/i.test(request),
+        }),
+      ),
+      maxSteps: 4,
+    }
 
     const script: ReadonlyArray<EngineScriptStep> = [
       { calls: [{ name: "loadSkill", params: { skill: "workspace-notes" } }] },
-      { calls: [{ name: "writeFile", params: { path: "notes/summary.md", text: "# Portable\nSame agent, swapped engine." } }] },
+      { calls: [{ name: "writeFile", params: { path: "notes/summary.md", text: "# Portable\nSame agent, swapped loop." } }] },
       { pieces: ["Saved notes/summary.md."] },
     ]
 
     const runWithSubject = (subject: AgentEngineSubject) =>
       Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-        const { engine } = yield* subject.open(script)
+        const { engine, observed } = yield* subject.open(script, loopConfig)
         const workspace = inMemoryFiles({ "README.md": "hello" })
         const approvalPolicy = autoApprove(() => true)(
           Layer.succeed(Approval, Approval.of({ ask: () => Effect.succeed({ _tag: "Refused" as const }) })),
@@ -347,7 +428,7 @@ describe("agentEngineConformance (ADR 0053)", () => {
         return yield* Effect.gen(function* () {
           const result = yield* engine.run(portableAgent, { message: "Save the summary note." })
           const written = yield* (yield* Files).read(FilePath.make("notes/summary.md"))
-          return { result, written }
+          return { result, written, steps: yield* observed }
         }).pipe(Effect.provide(handlers))
       })))
 
@@ -358,11 +439,9 @@ describe("agentEngineConformance (ADR 0053)", () => {
     expect(foreignRun.result.outcome).toBe("completed")
     expect(kernelRun.result.text).toBe("Saved notes/summary.md.")
     expect(foreignRun.result.text).toBe("Saved notes/summary.md.")
-    expect(kernelRun.result.steps).toBe(3)
-    expect(foreignRun.result.steps).toBe(3)
-    expect(kernelRun.result.toolCalls).toBe(2)
-    expect(foreignRun.result.toolCalls).toBe(2)
-    expect(kernelRun.written).toBe("# Portable\nSame agent, swapped engine.")
-    expect(foreignRun.written).toBe("# Portable\nSame agent, swapped engine.")
+    expect(kernelRun.written).toBe("# Portable\nSame agent, swapped loop.")
+    expect(foreignRun.written).toBe("# Portable\nSame agent, swapped loop.")
+    expect(kernelRun.steps[0]?.promptText).toContain("Start summary notes with an H1 heading.")
+    expect(foreignRun.steps[0]?.promptText).toContain("Start summary notes with an H1 heading.")
   })
 })

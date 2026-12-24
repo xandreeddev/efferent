@@ -22,6 +22,7 @@ import {
   bridgeAgent,
   CurrentTurn,
   defineAgent,
+  definePromptPart,
   defineSkill,
   estimateTokens,
   factHandlers,
@@ -35,9 +36,12 @@ import {
   inMemoryFiles,
   inProcessJournal,
   kernelEngine,
+  LoadPromptPart,
+  LOAD_PROMPT_PART,
   Memory,
   messageText,
   promiseToolsOf,
+  promptParts,
   ReadResult,
   readResult,
   sessions,
@@ -49,7 +53,7 @@ import {
   viewsOf,
   withFacts,
 } from "@xandreed/sdk"
-import type { AgentDefinition, AgentRunInput, AgentServices, Decision, OwnAgentTools, Shown } from "@xandreed/sdk"
+import type { AgentDefinition, AgentRunInput, AgentServices, Decision, LoopOptions, OwnAgentTools, Shown } from "@xandreed/sdk"
 import { echoChoice, echoReply, echoStep } from "../learn/models/mock.ts"
 import { makeBrowserModel } from "../learn/models/make.ts"
 import { settledParts, streamDelta, streamEnd, streamFinish, streamStart, toChatMessages, usageOf } from "../learn/prompt-map.ts"
@@ -176,13 +180,30 @@ const baseToolkit = Toolkit.merge(
 
 const heroSkills = skills(baseToolkit, unitsSkill, workspaceSkill)
 
-export const heroAgent = defineAgent({
-  name: "workbench-agent",
-  instructions:
-    "You are an interactive Efferent agent running live in the browser. Use your tools and skills concisely.",
-  skills: heroSkills,
+export const heroPromptParts = promptParts(
+  definePromptPart({
+    id: "conversions",
+    summary: "Formatting rules for numeric and unit conversions.",
+    instructions: "Report numeric and unit conversions concisely to one decimal.",
+    match: ({ request }) => /\b(km|miles|what is|convert|how far)\b/i.test(request),
+  }),
+  definePromptPart({
+    id: "workspace-edits",
+    summary: "Safety rules before modifying workspace files.",
+    instructions: "Inspect existing file paths before writing workspace files.",
+  }),
+)
+
+export const HERO_LOOP_OPTIONS: LoopOptions = {
+  system: "You are an interactive Efferent agent running live in the browser. Use your tools and skills concisely.",
+  promptParts: heroPromptParts,
   maxSteps: 6,
   stepCapNote: "Summarize what ran so far in one short sentence.",
+}
+
+export const heroAgent = defineAgent({
+  name: "workbench-agent",
+  skills: heroSkills,
 })
 
 const baseHandlers = Toolkit.make(Calculator, Lookup, Show, ReadResult).toLayer({
@@ -263,8 +284,10 @@ const makeFastEcho = (
   )
 }
 
-/** Second swappable `AgentEngine` built as an async Promise loop over `bridgeAgent` and `promiseToolsOf`. */
-const bridgePromiseEngine: Layer.Layer<AgentEngine, never, Sessions | Memory | LanguageModel.LanguageModel> =
+/** Second swappable loop module built as an async Promise loop over `bridgeAgent` and `promiseToolsOf`. */
+const bridgePromiseEngine = (
+  options: LoopOptions = HERO_LOOP_OPTIONS,
+): Layer.Layer<AgentEngine, never, Sessions | Memory | LanguageModel.LanguageModel> =>
   Layer.effect(
     AgentEngine,
     Effect.gen(function* () {
@@ -281,6 +304,7 @@ const bridgePromiseEngine: Layer.Layer<AgentEngine, never, Sessions | Memory | L
               const sessionId = input.session ?? (yield* allSessions.create({ owner: input.owner ?? "hero" }))
               const session = yield* allSessions.open(sessionId)
               const bridged = yield* bridgeAgent(agent, {
+                ...options,
                 session,
                 ...(input.around === undefined ? {} : { around: input.around }),
               })
@@ -289,18 +313,26 @@ const bridgePromiseEngine: Layer.Layer<AgentEngine, never, Sessions | Memory | L
               const runEffect = Effect.runPromiseWith(services)
               const askModel = async (toolsCallable: boolean, extraNote?: string) => {
                 const history = await runEffect(memory.context(session))
-                const offered = await runEffect(agent.offered(await runEffect(session.journal)))
+                const events = await runEffect(session.journal)
+                const baseOffered = await runEffect(agent.offered(events))
+                const stepTools: Tools = { ...baseOffered.tools }
+                if (options.promptParts !== undefined && !Object.hasOwn(baseOffered.tools, LOAD_PROMPT_PART)) {
+                  Reflect.set(stepTools, LOAD_PROMPT_PART, LoadPromptPart)
+                }
+                const stepToolkit: Toolkit.WithHandler<Tools> = { ...baseOffered, tools: stepTools }
+                const partsNote = await foreign.tailNote(history)
+                const tailText = [partsNote, extraNote].filter((s): s is string => s !== undefined && s.length > 0).join("\n\n")
                 const prompt = Prompt.make([
-                  { role: "system", content: foreign.systemPrompt },
+                  ...(foreign.systemPrompt === undefined ? [] : [{ role: "system" as const, content: foreign.systemPrompt }]),
                   ...history,
-                  ...(extraNote === undefined ? [] : [{ role: "user" as const, content: extraNote }]),
+                  ...(tailText.length === 0 ? [] : [{ role: "user" as const, content: tailText }]),
                 ])
                 const parts = await runEffect(
                   Stream.runCollect(
                     model
                       .streamText({
                         prompt,
-                        toolkit: offered,
+                        toolkit: stepToolkit,
                         ...(toolsCallable ? {} : { toolChoice: "none" as const }),
                         disableToolCallResolution: true,
                         toolCallValidation: "deferred",
@@ -590,7 +622,7 @@ export const createHeroWorkbench = async (options: {
     })
     const modelLayer = Layer.succeed(LanguageModel.LanguageModel, modelService)
 
-    const engineLayer = (toggles.engine === "bridge" ? bridgePromiseEngine : kernelEngine).pipe(
+    const engineLayer = (toggles.engine === "bridge" ? bridgePromiseEngine(HERO_LOOP_OPTIONS) : kernelEngine(HERO_LOOP_OPTIONS)).pipe(
       Layer.provide(Layer.mergeAll(memoryLayer, modelLayer, baseLayer)),
     )
 

@@ -1860,4 +1860,34 @@ describe("Echo as the curator, and Echo reading the note of memories (lesson 18)
     expect(list.filter((p) => p.type === "tool-call")).toEqual([])
     expect(textOf(list as unknown as ReadonlyArray<{ type: string; delta?: string }>)).toBe("Loaded units.")
   })
+
+  test("Echo reads past activePromptPartsNote and loads a named prompt part on demand with loadPromptPart", () => {
+    const promptNote = {
+      role: "user",
+      content: "[Host note: these prompt parts apply to this request: math-steps. Follow their instructions.]\n\n## math-steps\nBe concise.",
+    } as const
+    expect(
+      echoReply([
+        { role: "user", content: "Hello there." },
+        { role: "assistant", content: "Hello!" },
+        { role: "user", content: "What did I say earlier?" },
+        promptNote,
+      ]),
+    ).toBe('Earlier you said: "Hello there.".')
+
+    const askLoad = Prompt.make([{ role: "user", content: "Load prompt part table-layout." }])
+    expect(echoStep(askLoad, ["calculator", "loadSkill", "loadPromptPart"]).calls).toEqual([
+      { name: "loadPromptPart", params: { part: "table-layout" } },
+    ])
+
+    const afterLoad = Prompt.make([
+      { role: "user", content: "Load prompt part table-layout." },
+      { role: "assistant", content: [{ type: "tool-call", id: "p1", name: "loadPromptPart", params: { part: "table-layout" }, providerExecuted: false }] },
+      { role: "tool", content: [{ type: "tool-result", id: "p1", name: "loadPromptPart", isFailure: false, result: { part: "table-layout", instructions: "Keep headers short." } }] },
+    ])
+    expect(echoStep(afterLoad, ["calculator", "loadSkill", "loadPromptPart"])).toEqual({
+      text: "Loaded prompt part table-layout.",
+      calls: [],
+    })
+  })
 })
