@@ -8,6 +8,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+## 0.28.0 — 2026-12-24
+
 ### Added
 
 - `@xandreed/sdk`: 3-tier disconnected Free-Algebra agent & loop DSL, Effect
@@ -76,6 +78,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   `postgresVectors` and `postgresPassages` so least-privilege database roles do
   not require extension-creation privileges when `pgvector` is already
   installed.
+
+### Changes
+
+- Add the 3-tier disconnected Free-Algebra Agent & Loop DSL (`defineTool`, `agent(name).init(...).on(...).aroundPrompt(...).aroundInfer(...).aroundTool(...).loop(...)`, `AgentSpec`, `inspectAgent`, closed static topologies `reactLoop`, `parallelReadsSequentialWrites`, `stateGraphLoop`, and `customLoop(function* (step))`), Effect 4.0.7 Middle Runtime (`interpretAgent`, `planSpecTurn`), and `StepBackend` (`stepBackendConformance`) / `StepCheckpointStore` (`stepCheckpointStoreConformance`) ports with four stock adapters (`nativeStepBackend`, `engineFromStepBackend`, `durableReplayStepBackend` + `inMemoryStepCheckpoints`, `foreignStepBackend` / `promiseForeignStepBackend`, and `simulatorStepBackend` / `simulateAgent` with counterfactual `forkAtStep`); separate capability-only portable agent definitions (`defineAgent`, `AgentDefinition`) from configurable loop modules (`kernelEngine(loopOptions)`, `LoopOptions`, `checkedLoopOptions`, `composeSystemPrompt`), hybrid progressive prompt parts (`definePromptPart`, `promptParts`, `LoadPromptPart`), the reified `AgentPlan` Free Workflow Algebra (`PlanAst`, `inspectPlan`, `runPlan`, `planPure`, `planTurn`, `planMap`, `planChain`, `planPipe`, `planSequence`, `planAll`, `planZip`, `planWithBudget`, `planIsolated`, `planAround`), foreign engine adapters (`foreignTurnEngine`, `engineFromStepDriver`, `promiseStepEngine`), and swappable turn engines (`AgentEngine`, `bridgeAgent`, `promiseToolsOf`, `agentEngineConformance`, `runTool`, `runningTurn`, `memoryTurn`); add scoped `ModelSpend` sub-budgets (`makeScopedModelSpend`, `scopedModelSpend`, `withSpendCap`) and `SessionRefused` guards (`SessionRefusedReason`, `sessionRefusalReasonOf`, `isSessionBusy`); add multimodal conversation media (`mediaAttachedEvent`, `attachMedia`, `appendUserMedia`, `withMedia`), stock `modelCurator()`, `onReasoning` and `onToolStart` callbacks on `modelAnswer`, root `@xandreed/sdk` exports of `isSpendRefusal` and `spendRefusalOf`, `resetSourcesOf`, idempotent `eraseOwnedSources` / `eraseOwnedConversation` retries, and `pg_extension` prechecks in `postgresVectors` and `postgresPassages`.
 
 ## 0.27.1 — 2026-12-21
 
