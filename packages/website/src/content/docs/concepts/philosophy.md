@@ -180,6 +180,9 @@ host author should know:
 
 ## Where to go next
 
+- **[Functional design, from scratch](/docs/concepts/functional-design/)**: a
+  ground-up TypeScript guide to pure folds, tagged values, Effect `Layer`s,
+  generator free algebras, and `.around*` / `.on` composition.
 - **[Production multi-tenant host](/docs/concepts/production-host/)**: end-to-end
   Postgres, `pgvector`, SSE feeds, `withSpendCap`, `withMedia`, `modelCurator`,
   and GDPR erasure blueprint.

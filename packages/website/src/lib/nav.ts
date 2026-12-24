@@ -54,6 +54,7 @@ export const docsNav: DocGroup[] = [
     group: "Start here",
     items: [
       { slug: "getting-started", label: "Getting started" },
+      { slug: "concepts/functional-design", label: "Functional design, from scratch" },
       { slug: "concepts/philosophy", label: "Philosophy & extensibility" },
       { slug: "concepts/lessons", label: "Lessons learned" },
       { slug: "guide", label: "The guide" },

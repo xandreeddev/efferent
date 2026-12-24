@@ -18,8 +18,8 @@ interface Arc {
 const arcs: ReadonlyArray<Arc> = [
   {
     code: "ARC I · LESSONS 1–4",
-    title: "Step algebra foundations & Neovim-style plugins",
-    summary: "Sessions, the journal, agent/defineTool/interpretAgent over nativeStepBackend, Core.on event plugins, higher-order Memory wrappers, and child-session sub-agents.",
+    title: "First turns, tools & your own plugins",
+    summary: "Sessions, the journal, defining agents and tools (agent, defineTool, interpretAgent) over nativeStepBackend, Core.on event plugins, Memory wrappers, and child-session helpers.",
     from: 0,
     to: 4,
   },
@@ -60,8 +60,8 @@ const arcs: ReadonlyArray<Arc> = [
   },
   {
     code: "ARC VII · LESSON 21",
-    title: "3-Tier Free-Algebra agents & swappable StepBackends",
-    summary: "Disconnected AgentSpec values (agent, defineTool, promptParts, inspectAgent), interpretAgent, swappable StepBackend layers (nativeStepBackend, durableReplayStepBackend, promiseForeignStepBackend), and stepBackendConformance.",
+    title: "Portable agent recipes & swappable step backends",
+    summary: "Keeping an agent's recipe (agent, defineTool, promptParts, inspectAgent) apart from the backend that runs its steps (nativeStepBackend, durableReplayStepBackend, promiseForeignStepBackend), checked by stepBackendConformance.",
     from: 20,
     to: 21,
   },
@@ -77,8 +77,8 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
       <h1>Learn Efferent by building</h1>
       <p class="learn-lead">
         Every lesson runs real <code>@xandreed/core</code> and <code>@xandreed/sdk</code> code inside your browser.
-        Edit the agent, inspect the exact journal records and prompt prefix, run conformance kits, and break invariants
-        to see what catches them.
+        Edit the agent, inspect the exact journal records and prompt prefix, run conformance kits, and break rules on
+        purpose to see which check catches them.
       </p>
       <div class="learn-runners" aria-label="Supported in-browser model runners">
         <div><strong>Echo</strong><span>Instant deterministic rules — zero download, works anywhere</span></div>
@@ -168,6 +168,7 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
       </ul>
       <div class="learn-prod-links">
         <a href={href("/docs/getting-started")}>Getting started</a>
+        <a href={href("/docs/concepts/functional-design")}>Functional design, from scratch</a>
         <a href={href("/docs/concepts/production-host")}>Production multi-tenant host</a>
         <a href={href("/docs/guide")}>The kernel guide</a>
         <a href={href("/review")}>Pull request reviewer</a>
@@ -175,7 +176,8 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
     </section>
 
     <p class="learn-note">
-      Want the architectural synthesis behind these 21 lessons? Read
+      Want the plain-TypeScript tour of the functional patterns and architecture behind these 21 lessons? Read
+      <a href={href("/docs/concepts/functional-design")}>Functional design, from scratch</a>,
       <a href={href("/docs/concepts/philosophy")}>Philosophy &amp; extensibility</a>,
       <a href={href("/docs/concepts/lessons")}>Lessons learned</a>, and
       <a href={href("/docs/guide")}>the kernel guide</a>.

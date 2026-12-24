@@ -11,7 +11,7 @@ const experiments = [
   },
   {
     id: "ask-in-loop", title: "Ask before every tool", button: "Ask before every call",
-    text: "assistant adds .aroundTool(…) to ask before it runs any call, with ctx.approve, and returns ctx.refuse(decision.message) on a no so the refusal is stored as the call's result. Press Clear context, then type What is 12 * 3? The calculator is asked for too: \"Call calculator with {\"a\":12,\"op\":\"*\",\"b\":3}.\" Approve it, press Remember to buy milk. and approve that. Now Forget my notes. is asked for twice: \"Call forget with {}.\" by aroundTool, then \"Delete all 1 notes.\" by the tool. aroundTool knows only the call. The tool knows what it is about to do. Ask in one place: in the tool, where the action is, or in aroundTool, for every tool alike.",
+    text: "assistant adds .aroundTool(…), a wrapper that runs around every tool call, to ask before any call runs with ctx.approve, and returns ctx.refuse(decision.message) on a no so the refusal is stored as the call's result. Press Clear context, then type What is 12 * 3? The calculator is asked for too: \"Call calculator with {\"a\":12,\"op\":\"*\",\"b\":3}.\" Approve it, press Remember to buy milk. and approve that. Now Forget my notes. is asked for twice: \"Call forget with {}.\" by aroundTool, then \"Delete all 1 notes.\" by the tool. aroundTool knows only the call. The tool knows what it is about to do. Ask in one place: in the tool, where the action is, or in aroundTool, for every tool alike.",
   },
   {
     id: "no-ask", title: "Take the question out", button: "Remove the approve lines",

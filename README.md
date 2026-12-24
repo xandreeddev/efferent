@@ -15,7 +15,7 @@ across swappable `StepBackend` layers (`nativeStepBackend`,
 `simulateAgent`) without changing a single tool, skill, approval, UI view, or
 workspace layer.
 
-**[Live workbench & site](https://xandreeddev.github.io/efferent/)** · **[Architecture explorer](https://xandreeddev.github.io/efferent/architecture/)** · **[Learn (21 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Production Postgres guide](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[ADRs (0001–0053)](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Changelog](CHANGELOG.md)**
+**[Live workbench & site](https://xandreeddev.github.io/efferent/)** · **[Architecture explorer](https://xandreeddev.github.io/efferent/architecture/)** · **[Learn (21 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Functional design, from scratch](https://xandreeddev.github.io/efferent/docs/concepts/functional-design/)** · **[Production Postgres guide](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[ADRs (0001–0053)](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Changelog](CHANGELOG.md)**
 
 ---
 

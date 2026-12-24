@@ -771,49 +771,49 @@ const lawRows = [
     id: "Law M1–M3",
     area: "Freer StepOp Monad",
     law: "Left/Right Identity & Associativity; outside-in Kleisli interceptor fusion: intercept(intercept(P, inner), outer) == intercept(P, outer ∘ inner).",
-    check: "stepAlgebraConformance#interceptor-kleisli-fusion",
+    check: "stepBackendConformance#kleisli-outside-in",
   },
   {
     id: "Law H1",
     area: "Topology Lowering Coherence",
-    law: "Closed topologies (reactLoop, parallelReadSequentialWriteLoop, stateGraphLoop) produce identical journals & views whether compiled to a graph or lowered to StepPacket generators.",
-    check: "stepAlgebraConformance#topology-lowering-coherence",
+    law: "Closed topologies (reactLoop, parallelReadsSequentialWrites, stateGraphLoop) produce identical journals & views whether compiled to a graph or lowered to StepPacket generators.",
+    check: "step-algebra.test.ts#topology-lowering-coherence",
   },
   {
     id: "Law D1–D2",
     area: "KV-Cache Prefix & Monotonic Unfolding",
     law: "AssemblePrompt never mutates role:'system' or prior turn messages; unlocked skills & promptParts grow monotonically (offered(t_i) <= offered(t_{i+1})).",
-    check: "agentEngineConformance#progressive-skills & #progressive-prompts",
+    check: "stepBackendConformance#progressive-prompts",
   },
   {
     id: "Law D3",
     area: "ExecuteTools Totality & Pair Order",
     law: "Handler errors, defects, and truncated JSON totalize to isFailure: true; concurrent tool runs ({ concurrency: k }) commit journal records in exact calls[] index order.",
-    check: "stepAlgebraConformance#parallel-tools-preserve-pair-order",
+    check: "stepBackendConformance#parallel-pair-order",
   },
   {
     id: "Law D4",
     area: "DrainSteers Pairing Guard",
     law: "When unanswered tool calls exist (!steerable(journal)), DrainSteers is a strict no-op (pure([])), never splitting a tool call from its result.",
-    check: "stepAlgebraConformance#steer-withheld-while-unpaired",
+    check: "interpret-agent.test.ts#steer-withheld-while-unpaired",
   },
   {
     id: "Law D5",
     area: "Observer & View Orthogonality",
     law: "Isolated .on() observers cannot touch CurrentTurn or alter prompts/journals; EmitView updates viewsOf(J) (last-write-wins per ViewId) with 0 prompt tokens.",
-    check: "stepAlgebraConformance#view-orthogonality-and-replace",
+    check: "stepBackendConformance#view-orthogonality",
   },
   {
     id: "Law D6",
     area: "Subturn Isolation & Spend Conservation",
     law: "Child/branch Subturns write 0 records to the parent journal; child makeScopedModelSpend holds roll back atomically on refusal with 0 leaked reservation.",
-    check: "stepAlgebraConformance#subturn-isolation-and-budget",
+    check: "interpret-agent.test.ts#subturn-isolation-and-budget",
   },
   {
     id: "Law D7",
     area: "Durable Replay Prefix Idempotence",
-    law: "Interrupting after m committed StepOps and resuming from StepCheckpointStore invokes external IO 0 times for steps 0..m-1 and yields an identical AgentRunResult.",
-    check: "stepAlgebraConformance#durable-replay-idempotence",
+    law: "Interrupting after m committed StepOps and resuming from StepCheckpointStore invokes external IO 0 times for steps 0..m-1 and yields an identical InterpretedTurnResult.",
+    check: "stepCheckpointStoreConformance & durable-replay-backend.test.ts",
   },
 ]
 ---
@@ -838,6 +838,12 @@ const lawRows = [
           <code>Layer&lt;StepBackend&gt;</code> adapters.
         </p>
       </div>
+
+      <p class="arch-primer">
+        <strong>New to functional programming, Effect, or free algebras?</strong> Start with the plain-TypeScript guide
+        <a href={href("/docs/concepts/functional-design")}>Functional design, from scratch</a> or the 4-part walkthrough
+        <a href="https://xandreed.dev/series/free-algebra-agents-from-scratch/">Free-algebra agents, from scratch</a>.
+      </p>
 
       <!-- VISUAL 3-TIER DIAGRAM -->
       <div class="tier-stack" aria-label="Three-tier Free Algebra and Effect Middle Runtime diagram">
@@ -1715,6 +1721,26 @@ user: "Can you give me another nudge on step 3?"`,
     line-height: 1.66;
     color: var(--text-dim);
     margin: 0;
+  }
+
+  .arch-primer {
+    margin: 0 0 1.15rem;
+    padding: 0.78rem 1.05rem;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent-2);
+    border-radius: 9px;
+    background: var(--surface);
+    font-size: 0.88rem;
+    line-height: 1.55;
+    color: var(--text-dim);
+  }
+
+  .arch-primer strong {
+    color: var(--text);
+  }
+
+  .arch-primer a {
+    font-weight: 560;
   }
 
   .tier-stack {

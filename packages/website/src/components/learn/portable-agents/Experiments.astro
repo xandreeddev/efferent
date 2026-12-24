@@ -2,21 +2,21 @@
 const experiments = [
   {
     id: "promise-backend",
-    title: "Swap to a foreign Promise driver (promiseForeignStepBackend)",
+    title: "Swap to a plain async driver (promiseForeignStepBackend)",
     button: "Replace nativeStepBackend with promiseForeignStepBackend",
-    text: "engine.ts now implements makeBackend with a plain JavaScript async (req) => … driver over promiseForeignStepBackend, with zero Sessions, Memory, modelAnswer or callTool in the driver. Ask \"How far is 5 km in miles?\", \"Load prompt part concise-bullets.\", and \"Show a table of squares to 4.\": skills, progressive promptParts, .aroundTool status banners and show views all run unchanged. Open Context: step hints switch to session.append(assistantMessage(…)) and toolkit.handle(call.name, call.params), and Run kit passes all seven checks.",
+    text: "engine.ts now implements makeBackend with a plain JavaScript async (req) => … function over promiseForeignStepBackend, with no Sessions, Memory, modelAnswer or callTool in the driver. Ask \"How far is 5 km in miles?\", \"Load prompt part concise-bullets.\", and \"Show a table of squares to 4.\": skills, promptParts, .aroundTool status banners and show views all work unchanged. Open Context: step hints switch to session.append(assistantMessage(…)) and toolkit.handle(call.name, call.params), and Run kit passes all seven checks.",
   },
   {
     id: "durable-backend",
-    title: "Wrap with durable checkpoint replay (durableReplayStepBackend)",
+    title: "Wrap with checkpoint replay (durableReplayStepBackend)",
     button: "Wrap nativeStepBackend with durableReplayStepBackend",
-    text: "engine.ts now wraps nativeStepBackend with durableReplayStepBackend and inMemoryStepCheckpoints(). Each turn records deterministic opFingerprint receipts for Infer and ExecuteTools steps so an interrupted run resumed under the same DurableRunId fast-forwards committed steps with zero duplicate model calls or tool side effects, and Run kit passes all seven checks.",
+    text: "engine.ts now wraps nativeStepBackend with durableReplayStepBackend and inMemoryStepCheckpoints(). Each finished Infer and ExecuteTools step saves a receipt stamped with a fingerprint of its inputs (opFingerprint), so an interrupted run resumed under the same DurableRunId replays finished steps from memory without calling the model or running a tool twice, and Run kit passes all seven checks.",
   },
   {
     id: "broken-backend",
-    title: "Break a backend invariant (parallel-pair-order)",
+    title: "Break a backend rule (parallel-pair-order)",
     button: "Commit concurrent tool results out of calls[] order",
-    text: "engine.ts now wraps nativeStepBackend with a buggy executeToolsStep that appends each tool result as soon as its fiber finishes instead of calls[] index order. Single-tool chat turns look fine, but press Run kit: parallel-pair-order fails at once and names the broken invariant.",
+    text: "engine.ts now wraps nativeStepBackend with a buggy executeToolsStep that stores each tool result as soon as its line of work finishes instead of keeping calls[] order. Single-tool chat turns look fine, but press Run kit: parallel-pair-order fails at once and names the broken rule.",
   },
 ]
 ---

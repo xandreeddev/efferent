@@ -50,9 +50,9 @@ DeepSeek V4.1 Flash, through the gateway, loaded the units skill first for "Conv
 - `instructions`: your own text, which loading the skill gives the model;
 - `tools`: a toolkit of the skill's own tools.
 
-`convert` is declared with `defineTool`, and `freerToolkit(convert)` turns it into `{ toolkit, handlers }`: `units` takes `unitTools.toolkit`, and `unitsLive` is `unitTools.handlers`. `haiku` is instructions alone: its toolkit is `Toolkit.empty`.
+`convert` is declared with `defineTool`, and `freerToolkit(convert)` packages it into `{ toolkit, handlers }`: `toolkit` holds the tool's name and parameter shape for the model, and `handlers` is the layer that runs its `execute` code when called. `units` takes `unitTools.toolkit`, and `unitsLive` is `unitTools.handlers`. `haiku` is instructions alone: its toolkit is `Toolkit.empty`.
 
-`const base = freerToolkit(...tools)` lifts lesson 2's three tools into `base.toolkit` and `baseLive = base.handlers`, and the last line makes one value of your tools and your skills: `skills(base.toolkit, units, haiku)`. Everything the program needs of the skills comes from that one value, so a list of skills and a toolkit cannot disagree.
+`const base = freerToolkit(...tools)` packages lesson 2's three tools the same way into `base.toolkit` and `baseLive = base.handlers`, and the last line makes one value of your tools and your skills: `skills(base.toolkit, units, haiku)`. Everything the program needs of the skills comes from that one value, so a list of skills and a toolkit cannot disagree.
 
 There is no registry: skills are arguments. `skills` refuses a set that makes no sense where it is written, as the file runs. Change `id: "units"` to `id: "Units"` and press **Rebuild**: the build is refused, and the line at the foot of the Code pane says why, in the kernel's words: "skills.ts did not run: a skill's id is lower-case words joined by hyphens, at most 64 characters, such as "unit-converter": "Units" is none". Two skills under one name are refused the same way, and so is a tool that two skills have. No program runs until a build passes, and the conversation is untouched. Change the id back to `"units"` and press **Rebuild**: the program runs again, over the same conversation.
 
