@@ -8,6 +8,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+## 0.29.0 — 2026-12-24
+
 ### Breaking
 
 - `@xandreed/sdk`: unify high-level agent authoring onto the 3-Tier
@@ -39,6 +41,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 - `@xandreed/website`: migrate all 21 interactive `/learn` browser lessons,
   the live landing-page workbench, and documentation guides onto the unified
   3-Tier Free-Algebra DSL.
+
+### Changes
+
+- Unify `@xandreed/sdk` onto the 3-Tier Free-Algebra DSL (`agent`, `defineTool`, `freerToolkit`, `interpretAgent`, `StepBackend`, `nativeStepBackend`, `plannedStepBackend`, `streamStepBackend`, `promiseForeignStepBackend`), remove the superseded intermediate `defineAgent` / `AgentEngine` / `AgentPlan` / `bridgeAgent` APIs, and migrate all 21 interactive `/learn` lessons, the landing workbench, and documentation guides.
 
 ## 0.28.0 — 2026-12-24
 
