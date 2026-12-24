@@ -7,9 +7,9 @@ const decodeCarried = Schema.decodeUnknownOption(CarriedRefusal)
 const decodeRefusal = Schema.decodeUnknownOption(ModelSpendExceeded)
 
 /**
- * The ledger's refusal a model call failed with, when it was one: the `ModelSpendExceeded` the ledger gave, read from
- * the `AiError`'s reason, from the `cause` of an embedder's `EmbedFailed` (ADR 0032), or directly when a caller caught
- * `ModelSpendExceeded`. None for any other failure.
+ * The ledger's refusal a model, embedder, or engine call failed with, when it was one: the `ModelSpendExceeded` the
+ * ledger gave, read from the `AiError`'s reason, from the `cause` of an embedder's `EmbedFailed` (ADR 0032), or from
+ * the `cause` of an engine's `AgentEngineError` (ADR 0053). None for any other failure.
  *
  * @public
  */

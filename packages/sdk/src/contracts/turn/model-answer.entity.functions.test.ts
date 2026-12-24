@@ -4,7 +4,7 @@ import type { Scope } from "effect"
 import { AiError, Response } from "effect/ai"
 import { Core, kernel, liveEvent, ModelSpendExceeded, Sessions, userMessage } from "@xandreed/core"
 import type { OpenSession } from "@xandreed/core"
-import { EmbedFailed, inProcessJournal, isSpendRefusal, REFUSAL_KEY, sessions, spendRefusalOf } from "../../index.js"
+import { AgentEngineError, EmbedFailed, inProcessJournal, isSpendRefusal, REFUSAL_KEY, sessions, spendRefusalOf } from "../../index.js"
 import { CurrentTurn } from "./current-turn.port.js"
 import { modelAnswer } from "./model-answer.entity.functions.js"
 
@@ -175,7 +175,7 @@ describe("modelAnswer", () => {
     ])
   })
 
-  test("spendRefusalOf and isSpendRefusal recognize AiError metadata, EmbedFailed causes, and direct ModelSpendExceeded errors from @xandreed/sdk", () => {
+  test("spendRefusalOf and isSpendRefusal recognize AiError metadata, EmbedFailed causes, and AgentEngineError causes from @xandreed/sdk", () => {
     const exceeded = new ModelSpendExceeded({
       reason: "total",
       cap: 1,
@@ -192,10 +192,13 @@ describe("modelAnswer", () => {
       }),
     })
     const embedErr = new EmbedFailed({ message: "embed refused", cause: exceeded })
+    const engineErr = new AgentEngineError({ reason: "ModelFailed", message: exceeded.message, cause: exceeded })
     expect(isSpendRefusal(aiErr)).toBe(true)
     expect(isSpendRefusal(embedErr)).toBe(true)
-    expect(isSpendRefusal(exceeded)).toBe(true)
+    expect(isSpendRefusal(engineErr)).toBe(true)
+    expect(isSpendRefusal(exceeded)).toBe(false)
     expect(isSpendRefusal(new Error("network"))).toBe(false)
     expect(Option.map(spendRefusalOf(aiErr), (r) => r.cap)).toEqual(Option.some(1))
+    expect(Option.map(spendRefusalOf(engineErr), (r) => r.cap)).toEqual(Option.some(1))
   })
 })
