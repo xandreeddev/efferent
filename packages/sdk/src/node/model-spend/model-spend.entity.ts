@@ -1,5 +1,5 @@
 import { Duration, Metric, Schema } from "effect"
-import { ModelSpendExceeded, SpendAmount, SpendCaps } from "@xandreed/core"
+import { SpendAmount, SpendCaps } from "@xandreed/core"
 
 const PerMillion = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 const Tokens = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
@@ -76,15 +76,6 @@ export const Reported = Schema.Struct({
   billed: Schema.UndefinedOr(SpendAmount),
 }).check(Schema.makeFilter((usage) => usage.cacheRead + usage.cacheWrite <= usage.input || "cached tokens exceed the input"))
 export type Reported = typeof Reported.Type
-
-/**
- * The key, in an `AiError` reason's metadata, under which a spend refusal is carried: Effect AI sets an `AiError`'s
- * `cause` to its reason, so the ledger's `ModelSpendExceeded` rides, encoded, in the reason's metadata.
- */
-export const REFUSAL_KEY = "ModelSpend"
-
-/** The ledger's refusal, read back from a reason's metadata. */
-export const CarriedRefusal = Schema.Struct({ [REFUSAL_KEY]: ModelSpendExceeded })
 
 /**
  * How long a provider waits for a response's headers (`response`), and between two pieces of its body (`idle`),

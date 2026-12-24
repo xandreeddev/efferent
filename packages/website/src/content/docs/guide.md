@@ -3230,6 +3230,114 @@ kept under the nearest span kept, and redacts or drops attributes as they are
 set. LangSmith takes the same export at its OTLP endpoint; ADR 0030 shows the
 options.
 
+## Portable agent definitions and swappable engines
+
+Writing your own `Effect.gen` loop over `modelAnswer` and `callTool` gives a
+host full control over every step. When you want to compose multi-turn
+workflows as an inspectable syntax tree — or compare Efferent's kernel stack
+head-to-head against a custom loop or another framework inside
+`@xandreed/evals` without rewriting a single tool, skill, approval, UI view
+(`showView`), workspace layer, or `aroundTools` wrapper — separate **what the
+agent has** (`defineAgent` → `AgentDefinition`), **what the workflow does**
+(`AgentPlan` → `PlanAst` + `inspectPlan` + `runPlan`), and **what runs a turn**
+(`AgentEngine`,
+[ADR 0053](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)):
+
+- `defineAgent({ name?, tools | skills })` returns a pure, capability-only
+  `AgentDefinition<Tools>` value with zero prompt text, zero loop bounds, and no
+  runtime dependency planner, keeping `OwnTools` and `ToolNeeds` checked at
+  compile time.
+- `kernelEngine({ system?, promptParts?, maxSteps?, stepCapNote? })` configures
+  the loop as a `Layer<AgentEngine, never, Sessions | Memory | LanguageModel>`
+  module: the base `system` prompt stays byte-stable across turns for prompt
+  caching, while `promptParts(definePromptPart({ id, summary, instructions, match? }), …)`
+  auto-loads partial prompts matching `(history, request)` at the prompt tail
+  and offers `loadPromptPart` so the model can pull deeper prompt sections
+  mid-turn on demand.
+- `engineFromStepDriver(driver, loopOptions)` and `promiseStepEngine(fn, loopOptions)`
+  factor the eight-law turn coalgebra away from the single primitive model-step
+  morphism (`generateStep`): external frameworks supply ~12 lines while
+  inheriting session continuity, progressive `skills`, progressive
+  `promptParts`, `CurrentTurn` UI views, `approve` grants, `aroundTools`, and
+  `stepCapNote` courtesy summaries automatically (`bridgeAgent` and
+  `promiseToolsOf` remain available as low-level primitives).
+- `agent(name).init(...).on(...).aroundPrompt(...).aroundInfer(...).aroundTool(...).loop(...)`
+  and `defineTool(name, { ..., execute: function* (params, ctx) })` reify tools,
+  immutable turn-state setup, passive co-algebraic `.on()` observers, outside-in
+  value-based `.around*()` Kleisli interceptors (`ctx.refuse(...)`), and the
+  turn loop itself (`reactLoop`, `parallelReadsSequentialWrites`,
+  `stateGraphLoop`, or `customLoop(function* (step))`) as a disconnected Free
+  Step Algebra (`inspectAgent(spec)`), folded by Effect 4.0.7's middle runtime
+  (`interpretAgent`) over any `Layer<StepBackend>`: `nativeStepBackend`,
+  `durableReplayStepBackend` (`StepCheckpointStore`, `inMemoryStepCheckpoints`),
+  `foreignStepBackend` / `promiseForeignStepBackend`, or `simulatorStepBackend`
+  / `simulateAgent` (`forkAtStep`), all held to `stepBackendConformance`.
+- `AgentPlan<A, R>` (`planPure`, `planTurn`, `planSpecTurn`, `planMap`, `planChain`, `planPipe`,
+  `planSequence`, `planAll`, `planZip`, `planWithBudget`, `planIsolated`,
+  `planAround`) pairs a reified `PlanAst` syntax tree folded statically with
+  zero IO via `inspectPlan(plan)` with polymorphic Effect interpretation via
+  `runPlan(plan)`.
+- `runTool`, `runningTurn`, and `memoryTurn` let any custom or foreign engine
+  execute `CurrentTurn`-dependent tools (`showView`, `approve`, `ReadResult`,
+  `fileTools`, `factTools`) outside `Sessions.open` with identical argument
+  validation, failure capture, and `tool.call` spans. Every `AgentEngine`
+  implementation is held to `agentEngineConformance`.
+
+```ts
+import { Effect, Layer, Schema } from "effect"
+import { Tool, Toolkit } from "effect/ai"
+import { kernel, modelSpendMemory } from "@xandreed/core"
+import { defineAgent, flatMemory, inProcessJournal, inspectPlan, kernelEngine, planTurn, planWithBudget, promiseStepEngine, runPlan, sessions } from "@xandreed/sdk"
+
+const Double = Tool.make("double", {
+  description: "Double a number.",
+  parameters: Schema.Struct({ n: Schema.Number }),
+  success: Schema.Number,
+})
+const mathTools = Toolkit.make(Double)
+const mathHandlers = mathTools.toLayer({ double: ({ n }) => Effect.succeed(n * 2) })
+
+// Pure capability definition: typed tools or skills only — zero prompt text and zero loop bounds.
+const tutor = defineAgent({
+  name: "math-tutor",
+  tools: mathTools,
+})
+
+// Reified Free Workflow Algebra (`AgentPlan`): statically inspectable with zero IO before any engine runs.
+const workflow = planWithBudget(0.05, planTurn(tutor, { message: "Double 21." }, { maxSteps: 4 }))
+const profile = inspectPlan(workflow)
+
+// 1. Interpret on Efferent's stock kernelEngine loop module:
+const loopOptions = {
+  system: "Answer concisely using your tools.",
+  maxSteps: 4,
+}
+const onKernel = yield* runPlan(workflow).pipe(
+  Effect.provide(Layer.mergeAll(
+    kernelEngine(loopOptions).pipe(
+      Layer.provide(Layer.mergeAll(flatMemory, model)),
+      Layer.provide(sessions()),
+      Layer.provide(inProcessJournal()),
+      Layer.provide(kernel()),
+    ),
+    mathHandlers,
+    modelSpendMemory,
+  )),
+)
+
+// 2. Or supply one ~10-line Promise step functor (`promiseStepEngine`) and fold the exact same AgentPlan:
+let step = 0
+const foreignLoop = promiseStepEngine(async (req) => {
+  step += 1
+  return step === 1 && req.toolsCallable
+    ? { text: "", toolCalls: [{ id: "c1", name: "double", params: { n: 21 } }] }
+    : { text: "It is 42." }
+}, loopOptions)
+const onForeign = yield* runPlan(workflow).pipe(
+  Effect.provide(Layer.mergeAll(foreignLoop, mathHandlers, modelSpendMemory)),
+)
+```
+
 ## Replacing a part
 
 A part is replaced by giving the program a different layer for it: the
@@ -3300,9 +3408,12 @@ fail on a careless plugin written for it.
 | `PassageStore` | `passageStoreConformance`, per-owner and per-source indexing, BM25 and cosine retrieval, UTF-16 offsets and generation-fenced erasure | |
 | `JournalErasure` | `journalErasureConformance`, session deletion and compare-and-set record redaction | |
 | `SessionIndex` | `sessionIndexConformance`, cursor-paged `owned` and `children` (`children`, `children-paged`) in `createdAt` then `codePointOrder` | |
-| `MediaStore` | `mediaStoreConformance`, at the store's own `maxBytes` | |
+| `MediaStore` | `mediaStoreConformance`, at the store's own `maxBytes`; `withMedia` passes `memoryWrapperConformance` | |
 | `Feed` | `feedConformance`, over a feed and the sessions that write to its store | |
-| `ModelSpend` | `modelSpendConformance` | |
+| `ModelSpend` | `modelSpendConformance` (`scopedModelSpend` and `withSpendCap` layer child sub-budgets over any parent ledger) | |
+| `AgentEngine` | `agentEngineConformance`, eight checks (`direct-answer`, `tool-loop`, `tool-failure-recovers`, `current-turn`, `progressive-skills`, `progressive-prompts`, `step-cap`, `multi-turn`) passed by `kernelEngine(options)`, `engineFromStepBackend(options)`, `engineFromStepDriver(driver, options)`, `promiseStepEngine(fn, options)`, and foreign engines over `bridgeAgent`; `promptParts(...).withMemory` passes `memoryWrapperConformance` | |
+| `StepBackend` | `stepBackendConformance`, seven checks (`direct-answer`, `kleisli-outside-in`, `parallel-pair-order`, `view-orthogonality`, `progressive-prompts`, `step-cap-courtesy`, `multi-turn`) passed by `nativeStepBackend`, `durableReplayStepBackend`, `promiseForeignStepBackend`, and `simulatorStepBackend` | |
+| `StepCheckpointStore` | `stepCheckpointStoreConformance`, four checks (`empty-run`, `roundtrip-receipts`, `run-isolation`, `clear-run`) passed by `inMemoryStepCheckpoints` | |
 | `Tasks` | none | one plugin, `tasks(run)`, held by its own tests; a kit comes with a second |
 | `TaskReports` | none | the host's sink, one call that puts a report in its queue: the tests hold the plugin's side (a delivery that waits keeps its task's slot) |
 | planned calls | none | nothing a host implements: a plan is Effect's, and `planned` a function over a stream. The scripted model fails as its script says |
@@ -3316,11 +3427,9 @@ session plugin and two memories, flat (with or without pointers) and summary. A 
 1. **Views beyond the first four.** A client draws `Text`, `List`, `Table`
    and `Card`; a richer vocabulary, or one a host extends, returns when a
    client needs it. (What the UI shows has returned: a record tagged `ui`,
-   `viewsOf`.)
-2. **Media in the conversation.** A record that names a store's key, an
-   image sent from it on the OpenAI-compatible wire, and a memory that
-   resolves the key as it builds a context. (The store has returned:
-   `MediaStore`, `inMemoryMedia`, `directoryMedia`.)
+   `viewsOf`; and conversation media has returned too: `MediaStore`,
+   `inMemoryMedia`, `directoryMedia`, `plugin.media.attached`, `attachMedia`,
+   `appendUserMedia`, and `withMedia`.)
 
 ## Open questions
 

@@ -4,7 +4,7 @@ import { assistantMessage } from "@xandreed/core"
 import type { OpenSession, Usage } from "@xandreed/core"
 import { CurrentTurn } from "./current-turn.port.js"
 import { ModelAnswerFailed } from "./model-answer.entity.js"
-import type { ToolParamsPiece } from "./model-answer.entity.js"
+import type { ToolCallStart, ToolParamsPiece } from "./model-answer.entity.js"
 import { runningTurn } from "./running-turn.entity.functions.js"
 import type { ModelToolCall } from "./tool-call.entity.functions.js"
 
@@ -58,11 +58,13 @@ const nothing: Answered = { text: "", toolCalls: [], usage: Option.none(), model
  *
  * @public
  */
-export const modelAnswer = <E, R, E2 = never, R2 = never, E3 = never, R3 = never>(
+export const modelAnswer = <E, R, E2 = never, R2 = never, E3 = never, R3 = never, E4 = never, R4 = never, E5 = never, R5 = never>(
   stream: Stream.Stream<Response.AnyPart, E, R>,
   session: OpenSession,
   options: {
     readonly onText?: (piece: string) => Effect.Effect<void, E2, R2>
+    readonly onReasoning?: (piece: string) => Effect.Effect<void, E4, R4>
+    readonly onToolStart?: (call: ToolCallStart) => Effect.Effect<void, E5, R5>
     readonly onToolParams?: (piece: ToolParamsPiece) => Effect.Effect<void, E3, R3>
   } = {},
 ) =>
@@ -72,10 +74,12 @@ export const modelAnswer = <E, R, E2 = never, R2 = never, E3 = never, R3 = never
     return stream.pipe(
       Stream.runFoldEffect((): Answered => nothing, (answer, part) => Match.value(part).pipe(
         Match.discriminator("type")("text-delta", ({ delta }) => Effect.as(options.onText === undefined ? Effect.void : options.onText(delta), { ...answer, text: answer.text + delta })),
-        Match.discriminator("type")("tool-params-start", ({ id, name }) => Effect.sync(() => {
+        Match.discriminator("type")("reasoning-delta", ({ delta }) =>
+          Effect.as(delta.length === 0 || options.onReasoning === undefined ? Effect.void : options.onReasoning(delta), answer)),
+        Match.discriminator("type")("tool-params-start", ({ id, name }) => {
           tools.set(id, name)
-          return answer
-        })),
+          return Effect.as(options.onToolStart === undefined ? Effect.void : options.onToolStart({ id, name }), answer)
+        }),
         Match.discriminator("type")("tool-params-delta", ({ id, delta }) =>
           Effect.as(options.onToolParams === undefined ? Effect.void : options.onToolParams({ id, name: tools.get(id) ?? "", delta }), answer)),
         Match.discriminator("type")("tool-call", ({ id, name, params }) => Effect.succeed({ ...answer, toolCalls: [...answer.toolCalls, { id, name, params }] })),

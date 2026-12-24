@@ -16,10 +16,15 @@ Neovim ([ADR 0001](/docs/decisions/), [ADR 0002](/docs/decisions/)):
   (`JournalStorage`, `Sessions`), the event bus (`Core`), and the spend ledger
   (`ModelSpend`). It knows nothing of loops, prompts, memories, tools, or IO,
   and runs identically in a browser tab and on Node 24 or Bun.
-- **Your program is the loop.** There is no `Agent.define` or `StepLoop`
-  service. You write your turn in plain Effect code over two primitives that
-  each store what they produce and supply `CurrentTurn`: `modelAnswer` and
-  `callTool`.
+- **Your program is the loop — and your agent definition is independent of the configured loop module.**
+  Write your turn directly in Effect over `modelAnswer` and `callTool`, or
+  capture your typed `Toolkit` / progressive `skills` once with `defineAgent`
+  ([ADR 0053](/docs/decisions/)), configure your fixed base `system` prompt,
+  progressive `promptParts` (auto-matched from history + request and loadable on
+  demand via `loadPromptPart`), and step bounds on the loop module
+  (`kernelEngine(options)`), and swap `kernelEngine`, your own `AgentEngine`
+  loop, or an external framework via `bridgeAgent` and `promiseToolsOf` without
+  changing a single tool, approval, `showView` UI record, or workspace layer.
 - **Plugins are plain Effect `Layer`s.** Workflow contracts (`Memory`,
   `Approval`, `Files`, `Shell`, `Search`, `Curator`, `Embedder`, `VectorStore`,
   `VectorSpaces`, `PassageStore`, `JournalErasure`, `SessionIndex`, `Feed`,
@@ -174,10 +179,13 @@ host author should know:
 
 ## Where to go next
 
-- **[Lessons learned](/docs/concepts/lessons/)**: the nine design lessons
-  distilled from ADRs 0001–0052, mapped to the 20 interactive browser lessons.
+- **[Production multi-tenant host](/docs/concepts/production-host/)**: end-to-end
+  Postgres, `pgvector`, SSE feeds, `withSpendCap`, `withMedia`, `modelCurator`,
+  and GDPR erasure blueprint.
+- **[Lessons learned](/docs/concepts/lessons/)**: the ten design lessons
+  distilled from ADRs 0001–0053, mapped to the interactive browser lessons.
 - **[Learn by building](/learn/)**: edit and break real kernel programs in your
-  browser across 6 progressive arcs.
+  browser across 7 progressive arcs.
 - **[The guide](/docs/guide/)**: the complete contract-by-contract manual with
   pinned test snippets.
 - **[The reviewer](/review/)**: how `@xandreed/review` composes multi-turn pull

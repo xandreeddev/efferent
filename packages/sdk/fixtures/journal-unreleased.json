@@ -746,6 +746,26 @@
           "seq": 3,
           "at": 1767225600000,
           "turn": 1,
+          "name": "plugin.media.attached",
+          "data": {
+            "attachments": [
+              {
+                "hash": "0f4636c78f65d3639ece5a064b5ae753e3408614a14fb18ab4d7540d2c248543",
+                "mediaType": "image/png",
+                "fileName": "diagram.png"
+              }
+            ],
+            "forSeq": 2
+          },
+          "skippable": true,
+          "tags": [
+            "media.attached"
+          ]
+        },
+        {
+          "seq": 4,
+          "at": 1767225600000,
+          "turn": 1,
           "name": "core.session.turn.ended",
           "data": {
             "turn": 1,
@@ -888,6 +908,7 @@
           "turn": 1,
           "name": "plugin.knowledge.source",
           "data": {
+            "id": "s1",
             "said": [
               {
                 "by": "user",
@@ -906,13 +927,12 @@
                 "text": "Alpha is a teapot, kept on the second shelf."
               }
             ],
-            "at": 1767225600000,
             "context": "",
+            "at": 1767225600000,
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 1
-            },
-            "id": "s1"
+            }
           },
           "skippable": false,
           "tags": [
@@ -1036,6 +1056,7 @@
           "turn": 3,
           "name": "plugin.knowledge.source",
           "data": {
+            "id": "s2",
             "said": [
               {
                 "by": "user",
@@ -1054,13 +1075,12 @@
                 "text": "Noted: you prefer green tea."
               }
             ],
-            "at": 1767225600000,
             "context": "User: Look up alpha for me: I want to know where it is and what it is like.\nAssistant's final answer: Alpha is a teapot, kept on the second shelf.",
+            "at": 1767225600000,
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 2
-            },
-            "id": "s2"
+            }
           },
           "skippable": false,
           "tags": [
@@ -1168,6 +1188,7 @@
           "turn": 5,
           "name": "plugin.knowledge.source",
           "data": {
+            "id": "s3",
             "said": [
               {
                 "by": "user",
@@ -1186,13 +1207,12 @@
                 "text": "Your notes are cleared."
               }
             ],
-            "at": 1767225600000,
             "context": "User: Look up alpha for me: I want to know where it is and what it is like.\nAssistant's final answer: Alpha is a teapot, kept on the second shelf.\nUser: Remember that I prefer green tea, the kind in the tins on the second shelf, over any other.\nAssistant's final answer: Noted: you prefer green tea.",
+            "at": 1767225600000,
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 3
-            },
-            "id": "s3"
+            }
           },
           "skippable": false,
           "tags": [
@@ -1279,6 +1299,7 @@
           "turn": 7,
           "name": "plugin.knowledge.source",
           "data": {
+            "id": "s4",
             "said": [
               {
                 "by": "user",
@@ -1289,13 +1310,12 @@
                 "text": "Enjoy the trip to Porto."
               }
             ],
-            "at": 1767225600000,
             "context": "User: Remember that I prefer green tea, the kind in the tins on the second shelf, over any other.\nAssistant's final answer: Noted: you prefer green tea.\nUser: Clear my notes, please: the list of what to buy and the reminders, all of them.\nAssistant's final answer: Your notes are cleared.",
+            "at": 1767225600000,
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 4
-            },
-            "id": "s4"
+            }
           },
           "skippable": false,
           "tags": [
@@ -1447,6 +1467,7 @@
           "turn": 9,
           "name": "plugin.knowledge.source",
           "data": {
+            "id": "s5",
             "said": [
               {
                 "by": "user",
@@ -1457,13 +1478,12 @@
                 "text": "Alpha is on the second shelf, beside the tins of green tea."
               }
             ],
-            "at": 1767225600000,
             "context": "User: Clear my notes, please: the list of what to buy and the reminders, all of them.\nAssistant's final answer: Your notes are cleared.\nUser: I travel to Porto next week, and I prefer black tea now: the green tins can go to my sister.\nAssistant's final answer: Enjoy the trip to Porto.",
+            "at": 1767225600000,
             "from": {
               "session": "00000000-0000-4000-8000-000000000001",
               "turn": 5
-            },
-            "id": "s5"
+            }
           },
           "skippable": false,
           "tags": [
@@ -1690,6 +1710,7 @@
           "turn": 1,
           "name": "plugin.knowledge.source",
           "data": {
+            "id": "s1",
             "said": [
               {
                 "by": "user",
@@ -1700,8 +1721,7 @@
             "from": {
               "session": "00000000-0000-4000-8000-000000000007",
               "turn": 1
-            },
-            "id": "s1"
+            }
           },
           "skippable": false,
           "tags": [

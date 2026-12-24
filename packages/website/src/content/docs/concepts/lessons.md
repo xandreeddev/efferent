@@ -1,15 +1,15 @@
 ---
 title: Lessons learned
-description: Nine architectural lessons from building, auditing, and evolving Efferent — linked to the ADRs that record them and the interactive browser lessons where you can test each one.
+description: Ten architectural lessons from building, auditing, and evolving Efferent — linked to the ADRs that record them and the interactive browser lessons where you can test each one.
 ---
 
 Efferent's current kernel (`@xandreed/core`, `@xandreed/sdk`, and
 `@xandreed/sdk/node`) is the result of building a full 24-package agent harness,
 auditing every failure mode in production and evaluations, and distilling what
-worked into 47 [architectural decision records (ADRs 0001–0052)](/docs/decisions/) and 20
+worked into 48 [architectural decision records (ADRs 0001–0053)](/docs/decisions/) and 21
 [interactive browser lessons](/learn/).
 
-Here are the nine core lessons behind the framework — and where you can run and
+Here are the ten core lessons behind the framework — and where you can run and
 break each idea yourself.
 
 ## 1. Delete bespoke plugin graphs; let Effect `Layer`s and your own loop compose
@@ -192,3 +192,22 @@ conventions decay under fast iteration unless the compiler enforces them.
   [12. Test your agent](/learn/test-your-agent) ·
   [13. Evals](/learn/evals) ·
   [19. Grade the grader](/learn/grade-the-grader)
+
+## 10. Split what an agent is from the engine that runs it
+
+Locking tool definitions, progressive skills, approval policies, and UI view
+emissions inside one framework's proprietary loop prevents teams from running
+fair A/B comparisons across execution engines — or reusing their tested harness
+when experimenting with another runtime.
+
+- **What replaced it ([ADR 0053](/docs/decisions/)):** `defineAgent` captures an
+  agent's typed `Toolkit` or `SkillSet` alone as a pure, capability-only
+  `AgentDefinition` value with full compile-time `OwnTools` and `ToolNeeds`
+  safety and zero prompt text or loop bounds. Prompts and step bounds configure
+  once on the loop module (`kernelEngine({ system, promptParts, maxSteps, stepCapNote })`),
+  where `promptParts` auto-loads partial prompts matching `(history, request)`
+  at the tail (preserving prompt-cache prefixes) and offers `loadPromptPart` so
+  the model can pull deeper sections mid-turn, all held to the eight-check
+  `agentEngineConformance` kit across `kernelEngine` and foreign bridges.
+- **Try it live:** [21. Portable agents](/learn/portable-agents) ·
+  [Production multi-tenant host](/docs/concepts/production-host/)

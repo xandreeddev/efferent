@@ -1,4 +1,6 @@
 import { Schema } from "effect"
+import { Seq, storedEvent } from "@xandreed/core"
+import type { StoredDefinition } from "@xandreed/core"
 
 /**
  * The most bytes a media store keeps under one key unless its options name another bound: 3,932,160 (3.75 MiB), the
@@ -58,3 +60,47 @@ export class MediaDamaged extends Schema.TaggedError<MediaDamaged>()("MediaDamag
   hash: MediaHash,
   message: Schema.String,
 }) {}
+
+/**
+ * The most characters of an attached file's name shown in a missing-media host note.
+ *
+ * @public
+ */
+export const MISSING_MEDIA_NAME_SHOWN = 80
+
+/**
+ * One file or image attached to a user's message in a conversation, referenced by its `MediaHash` in `MediaStore` so
+ * the journal keeps only the hash, media type and optional file name, never the raw bytes.
+ *
+ * @public
+ */
+export const MediaAttachment = Schema.Struct({
+  hash: MediaHash,
+  mediaType: Schema.Trimmed.check(Schema.isNonEmpty(), Schema.isMaxLength(200)),
+  fileName: Schema.optionalKey(Schema.Trimmed.check(Schema.isNonEmpty(), Schema.isMaxLength(255))),
+})
+export type MediaAttachment = typeof MediaAttachment.Type
+
+/**
+ * The data of `plugin.media.attached`: one or more files attached to a user's message (`forSeq` when attached to a
+ * specific `conversation.user.message` record, or bound to the next user message in the same turn when omitted).
+ *
+ * @public
+ */
+export const MediaAttachedData = Schema.Struct({
+  attachments: Schema.Array(MediaAttachment).check(Schema.isMinLength(1), Schema.isMaxLength(32)),
+  forSeq: Schema.optionalKey(Seq),
+})
+export type MediaAttachedData = typeof MediaAttachedData.Type
+
+/**
+ * `plugin.media.attached`: records `MediaStore` hashes attached to a user's message without storing the bytes in the
+ * journal. Skippable so readers and memories that do not resolve media pass over it unchanged.
+ *
+ * @public
+ */
+export const mediaAttachedEvent: StoredDefinition<MediaAttachedData> = storedEvent("media", "attached", {
+  data: MediaAttachedData,
+  skippable: true,
+  tags: ["media.attached"],
+})

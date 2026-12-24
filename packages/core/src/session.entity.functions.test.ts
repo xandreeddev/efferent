@@ -4,7 +4,7 @@ import { stored, storedEvent } from "./event.entity.functions.js"
 import type { StoredDraft, StoredEvent } from "./event.entity.js"
 import { EventName, Owner, Seq, SessionId, TurnNumber } from "./ids.entity.js"
 import {
-  abandonedTurn, beginTurn, branchable, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, isReservedOwner, newSession, noteTurn, resumeSessionState, sessionStateOf,
+  abandonedTurn, beginTurn, branchable, branchHeaderOf, byCreation, currentFormat, cutOf, endTurn, headerOf, inspectionOf, isReservedOwner, isSessionBusy, newSession, noteTurn, resumeSessionState, sessionRefusalReasonOf, sessionStateOf,
   stopOf, stopOfOutcome,
 } from "./session.entity.functions.js"
 import { JOURNAL_FORMAT, SessionHeader as SessionHeaderSchema, SessionRefused } from "./session.entity.js"
@@ -43,6 +43,29 @@ describe("a turn's stop (ADR 0041)", () => {
       Option.none(),
       Option.none(),
       Option.none(),
+    ])
+  })
+
+  test("sessionRefusalReasonOf and isSessionBusy match SessionRefused by tag and reason across package copies", () => {
+    const busy = new SessionRefused({ reason: "SessionBusy", message: "busy" })
+    const contended = { _tag: "SessionRefused", reason: "Contended", message: "contended" }
+    const unbranchable = new SessionRefused({ reason: "Unbranchable", message: "plugin" })
+    const bogus = { _tag: "SessionRefused", reason: "MadeUp" }
+
+    expect([busy, contended, unbranchable, bogus, new Error("other"), null].map(sessionRefusalReasonOf)).toEqual([
+      Option.some("SessionBusy"),
+      Option.some("Contended"),
+      Option.some("Unbranchable"),
+      Option.none(),
+      Option.none(),
+      Option.none(),
+    ])
+    expect([busy, contended, unbranchable, bogus, new Error("other")].map(isSessionBusy)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
     ])
   })
 })

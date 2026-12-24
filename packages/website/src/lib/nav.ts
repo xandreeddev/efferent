@@ -19,6 +19,7 @@ export const GITHUB = "https://github.com/xandreeddev/efferent"
 export const BLOG = "https://xandreed.dev"
 
 export const topNav = [
+  { label: "Architecture", href: "/architecture" },
   { label: "Learn", href: "/learn" },
   { label: "Docs", href: "/docs/getting-started" },
   { label: "Review", href: "/review" },
@@ -62,6 +63,7 @@ export const docsNav: DocGroup[] = [
   {
     group: "Concepts",
     items: [
+      { slug: "concepts/production-host", label: "Production multi-tenant host" },
       { slug: "concepts/foundry", label: "Foundry — the factory" },
       { slug: "concepts/evals", label: "Evals — calibrations and journeys" },
     ],

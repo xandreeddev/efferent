@@ -133,11 +133,14 @@ provider, and reads what it did back with `turnsOf`.
 
 ## Where to go next
 
+- **[Production multi-tenant host](/docs/concepts/production-host/)**: end-to-end
+  Postgres, `pgvector`, SSE feeds, `withSpendCap`, `withMedia`, `modelCurator`,
+  and GDPR erasure blueprint.
 - **[Philosophy & extensibility](/docs/concepts/philosophy/)**: why Efferent
   follows a modal-editor kernel design and the four ways plugins compose.
-- **[Lessons learned](/docs/concepts/lessons/)**: nine engineering takeaways
-  from ADRs 0001–0052, paired with interactive lessons.
-- **[The learn track](/learn/)**: 20 hands-on browser lessons across 6 arcs,
+- **[Lessons learned](/docs/concepts/lessons/)**: ten engineering takeaways
+  from ADRs 0001–0053, paired with interactive lessons.
+- **[The learn track](/learn/)**: 21 hands-on browser lessons across 7 arcs,
   runnable on Echo, local WebGPU/CPU models, or AI Gateway.
 - **[The guide](/docs/guide/)**: how a host writes its turn, every contract
   and stock plugin, and why each is shaped as it is. Its examples are tests

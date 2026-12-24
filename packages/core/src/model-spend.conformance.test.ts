@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Effect, Order, Ref } from "effect"
-import { makeModelSpendMemory } from "./model-spend.adapter.js"
+import { Array as Arr, Context, Effect, Layer, Order, Ref } from "effect"
+import { makeModelSpendMemory, makeScopedModelSpend, modelSpendMemory, withSpendCap } from "./model-spend.adapter.js"
 import { modelSpendConformance } from "./model-spend.conformance.js"
 import type { ModelSpendSubject } from "./model-spend.conformance.js"
-import { ModelSpendExceeded, SpendHoldId } from "./model-spend.entity.js"
+import { ModelSpendExceeded, ModelSpendUnavailable, SpendHoldId } from "./model-spend.entity.js"
 import type { SpendHold } from "./model-spend.entity.js"
 import { ModelSpend } from "./model-spend.port.js"
 
@@ -118,6 +118,13 @@ describe("the model spend kit", () => {
     expect(await failedChecks(honest)).toEqual([])
   })
 
+  test("an uncapped scoped child ledger passes every check", async () => {
+    const scopedSubject: ModelSpendSubject = {
+      open: Effect.flatMap(makeModelSpendMemory, (parent) => makeScopedModelSpend(parent)),
+    }
+    expect(await failedChecks(scopedSubject)).toEqual([])
+  })
+
   test("a ledger that ignores the cap fails the checks of the cap, of settled spend under it and of reservations made at once", async () => {
     expect(await failedChecks(capless)).toEqual(["concurrent", "settle", "total-cap"])
   })
@@ -175,4 +182,59 @@ test("mutating a returned hold cannot increase the ledger's available budget", a
   Object.assign(hold, { amount: -1 })
   expect(await Effect.runPromise(ledger.totals)).toEqual({ settled: 0, reserved: 1 })
   expect((await Effect.runPromise(Effect.result(ledger.reserve({ amount: 1, caps }))))._tag).toBe("Failure")
+})
+
+describe("scoped child ledgers and withSpendCap", () => {
+  test("enforces both the child sub-budget and the parent total cap while tracking child totals independently", async () => {
+    await Effect.runPromise(Effect.gen(function* () {
+      const parent = yield* makeModelSpendMemory
+      const turnA = yield* makeScopedModelSpend(parent, { total: 2 })
+      const turnB = yield* makeScopedModelSpend(parent, { total: 3 })
+
+      const holdA = yield* turnA.reserve({ amount: 1.5, caps: { total: 4 } })
+      const childCapRefusal = yield* Effect.result(turnA.reserve({ amount: 1, caps: { total: 4 } }))
+      expect(childCapRefusal._tag).toBe("Failure")
+      expect(yield* turnA.totals).toEqual({ settled: 0, reserved: 1.5 })
+      expect(yield* parent.totals).toEqual({ settled: 0, reserved: 1.5 })
+
+      yield* turnA.settle(holdA, 1.25)
+      expect(yield* turnA.totals).toEqual({ settled: 1.25, reserved: 0 })
+      expect(yield* parent.totals).toEqual({ settled: 1.25, reserved: 0 })
+
+      // Parent cap (4) refuses turnB when combined with turnA's 1.25 settled, rolling back turnB's tentative hold.
+      const parentCapRefusal = yield* Effect.result(turnB.reserve({ amount: 3, caps: { total: 4 } }))
+      expect(parentCapRefusal._tag).toBe("Failure")
+      expect(yield* turnB.totals).toEqual({ settled: 0, reserved: 0 })
+      expect(yield* parent.totals).toEqual({ settled: 1.25, reserved: 0 })
+
+      const holdB = yield* turnB.reserve({ amount: 2.5, caps: { total: 4 } })
+      expect(yield* turnB.totals).toEqual({ settled: 0, reserved: 2.5 })
+      expect(yield* parent.totals).toEqual({ settled: 1.25, reserved: 2.5 })
+      yield* turnB.release(holdB)
+      expect(yield* parent.totals).toEqual({ settled: 1.25, reserved: 0 })
+    }))
+  })
+
+  test("a failed parent settlement keeps the child hold open for retry, and withSpendCap composes as a Layer wrapper", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const failNextSettle = yield* Ref.make(true)
+      const rawParent = yield* makeModelSpendMemory
+      const flakyParent = ModelSpend.of({
+        ...rawParent,
+        settle: (hold, cost) => Effect.flatMap(Ref.getAndSet(failNextSettle, false), (shouldFail) =>
+          shouldFail ? Effect.fail(new ModelSpendUnavailable({ message: "parent transient failure" })) : rawParent.settle(hold, cost)),
+      })
+      const child = yield* makeScopedModelSpend(flakyParent, { total: 5 })
+      const hold = yield* child.reserve({ amount: 2, caps: {} })
+      expect((yield* Effect.result(child.settle(hold, 1.5)))._tag).toBe("Failure")
+      expect(yield* child.totals).toEqual({ settled: 0, reserved: 2 })
+      yield* child.settle(hold, 1.5)
+      expect(yield* child.totals).toEqual({ settled: 1.5, reserved: 0 })
+      expect(yield* rawParent.totals).toEqual({ settled: 1.5, reserved: 0 })
+
+      const wrapped = Context.get(yield* Layer.build(withSpendCap(1)(modelSpendMemory)), ModelSpend)
+      yield* wrapped.reserve({ amount: 0.75, caps: {} })
+      expect((yield* Effect.result(wrapped.reserve({ amount: 0.5, caps: {} })))._tag).toBe("Failure")
+    })))
+  })
 })

@@ -738,18 +738,20 @@ export const eraseConversation = Effect.fn("knowledge.erase_conversation")(funct
  * @public
  */
 export const eraseOwnedKnowledge = Effect.fn("knowledge.erase_owned")(function* (owner: OwnerId) {
-  return yield* droppingSpace(owner, ownerErasure(owner, spaceAt(owner)))
+  return yield* droppingSpace(owner, ownerErasure(owner, spaceAt(owner)), true)
 })
 
 /**
- * An erasure of an owner's knowledge, then the owner's space of `VectorSpaces` dropped whatever came of it (ADR 0048):
+ * An erasure of an owner's knowledge, then the owner's space of `VectorSpaces` dropped when `always` holds (whole-owner
+ * erasure redacts tombstones into stubs) or when a tombstone owes a drop (`dropOwed`, ADR 0048 & ADR 0049):
  * an erasure stopped or failed after its tombstone (a cancel of its turn, a redaction the store refused) still decides
- * for every reader, while a vector is kept under its sentence's digest (`meaningKey`), which only the drop takes out. The
+ * for every reader, while a vector is kept under its sentence's digest (`meaningKey`), which only the drop takes out; a
+ * retry that added no tombstone and owes no drop leaves existing vectors in place. The
  * erasure's own failure is given after the drop; a drop that fails is the failure.
  */
-const droppingSpace = <A, E, R>(owner: OwnerId, erase: Effect.Effect<A, E, R>) => Effect.gen(function* () {
+const droppingSpace = <A, E, R>(owner: OwnerId, erase: Effect.Effect<A, E, R>, always: boolean) => Effect.gen(function* () {
   const exit = yield* Effect.exit(erase)
-  yield* dropOwed(owner, true)
+  yield* dropOwed(owner, always || Exit.isFailure(exit))
   return yield* Exit.match(exit, { onSuccess: (done) => Effect.succeed(done), onFailure: (cause) => Effect.failCause(cause) })
 })
 
@@ -792,18 +794,18 @@ const dropOwed = (owner: OwnerId, always: boolean) => Effect.gen(function* () {
  * @public
  */
 export const eraseOwnedSources = Effect.fn("knowledge.erase_owned_sources")(function* (owner: OwnerId, sources: ReadonlyArray<SourceId>) {
-  return yield* droppingSpace(owner, sourcesErasure(ownedKnowledgeId(owner), sources, spaceAt(owner)))
+  return yield* droppingSpace(owner, sourcesErasure(ownedKnowledgeId(owner), sources, spaceAt(owner)), false)
 })
 
 /**
  * Erase a conversation from an owner's knowledge and its vectors (ADR 0048): the owner's knowledge session read or
  * made (`ownedKnowledgeSession`), so the conversation's tombstone is held even before anything of it was curated;
- * `eraseConversation` over it; then the owner's space dropped, as `eraseOwnedSources` drops it.
+ * `eraseConversation` over it; then the owner's space dropped when a tombstone owes one, as `eraseOwnedSources` drops it.
  *
  * @public
  */
 export const eraseOwnedConversation = Effect.fn("knowledge.erase_owned_conversation")(function* (owner: OwnerId, conversation: SessionId) {
-  return yield* droppingSpace(owner, Effect.flatMap(ownedKnowledgeSession(owner), (session) => conversationErasure(session, conversation, spaceAt(owner))))
+  return yield* droppingSpace(owner, Effect.flatMap(ownedKnowledgeSession(owner), (session) => conversationErasure(session, conversation, spaceAt(owner))), false)
 })
 
 /**

@@ -1830,4 +1830,64 @@ describe("Echo as the curator, and Echo reading the note of memories (lesson 18)
     expect(echoReply([{ role: "user", content: "Thanks." }, note])).toBe('You said: "Thanks.". This is the start of the conversation.')
     expect(echoReply([{ role: "user", content: "Hello there." }, { role: "assistant", content: "Hello!" }, { role: "user", content: "What did I say earlier?" }, note])).toBe('Earlier you said: "Hello there.".')
   })
+
+  test("streamText makes no tool call when toolChoice is none, answering from the tool results so far", async () => {
+    const convert = Tool.make("convert", {
+      description: "Convert a length.",
+      parameters: Schema.Struct({ value: Schema.Number, from: Schema.String, to: Schema.String }),
+      success: Schema.Number,
+    })
+    const load = Tool.make("loadSkill", {
+      description: "Load a skill.",
+      parameters: Schema.Struct({ skill: Schema.String }),
+      success: Schema.Struct({ skill: Schema.String, instructions: Schema.String }),
+    })
+    const kit = Toolkit.make(load, convert)
+    const loaded = loadEcho()
+    const prompt = Prompt.make([
+      { role: "system", content: catalogue([defineSkill({ id: "units", summary: "Convert kilometres and miles.", instructions: "Use convert.", tools: Toolkit.make(convert) })]) },
+      { role: "user", content: "How far is 5 km in miles?" },
+      { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "loadSkill", params: { skill: "units" }, providerExecuted: false }] },
+      { role: "tool", content: [{ type: "tool-result", id: "c1", name: "loadSkill", isFailure: false, result: { skill: "units", instructions: "Use convert." } }] },
+      { role: "user", content: "[Host note: summarize what ran so far in one short sentence.]" },
+    ])
+    const parts = await Effect.runPromise(
+      Stream.runCollect(
+        LanguageModel.streamText({ prompt, toolkit: kit, toolChoice: "none", disableToolCallResolution: true, toolCallValidation: "deferred" }),
+      ).pipe(Effect.provideService(LanguageModel.LanguageModel, loaded.model)),
+    )
+    const list = Array.from(parts)
+    expect(list.filter((p) => p.type === "tool-call")).toEqual([])
+    expect(textOf(list as unknown as ReadonlyArray<{ type: string; delta?: string }>)).toBe("Loaded units.")
+  })
+
+  test("Echo reads past activePromptPartsNote and loads a named prompt part on demand with loadPromptPart", () => {
+    const promptNote = {
+      role: "user",
+      content: "[Host note: these prompt parts apply to this request: math-steps. Follow their instructions.]\n\n## math-steps\nBe concise.",
+    } as const
+    expect(
+      echoReply([
+        { role: "user", content: "Hello there." },
+        { role: "assistant", content: "Hello!" },
+        { role: "user", content: "What did I say earlier?" },
+        promptNote,
+      ]),
+    ).toBe('Earlier you said: "Hello there.".')
+
+    const askLoad = Prompt.make([{ role: "user", content: "Load prompt part table-layout." }])
+    expect(echoStep(askLoad, ["calculator", "loadSkill", "loadPromptPart"]).calls).toEqual([
+      { name: "loadPromptPart", params: { part: "table-layout" } },
+    ])
+
+    const afterLoad = Prompt.make([
+      { role: "user", content: "Load prompt part table-layout." },
+      { role: "assistant", content: [{ type: "tool-call", id: "p1", name: "loadPromptPart", params: { part: "table-layout" }, providerExecuted: false }] },
+      { role: "tool", content: [{ type: "tool-result", id: "p1", name: "loadPromptPart", isFailure: false, result: { part: "table-layout", instructions: "Keep headers short." } }] },
+    ])
+    expect(echoStep(afterLoad, ["calculator", "loadSkill", "loadPromptPart"])).toEqual({
+      text: "Loaded prompt part table-layout.",
+      calls: [],
+    })
+  })
 })

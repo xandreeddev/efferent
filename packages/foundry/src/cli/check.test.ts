@@ -625,7 +625,7 @@ describe("the repository profile", () => {
       }
     }
     const ai = layers.filter((layer) => layer.name.startsWith("sdk-kernel-contract-") && layer.externals.includes("effect/ai"))
-    expect(new Set(ai.map((layer) => layer.name))).toEqual(new Set(["sdk-kernel-contract-memory", "sdk-kernel-contract-skill", "sdk-kernel-contract-turn"]))
+    expect(new Set(ai.map((layer) => layer.name))).toEqual(new Set(["sdk-kernel-contract-engine", "sdk-kernel-contract-memory", "sdk-kernel-contract-skill", "sdk-kernel-contract-turn"]))
   })
 
   test("the private-text profile names a denylist that git ignores", async () => {

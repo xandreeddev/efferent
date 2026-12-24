@@ -93,8 +93,8 @@ const SDK_BROWSER = [
   sdkFolder("contract", "embedder", ["core", "conformance"]),
   sdkFolder("contract", "feed", ["core", "conformance"]),
   sdkFolder("contract", "inbox", ["core"]),
-  sdkFolder("contract", "media", ["core", "conformance"]),
   sdkFolder("contract", "memory", ["core", "conformance"], ["effect", "effect/ai"]),
+  sdkFolder("contract", "media", ["core", "conformance", "memory"]),
   sdkFolder("contract", "render", ["core"]),
   sdkFolder("contract", "session-index", ["core", "conformance"]),
   sdkFolder("contract", "shell", ["core", "conformance"]),
@@ -107,13 +107,16 @@ const SDK_BROWSER = [
   sdkFolder("contract", "task", ["core", "memory"]),
   sdkFolder("contract", "turn", ["core", "memory"], ["effect", "effect/ai"]),
   sdkFolder("contract", "approval", ["core", "turn"]),
+  sdkFolder("contract", "engine", ["core", "approval", "conformance", "media", "memory", "queue", "render", "skill", "turn"], ["effect", "effect/ai"]),
   sdkFolder("contract", "passages", ["core", "conformance", "embedder", "erasure"]),
   sdkFolder("contract", "search", ["core", "conformance", "files"]),
   sdkFolder("contract", "vector-store", ["core", "conformance", "embedder", "erasure", "session-index"]),
   sdkFolder("contract", "knowledge", ["core", "conformance", "embedder", "erasure", "media", "memory", "turn", "vector-store"]),
 
   sdkFolder("plugin", "approval-auto", ["approval"]),
+  sdkFolder("plugin", "curator-model", ["knowledge"], ["effect", "effect/ai"]),
   sdkFolder("plugin", "embedder-recorded", ["embedder"]),
+  sdkFolder("plugin", "engine", ["core", "approval", "engine", "media", "memory", "queue", "render", "skill", "turn"], ["effect", "effect/ai"]),
   sdkFolder("plugin", "facts", ["core", "facts", "memory", "turn"], ["effect", "effect/ai"]),
   sdkFolder("plugin", "feed", ["core", "feed"]),
   sdkFolder("plugin", "files-in-memory", ["files"]),
@@ -123,6 +126,7 @@ const SDK_BROWSER = [
   sdkFolder("plugin", "knowledge", ["core", "embedder", "erasure", "knowledge", "media", "memory", "vector-store"]),
   sdkFolder("plugin", "media-in-memory", ["media"]),
   sdkFolder("plugin", "memory-flat", ["core", "memory"]),
+  sdkFolder("plugin", "memory-media", ["core", "media", "memory"], ["effect", "effect/ai"]),
   sdkFolder("plugin", "memory-summary", ["core", "checkpoint", "memory", "summary", "turn"]),
   sdkFolder("plugin", "model-scripted", [], ["effect", "effect/ai"]),
   sdkFolder("plugin", "passages-in-memory", ["embedder", "erasure", "passages"]),
@@ -340,10 +344,11 @@ const config: typeof GateSuiteConfig.Encoded = {
       ...testLayer("evals-langsmith", ["evals-langsmith", "evals"], ["effect", "effect/testing", "bun:test"]),
       { name: "evals-langsmith", path: src("evals-langsmith"), canImport: ["evals"], externals: ["effect", "langsmith", "node:"] },
       // evals reaches core only for the ModelSpend ledger its runs share across their trials.
-      // The eval tests also reach the kernel's Node entry (`@xandreed/sdk/node`, a devDependency, a restricted
-      // subpath of `sdk-kernel`, the layer of the sdk's root entry): one runs a run's budget over a real model provider
-      // of the kernel's (ADR 0026). The package's own code never imports the sdk.
-      ...testLayer("evals", ["evals", "core-kernel", "sdk-kernel/node"], ["effect", "effect/ai", "effect/http", "node:", "bun:test"]),
+      // The eval tests also reach `@xandreed/sdk` and its Node entry (`@xandreed/sdk/node`, a devDependency, a
+      // restricted subpath of `sdk-kernel`): one runs a run's budget over a real model provider of the kernel's
+      // (ADR 0026) and another compares swappable `AgentEngine` candidates on one `AgentDefinition` (ADR 0053).
+      // The package's own code never imports the sdk.
+      ...testLayer("evals", ["evals", "core-kernel", "sdk-kernel", "sdk-kernel/node"], ["effect", "effect/ai", "effect/http", "node:", "bun:test"]),
       { name: "evals", path: src("evals"), canImport: ["core-kernel"], externals: ["effect", "effect/ai", "@noble/hashes/"] },
       // Core's kernel (`packages/core/src`, the package's root entry): one layer for all its roles, which imports
       // no runtime module. A package that imports `@xandreed/core` names `core-kernel`; the layer keeps its name.

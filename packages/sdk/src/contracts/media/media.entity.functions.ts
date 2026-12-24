@@ -1,5 +1,9 @@
-import { Result, Schema } from "effect"
-import { MediaHash, MediaRefused } from "./media.entity.js"
+import { Option, Result, Schema } from "effect"
+import { dataOf, stored, userMessageEvent } from "@xandreed/core"
+import type { Seq, StoredDraft, StoredEvent, TurnNumber } from "@xandreed/core"
+import { clipTo, hostNote } from "../memory/memory.entity.functions.js"
+import { MediaAttachedData, mediaAttachedEvent, MediaHash, MediaRefused, MISSING_MEDIA_NAME_SHOWN } from "./media.entity.js"
+import type { MediaAttachment } from "./media.entity.js"
 
 /** SHA-256's initial hash and round constants (FIPS 180-4). */
 const initialHash: ReadonlyArray<number> = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
@@ -104,3 +108,82 @@ export const isBound = (maxBytes: number): boolean => Number.isInteger(maxBytes)
 
 /** Whether two byte arrays hold the same bytes. */
 export const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, index) => byte === b[index])
+
+const decodeAttached = Schema.decodeUnknownEffect(MediaAttachedData)
+
+/**
+ * Build a `plugin.media.attached` draft linking `attachments` to `forSeq` (or to the next `conversation.user.message`
+ * stored in the same turn when `forSeq` is omitted). Invalid attachment shapes fail where `attachMedia` is called.
+ *
+ * @public
+ */
+export const attachMedia = (
+  attachments: ReadonlyArray<MediaAttachment>,
+  options: { readonly forSeq?: Seq } = {},
+): StoredDraft => {
+  const checked = Result.getOrThrowWith(
+    Schema.decodeUnknownResult(MediaAttachedData)({
+      attachments,
+      ...(options.forSeq === undefined ? {} : { forSeq: options.forSeq }),
+    }),
+    (error) => new Error(`invalid media attachment record: ${error.message}`),
+  )
+  void decodeAttached
+  return stored(mediaAttachedEvent, checked)
+}
+
+/**
+ * The note sent in place of an attached file whose bytes are no longer in `MediaStore`, so removing old blobs from disk
+ * never makes a historical conversation unreadable.
+ *
+ * @public
+ */
+export const missingMediaNote = (attachment: MediaAttachment): string =>
+  hostNote(
+    `the attached file ${
+      attachment.fileName === undefined
+        ? attachment.hash.slice(0, 12)
+        : `"${clipTo(attachment.fileName, MISSING_MEDIA_NAME_SHOWN)}"`
+    } (${attachment.mediaType}) is no longer in the media store.`,
+  )
+
+/**
+ * Fold a journal's `plugin.media.attached` records onto the `seq` of each `conversation.user.message` they belong to.
+ * Records with `forSeq` bind to that user message; records without `forSeq` bind to the next `conversation.user.message`
+ * in the same turn. Pure and total.
+ *
+ * @public
+ */
+export const mediaByUserSeq = (events: ReadonlyArray<StoredEvent>): ReadonlyMap<Seq, ReadonlyArray<MediaAttachment>> => {
+  const userSeqs = new Set<Seq>(events.filter((event) => event.name === userMessageEvent.name).map((event) => event.seq))
+  const bySeq = new Map<Seq, Array<MediaAttachment>>()
+  const waitingByTurn = new Map<TurnNumber, Array<MediaAttachment>>()
+  const addTo = (seq: Seq, items: ReadonlyArray<MediaAttachment>) => {
+    const existing = bySeq.get(seq)
+    if (existing === undefined) bySeq.set(seq, [...items])
+    else existing.push(...items)
+  }
+  for (const event of events) {
+    if (event.name === userMessageEvent.name) {
+      const waiting = waitingByTurn.get(event.turn)
+      if (waiting !== undefined && waiting.length > 0) {
+        addTo(event.seq, waiting)
+        waitingByTurn.delete(event.turn)
+      }
+      continue
+    }
+    Option.match(dataOf(mediaAttachedEvent, event), {
+      onNone: () => {},
+      onSome: (data) => {
+        if (data.forSeq !== undefined) {
+          if (userSeqs.has(data.forSeq)) addTo(data.forSeq, data.attachments)
+          return
+        }
+        const waiting = waitingByTurn.get(event.turn)
+        if (waiting === undefined) waitingByTurn.set(event.turn, [...data.attachments])
+        else waiting.push(...data.attachments)
+      },
+    })
+  }
+  return bySeq
+}

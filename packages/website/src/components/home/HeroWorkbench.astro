@@ -1,0 +1,701 @@
+---
+import { href } from "../../lib/nav"
+
+const promptChips = [
+  { label: "26.2 miles in km", prompt: "How far is 26.2 miles in km?" },
+  { label: "Save notes/run.md", prompt: "Write notes/run.md: 5 km is 3.1 miles." },
+  { label: "Squares table (CurrentTurn)", prompt: "Show a table of squares to 4." },
+  { label: "Clip long lookup (pointers)", prompt: "Look up tides." },
+  { label: "Remember a fact", prompt: "My name is Ana." },
+]
+---
+
+<div class="workbench" data-hero-workbench>
+  <div class="terminal" aria-label="Live interactive Efferent agent running in your browser">
+    <div class="bar">
+      <strong>efferent</strong>
+      <span data-wb-status>kernelEngine · turn 1</span>
+      <div class="wb-tabs" role="tablist" aria-label="Inspector view">
+        <button type="button" role="tab" aria-selected="true" class="active" data-wb-tab="chat">Chat</button>
+        <button type="button" role="tab" aria-selected="false" data-wb-tab="journal">Journal (<span data-wb-records-count>6</span>)</button>
+        <button type="button" role="tab" aria-selected="false" data-wb-tab="files">Files (<span data-wb-files-count>1</span>)</button>
+      </div>
+      <span class="ready" data-wb-cache title="Every turn preserves the exact message prefix for provider prompt caching">● Prefix stable</span>
+    </div>
+
+    <div class="wb-panel" data-wb-panel="chat">
+      <div class="conversation" data-wb-conversation aria-live="polite">
+        <p class="label">YOU</p>
+        <p>How far is 5 km in miles?</p>
+        <div class="tool">✓ loadSkill <span>{"{\"skill\":\"units\"}"} → unlocked convert</span></div>
+        <div class="tool">✓ convert <span>{"{\"value\":5,\"from\":\"km\",\"to\":\"mi\"}"} → 3.106856</span></div>
+        <p class="label agent">AGENT (LIVE IN BROWSER)</p>
+        <p>5 km is 3.1 mi.</p>
+      </div>
+
+      <div class="wb-approval" data-wb-approval hidden>
+        <p data-wb-approval-text></p>
+        <div class="wb-approval-actions">
+          <button type="button" class="approve" data-wb-decide="Approved">Approve once</button>
+          <button type="button" class="approve" data-wb-decide="ApprovedAlways">Always approve</button>
+          <button type="button" class="approve" data-wb-decide="Refused">Refuse</button>
+        </div>
+      </div>
+
+      <div class="wb-views" data-wb-views hidden></div>
+    </div>
+
+    <div class="wb-panel" data-wb-panel="journal" hidden>
+      <ol class="wb-records" data-wb-records></ol>
+    </div>
+
+    <div class="wb-panel" data-wb-panel="files" hidden>
+      <div class="wb-files" data-wb-files></div>
+    </div>
+
+    <div class="wb-chips" aria-label="Try a prompt">
+      {promptChips.map((chip) => (
+        <button type="button" data-wb-chip={chip.prompt}>{chip.label}</button>
+      ))}
+    </div>
+
+    <form class="composer" data-wb-form>
+      <span class="prompt-glyph" aria-hidden="true">›</span>
+      <input
+        type="text"
+        data-wb-input
+        placeholder="Ask the live browser agent (e.g. What is 42 * 19? or Read notes/roadmap.md)…"
+        aria-label="Message the live browser agent"
+        autocomplete="off"
+      />
+      <button type="submit" class="send-btn" data-wb-send>Run</button>
+      <button type="button" class="reset-btn" data-wb-reset title="Reset session and workspace">Reset</button>
+    </form>
+  </div>
+
+  <aside>
+    <p class="eyebrow">LIVE KERNEL · TOGGLE LAYERS &amp; SWAP ENGINE</p>
+    <h2>Same agent.<br />Swappable parts.</h2>
+    <p class="aside-lead">
+      This terminal is running real <code>@xandreed/core</code> + <code>@xandreed/sdk</code> in your browser right now.
+      Toggle a layer or swap the execution engine mid-session:
+    </p>
+
+    <div class="engine-switch" role="group" aria-label="Active AgentEngine implementation">
+      <button type="button" class="selected" data-wb-engine="kernel">
+        <strong>kernelEngine</strong>
+        <span>Effect AI · modelAnswer + callTool</span>
+      </button>
+      <button type="button" data-wb-engine="bridge">
+        <strong>bridgeAgent</strong>
+        <span>Foreign async Promise / JSON-Schema loop</span>
+      </button>
+    </div>
+
+    <div class="graph" aria-label="Composable Effect Layer toggles">
+      <button type="button" class="selected" data-wb-toggle="facts" aria-pressed="true">
+        <span>Wrap · Memory</span>
+        <strong>withFacts</strong>
+      </button>
+      <button type="button" class="selected" data-wb-toggle="pointers" aria-pressed="true">
+        <span>Wrap · Context</span>
+        <strong>pointed</strong>
+      </button>
+      <button type="button" class="selected" data-wb-toggle="meter" aria-pressed="true">
+        <span>Core.on · Event</span>
+        <strong>tokenMeter</strong>
+      </button>
+      <button type="button" class="selected" data-wb-toggle="autoApprove" aria-pressed="true">
+        <span>Wrap · Approval</span>
+        <strong>autoApprove</strong>
+      </button>
+    </div>
+
+    <div class="wb-meter" data-wb-meter>
+      <span>Core.on meter: <strong data-wb-meter-calls>2</strong> tool calls · <strong data-wb-meter-tokens>12</strong> out tok</span>
+    </div>
+
+    <div class="aside-links">
+      <a href={href("/learn/portable-agents")}>Open in full code editor (Lesson 21) →</a>
+      <a href={href("/docs/concepts/philosophy")}>Explore the 4 composition rules →</a>
+    </div>
+  </aside>
+</div>
+
+<script>
+  import { Option } from "effect"
+  import { createHeroWorkbench } from "../../home/hero-workbench"
+  import type { WorkbenchSnapshot, WorkbenchToggles } from "../../home/hero-workbench"
+
+  const root = document.querySelector<HTMLElement>("[data-hero-workbench]")
+  if (root !== null) {
+    const statusEl = root.querySelector<HTMLElement>("[data-wb-status]")!
+    const cacheEl = root.querySelector<HTMLElement>("[data-wb-cache]")!
+    const convEl = root.querySelector<HTMLElement>("[data-wb-conversation]")!
+    const viewsEl = root.querySelector<HTMLElement>("[data-wb-views]")!
+    const approvalBox = root.querySelector<HTMLElement>("[data-wb-approval]")!
+    const approvalText = root.querySelector<HTMLElement>("[data-wb-approval-text]")!
+    const recordsEl = root.querySelector<HTMLElement>("[data-wb-records]")!
+    const recordsCountEl = root.querySelector<HTMLElement>("[data-wb-records-count]")!
+    const filesEl = root.querySelector<HTMLElement>("[data-wb-files]")!
+    const filesCountEl = root.querySelector<HTMLElement>("[data-wb-files-count]")!
+    const meterBox = root.querySelector<HTMLElement>("[data-wb-meter]")!
+    const meterCalls = root.querySelector<HTMLElement>("[data-wb-meter-calls]")!
+    const meterTokens = root.querySelector<HTMLElement>("[data-wb-meter-tokens]")!
+    const form = root.querySelector<HTMLFormElement>("[data-wb-form]")!
+    const input = root.querySelector<HTMLInputElement>("[data-wb-input]")!
+    const sendBtn = root.querySelector<HTMLButtonElement>("[data-wb-send]")!
+    const resetBtn = root.querySelector<HTMLButtonElement>("[data-wb-reset]")!
+
+    let activeTab = "chat"
+
+    const setTab = (tab: string) => {
+      activeTab = tab
+      for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-wb-tab]")) {
+        const on = btn.dataset.wbTab === tab
+        btn.classList.toggle("active", on)
+        btn.setAttribute("aria-selected", String(on))
+      }
+      for (const panel of root.querySelectorAll<HTMLElement>("[data-wb-panel]")) {
+        panel.hidden = panel.dataset.wbPanel !== tab
+      }
+    }
+
+    for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-wb-tab]")) {
+      btn.addEventListener("click", () => setTab(btn.dataset.wbTab ?? "chat"))
+    }
+
+    const esc = (s: string): string =>
+      s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
+
+    const render = (snap: WorkbenchSnapshot) => {
+      const engineName = snap.toggles.engine === "bridge" ? "bridgeAgent (Promise loop)" : "kernelEngine"
+      statusEl.textContent = `${engineName} · turn ${snap.turnCount}${snap.busy ? " · running…" : ""}`
+      cacheEl.textContent = snap.cacheStable
+        ? `● Prefix stable (${snap.cachedMessages} msgs)`
+        : "○ Prefix rebuilt"
+      recordsCountEl.textContent = String(snap.records.length)
+      filesCountEl.textContent = String(snap.files.length)
+
+      // Conversation rows
+      const html: Array<string> = []
+      for (const item of snap.items) {
+        if (item.kind === "user") {
+          html.push(`<p class="label">YOU</p><p>${esc(item.text)}</p>`)
+        } else if (item.kind === "tool") {
+          const mark = item.failed ? "✗" : "✓"
+          const cls = item.failed ? "tool failed" : "tool"
+          html.push(`<div class="${cls}">${mark} ${esc(item.text)} <span>${esc(item.meta ?? "")}</span></div>`)
+        } else if (item.kind === "assistant") {
+          html.push(`<p class="label agent">AGENT (${snap.toggles.engine === "bridge" ? "PROMISE BRIDGE" : "KERNEL ENGINE"})</p><p>${esc(item.text)}</p>`)
+        }
+      }
+      if (snap.busy && snap.streamingText.trim().length > 0) {
+        html.push(`<p class="label agent">AGENT (STREAMING…)</p><p>${esc(snap.streamingText)}</p>`)
+      }
+      if (html.length === 0) {
+        html.push(`<p class="empty-hint">Session reset. Click a prompt chip below or type a message to start turn 1.</p>`)
+      }
+      convEl.innerHTML = html.join("")
+      convEl.scrollTop = convEl.scrollHeight
+
+      // Folded UI views (`showView` -> `viewsOf`)
+      if (snap.views.length === 0) {
+        viewsEl.hidden = true
+        viewsEl.innerHTML = ""
+      } else {
+        viewsEl.hidden = false
+        viewsEl.innerHTML = snap.views.map((shown) => {
+          if (shown.view._tag !== "Table") return ""
+          const head = shown.view.columns.map((c) => `<th>${esc(c)}</th>`).join("")
+          const rows = shown.view.rows.map((r) => `<tr>${r.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")
+          return `<div class="wb-view-card"><div class="wb-view-head"><strong>${esc(shown.view.title)}</strong><span>ui record · kept out of prompt</span></div><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`
+        }).join("")
+      }
+
+      // Interactive approval prompt (when `autoApprove` is toggled off)
+      Option.match(snap.pendingApproval, {
+        onNone: () => {
+          approvalBox.hidden = true
+        },
+        onSome: (req) => {
+          approvalBox.hidden = false
+          approvalText.textContent = `Approval requested (${req.action}): ${req.detail}`
+          if (activeTab !== "chat") setTab("chat")
+        },
+      })
+
+      // Journal records inspector
+      recordsEl.innerHTML = snap.records.map((rec) => {
+        const tags = rec.tags.join(", ")
+        return `<li><code>#${rec.seq}</code> <strong>${esc(rec.name)}</strong> <span>turn ${rec.turn}${tags.length > 0 ? ` · [${esc(tags)}]` : ""}${rec.skippable ? " · skippable" : ""}</span></li>`
+      }).join("")
+
+      // Workspace files inspector
+      filesEl.innerHTML = snap.files.map((f) =>
+        `<div class="wb-file"><strong>${esc(f.path)}</strong><pre>${esc(f.text)}</pre></div>`
+      ).join("")
+
+      // Sidebar engine & layer toggles
+      for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-wb-engine]")) {
+        btn.classList.toggle("selected", btn.dataset.wbEngine === snap.toggles.engine)
+      }
+      for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-wb-toggle]")) {
+        const key = btn.dataset.wbToggle as keyof Omit<WorkbenchToggles, "engine">
+        const on = Boolean(snap.toggles[key])
+        btn.classList.toggle("selected", on)
+        btn.setAttribute("aria-pressed", String(on))
+      }
+
+      meterBox.style.opacity = snap.toggles.meter ? "1" : "0.45"
+      meterCalls.textContent = String(snap.meteredCalls)
+      meterTokens.textContent = String(snap.meteredTokens)
+      sendBtn.disabled = snap.busy
+    }
+
+    createHeroWorkbench({ stepDelayMs: 14 }).then(async (wb) => {
+      wb.subscribe(render)
+      render(await wb.snapshot())
+
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault()
+        const text = input.value.trim()
+        if (text.length === 0) return
+        input.value = ""
+        if (activeTab !== "chat") setTab("chat")
+        void wb.send(text)
+      })
+
+      for (const chip of root.querySelectorAll<HTMLButtonElement>("[data-wb-chip]")) {
+        chip.addEventListener("click", () => {
+          const prompt = chip.dataset.wbChip ?? ""
+          if (prompt.length === 0) return
+          if (activeTab !== "chat") setTab("chat")
+          void wb.send(prompt)
+        })
+      }
+
+      resetBtn.addEventListener("click", () => {
+        void wb.reset()
+      })
+
+      for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-wb-engine]")) {
+        btn.addEventListener("click", () => {
+          const mode = btn.dataset.wbEngine === "bridge" ? "bridge" : "kernel"
+          void wb.setToggles({ engine: mode })
+        })
+      }
+
+      for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-wb-toggle]")) {
+        btn.addEventListener("click", async () => {
+          const key = btn.dataset.wbToggle as keyof Omit<WorkbenchToggles, "engine">
+          const snap = await wb.snapshot()
+          void wb.setToggles({ [key]: !snap.toggles[key] })
+        })
+      }
+
+      for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-wb-decide]")) {
+        btn.addEventListener("click", () => {
+          const tag = btn.dataset.wbDecide
+          if (tag === "Approved" || tag === "ApprovedAlways" || tag === "Refused") {
+            void wb.decideApproval({ _tag: tag })
+          }
+        })
+      }
+    })
+  }
+</script>
+
+<style>
+  .workbench {
+    display: grid;
+    grid-template-columns: 1.75fr 1fr;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  .terminal {
+    background: var(--bg-soft);
+    padding: 1.15rem 1.35rem;
+    font: 0.81rem var(--font-mono);
+    display: flex;
+    flex-direction: column;
+    min-height: 470px;
+  }
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+    padding-bottom: 0.85rem;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-faint);
+    font-size: 0.7rem;
+  }
+  .bar strong {
+    color: var(--accent-2);
+    font-size: 0.92rem;
+  }
+  .wb-tabs {
+    display: inline-flex;
+    gap: 0.3rem;
+    margin-left: 0.35rem;
+  }
+  .wb-tabs button {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    font: 0.68rem var(--font-mono);
+    padding: 0.22rem 0.52rem;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .wb-tabs button.active {
+    border-color: var(--accent-2);
+    color: var(--accent-2);
+    background: var(--surface);
+  }
+  .ready {
+    margin-left: auto;
+    color: var(--accent-2);
+  }
+  .wb-panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 290px;
+  }
+  .wb-panel[hidden] {
+    display: none;
+  }
+  .conversation {
+    padding: 1rem 0;
+    line-height: 1.62;
+    max-height: 300px;
+    overflow-y: auto;
+    flex: 1;
+  }
+  .conversation :global(p) {
+    margin: 0.38rem 0;
+  }
+  .conversation :global(.label) {
+    font-size: 0.59rem;
+    letter-spacing: 0.14em;
+    color: var(--text-faint);
+    margin-top: 0.95rem;
+  }
+  .conversation :global(.label:first-child) {
+    margin-top: 0;
+  }
+  .conversation :global(.agent) {
+    color: var(--accent-2);
+  }
+  .conversation :global(.empty-hint) {
+    color: var(--text-faint);
+    font-size: 0.76rem;
+  }
+  .conversation :global(.tool) {
+    padding: 0.34rem 0.6rem;
+    border-left: 2px solid var(--accent-2);
+    margin: 0.5rem 0;
+    color: var(--accent-2);
+    background: var(--surface);
+    font-size: 0.74rem;
+    overflow-x: auto;
+  }
+  .conversation :global(.tool.failed) {
+    border-left-color: #e06c75;
+    color: #e06c75;
+  }
+  .conversation :global(.tool span) {
+    color: var(--text-dim);
+    padding-left: 0.55rem;
+  }
+  .wb-approval {
+    margin: 0.4rem 0 0.6rem;
+    padding: 0.65rem 0.8rem;
+    border: 1px solid var(--accent-2);
+    border-radius: 6px;
+    background: var(--surface);
+  }
+  .wb-approval p {
+    margin: 0 0 0.5rem;
+    font-size: 0.75rem;
+    color: var(--text);
+  }
+  .wb-approval-actions {
+    display: flex;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+  .wb-approval-actions button {
+    font: 0.7rem var(--font-mono);
+    padding: 0.28rem 0.6rem;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .wb-approval-actions button.approve {
+    border-color: var(--accent-2);
+    color: var(--accent-2);
+  }
+  .wb-views {
+    margin-bottom: 0.6rem;
+  }
+  .wb-views :global(.wb-view-card) {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    padding: 0.55rem 0.75rem;
+    margin-top: 0.4rem;
+  }
+  .wb-views :global(.wb-view-head) {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.72rem;
+    margin-bottom: 0.35rem;
+  }
+  .wb-views :global(.wb-view-head span) {
+    color: var(--text-faint);
+    font-size: 0.66rem;
+  }
+  .wb-views :global(table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.72rem;
+  }
+  .wb-views :global(th),
+  .wb-views :global(td) {
+    text-align: left;
+    padding: 0.18rem 0.4rem;
+    border-top: 1px solid var(--border);
+  }
+  .wb-records {
+    list-style: none;
+    padding: 0.85rem 0;
+    margin: 0;
+    max-height: 310px;
+    overflow-y: auto;
+    font-size: 0.73rem;
+  }
+  .wb-records :global(li) {
+    padding: 0.32rem 0;
+    border-bottom: 1px solid var(--hairline, var(--border));
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: baseline;
+  }
+  .wb-records :global(code) {
+    color: var(--accent-2);
+  }
+  .wb-records :global(span) {
+    color: var(--text-faint);
+    font-size: 0.68rem;
+  }
+  .wb-files {
+    padding: 0.85rem 0;
+    max-height: 310px;
+    overflow-y: auto;
+    display: grid;
+    gap: 0.65rem;
+  }
+  .wb-files :global(.wb-file) {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.55rem 0.75rem;
+    background: var(--surface);
+  }
+  .wb-files :global(strong) {
+    color: var(--accent-2);
+    font-size: 0.74rem;
+  }
+  .wb-files :global(pre) {
+    margin: 0.35rem 0 0;
+    white-space: pre-wrap;
+    font-size: 0.72rem;
+    color: var(--text-dim);
+  }
+  .wb-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding: 0.55rem 0;
+    border-top: 1px solid var(--border);
+  }
+  .wb-chips button {
+    font: 0.69rem var(--font-mono);
+    padding: 0.26rem 0.55rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text-dim);
+    cursor: pointer;
+    transition: border-color 0.12s, color 0.12s;
+  }
+  .wb-chips button:hover {
+    border-color: var(--accent-2);
+    color: var(--accent-2);
+  }
+  .composer {
+    border-top: 1px solid var(--border);
+    padding-top: 0.75rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .prompt-glyph {
+    color: var(--accent-2);
+    font-weight: 700;
+  }
+  .composer input {
+    flex: 1;
+    background: transparent;
+    border: 0;
+    color: var(--text);
+    font: 0.78rem var(--font-mono);
+    outline: none;
+    min-width: 0;
+  }
+  .composer input::placeholder {
+    color: var(--text-faint);
+  }
+  .send-btn,
+  .reset-btn {
+    font: 0.71rem var(--font-mono);
+    padding: 0.32rem 0.68rem;
+    border-radius: 4px;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-dim);
+  }
+  .send-btn {
+    border-color: var(--accent-2);
+    color: var(--accent-2);
+    font-weight: 600;
+  }
+  .send-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  aside {
+    padding: 1.55rem;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+  .eyebrow {
+    font: 0.68rem var(--font-mono);
+    letter-spacing: 0.13em;
+    color: var(--accent-2);
+    margin: 0;
+  }
+  aside h2 {
+    font-size: 1.55rem;
+    line-height: 1.16;
+    margin: 0;
+  }
+  .aside-lead {
+    font-size: 0.8rem;
+    color: var(--text-dim);
+    line-height: 1.6;
+    margin: 0;
+  }
+  .engine-switch {
+    display: grid;
+    gap: 0.45rem;
+  }
+  .engine-switch button {
+    text-align: left;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-soft);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+  .engine-switch button strong {
+    font: 600 0.76rem var(--font-mono);
+    color: var(--text);
+  }
+  .engine-switch button span {
+    font: 0.67rem var(--font-mono);
+    color: var(--text-faint);
+  }
+  .engine-switch button.selected {
+    border-color: var(--accent-2);
+  }
+  .engine-switch button.selected strong {
+    color: var(--accent-2);
+  }
+  .graph {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.45rem;
+  }
+  .graph button {
+    text-align: left;
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    padding: 0.48rem 0.6rem;
+    border-radius: 5px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 0.14rem;
+  }
+  .graph button span {
+    font: 0.62rem var(--font-mono);
+    color: var(--text-faint);
+  }
+  .graph button strong {
+    font: 600 0.74rem var(--font-mono);
+    color: var(--text-dim);
+  }
+  .graph button.selected {
+    border-color: var(--accent-2);
+  }
+  .graph button.selected strong {
+    color: var(--accent-2);
+  }
+  .wb-meter {
+    font: 0.7rem var(--font-mono);
+    color: var(--text-dim);
+    padding: 0.45rem 0.65rem;
+    border: 1px dashed var(--border);
+    border-radius: 5px;
+  }
+  .wb-meter strong {
+    color: var(--accent-2);
+  }
+  .aside-links {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+  .aside-links a {
+    font-size: 0.78rem;
+    color: var(--accent-2);
+  }
+  @media (max-width: 860px) {
+    .workbench {
+      grid-template-columns: 1fr;
+    }
+    aside {
+      border-left: 0;
+      border-top: 1px solid var(--border);
+    }
+    .terminal {
+      padding: 1rem;
+    }
+  }
+</style>

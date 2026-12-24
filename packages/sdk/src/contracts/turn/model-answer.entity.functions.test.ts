@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Exit, Layer, Option, Ref, Schema, Stream } from "effect"
 import type { Scope } from "effect"
-import { Response } from "effect/ai"
-import { Core, kernel, liveEvent, Sessions, userMessage } from "@xandreed/core"
+import { AiError, Response } from "effect/ai"
+import { Core, kernel, liveEvent, ModelSpendExceeded, Sessions, userMessage } from "@xandreed/core"
 import type { OpenSession } from "@xandreed/core"
-import { inProcessJournal, sessions } from "../../index.js"
+import { AgentEngineError, EmbedFailed, inProcessJournal, isSpendRefusal, REFUSAL_KEY, sessions, spendRefusalOf } from "../../index.js"
 import { CurrentTurn } from "./current-turn.port.js"
 import { modelAnswer } from "./model-answer.entity.functions.js"
 
@@ -149,5 +149,56 @@ describe("modelAnswer", () => {
     }))
     expect(Exit.isFailure(result) && Cause.hasDies(result.cause)).toBe(true)
     expect(stored).toEqual([])
+  })
+
+  test("streams reasoning deltas to onReasoning and announces tool-params-start to onToolStart before deltas arrive", async () => {
+    const events: Array<string> = []
+    const parts: ReadonlyArray<Response.AnyPart> = [
+      Response.makePart("reasoning-delta", { id: "r1", delta: "First I check " }),
+      Response.makePart("reasoning-delta", { id: "r1", delta: "" }),
+      Response.makePart("reasoning-delta", { id: "r1", delta: "the inputs." }),
+      Response.makePart("tool-params-start", { id: "c1", name: "add", providerExecuted: false }),
+      Response.makePart("tool-params-delta", { id: "c1", delta: "{\"a\":1}" }),
+      asks("c1", "add", { a: 1 }),
+      finish,
+    ]
+    await inTurn((session) => modelAnswer(Stream.fromIterable(parts), session, {
+      onReasoning: (delta) => Effect.sync(() => { events.push(`think:${delta}`) }),
+      onToolStart: ({ id, name }) => Effect.sync(() => { events.push(`start:${id}:${name}`) }),
+      onToolParams: ({ id, name, delta }) => Effect.sync(() => { events.push(`delta:${id}:${name}:${delta}`) }),
+    }))
+    expect(events).toEqual([
+      "think:First I check ",
+      "think:the inputs.",
+      "start:c1:add",
+      "delta:c1:add:{\"a\":1}",
+    ])
+  })
+
+  test("spendRefusalOf and isSpendRefusal recognize AiError metadata, EmbedFailed causes, and AgentEngineError causes from @xandreed/sdk", () => {
+    const exceeded = new ModelSpendExceeded({
+      reason: "total",
+      cap: 1,
+      committed: 0.8,
+      requested: 0.5,
+      message: "budget reached",
+    })
+    const aiErr = AiError.make({
+      module: "test",
+      method: "streamText",
+      reason: new AiError.InvalidRequestError({
+        description: exceeded.message,
+        metadata: { [REFUSAL_KEY]: { _tag: exceeded._tag, reason: exceeded.reason, cap: exceeded.cap, committed: exceeded.committed, requested: exceeded.requested, message: exceeded.message } },
+      }),
+    })
+    const embedErr = new EmbedFailed({ message: "embed refused", cause: exceeded })
+    const engineErr = new AgentEngineError({ reason: "ModelFailed", message: exceeded.message, cause: exceeded })
+    expect(isSpendRefusal(aiErr)).toBe(true)
+    expect(isSpendRefusal(embedErr)).toBe(true)
+    expect(isSpendRefusal(engineErr)).toBe(true)
+    expect(isSpendRefusal(exceeded)).toBe(false)
+    expect(isSpendRefusal(new Error("network"))).toBe(false)
+    expect(Option.map(spendRefusalOf(aiErr), (r) => r.cap)).toEqual(Option.some(1))
+    expect(Option.map(spendRefusalOf(engineErr), (r) => r.cap)).toEqual(Option.some(1))
   })
 })

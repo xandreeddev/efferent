@@ -1,0 +1,88 @@
+---
+title: Portable agents
+description: "Keep what an agent has (defineAgent) apart from the configured loop module that runs its turns (kernelEngine({ system, promptParts, maxSteps, stepCapNote })). Auto-load partial prompts from history and request, pull deeper prompt parts mid-turn via loadPromptPart, and swap the loop to an async Promise bridge held to agentEngineConformance."
+minutes: 25
+---
+
+import Step from '../../components/learn/Step.astro'
+import Kit from '../../components/learn/portable-agents/Kit.astro'
+import Controls from '../../components/learn/portable-agents/Controls.astro'
+import Experiments from '../../components/learn/portable-agents/Experiments.astro'
+
+<Step n={1} id="build" title="What you will build" focus="code" file="engine">
+
+Up to now, every lesson wrote its own turn loop in **agent.ts** over `modelAnswer` and `callTool`. Writing the loop yourself keeps every step visible, and nothing stands between your code and the journal.
+
+Once an agent has tools that draw views through `CurrentTurn` ([lesson 6](/learn/render/)), skills that unlock new tools mid-turn ([lesson 10](/learn/skills/)), and modular prompt instructions, treating **the loop itself as a configured module** lets you keep capability definitions completely free of prompts and loop knobs — and swap or benchmark engines ([lesson 13](/learn/evals/)) without rewriting a single tool, skill, view or layer:
+
+1. **definition.ts** — **only what the agent has**: `defineAgent({ name: "assistant", skills: skillSet })`. Five lines of pure capability data, with **zero prompt text** and **zero step limits**, while TypeScript still checks every tool's Effect services (`OwnTools` and `ToolNeeds`).
+2. **engine.ts** — **the configured loop module**: `kernelEngine({ system, promptParts, maxSteps, stepCapNote })`. Holds the fixed, cache-stable base `system` prompt, progressive `promptParts` (auto-matched from `(history, request)` at the prompt tail, plus on-demand `loadPromptPart` mid-turn), and step bounds.
+3. **skills.ts, tools.ts and memory.ts** — lesson 6's `calculator` and `show` table tool (`CurrentTurn`) plus lesson 10's `units` and `haiku` skills, untouched.
+
+</Step>
+
+<Step n={2} id="run" title="Progressive prompts, skills, tools and views" focus="chat">
+
+This lesson runs on **Echo** with no download, or on any local or hosted model in the Model picker.
+
+Try each part of the harness through the loop module:
+
+1. Press **What is 144 / 12?** — open **Context** after Echo answers *The tool answered: calculator says 12.* Because the request matched `math-steps`, the loop kept the `system` prefix unchanged and auto-loaded `## math-steps` as a tail `[Host note: …]`, while keeping `table-layout` unloaded as a one-line summary.
+2. Press **Load prompt part table-layout.** — the model calls `loadPromptPart({ part: "table-layout" })` on demand (`SentWhole`), storing `table-layout`'s instructions in the conversation for later steps without touching the cached `system` prefix.
+3. Press **Show a table of squares to 4.** and **How far is 5 km in miles?** — `show` appends a `ui`-tagged **Squares to 4** `Table` view via `CurrentTurn`, and `loadSkill` unlocks `convert` mid-turn to answer *5 km is 3.1 mi.*
+
+Open **definition.ts** and **agent.ts** in the Code pane: neither holds a prompt string or a loop counter. `agent.ts` simply calls `engine.run(assistant, { message, session, … })`.
+
+</Step>
+
+<Step n={3} id="kit" title="The eight-check loop kit" focus="code" file="engine">
+
+Because `AgentEngine` is a port (`Context.Service`), any loop module that implements it must keep eight promises so base prompts, progressive `promptParts`, tools, views, skills and multi-turn memory behave identically everywhere. `agentEngineConformance` checks all eight:
+
+- `direct-answer` — sends the loop module's fixed `system` prompt, streams text through `onText`, and reports `completed`.
+- `tool-loop` — executes multi-step tool calls and runs `input.around` around every known call.
+- `tool-failure-recovers` — records unknown tools and tool failures as failed results so the model recovers on the next step.
+- `current-turn` — supplies `CurrentTurn` to tools (`showView`) and folds `views` in `AgentRunResult`.
+- `progressive-skills` — offers only base tools and `loadSkill` until a skill is loaded, then unlocks that skill's tools.
+- `progressive-prompts` — auto-loads partial prompts matching `(history, request)` at the tail without mutating `system`, and loads extra parts mid-turn via `loadPromptPart`.
+- `step-cap` — stops at the loop module's `maxSteps` (`outcome: "step-cap"`) and sends `stepCapNote` with tools turned off (`toolChoice: "none"`).
+- `multi-turn` — continues an existing conversation when `input.session` is given.
+
+Press **Run the kit** to run all eight checks against **engine.ts**:
+
+<Kit />
+
+`kernelEngine(options)` passes every check.
+
+</Step>
+
+<Step n={4} id="bridge" title="Bridging to a Promise loop" focus="code" file="engine">
+
+How does a second loop module — written in plain `async` / `await` JavaScript with JSON Schema tool descriptors, using neither `modelAnswer` nor `callTool` — run tools declaring `dependencies: [CurrentTurn]`, unlock progressive `skills`, and serve hybrid `promptParts`?
+
+`@xandreed/sdk` provides two helpers for alternative loop modules:
+
+- `bridgeAgent(agent, { ...loopOptions, session?, initial?, around? })` — captures the Effect services your tools need, composes the cache-stable `systemPrompt` and per-step `promptTailNote`, opens a `RunningTurn`, and exposes active tools (including `loadSkill` and `loadPromptPart`) with JSON Schema parameters (`Tool.getJsonSchema`) whose `execute` runs `runTool`.
+- `promiseToolsOf(bridged)` — wraps `bridged` in `async` functions (`tools()`, `tailNote()`, `appendUser()`, `appendAssistant()`, `finish()`) so any `async` loop can re-read `await foreign.tools()` and `await foreign.tailNote()` at each step and return the exact same `AgentRunResult`.
+
+</Step>
+
+<Step n={5} id="experiments" title="Swap the loop module and break invariants" focus="code" file="engine">
+
+Adjust `maxSteps` or `system` on `loopOptions` in **engine.ts** directly with the controls:
+
+<Controls />
+
+Then run the three experiments below (press **Reset** in the Code pane before trying the next):
+
+<Experiments />
+
+When you run the first experiment (**Replace kernelEngine with an async loop over bridgeAgent**):
+
+1. Press **Clear context**, then press **How far is 5 km in miles?**, **Load prompt part table-layout.**, and **Show a table of squares to 4.** Progressive `units`, progressive `promptParts`, and the **Squares to 4** table view all work identically, while **definition.ts**, **skills.ts** and **tools.ts** did not change by a single character.
+2. Open the **Context** tab on that turn: the step badges show `session.append(assistantMessage(…))` and `toolkit.handle(call.name, call.params)` instead of `modelAnswer` and `callTool`, while the Journal, Memory and Prompt columns match.
+3. Press **Run the kit**: the async Promise-loop module passes all eight `agentEngineConformance` checks too.
+
+**Next:** see how to compare two configured loop modules as candidates in `@xandreed/evals` in [ADR 0053](/docs/decisions/) and [The guide](/docs/guide/#portable-agent-definitions-and-swappable-engines), or explore the multi-process server blueprint in [Production multi-tenant host](/docs/concepts/production-host/).
+
+</Step>

@@ -1,0 +1,2316 @@
+---
+import { Code } from "astro:components"
+import BaseLayout from "../../layouts/BaseLayout.astro"
+import { href, GITHUB } from "../../lib/nav"
+
+const tierOverviewCode = `// TIER 1 · AUTHORING SURFACE (100% pure function* Freer Algebra — zero throw, zero async, zero lock-in!)
+const studioAgent = agent("studio-canvas")
+  .init({ tools: [inspectLayer, patchCanvasNode], skills: [shaderSkill], prompts: studioPrompts })
+  .on("ToolFinished", ({ toolName, durationMs }) => recordMetric(toolName, durationMs)) // Co-algebraic sink
+  .aroundTool("patchCanvasNode", withUndoCheckpoint)                                    // Value-based Kleisli middleware
+  .loop(parallelReadsSequentialWrites({ readConcurrency: 4, maxSteps: 8 }))             // Or custom *loop(step)!
+
+// TIER 2 · EFFECT 4.0.7 MIDDLE RUNTIME (Natural transformation η : StepOp | PortOp ~> Effect)
+// Owns fibers, Scope, AbortSignal, .on() pubsub, .around*() chains, ModelSpend holds & OTLP spans:
+const turnEffect = interpretAgent(studioAgent, { message: "Align hero cards to 8px grid", attachments })
+
+// TIER 3 · PLUGGABLE UNDER-THE-HOOD BACKEND ADAPTERS (Swap Layer<StepBackend>, NOT Tier 1 or Tier 2!)
+const onNativeKernel  = turnEffect.pipe(Effect.provide(NativePostgresKernelBackendLive))
+const onDurableReplay = turnEffect.pipe(Effect.provide(CheckpointedWorkflowBackendLive))
+const onLangGraph     = turnEffect.pipe(Effect.provide(LangGraphForeignBackendLive))
+const onTimeTravelSim = turnEffect.pipe(Effect.provide(ZeroIoSimulatorBackendLive))`
+
+interface EncodingExploration {
+  readonly id: string
+  readonly tab: string
+  readonly badge: string
+  readonly verdict: string
+  readonly title: string
+  readonly summary: string
+  readonly fileName: string
+  readonly code: string
+  readonly pros: ReadonlyArray<string>
+  readonly tradeoffs: ReadonlyArray<string>
+}
+
+const encodingExplorations: ReadonlyArray<EncodingExploration> = [
+  {
+    id: "enc-c",
+    tab: "Exploration C · Staged Hybrid (Recommended)",
+    badge: "WINNER · CLOSED TOPOLOGIES + FREE GENERATOR ESCAPE HATCH",
+    verdict: "Best of both worlds",
+    title: "1-line static topologies for 90% of agents + full generator freedom over the same StepOp IR",
+    summary:
+      "Pairs a 100% static capability/prompt/interceptor header with a closed TopologyAst (reactLoop, parallelReadSequentialWriteLoop, planVerifyLoop, stateGraphLoop) that compiles 1-to-1 to statecharts/LangGraph AND lowers homomorphically into the exact same StepPacket generator stream as customLoop(function* (step) { ... }).",
+    fileName: "exploration-c-staged-hybrid.ts",
+    code: `// 90% CASE: 1-line declarative topology — 100% static statechart + LangGraph compilable!
+export const standardCoder = agent("workspace-coder")
+  .init({ tools: [readFile, editFile], skills: [shellSkill], prompts: coderPrompts })
+  .aroundTool(["editFile"], requireCleanDiffGuard)
+  .loop(reactLoop({ maxSteps: 6, drainSteers: true, stepCapNote: "Summarize progress." }))
+
+// 10% CASE: Dependent custom loop yielding the EXACT SAME StepOp algebra (zero Effect imports!):
+export const customStudio = agent("canvas-director")
+  .init({ tools: [inspectLayer, samplePalette, patchNode], prompts: studioPrompts })
+  .aroundTool(["patchNode"], saveUndoCheckpoint)
+  .loop(customLoop({ maxSteps: 8, maxSubturns: 0 }, function* (step) {
+    for (let i = 1; i <= 8; i += 1) {
+      const prompt = yield* step.assemblePrompt()
+      const reply  = yield* step.infer(prompt)
+      if (reply.calls.length === 0) return yield* step.finish("completed", reply.text)
+
+      // Custom dependent scheduling over the pure Free StepOp instruction set:
+      const [reads, writes] = partitionCalls(reply.calls)
+      if (reads.length > 0)  yield* step.executeTools(reads,  { concurrency: 4 })
+      if (writes.length > 0) {
+        yield* step.executeTools(writes, { concurrency: 1 })
+        yield* step.emitView({ kind: "view", id: ViewId.make("diff"), view: buildDiffCard() })
+      }
+      yield* step.drainSteers()
+    }
+    const cap = yield* step.infer(yield* step.assemblePrompt({ extraTailNote: "Wrap up." }), { toolChoice: "none" })
+    return yield* step.finish("step-cap", cap.text)
+  }))`,
+    pros: [
+      "Zero runtime imports required at the authoring surface (pure objects + ES2015 function*).",
+      "Closed topologies expose 100% of nodes & edges statically for SVG statecharts, cost bounds, and LangGraph compilation.",
+      "Single Effect 4.0.7 middle-runtime interpreter (foldStepProgram) drives both stock topologies and customLoop!",
+    ],
+    tradeoffs: [
+      "CustomLoop branches depend on runtime model outputs, so inspectAgent uses the declared maxSteps / maxSubturns envelope for custom loops.",
+    ],
+  },
+  {
+    id: "enc-a",
+    tab: "Exploration A · Pure Generator Freer Monad",
+    badge: "COYONEDA PACKET CONTINUATION · ZERO CASTS",
+    verdict: "Maximum imperative ergonomics",
+    title: "Pure TypeScript function* (step) yielding Coyoneda StepPackets via Symbol.iterator",
+    summary:
+      "Solves TypeScript's classic generator TNext collapse by pairing each yielded StepOp with a typed single-assignment continuation slot inside [Symbol.iterator](). TypeScript infers exact per-yield return types and tracks used opcodes in the generator's TYield union with zero as-any casts.",
+    fileName: "exploration-a-generator-freer.ts",
+    code: `/** Coyoneda packet: matching _tag === K narrows BOTH payload and resolve with zero casts! */
+export type StepPacket<Tools extends Record<string, Tool.Any>, K extends keyof StepSig<Tools>> = {
+  readonly _tag: K
+  readonly payload: StepSig<Tools>[K]["in"]
+  readonly resolve: (value: StepSig<Tools>[K]["out"]) => void
+}
+
+export const liftStepOp = <Tools extends Record<string, Tool.Any>, K extends keyof StepSig<Tools>>(
+  tag: K,
+  payload: StepSig<Tools>[K]["in"],
+): StepYieldable<StepPacket<Tools, K>, StepSig<Tools>[K]["out"]> => ({
+  *[Symbol.iterator]() {
+    let box: { readonly value: StepSig<Tools>[K]["out"] } | undefined
+    while (box === undefined) {
+      yield { _tag: tag, payload, resolve: (value) => { box = { value } } }
+    }
+    return box.value // Control-flow narrowed: exact TReturn per yield*, zero casts, zero !
+  },
+})
+
+// TypeScript automatically infers UsedOps = "AssemblePrompt" | "Infer" | "ExecuteTools" | "Finish"
+// statically proving this agent NEVER spawns subturns or mutates views!
+export function* minimalLoop(step: StepDsl<MyTools>) {
+  const prompt = yield* step.assemblePrompt()          // -> PromptTicket<MyTools>
+  const reply  = yield* step.infer(prompt)             // -> StepInferReply<MyTools>
+  if (reply.calls.length > 0) {
+    const res = yield* step.executeTools(reply.calls)  // -> ReadonlyArray<StepToolOutcome<MyTools>>
+    void res
+  }
+  return yield* step.finish("completed", reply.text)   // -> TurnExit
+}`,
+    pros: [
+      "Natural local variables, loops, and narrowing in TypeScript with zero Effect.gen or monadic pipe ceremony.",
+      "Deterministic prefix replay: re-running the generator from step 0 with cached StepOut values takes < 0.05ms.",
+      "Row-polymorphic UsedOps union inferred automatically by tsc.",
+    ],
+    tradeoffs: [
+      "Rice's Theorem / Monadic Bind Barrier: cannot extract a full state-transition graph past the first yield* without running or bounding.",
+      "Simple 90% agents would still have to write a 15-line while-loop unless paired with stock topologies (Exploration C).",
+    ],
+  },
+  {
+    id: "enc-b",
+    tab: "Exploration B · Finite State-Machine AST",
+    badge: "SELECTIVE APPLICATIVE · 100% STATIC GRAPH",
+    verdict: "Maximum static compilability",
+    title: "Reified finite Mealy machine (Q states × GuardAst edges × Schema-encoded Mem)",
+    summary:
+      "Eliminates JS closures across steps by representing the turn loop as a pure finite-state record states: Record<Q, GraphNode<Q, Mem, Tools>>. Every transition and guard predicate is pure data, enabling O(1) cursor snapshots and 1-to-1 compilation to LangGraph StateGraph.",
+    fileName: "exploration-b-state-graph.ts",
+    code: `export const verifyGraph: AgentStateGraph<
+  "infer" | "run_tools" | "steer" | "done" | "cap",
+  { retries: number },
+  { retries: number },
+  CoderTools
+> = {
+  name: "finite-state-coder",
+  tools: coderToolkit,
+  memorySchema: Schema.Struct({ retries: Schema.Int }),
+  initialMemory: { retries: 0 },
+  initialState: "infer",
+  maxTransitions: 16,
+  states: {
+    infer: {
+      _tag: "InferStepNode",
+      toolChoice: "auto",
+      transitions: [
+        { when: { _tag: "NoToolCalls" }, to: "done" },
+        { when: { _tag: "StepAtLeast", bound: 6 }, to: "cap" },
+        { when: { _tag: "HasToolCalls" }, to: "run_tools" },
+      ],
+      fallbackTo: "done",
+    },
+    run_tools: { _tag: "ExecuteToolsNode", select: { _tag: "AllCalls" }, concurrency: 1, to: "steer" },
+    steer:     { _tag: "DrainSteersNode", to: "infer" },
+    done:      { _tag: "TerminalNode", outcome: "completed", textSource: "last-reply" },
+    cap:       { _tag: "TerminalNode", outcome: "step-cap",  textSource: "last-reply" },
+  },
+}`,
+    pros: [
+      "100% of states and GuardAst edges are inspectable JSON/data prior to execution (dead-end checking + direct LangGraph compilation).",
+      "O(1) crash-recovery cursor: serialize (currentStateId, encode(mem)) without replaying earlier steps.",
+    ],
+    tradeoffs: [
+      "High defunctionalization tax on complex agents (like efferent-review): every local counter or per-call token accumulator must be hoisted into Mem.",
+      "Expressing dynamic per-tool filtering/short-circuiting forces an awkward 'Lisp-in-JSON' expression AST.",
+    ],
+  },
+]
+
+const stepSigCode = `/** Minimal Complete 10-Opcode Free Step Signature Σ = StepSig<Tools> (Zero runtime leakage) */
+export interface StepSig<Tools extends Record<string, Tool.Any>> {
+  // 1. Fold offered(journal) tools, Memory.context, auto-matched (history, req) promptParts & transient tail notes
+  readonly AssemblePrompt: { readonly in: { readonly extraTailNote?: string }; readonly out: PromptTicket<Tools> }
+
+  // 2. Stream one LLM step; onRefusal: "return" lets loops catch SpendExceeded and run a courtesy closing reserve!
+  readonly Infer: {
+    readonly in: { readonly prompt: PromptTicket<Tools>; readonly toolChoice?: "auto" | "none"; readonly onRefusal?: "fail-turn" | "return" }
+    readonly out: InferOutcome<Tools>
+  }
+
+  // 3. Execute calls under CurrentTurn + aroundTool; concurrent runs commit to journal in exact calls[] order!
+  readonly ExecuteTools: {
+    readonly in: { readonly calls: ReadonlyArray<ModelToolCall>; readonly concurrency?: number }
+    readonly out: ReadonlyArray<StepToolOutcome<Tools>>
+  }
+
+  // 4. Atomically claim mid-turn user steers ONLY when steerable(journal) holds (all prior calls paired)
+  readonly DrainSteers: { readonly in: {}; readonly out: ReadonlyArray<DrainedSteer> }
+
+  // 5. Append ui-tagged view record (invisible to Memory/LLM, folded via viewsOf) or live progress event
+  readonly EmitView: { readonly in: ViewPacket; readonly out: void }
+
+  // 6. Activate a modular PromptPart mid-turn (at transient turn-tail or SentWhole in journal)
+  readonly LoadPromptPart: { readonly in: { readonly part: PromptPartId; readonly persistence: "turn-tail" | "journal" }; readonly out: void }
+
+  // 7. Spawn isolated child or forked-branch sub-agent under scoped ModelSpend cap (non-aborting SpawnOutcome!)
+  readonly Subturn: { readonly in: SubturnRequest; readonly out: SpawnOutcome }
+
+  // 8. Deterministic read of step counters, store clock, unlocked skills, grants & remaining USD budget
+  readonly ReadState: { readonly in: {}; readonly out: TurnStateSnapshot }
+
+  // 9. Append a domain StoredDraft, framed [Host note], or live trace event
+  readonly RecordNote: { readonly in: NotePacket; readonly out: void }
+
+  // 10. Conclude the turn loop with final outcome ("completed" | "step-cap") and reply text
+  readonly Finish: { readonly in: { readonly outcome: AgentOutcome; readonly text: string }; readonly out: TurnExit }
+}`
+
+const toolsAndHooksBadCode = `// ANTI-PATTERN: Typical Framework "Lifecycle Hook Soup" (Violates ADR 0001)
+const fragileAgent = createFrameworkAgent({
+  tools: [writeFileTool, runCheckTool], // Untyped array: compiler loses Files | Shell | Approval requirements!
+  hooks: [
+    {
+      priority: 10, // Magic priority numbers because multiple hooks mutate shared ctx!
+      async onBeforeTool(ctx) {
+        sseClient.send({ tool: ctx.name, args: ctx.args }) // Fires BEFORE priority-100 approval & leaks secrets!
+        if (sseClient.closed) throw new Error("SSE closed") // Passive UI disconnect crashes the agent's turn!
+      },
+    },
+    {
+      priority: 100,
+      async onAfterModel(ctx) {
+        // Mutating systemPrompt mid-session invalidates 100% of Anthropic/OpenAI KV cache on every step!
+        ctx.systemPrompt += \`\\nStep latency: \${Date.now() - ctx.startedAt}ms\`
+      },
+    },
+  ],
+})`
+
+const toolsAndHooksGoodCode = `// EFFERENT: Unified function* Freer DSL — Errors as Values, Zero throw, Zero try/catch, Zero async!
+// 1. Port-lifted tool: yields port opcodes (lifts Files | Shell into Effect's R) & returns failures as values
+const runCheck = defineTool("runCheck", {
+  description: "Write a patch and run verification tests.",
+  parameters: Schema.Struct({ path: Schema.String, content: Schema.String }),
+  success: Schema.Struct({ exitCode: Schema.Number, summary: Schema.String }),
+  failure: Schema.String,
+  execute: function* ({ path, content }, ctx) {
+    const safePath = yield* ctx.fromResult(workspacePath(path)) // Failure short-circuits as value, never thrown!
+    yield* ctx.port(Files, (f) => f.write(safePath, content))
+    const ran = yield* ctx.port(Shell, (s) => s.run({ command: \`bun test \${safePath}\` }))
+    yield* ctx.emitView(ViewId.make("status"), { _tag: "Card", title: safePath, body: ran.stdout })
+    return {
+      exitCode: ran.ended._tag === "Exited" ? ran.ended.code : 1,
+      summary: clipTo(ran.stdout, 400),
+    }
+  },
+})
+
+export const fixerSpec = agent("pr-fixer")
+  .init({ tools: [runCheck], prompts: { system: "Fix bugs surgically.", parts: fixerPlaybooks } })
+
+  // CO-ALGEBRAIC OBSERVERS (.on): Return void, FORBIDDEN from accessing CurrentTurn at compile time!
+  // Errors are isolated to core.listener.failed — a dead SSE socket can NEVER crash the turn.
+  .on("TextDelta", ({ delta }) => liveUiStream.push(delta))
+  .on("TurnEnded", (ended) => curateIntoSeparateKnowledgeSession(ended)) // Adds Curator | Sessions to R
+
+  // KLEISLI INTERCEPTORS (.around*): Associative outside-in monoid (outer(inner(op))), zero priority numbers!
+  // Cache-safe RAG: ctx.system & ctx.messages stay frozen; passages land in transient tailNotes!
+  .aroundPrompt(appendWorkspacePassagesToTail, { label: "passage-rag" })
+  // Inner tool wrapper: scrubs secrets from Executed tool outputs FIRST on the way out
+  .aroundTool(redactOutputSecrets, { label: "redact-secrets" })
+  // Outer tool wrapper (narrowed to "runCheck" -> call.params is typed { path: string; content: string }!):
+  // Refusals are RETURNED VALUES (ctx.refuse) — zero throw, zero try/catch, 100% replayable!
+  .aroundTool("runCheck", function* (call, next, ctx) {
+    if (call.params.path.startsWith(".github/")) {
+      return ctx.refuse(".github/ workflow files are read-only.")
+    }
+    const decision = yield* ctx.approve({ action: "workspace.check", detail: \`Test \${call.params.path}\` })
+    return decision._tag === "Refused" ? ctx.refuse(decision.message) : yield* next()
+  }, { label: "gate-run-check" })
+  .loop(reactLoop({ maxSteps: 8 }))`
+
+interface ArchetypeTab {
+  readonly id: string
+  readonly tab: string
+  readonly badge: string
+  readonly title: string
+  readonly summary: string
+  readonly fileName: string
+  readonly code: string
+  readonly insights: ReadonlyArray<{ readonly tag: string; readonly title: string; readonly body: string }>
+  readonly traceCode: string
+}
+
+const archetypes: ReadonlyArray<ArchetypeTab> = [
+  {
+    id: "tutor",
+    tab: "1. Socratic Math Tutor",
+    badge: "DOMAIN ARCHETYPE 1 · HINT ESCALATION, SPOILER GUARD & POST-TURN CURATION",
+    title: "Stateful Socratic tutoring with frozen KV-cache prefixes and early loop exit",
+    summary:
+      "Snapshots the learner's whiteboard on turn start, auto-loads proof-rubric at the prompt tail when proving theorems, enforces 1 -> 2 -> 3 hint escalation and spoiler prevention in .aroundTool, exits the loop immediately when markExerciseSolved succeeds, and curates misconceptions after the turn closes.",
+    fileName: "examples/socratic-tutor.agent.ts",
+    code: `type HintTier = 1 | 2 | 3
+const nextTierOf = (tier: HintTier): HintTier => (tier === 1 ? 2 : 3)
+
+export const socraticTutor = agent("socratic-math-tutor")
+  .init({
+    tools: [checkStep, giveHint, markExerciseSolved],
+    prompts: {
+      system: "Guide the learner Socratically. Verify board steps; escalate hints one tier at a time.",
+      parts: promptParts(
+        definePromptPart({
+          id: "proof-rubric",
+          summary: "Quantifier binding, base-case, and induction-step verification rules.",
+          instructions: "Verify base case and inductive step separately via checkStep before markExerciseSolved.",
+          match: ({ request }) => /\\b(prove|theorem|lemma|induction|iff)\\b/i.test(request), // auto tail-note!
+        }),
+        definePromptPart({
+          id: "socratic-nudge",
+          summary: "Counterexample nudging playbook when a misconception repeats.",
+          instructions: "Ask one concrete small-number counterexample question instead of restating definitions.",
+          // No match -> pulled mid-turn via loadPromptPart only when learner is stuck!
+        }),
+      ),
+    },
+    // Pure Freer setup: yields port opcodes & initializes immutable turn state (zero async, zero casts!)
+    setup: function* ({ sessionId, history }, ctx) {
+      const board = yield* ctx.port(Whiteboard, (w) => w.snapshot(sessionId))
+      const misconceptions: ReadonlyArray<string> = []
+      return { board, allowedTier: priorHintTierOf(history), misconceptions }
+    },
+  })
+  // Injects live whiteboard LaTeX at the transient tail — role: "system" & prior turns stay 100% KV-cached!
+  .aroundPrompt(function* (_prompt, next, ctx) {
+    const { board } = yield* ctx.state.get
+    const plan      = yield* next()
+    return {
+      ...plan,
+      tailNotes: [...plan.tailNotes, framed("whiteboard", board.studentStepsLatex)],
+    }
+  })
+  // Narrowed to "giveHint": refusals are pure returned values (ctx.refuse); state transitions are immutable!
+  .aroundTool("giveHint", function* (call, next, ctx) {
+    const state = yield* ctx.state.get
+    if (call.params.tier > state.allowedTier) {
+      return ctx.refuse(\`Try a tier \${state.allowedTier} Socratic question first.\`)
+    }
+    const leaks = yield* ctx.port(SpoilerPolicy, (s) => s.leaks(call.params.hint, state.board.canonicalAnswer))
+    if (state.allowedTier < 3 && leaks) {
+      return ctx.refuse("Hint reveals target expression before tier 3; ask a guiding sub-question.")
+    }
+
+    const outcome = yield* next()
+    if (outcome._tag === "Executed") {
+      yield* ctx.state.update((s) => ({ ...s, allowedTier: nextTierOf(s.allowedTier) }))
+    }
+    return outcome
+  })
+  // Custom Free-Step loop: exits immediately with a UI victory card once markExerciseSolved succeeds!
+  .loop(customLoop({ maxSteps: 6, maxSubturns: 0 }, function* (step) {
+    for (let i = 1; i <= 6; i += 1) {
+      const reply = yield* step.infer(yield* step.assemblePrompt())
+      if (reply.calls.length === 0) return yield* step.finish("completed", reply.text)
+
+      const outcomes = yield* step.executeTools(reply.calls, { concurrency: 1 })
+      if (outcomes.some((o) => o._tag === "Executed" && o.name === "markExerciseSolved")) {
+        yield* step.emitView({ kind: "view", id: ViewId.make("solved"), view: { _tag: "Card", title: "Proof Verified!", body: "Ready for next exercise." } })
+        return yield* step.finish("completed", reply.text || "Proof verified!")
+      }
+      yield* step.drainSteers()
+    }
+    const closing = yield* step.infer(yield* step.assemblePrompt({ extraTailNote: "Summarize progress." }), { toolChoice: "none" })
+    return yield* step.finish("step-cap", closing.text)
+  }))
+  // Out-of-turn observer: curates observed misconceptions into learner's ownedKnowledgeSession!
+  .on("TurnEnded", curateLearnerMastery)`,
+    insights: [
+      {
+        tag: "CACHE INVARIANCE",
+        title: "Live Whiteboard Without Prefix Invalidation",
+        body: "Interpolating studentStepsLatex into system would bust prompt caching every turn. Appending it in .aroundPrompt tailNotes preserves 100% cache reuse across a 20-turn tutoring session.",
+      },
+      {
+        tag: "ERRORS AS VALUES",
+        title: "ctx.refuse(...) & Immutable State Transitions",
+        body: "Zero throw, zero try/catch, zero mutation: ctx.refuse(...) returns a typed Refused value recorded as isFailure: true so the model self-corrects Socratically on the next step, while ctx.state.update transitions atomically.",
+      },
+      {
+        tag: "POST-TURN OBSERVER",
+        title: "Knowledge Curation Out of Critical Path",
+        body: ".on('TurnEnded') runs after the turn closes, writing to the separate ownedKnowledgeSession without holding the conversation's turn lock.",
+      },
+    ],
+    traceCode: `// Inferred Effect Middle-Runtime Type:
+// AgentSpec<TutorTools, Whiteboard | SpoilerPolicy | Curator | Sessions>
+Step 1: AssemblePrompt -> system (cached) + ## proof-rubric + <whiteboard>
+Step 1: Infer          -> calls giveHint({ tier: 3, hint: "Set p = 2k..." })
+Step 1: aroundTool     -> ctx.refuse("Try a tier 1 Socratic question first.") -> stored isFailure: true
+Step 2: Infer          -> calls giveHint({ tier: 1, hint: "If p^2 is even, what must p be?" }) -> Executed!`,
+  },
+  {
+    id: "studio",
+    tab: "2. Multimodal Canvas Studio",
+    badge: "DOMAIN ARCHETYPE 2 · PARALLEL READS, UNDO CHECKPOINTS & LIVE UI DIFFS",
+    title: "Two-phase parallel-read / sequential-write loop with automatic canvas rollback",
+    summary:
+      "Resolves attached reference images via MediaStore, saves an automatic undo checkpoint before every patchCanvasNode call (rolling back on error), runs read-only inspection calls at concurrency 4 with deterministic journal commit ordering, and drains mid-turn artist steers.",
+    fileName: "examples/canvas-studio.agent.ts",
+    code: `const READ_TOOLS = new Set(["inspectLayer", "samplePalette", "measureLayout"])
+
+export const canvasStudio = agent("creative-canvas-studio")
+  .init({
+    tools: [inspectLayer, samplePalette, measureLayout, patchCanvasNode],
+    skills: [shaderGraphSkill, motionTimelineSkill],
+    prompts: {
+      system: "Batch read-only layer/palette inspections first, then apply non-destructive canvas patches.",
+      parts: studioDesignSystemParts,
+    },
+    setup: function* ({ attachments }, ctx) {
+      const selection = yield* ctx.port(CanvasDoc, (c) => c.getSelection("active-artboard"))
+      const checkpoints: ReadonlyArray<string> = []
+      return { docId: "active-artboard", selection, mediaCount: attachments.length, checkpoints }
+    },
+  })
+  // Value-based transactional middleware: creates undo point & rolls back on Failed/Refused — ZERO try/catch!
+  .aroundTool("patchCanvasNode", function* (call, next, ctx) {
+    const { docId } = yield* ctx.state.get
+    const cp        = yield* ctx.port(CanvasDoc, (c) => c.checkpoint(docId, \`before:\${call.params.nodeId}\`))
+
+    const outcome = yield* next()
+    if (outcome._tag !== "Executed") {
+      // Failures & refusals are returned values, never thrown exceptions:
+      yield* ctx.port(CanvasDoc, (c) => c.rollback(docId, cp.id))
+      return outcome
+    }
+
+    yield* ctx.state.update((s) => ({ ...s, checkpoints: [...s.checkpoints, cp.id] }))
+    return outcome
+  })
+  // Custom two-phase loop over Free StepOp: concurrent reads -> sequential writes -> UI diff card -> steers!
+  .loop(customLoop({ maxSteps: 8, maxSubturns: 0 }, function* (step) {
+    let limit = 8
+    for (let i = 1; i <= limit; i += 1) {
+      const reply = yield* step.infer(yield* step.assemblePrompt())
+      if (reply.calls.length === 0) {
+        const lateSteers = yield* step.drainSteers()
+        if (lateSteers.length === 0) return yield* step.finish("completed", reply.text)
+        limit = Math.min(limit + 2, 12)
+        continue
+      }
+
+      const reads  = reply.calls.filter((c) => READ_TOOLS.has(c.name))
+      const writes = reply.calls.filter((c) => !READ_TOOLS.has(c.name))
+
+      // Phase 1: Execute 4 read-only calls concurrently; Tier 2 commits results in exact call-array order!
+      if (reads.length > 0) yield* step.executeTools(reads, { concurrency: 4 })
+
+      // Phase 2: Execute canvas mutations sequentially & emit out-of-band UI preview card (0 prompt bloat!)
+      if (writes.length > 0) {
+        yield* step.executeTools(writes, { concurrency: 1 })
+        yield* step.emitView({
+          kind: "view",
+          id: ViewId.make("live-canvas-diff"),
+          view: { _tag: "Card", title: "Canvas Updated", body: \`Applied \${writes.length} layer patches.\` },
+        })
+      }
+
+      // Phase 3: Drain mid-turn artist steers ("make the header warmer!") once all calls are paired:
+      if ((yield* step.drainSteers()).length > 0) limit = Math.min(limit + 2, 12)
+    }
+    const summary = yield* step.infer(yield* step.assemblePrompt({ extraTailNote: "List undo points." }), { toolChoice: "none" })
+    return yield* step.finish("step-cap", summary.text)
+  }))`,
+    insights: [
+      {
+        tag: "LAW D3 · PAIR ORDER",
+        title: "Parallel Execution, Deterministic Journal Order",
+        body: "ExecuteTools({ concurrency: 4 }) runs read handlers in parallel fibers against buffered turns, then flushes ToolResult records in exact calls[] order — preventing SeqConflict and preserving prompt-cache determinism.",
+      },
+      {
+        tag: "LAW D4 · STEER SAFETY",
+        title: "Mid-Turn Artist Steers Never Orphan Tool Calls",
+        body: "DrainSteers checks steerable(journal) so queued artist messages land strictly after all tool results of the current step are paired.",
+      },
+      {
+        tag: "LAW D5 · UI ORTHOGONALITY",
+        title: "Live Canvas Cards Stay Out of LLM Context",
+        body: "EmitView updates viewsOf(journal) under 'live-canvas-diff' (last-write-wins) without adding a single token to Memory.context.",
+      },
+    ],
+    traceCode: `Step 1: Infer -> [inspectLayer("hero"), inspectLayer("cta"), samplePalette(hash1), patchCanvasNode("hero")]
+  ├─ ExecuteTools(reads,  { concurrency: 4 }) -> 3 parallel reads committed as seq 4, 5, 6 in call order
+  ├─ aroundTool("patchCanvasNode")            -> CanvasDoc.checkpoint("cp_1") -> patch committed as seq 7
+  ├─ EmitView("live-canvas-diff")             -> seq 8 (tags: ["ui"], 0 tokens sent on Step 2)
+  └─ DrainSteers()                            -> claimed 1 queued steer ("use 16px radius") as seq 9`,
+  },
+  {
+    id: "reviewer",
+    tab: "3. Sandboxed PR Reviewer",
+    badge: "DOMAIN ARCHETYPE 3 · ISOLATED CHILD SUB-TURNS & NON-ABORTING $0.04 SUB-BUDGETS",
+    title: "Distilling 380 lines of packages/review loop plumbing into 55 declarative lines",
+    summary:
+      "Prepares risk-ranked diff groups deterministically, unlocks bubblewrap sandbox-shell progressively via loadSkill gated by human/policy approve, fans out isolated child subturns each capped at $0.04 (without aborting siblings if one group hits its cap!), and synthesizes a deduplicated findings table.",
+    fileName: "examples/pr-reviewer.agent.ts",
+    code: `// Worker agent: audits one package diff group in an isolated child session under a $0.04 spend cap
+export const groupFinder = agent("pr-group-finder")
+  .init({
+    skills: skills(Toolkit.make(ReadLines, SearchCode, ReportFinding), sandboxShellSkill),
+    prompts: { system: "Review changed files against base repo rules. Quote exact lines in reportFinding." },
+  })
+  // Human or policy approval gate as a pure value check — zero async, zero throw!
+  .aroundTool("runSandboxCheck", function* (call, next, ctx) {
+    const decision = yield* ctx.approve({
+      action: \`sandbox:\${call.params.command}\`,
+      detail: call.params.reason,
+    })
+    return decision._tag === "Refused" ? ctx.refuse(decision.message) : yield* next()
+  })
+  .loop(reactLoop({ maxSteps: 12, stepCapNote: "Report any already-verified defect via reportFinding, then stop." }))
+
+// Orchestrator agent: fans out child subturns per risk group, then synthesizes final verdict table
+export const prReviewer = agent("sandboxed-pr-reviewer")
+  .init({
+    tools: [publishFindingsTable],
+    prompts: { system: "Deduplicate findings across file-group subturns and emit the final PR verdict." },
+    setup: function* ({ request }, ctx) {
+      return { groups: yield* ctx.port(ReviewPrep, (r) => r.prepareGroups(request)) }
+    },
+  })
+  .loop(customLoop({ maxSteps: 4, maxSubturns: 16 }, function* (step) {
+    const { groups } = yield* step.state.get
+    const partials: Array<string> = []
+
+    // Each Subturn runs in an isolated child session (parent: turn.id) with its own $0.04 scopedModelSpend cap!
+    // If group 2 exhausts $0.04, Subturn returns { outcome: "budget-exhausted" } instead of killing groups 1 & 3!
+    for (const group of groups) {
+      const sub = yield* step.subturn({
+        mode: "child",
+        spec: groupFinder,
+        message: group.packedDiffPrompt,
+        budgetUsd: 0.04,
+      })
+      partials.push(\`[\${group.id} · \${sub.outcome}]: \${sub.text}\`)
+    }
+
+    const synthPrompt = yield* step.assemblePrompt({
+      extraTailNote: framed("group-findings", partials.join("\\n\\n")),
+    })
+    const finalReply = yield* step.infer(synthPrompt)
+    if (finalReply.calls.length > 0) yield* step.executeTools(finalReply.calls)
+    return yield* step.finish("completed", finalReply.text)
+  }))`,
+    insights: [
+      {
+        tag: "LAW D6 · TIMELINE ISOLATION",
+        title: "Zero SessionBusy Contention or Context Pollution",
+        body: "Subturn({ mode: 'child' }) mints child sessions linked via header.parent. The 12 steps of file-reading chatter stay inside each child journal; the parent session only sees the concise findings summary.",
+      },
+      {
+        tag: "SCOPED SPEND TREE",
+        title: "Non-Aborting $0.04 Sub-Budgets",
+        body: "makeScopedModelSpend caps each child at $0.04 while rolling settled spend into the parent ledger. Exhausting one noisy group's cap gracefully harvests partial findings instead of failing the PR run.",
+      },
+      {
+        tag: "PROGRESSIVE SANDBOX",
+        title: "loadSkill + Standing Approval Grants",
+        body: "runSandboxCheck is hidden until a group calls loadSkill({ skill: 'sandbox-shell' }), and .aroundTool checks standing journal grants before asking Approval.",
+      },
+    ],
+    traceCode: `Parent Session S_root ($0.20 cap):
+  ├─ Subturn C_1 (group="sql",   cap=$0.04) -> loadSkill("sandbox-shell") -> Completed ($0.019)
+  ├─ Subturn C_2 (group="ui",    cap=$0.04) -> 12 large files -> BudgetExhausted ($0.040, partial kept!)
+  ├─ Subturn C_3 (group="auth",  cap=$0.04) -> Completed ($0.022)
+  └─ Parent Infer + publishFindingsTable    -> Table view emitted | Total settled: $0.094 / $0.200`,
+  },
+]
+
+interface BackendTab {
+  readonly id: string
+  readonly tab: string
+  readonly badge: string
+  readonly title: string
+  readonly summary: string
+  readonly fileName: string
+  readonly code: string
+  readonly steps: ReadonlyArray<{ readonly label: string; readonly detail: string }>
+}
+
+const backendAdapters: ReadonlyArray<BackendTab> = [
+  {
+    id: "native",
+    tab: "Adapter A · Efferent Native Kernel",
+    badge: "Layer<StepBackend, never, Sessions | Memory | LanguageModel>",
+    title: "Production multi-writer Postgres / SQLite journals, KV-cache Memory, and Effect AI streams",
+    summary:
+      "The stock Efferent backend: opens a fenced Sessions turn (with DB-clock expiring claims), builds cache-stable prompts via Memory (flat, summary, pointers, media, curated knowledge), streams deltas via modelAnswer, and settles wire-level ModelSpend holds.",
+    fileName: "plugins/engine/native-step-backend.adapter.ts",
+    code: `export const nativeKernelStepBackend: Layer.Layer<
+  StepBackend,
+  never,
+  Sessions | Memory | LanguageModel.LanguageModel
+> = Layer.effect(StepBackend, Effect.gen(function* () {
+  const sessions = yield* Sessions
+  const memory   = yield* Memory
+  const model    = yield* LanguageModel.LanguageModel
+
+  return StepBackend.of({
+    openTurn: Effect.fn("step_backend.native.open")(function* ({ session, owner, userMessage: text }) {
+      const id   = session ?? (yield* Effect.mapError(sessions.create({ owner }), mapSessionErr))
+      const open = yield* Effect.mapError(sessions.open(id), mapSessionErr)
+      yield* Effect.mapError(open.append(userMessage(text)), mapSessionErr)
+
+      return {
+        sessionId: id,
+        turnNumber: open.turn,
+        runningTurn: runningTurn(open),
+        closed: open.closed,          // External Sessions.cancel or lease expiry interrupts fiber immediately!
+        providerChargesSpend: true,   // anthropicModel / openAiCompatibleModel charge ModelSpend at wire level
+        records: Effect.mapError(open.journal, mapSessionErr),
+        append: (draft) => Effect.mapError(open.append(draft), mapSessionErr),
+        inferStep: (inReq) => streamViaMemoryAndModelAnswer(open, memory, model, inReq),
+        executeToolsStep: ({ calls, concurrency, executeOne }) =>
+          runConcurrentlyAndCommitInOrder(open, calls, concurrency, executeOne),
+      }
+    }),
+  })
+}))`,
+    steps: [
+      { label: "1. Sessions.open (Postgres / SQLite)", detail: "Claims next sequence primary key with expiring holdFor lease; appends core.session.turn.started." },
+      { label: "2. Tier 2 Scope & Observers", detail: "Effect Middle Runtime attaches .on() listeners to Core.on and initializes scoped ModelSpend child ledger." },
+      { label: "3. AssemblePrompt + Infer", detail: "Memory.context projects byte-stable prefix + pointers; modelAnswer streams deltas and appends assistantMessage." },
+      { label: "4. ExecuteTools + Scope Close", detail: "Runs .aroundTool Kleisli chain under CurrentTurn, flushes ordered ToolResults, closes turn Completed." },
+    ],
+  },
+  {
+    id: "durable",
+    tab: "Adapter B · Durable Crash-Replay Engine",
+    badge: "Layer<StepBackend, never, StepCheckpointStore | StepBackend>",
+    title: "Temporal / Cloudflare Workflows-style crash recovery via deterministic StepOp memoization",
+    summary:
+      "Because Tier 1's loop is a pure generator yielding StepOp values, crashing on Step 4 requires zero special workflow DSL! A new worker re-runs the generator from Step 1, fast-forwarding committed (runId, stepSeq, opFingerprint) receipts in < 0.05ms with zero duplicate LLM calls or tool side effects.",
+    fileName: "plugins/engine/durable-replay-backend.adapter.ts",
+    code: `export const durableReplayStepBackend = (runId: DurableRunId) =>
+  Layer.effect(StepBackend, Effect.gen(function* () {
+    const checkpoints = yield* StepCheckpointStore
+    const liveBackend = yield* InnerLiveStepBackend
+
+    return StepBackend.of({
+      openTurn: Effect.fn("step_backend.durable.open")(function* (init) {
+        const receipts = yield* checkpoints.loadReceipts(runId) // Prior committed Infer & ExecuteTools receipts
+        const inner    = yield* liveBackend.openTurn(init)
+
+        return {
+          ...inner,
+          inferStep: Effect.fn("step_backend.durable.infer")(function* (input) {
+            const hit = findInferReceipt(receipts, input.stepSeq)
+            if (Option.isSome(hit)) {
+              // Verify deterministic replay invariant (detects illegal ambient Math.random / Date.now mutations!)
+              if (hit.value.opFingerprint !== input.opFingerprint) {
+                return yield* Effect.fail(nondeterminismError(input.stepSeq, hit.value.opFingerprint, input.opFingerprint))
+              }
+              // FAST-FORWARD HIT: 0ms, $0.00 LLM cost, restores exact journal delta!
+              yield* restoreEvents(inner, hit.value.appendedEvents)
+              return hit.value.reply
+            }
+            // CACHE MISS: execute live LLM step and atomically commit receipt before returning to generator!
+            const reply = yield* inner.inferStep(input)
+            yield* checkpoints.commitInfer(runId, input.stepSeq, input.opFingerprint, reply)
+            return reply
+          }),
+          executeToolsStep: (input) => replayOrCommitToolBatch(checkpoints, runId, receipts, inner, input),
+        }
+      }),
+    })
+  }))`,
+    steps: [
+      { label: "Worker #1 · Step 1 Committed, Crashes in Step 2", detail: "Commits Infer(1) [$0.012] and ExecuteTools(1) [patchCanvasNode] to StepCheckpointStore, then receives SIGKILL mid-stream in Infer(2)." },
+      { label: "Worker #2 · Re-enters spec.loop() at Step 1", detail: "Generator yields Infer(1) -> opFingerprint matches receipt! Returns cached reply in 0.04ms ($0.00 billed, 0 HTTP bytes)." },
+      { label: "Worker #2 · Fast-Forwards ExecuteTools(1)", detail: "Generator yields ExecuteTools(1) -> receipt hit! Restores tool result & UI view records without re-running side-effecting mutation." },
+      { label: "Worker #2 · Resumes Live at Infer(2)", detail: "Generator yields Infer(2) -> no receipt! Calls live LLM, commits Infer(2), and finishes turn seamlessly." },
+    ],
+  },
+  {
+    id: "foreign",
+    tab: "Adapter C · Foreign Runtime (LangGraph / Vercel / MCP)",
+    badge: "TRUE ENGINE SWAP · NOT JUST A LanguageModel SWAP!",
+    title: "Wire LangGraph StateGraph, OpenAI Runner, or Python/MCP sidecars onto Effect's Middle Runtime",
+    summary:
+      "Swapping Anthropic for OpenAI is a Layer<LanguageModel> swap inside Adapter A. Adapter C swaps the EXECUTION ENGINE ITSELF — delegating graph transitions or agent loops to LangGraph / Vercel ToolLoopAgent / Python sidecars while Tier 2 STILL enforces Effect timeouts, AbortSignal, .aroundTool middleware, ModelSpend holds, and CurrentTurn UI views!",
+    fileName: "plugins/engine/langgraph-foreign-backend.adapter.ts",
+    code: `// Notice how Effect's Middle Runtime (Tier 2) wraps "any other runtime we wire underneath":
+export const langGraphForeignBackend = (compileGraph: LangGraphCompiler): Layer.Layer<StepBackend> =>
+  Layer.effect(StepBackend, Effect.gen(function* () {
+    return StepBackend.of({
+      openTurn: Effect.fn("step_backend.langgraph.open")(function* ({ owner, userMessage }) {
+        const turnBuf = yield* memoryTurn() // Ephemeral CurrentTurn buffer for showView & approve grants!
+        const services = yield* Effect.context<never>()
+        const runInEffect = Effect.runPromiseWith(services)
+
+        return {
+          ...turnBuf,
+          // Foreign SDK does NOT know about Efferent's ModelSpend -> Tier 2 automatically wraps every
+          // foreign step in Effect.acquireRelease(ledger.reserve, settleOrRelease)!
+          providerChargesSpend: false,
+          inferStep: (input) =>
+            // Effect fiber interruption (timeout / Sessions.cancel) fires signal.aborted inside LangGraph!
+            Effect.tryPromise({
+              try: (signal) =>
+                compileGraph.stepNode({
+                  system: Option.getOrUndefined(input.systemPrompt),
+                  tailNote: Option.getOrUndefined(input.tailNote),
+                  tools: toLangChainTools(input.offeredTools, runInEffect, signal),
+                  signal,
+                }),
+              catch: mapForeignError,
+            }),
+          executeToolsStep: ({ calls, concurrency, executeOne }) =>
+            // Foreign tool calls still pass through Tier 2's .aroundTool, Approval, and OTLP tool.call spans!
+            Effect.forEach(calls, executeOne, { concurrency }),
+        }
+      }),
+    })
+  }))`,
+    steps: [
+      { label: "1. Distinction From Layer<LanguageModel>", detail: "A LanguageModel swap only changes HTTP wire serialization. Adapter C delegates orchestration to LangGraph / Vercel / Python MCP." },
+      { label: "2. Tier 2 Enforces ModelSpend Externally", detail: "Because providerChargesSpend === false, Tier 2 reserves worst-case USD in ModelSpend before calling the foreign runtime and rolls back on failure." },
+      { label: "3. Structured AbortSignal Propagation", detail: "If Effect's turnTimeout fires or the user cancels, Effect aborts the AbortSignal passed into LangGraph/fetch immediately." },
+      { label: "4. Unmodified Tools, Approvals & Views", detail: "Every foreign tool invocation routes back through runInEffect -> .aroundTool -> CurrentTurn, preserving showView tables and standing grants!" },
+    ],
+  },
+  {
+    id: "simulator",
+    tab: "Adapter D · Zero-IO Time-Travel Simulator",
+    badge: "< 0.2ms DETERMINISTIC STEPPER & COUNTERFACTUAL FORKING",
+    title: "Rewind to Step k, swap a tool failure or model call, and branch counterfactually in RAM",
+    summary:
+      "Runs your exact production AgentSpec (including progressive skills, promptParts, .on observers, .aroundTool guards, and ModelSpend budgets) under Effect's TestClock with zero sockets and zero disk — recording immutable SimulationFrames so tests or a web debugger can rewind and fork at any opcode.",
+    fileName: "plugins/engine/simulator-backend.adapter.ts",
+    code: `// Sub-millisecond property test & counterfactual time-travel fork over the untouched production AgentSpec:
+const trace = yield* simulateAgent(canvasStudio, {
+  message: "Update hero card palette and spacing",
+  rules: [
+    { _tag: "CallTools", calls: [{ id: "c1", name: "inspectLayer", params: { nodeId: "hero" } }] },
+    { _tag: "CallTools", calls: [{ id: "c2", name: "patchCanvasNode", params: { nodeId: "hero", fillHex: "#10171e" } }] },
+    { _tag: "Answer", text: "Updated hero palette with 1 undo checkpoint." },
+  ],
+})
+
+// Counterfactual time-travel fork: rewind to right before Step 2 (in 0.03ms!) and test rollback when patch fails:
+const counterfactual = yield* trace.forkAtStep(2, {
+  injectToolFailure: { tool: "patchCanvasNode", error: "CanvasLockedByCollaborator" },
+  nextRules: [{ _tag: "Answer", text: "Canvas was locked; rolled back checkpoint cp_1 cleanly." }],
+})
+
+expect(counterfactual.views).toEqual([])                 // No stale diff card emitted!
+expect(counterfactual.rolledBackCheckpoints).toEqual(["cp_1"]) // .aroundTool rollback verified!`,
+    steps: [
+      { label: "Frame 0 -> Frame 1 (0.04ms)", detail: "Records opHistory[0] = Infer(c1: inspectLayer) and journalSnapshot under TestClock (t = 0ms)." },
+      { label: "Frame 1 -> Frame 2 (0.08ms)", detail: "Records checkpoint cp_1, patchCanvasNode result, and EmitView('live-canvas-diff')." },
+      { label: "forkAtStep(2) Rewind", detail: "Re-instantiates generator, replays Frame 0..1 from opHistory, injects CanvasLockedByCollaborator at Step 2." },
+      { label: "Counterfactual Verified", detail: "Proves .aroundTool rolled back cp_1 and suppressed EmitView — 500 fast-check fuzz runs finish in 90ms!" },
+    ],
+  },
+]
+
+const lawRows = [
+  {
+    id: "Law M1–M3",
+    area: "Freer StepOp Monad",
+    law: "Left/Right Identity & Associativity; outside-in Kleisli interceptor fusion: intercept(intercept(P, inner), outer) == intercept(P, outer ∘ inner).",
+    check: "stepAlgebraConformance#interceptor-kleisli-fusion",
+  },
+  {
+    id: "Law H1",
+    area: "Topology Lowering Coherence",
+    law: "Closed topologies (reactLoop, parallelReadSequentialWriteLoop, stateGraphLoop) produce identical journals & views whether compiled to a graph or lowered to StepPacket generators.",
+    check: "stepAlgebraConformance#topology-lowering-coherence",
+  },
+  {
+    id: "Law D1–D2",
+    area: "KV-Cache Prefix & Monotonic Unfolding",
+    law: "AssemblePrompt never mutates role:'system' or prior turn messages; unlocked skills & promptParts grow monotonically (offered(t_i) <= offered(t_{i+1})).",
+    check: "agentEngineConformance#progressive-skills & #progressive-prompts",
+  },
+  {
+    id: "Law D3",
+    area: "ExecuteTools Totality & Pair Order",
+    law: "Handler errors, defects, and truncated JSON totalize to isFailure: true; concurrent tool runs ({ concurrency: k }) commit journal records in exact calls[] index order.",
+    check: "stepAlgebraConformance#parallel-tools-preserve-pair-order",
+  },
+  {
+    id: "Law D4",
+    area: "DrainSteers Pairing Guard",
+    law: "When unanswered tool calls exist (!steerable(journal)), DrainSteers is a strict no-op (pure([])), never splitting a tool call from its result.",
+    check: "stepAlgebraConformance#steer-withheld-while-unpaired",
+  },
+  {
+    id: "Law D5",
+    area: "Observer & View Orthogonality",
+    law: "Isolated .on() observers cannot touch CurrentTurn or alter prompts/journals; EmitView updates viewsOf(J) (last-write-wins per ViewId) with 0 prompt tokens.",
+    check: "stepAlgebraConformance#view-orthogonality-and-replace",
+  },
+  {
+    id: "Law D6",
+    area: "Subturn Isolation & Spend Conservation",
+    law: "Child/branch Subturns write 0 records to the parent journal; child makeScopedModelSpend holds roll back atomically on refusal with 0 leaked reservation.",
+    check: "stepAlgebraConformance#subturn-isolation-and-budget",
+  },
+  {
+    id: "Law D7",
+    area: "Durable Replay Prefix Idempotence",
+    law: "Interrupting after m committed StepOps and resuming from StepCheckpointStore invokes external IO 0 times for steps 0..m-1 and yields an identical AgentRunResult.",
+    check: "stepAlgebraConformance#durable-replay-idempotence",
+  },
+]
+---
+
+<BaseLayout
+  title="Deep Exploration — Disconnected Free-Algebra Agent DSL & Effect Middle Runtime"
+  description="Four architectural explorations disconnecting agent & loop definitions from runtime execution via a 10-opcode Free Step Algebra, Effect 4.0.7 middle runtime, and pluggable backend Layers."
+  hasMain
+>
+  <main id="main" class="arch-page">
+    <!-- HERO: THE 3-TIER ARCHITECTURE -->
+    <section class="arch-hero">
+      <p class="arch-eyebrow">ARCHITECTURAL EXPLORATION PREVIEW / 3-TIER FREE ALGEBRA + EFFECT 4.0.7 MIDDLE RUNTIME</p>
+      <div class="hero-split">
+        <h1>Disconnect the agent.<br /><em>Fold its algebra on Effect.</em></h1>
+        <p class="hero-lead">
+          An agent definition — including its <code>init</code> setup, <code>.on()</code> observers,
+          <code>.around*()</code> interceptors, and <strong>the turn loop itself</strong> — should have zero lock-in to
+          Postgres, Vercel AI, LangGraph, or fiber internals. Reifying the lifecycle and loop as a <strong>Free Step
+          Algebra (<code>StepOp</code>)</strong> lets <strong>Effect 4.0.7 act as the middle runtime</strong>, while
+          native Efferent stores, crash-resumable workflows, or any foreign SDK plug in underneath as
+          <code>Layer&lt;StepBackend&gt;</code> adapters.
+        </p>
+      </div>
+
+      <!-- VISUAL 3-TIER DIAGRAM -->
+      <div class="tier-stack" aria-label="Three-tier Free Algebra and Effect Middle Runtime diagram">
+        <div class="tier-box tier-1">
+          <div class="tier-head">
+            <span class="pill">TIER 1 · AUTHORING SURFACE (PURE DATA + FREER GENERATOR)</span>
+            <span class="tier-meta">ZERO RUNTIME / VENDOR COUPLING</span>
+          </div>
+          <div class="tier-pills">
+            <span><code>defineTool</code> (<code>function*</code> + <code>ctx.port</code>)</span>
+            <span><code>.init({"{"} tools, skills, prompts, setup {"}"})</code></span>
+            <span><code>.on(event, sink)</code> (co-algebraic observer)</span>
+            <span><code>.aroundPrompt / .aroundInfer / .aroundTool</code> (<code>ctx.refuse</code> values)</span>
+            <span><code>.loop(topology | function* (step))</code></span>
+          </div>
+        </div>
+
+        <div class="tier-arrow" aria-hidden="true">
+          <span>&darr; Reifies to 10-Opcode <code>Freer&lt;StepOp&lt;Tools&gt;, TurnExit&gt;</code> &middot; Interpreted via Natural Transformation <code>&eta; : StepOp ~&gt; Effect</code> &darr;</span>
+        </div>
+
+        <div class="tier-box tier-2">
+          <div class="tier-head">
+            <span class="pill ember">TIER 2 · EFFECT 4.0.7 MIDDLE RUNTIME (interpretAgent)</span>
+            <span class="tier-meta">CROSS-CUTTING GUARANTEES ENFORCED ONCE</span>
+          </div>
+          <div class="tier-pills">
+            <span>Fiber Supervision &amp; <code>AbortSignal</code></span>
+            <span><code>Scope</code>-Bound <code>.on()</code> Lifecycle</span>
+            <span>Associative Outside-In Kleisli Stack</span>
+            <span>2-Phase <code>ModelSpend</code> Sub-Budget Trees</span>
+            <span>Compile-Time <code>R</code> Service Verification</span>
+            <span>OTLP Spans &amp; <code>@xandreed/evals</code> Capture</span>
+          </div>
+        </div>
+
+        <div class="tier-arrow" aria-hidden="true">
+          <span>&darr; Dispatches primitive turn &amp; step effects through swappable <code>Layer&lt;StepBackend&gt;</code> adapters &darr;</span>
+        </div>
+
+        <div class="tier-adapters">
+          <div class="adapter-mini">
+            <strong>Adapter A · Efferent Core</strong>
+            <span>Postgres / SQLite <code>Sessions</code> + KV-cache <code>Memory</code> + Effect AI</span>
+          </div>
+          <div class="adapter-mini">
+            <strong>Adapter B · Durable Replay</strong>
+            <span>Step-checkpointed crash resume (Temporal / Serverless style, 0ms replay)</span>
+          </div>
+          <div class="adapter-mini">
+            <strong>Adapter C · Foreign Runtimes</strong>
+            <span>LangGraph, Vercel AI, OpenAI Runner, or Python/MCP wired under Effect</span>
+          </div>
+          <div class="adapter-mini">
+            <strong>Adapter D · Time-Travel Sim</strong>
+            <span>&lt; 0.2ms zero-IO stepper with counterfactual <code>forkAtStep(k)</code></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="shiki-card sig-card">
+        <div class="window-bar">
+          <span class="win-dots"><i></i><i></i><i></i></span>
+          <span class="win-title">three-tier-overview.ts — Disconnected Tier 1 Spec &rarr; Tier 2 Effect Middle Runtime &rarr; Tier 3 Backend Layers</span>
+        </div>
+        <Code code={tierOverviewCode} lang="ts" theme="one-dark-pro" />
+      </div>
+
+      <nav class="jump-bar" aria-label="Exploration sections">
+        <a href="#encodings"><span>01</span> 3 Free-DSL Encodings</a>
+        <a href="#step-opcodes"><span>02</span> 10-Opcode StepOp Algebra</a>
+        <a href="#tools-hooks"><span>03</span> Tools, .on() vs .around*()</a>
+        <a href="#domain-archetypes"><span>04</span> Tutor, Studio &amp; PR Code</a>
+        <a href="#middle-runtime"><span>05</span> Effect Middle Runtime &amp; 4 Backends</a>
+        <a href="#cache-sim"><span>06</span> Progressive Prompts &amp; Cache</a>
+        <a href="#spend-laws"><span>07</span> Spend Monoid &amp; 14 Laws</a>
+      </nav>
+    </section>
+
+    <!-- 01. EXPLORATION I: COMPARING 3 FREE-ALGEBRA DSL ENCODINGS -->
+    <section class="arch-section" id="encodings">
+      <header class="sec-head">
+        <p class="arch-eyebrow">01 / EXPLORATION I · FREE-ALGEBRA ENCODING TRADE-OFFS</p>
+        <h2>How should the loop itself be encoded: <em>Generator, State Graph, or Staged Hybrid?</em></h2>
+        <p>
+          We explored three ways to reify an agent&rsquo;s inner turn loop as a Free Algebra in TypeScript 5.9 (under
+          <code>exactOptionalPropertyTypes</code> and zero <code>as any</code> casts). Switch tabs below to compare their
+          types, static inspectability, and ergonomics.
+        </p>
+      </header>
+
+      <div class="program-explorer" data-tabs-root>
+        <div class="prog-tabs" role="tablist" aria-label="Free-Algebra DSL Encodings">
+          {encodingExplorations.map((enc, idx) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={idx === 0 ? "true" : "false"}
+              class:list={[{ active: idx === 0 }]}
+              data-tab-btn={enc.id}
+            >
+              {enc.tab}
+            </button>
+          ))}
+        </div>
+
+        {encodingExplorations.map((enc, idx) => (
+          <div class="prog-panel" data-tab-panel={enc.id} hidden={idx !== 0}>
+            <div class="prog-panel-banner">
+              <span class="pill ember">{enc.badge}</span>
+              <h3>{enc.title}</h3>
+              <p>{enc.summary}</p>
+            </div>
+
+            <div class="prog-split">
+              <div class="prog-code-col">
+                <div class="window-bar">
+                  <span class="win-dots"><i></i><i></i><i></i></span>
+                  <span class="win-title">{enc.fileName}</span>
+                  <span class="pill">{enc.verdict}</span>
+                </div>
+                <div class="shiki-scroll">
+                  <Code code={enc.code} lang="ts" theme="one-dark-pro" />
+                </div>
+              </div>
+
+              <aside class="prog-insights-col">
+                <div class="insights-header">STRENGTHS</div>
+                <div class="insight-cards">
+                  {enc.pros.map((pro) => (
+                    <div class="insight-card">
+                      <span class="insight-tag">ADVANTAGE</span>
+                      <p>{pro}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div class="insights-header" style="margin-top: 0.4rem;">LIMITS &amp; TRADE-OFFS</div>
+                <div class="insight-cards">
+                  {enc.tradeoffs.map((tr) => (
+                    <div class="insight-card warn">
+                      <span class="insight-tag">TRADE-OFF</span>
+                      <p>{tr}</p>
+                    </div>
+                  ))}
+                </div>
+              </aside>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div class="law-table-wrap">
+        <table class="law-table">
+          <thead>
+            <tr>
+              <th>Dimension</th>
+              <th>A · Pure Generator Freer Monad</th>
+              <th>B · Finite State-Machine AST</th>
+              <th>C · Staged Hybrid (Recommended)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-alg"><strong>Authoring Runtime Imports</strong></td>
+              <td>Zero (pure <code>function*</code>)</td>
+              <td>Zero (pure objects + Schema)</td>
+              <td class="col-mono accent">Zero (topologies + optional function*)</td>
+            </tr>
+            <tr>
+              <td class="col-alg"><strong>90% Standard Loop Ergonomics</strong></td>
+              <td>15-line <code>for</code> loop boilerplate</td>
+              <td>25-line state record</td>
+              <td class="col-mono accent">1 line: reactLoop({"{ maxSteps: 6 }"})</td>
+            </tr>
+            <tr>
+              <td class="col-alg"><strong>10% Complex Loop (efferent-review)</strong></td>
+              <td>Effortless TS locals &amp; branches</td>
+              <td>High defunctionalization tax</td>
+              <td class="col-mono accent">Effortless via customLoop(function*)</td>
+            </tr>
+            <tr>
+              <td class="col-alg"><strong>Static Graph / LangGraph Compile</strong></td>
+              <td>Opaque past first <code>yield*</code></td>
+              <td>100% of states &amp; GuardAst edges</td>
+              <td class="col-mono accent">100% on closed topologies; envelope on custom</td>
+            </tr>
+            <tr>
+              <td class="col-alg"><strong>Durable Crash-Recovery Replay</strong></td>
+              <td>Prefix replay (&lt; 0.05ms in RAM)</td>
+              <td>O(1) cursor <code>(stateId, mem)</code></td>
+              <td class="col-mono accent">O(1) cursor OR prefix replay over StepOp</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 02. THE MINIMAL 10-OPCODE STEP ALGEBRA -->
+    <section class="arch-section" id="step-opcodes">
+      <header class="sec-head">
+        <p class="arch-eyebrow">02 / THE FREE ALGEBRA SIGNATURE (&Sigma; = StepSig&lt;Tools&gt;)</p>
+        <h2>Ten orthogonal opcodes cover 100% of the kernel with <em>zero leakage</em></h2>
+        <p>
+          Auditing every contract across <code>@xandreed/core</code> and all 22 folders of <code>@xandreed/sdk</code>
+          shows that an agent turn needs exactly <strong>10 primitive algebraic operations</strong>. No
+          <code>OpenSession</code>, SQL handle, provider wire format, or Effect fiber leaks into Tier 1.
+        </p>
+      </header>
+
+      <div class="shiki-card sig-card">
+        <div class="window-bar">
+          <span class="win-dots"><i></i><i></i><i></i></span>
+          <span class="win-title">contracts/engine/step-algebra.entity.ts — Complete 10-Opcode Free Signature</span>
+          <span class="pill">10 PRIMITIVES &middot; R TRACKED AT EDGE</span>
+        </div>
+        <Code code={stepSigCode} lang="ts" theme="one-dark-pro" />
+      </div>
+    </section>
+
+    <!-- 03. EXPLORATION II: TOOLS, OBSERVERS (.on) VS KLEISLI INTERCEPTORS (.around*) -->
+    <section class="arch-section" id="tools-hooks">
+      <header class="sec-head">
+        <p class="arch-eyebrow">03 / EXPLORATION II · AVOIDING LIFECYCLE HOOK SOUP (ADR 0001)</p>
+        <h2>Separate passive <em>.on()</em> observers from associative <em>.around*()</em> Kleisli middleware</h2>
+        <p>
+          Frameworks that dump observation, prompt mutation, and security gating into one mutable <code>hooks: []</code>
+          array require magic priority numbers, rely on <code>throw</code> / <code>try-catch</code> control flow, and let
+          UI glitches crash turns. Efferent splits them into <strong>two mathematically distinct monoids</strong> over
+          one unified <code>function*</code> Freer generator protocol: refusals and failures are returned values
+          (<code>ctx.refuse</code>, <code>ctx.fromResult</code>), state updates are immutable transitions, and port calls
+          lift cleanly into Effect&rsquo;s <code>R</code> channel.
+        </p>
+      </header>
+
+      <div class="dual-code-grid">
+        <div class="shiki-card bad-frame">
+          <div class="window-bar">
+            <span class="win-dots"><i></i><i></i><i></i></span>
+            <span class="win-title">anti-pattern-hook-soup.ts</span>
+            <span class="pill danger-pill">FRAGILE · MUTABLE HOOK SOUP</span>
+          </div>
+          <Code code={toolsAndHooksBadCode} lang="ts" theme="one-dark-pro" />
+        </div>
+
+        <div class="shiki-card good-frame">
+          <div class="window-bar">
+            <span class="win-dots"><i></i><i></i><i></i></span>
+            <span class="win-title">efferent-observers-vs-kleisli.ts</span>
+            <span class="pill">LAWFUL · CO-ALGEBRAIC .on() + KLEISLI .around*()</span>
+          </div>
+          <Code code={toolsAndHooksGoodCode} lang="ts" theme="one-dark-pro" />
+        </div>
+      </div>
+    </section>
+
+    <!-- 04. EXPLORATION III: 3 REAL-WORLD DOMAIN ARCHETYPES -->
+    <section class="arch-section" id="domain-archetypes">
+      <header class="sec-head">
+        <p class="arch-eyebrow">04 / EXPLORATION III · REAL-WORLD DOMAIN STRESS TESTS</p>
+        <h2>How real applications read in the DSL: <em>Tutor, Canvas Studio &amp; PR Reviewer</em></h2>
+        <p>
+          We stress-tested the disconnected DSL against three demanding domain architectures — including distilling 380
+          lines of manual loop plumbing in <code>packages/review</code> down to ~55 lines of declarative
+          <code>Subturn</code> + <code>StepOp</code> composition.
+        </p>
+      </header>
+
+      <div class="program-explorer" data-tabs-root>
+        <div class="prog-tabs" role="tablist" aria-label="Domain Archetypes">
+          {archetypes.map((app, idx) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={idx === 0 ? "true" : "false"}
+              class:list={[{ active: idx === 0 }]}
+              data-tab-btn={app.id}
+            >
+              {app.tab}
+            </button>
+          ))}
+        </div>
+
+        {archetypes.map((app, idx) => (
+          <div class="prog-panel" data-tab-panel={app.id} hidden={idx !== 0}>
+            <div class="prog-panel-banner">
+              <span class="pill ember">{app.badge}</span>
+              <h3>{app.title}</h3>
+              <p>{app.summary}</p>
+            </div>
+
+            <div class="prog-split">
+              <div class="prog-code-col">
+                <div class="window-bar">
+                  <span class="win-dots"><i></i><i></i><i></i></span>
+                  <span class="win-title">{app.fileName}</span>
+                  <span class="pill">Implementation-Free Tier 1 Spec</span>
+                </div>
+                <div class="shiki-scroll">
+                  <Code code={app.code} lang="ts" theme="one-dark-pro" />
+                </div>
+              </div>
+
+              <aside class="prog-insights-col">
+                <div class="insights-header">DOMAIN ERGONOMICS &amp; INVARIANTS SOLVED</div>
+                <div class="insight-cards">
+                  {app.insights.map((ins) => (
+                    <div class="insight-card">
+                      <span class="insight-tag">{ins.tag}</span>
+                      <strong>{ins.title}</strong>
+                      <p>{ins.body}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div class="output-preview">
+                  <div class="window-bar compact">
+                    <span class="win-title">Runtime Execution Trace (on Tier 2 Middle Runtime)</span>
+                  </div>
+                  <Code code={app.traceCode} lang="ts" theme="one-dark-pro" />
+                </div>
+              </aside>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+
+    <!-- 05. EXPLORATION IV: THE EFFECT MIDDLE RUNTIME & 4 PLUGGABLE BACKENDS -->
+    <section class="arch-section" id="middle-runtime">
+      <header class="sec-head">
+        <p class="arch-eyebrow">05 / EXPLORATION IV · EFFECT 4.0.7 MIDDLE RUNTIME &amp; BACKEND ADAPTERS</p>
+        <h2>Why Effect sits in the middle — and what <em>Layer&lt;StepBackend&gt;</em> actually swaps</h2>
+        <p>
+          Swapping Claude for GPT is a <code>Layer&lt;LanguageModel&gt;</code> swap inside Adapter A. Swapping
+          <strong><code>Layer&lt;StepBackend&gt;</code></strong> changes the underlying execution machinery itself (durable
+          Postgres journals, serverless crash-replay checkpoints, LangGraph / foreign frameworks, or a sub-millisecond
+          time-travel debugger) while keeping Tier 1&rsquo;s agent definition and Tier 2&rsquo;s Effect supervision,
+          spend holds, and middleware 100% intact.
+        </p>
+      </header>
+
+      <div class="program-explorer" data-tabs-root>
+        <div class="prog-tabs" role="tablist" aria-label="Tier 3 StepBackend Adapters">
+          {backendAdapters.map((ad, idx) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={idx === 0 ? "true" : "false"}
+              class:list={[{ active: idx === 0 }]}
+              data-tab-btn={ad.id}
+            >
+              {ad.tab}
+            </button>
+          ))}
+        </div>
+
+        {backendAdapters.map((ad, idx) => (
+          <div class="prog-panel" data-tab-panel={ad.id} hidden={idx !== 0}>
+            <div class="prog-panel-banner">
+              <span class="pill ember">{ad.badge}</span>
+              <h3>{ad.title}</h3>
+              <p>{ad.summary}</p>
+            </div>
+
+            <div class="prog-split">
+              <div class="prog-code-col">
+                <div class="window-bar">
+                  <span class="win-dots"><i></i><i></i><i></i></span>
+                  <span class="win-title">{ad.fileName}</span>
+                  <span class="pill">Tier 3 Adapter Layer</span>
+                </div>
+                <div class="shiki-scroll">
+                  <Code code={ad.code} lang="ts" theme="one-dark-pro" />
+                </div>
+              </div>
+
+              <aside class="prog-insights-col">
+                <div class="insights-header">STEP-BY-STEP EXECUTION &amp; RECOVERY LIFECYCLE</div>
+                <div class="insight-cards">
+                  {ad.steps.map((st) => (
+                    <div class="insight-card">
+                      <strong>{st.label}</strong>
+                      <p>{st.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </aside>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+
+    <!-- 06. PROGRESSIVE PROMPT-PARTS & KV-CACHE SIMULATOR -->
+    <section class="arch-section" id="cache-sim">
+      <header class="sec-head">
+        <p class="arch-eyebrow">06 / HYBRID PROGRESSIVE DISCLOSURE &amp; CACHE INVARIANCE</p>
+        <h2>Interactive <em>AssemblePrompt</em> &amp; KV-Cache Prefix Simulator</h2>
+        <p>
+          Step through 4 conversation states below to inspect how <code>AssemblePrompt</code> keeps Zone 0
+          (<code>role: "system"</code>) byte-frozen across every backend while auto-matching partial prompts from
+          <code>(history, request)</code> at the transient tail and unfolding deeper playbooks mid-turn via
+          <code>loadPromptPart</code>.
+        </p>
+      </header>
+
+      <div class="cache-sim" data-cache-sim>
+        <div class="cache-toolbar">
+          <span class="bar-caption">Conversation Step:</span>
+          <div class="cache-steps" role="tablist" aria-label="Conversation progression">
+            <button type="button" class="active" data-cache-step="0">Turn 1: Simple Sum (No Match)</button>
+            <button type="button" data-cache-step="1">Turn 2: Proof Request (Auto-Match)</button>
+            <button type="button" data-cache-step="2">Turn 2.2: Mid-Turn loadPromptPart</button>
+            <button type="button" data-cache-step="3">Turn 9: Post-Compaction Reload Note</button>
+          </div>
+        </div>
+
+        <div class="cache-zones">
+          <div class="zone-card frozen">
+            <div class="pane-bar">
+              <strong>ZONE 0 · <code>role: "system"</code></strong>
+              <span class="pill">100% KV-CACHE HIT</span>
+            </div>
+            <pre class="term-pre zone-pre"><code data-zone-sys></code></pre>
+          </div>
+
+          <div class="zone-card">
+            <div class="pane-bar">
+              <strong>ZONE 1 · <code>Memory.context</code></strong>
+              <span class="pill" data-zone-hist-badge>APPEND-ONLY</span>
+            </div>
+            <pre class="term-pre zone-pre"><code data-zone-hist></code></pre>
+          </div>
+
+          <div class="zone-card tail">
+            <div class="pane-bar">
+              <strong>ZONE 2 · Transient Tail</strong>
+              <span class="pill ember">&Delta;Journal = &empty;</span>
+            </div>
+            <pre class="term-pre zone-pre"><code data-zone-tail></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 07. RESOURCE MONOID SIMULATOR & EQUATIONAL CONFORMANCE MATRIX -->
+    <section class="arch-section" id="spend-laws">
+      <header class="sec-head">
+        <p class="arch-eyebrow">07 / TWO-PHASE RESOURCE MONOID &amp; CONFORMANCE LAWS</p>
+        <h2>Interactive <em>scopedModelSpend</em> Simulator &amp; Equational Law Matrix</h2>
+        <p>
+          Tier 2 enforces hierarchical two-phase dollar holds across both native providers and foreign backends
+          (<code>providerChargesSpend: false</code>). Drag the sliders to verify atomic parent/child holds and zero-leak
+          rollback.
+        </p>
+      </header>
+
+      <div class="spend-sim" data-spend-sim>
+        <div class="sim-controls">
+          <label class="slider-row">
+            <span class="slider-label">
+              <span>Parent Turn / Tenant Cap</span>
+              <strong data-val-parent>$0.20</strong>
+            </span>
+            <input type="range" min="0.02" max="0.50" step="0.01" value="0.20" data-in-parent />
+          </label>
+          <label class="slider-row">
+            <span class="slider-label">
+              <span>Parent Already Settled</span>
+              <strong data-val-settled>$0.14</strong>
+            </span>
+            <input type="range" min="0.00" max="0.45" step="0.01" value="0.14" data-in-settled />
+          </label>
+          <label class="slider-row">
+            <span class="slider-label">
+              <span>Child <code>Subturn</code> Cap (<code>budgetUsd</code>)</span>
+              <strong data-val-child>$0.08</strong>
+            </span>
+            <input type="range" min="0.01" max="0.25" step="0.01" value="0.08" data-in-child />
+          </label>
+          <label class="slider-row">
+            <span class="slider-label">
+              <span>Worst-Case <code>Infer</code> Step Hold</span>
+              <strong data-val-req>$0.05</strong>
+            </span>
+            <input type="range" min="0.01" max="0.20" step="0.01" value="0.05" data-in-req />
+          </label>
+        </div>
+
+        <div class="sim-readout">
+          <div class="ledger-meter">
+            <div class="meter-head">
+              <strong>Child Subturn Monoid</strong>
+              <span data-child-status>$0.05 held / $0.08 USD</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill teal" data-child-bar style="width: 62.5%"></div></div>
+          </div>
+
+          <div class="ledger-meter">
+            <div class="meter-head">
+              <strong>Parent Root Monoid</strong>
+              <span data-parent-status>$0.19 ($0.14 + $0.05) / $0.20 USD</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill ember" data-parent-bar style="width: 95%"></div></div>
+          </div>
+
+          <div class="sim-verdict ok" data-sim-verdict>
+            <strong>&check; Homomorphic Hold Acquired in Both Ledgers</strong>
+            <p>Child ($0.05 &le; $0.08) and parent ($0.19 &le; $0.20) holds succeeded.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="law-table-wrap">
+        <table class="law-table">
+          <thead>
+            <tr>
+              <th>Law</th>
+              <th>Subsystem</th>
+              <th>Equational Invariant</th>
+              <th>Conformance Check</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lawRows.map((row) => (
+              <tr>
+                <td class="col-alg"><strong>{row.id}</strong></td>
+                <td class="col-mono">{row.area}</td>
+                <td>{row.law}</td>
+                <td class="col-mono accent">{row.check}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="cta-row">
+        <a class="btn-primary" href={href("/")}>Try the live browser agent &nearr;</a>
+        <a class="btn-secondary" href={href("/learn/portable-agents")}>Lesson 21: Portable agents &rarr;</a>
+        <a class="btn-secondary" href={href("/docs/concepts/production-host")}>Production Postgres guide &rarr;</a>
+        <a class="btn-secondary" href={GITHUB}>Read source on GitHub &nearr;</a>
+      </div>
+    </section>
+  </main>
+</BaseLayout>
+
+<script>
+  // 1. Generic Tab Switcher for all [data-tabs-root] workbenches (Encodings, Domain Archetypes, Backends)
+  for (const root of document.querySelectorAll<HTMLElement>("[data-tabs-root]")) {
+    const buttons = root.querySelectorAll<HTMLButtonElement>("[data-tab-btn]")
+    const panels = root.querySelectorAll<HTMLElement>("[data-tab-panel]")
+    for (const btn of buttons) {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.tabBtn ?? ""
+        for (const b of buttons) {
+          const active = b === btn
+          b.classList.toggle("active", active)
+          b.setAttribute("aria-selected", String(active))
+        }
+        for (const panel of panels) {
+          panel.hidden = panel.dataset.tabPanel !== target
+        }
+      })
+    }
+  }
+
+  // 2. Colorized Prompt Zone Highlighter for AssemblePrompt Simulator
+  const escHtml = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+
+  const colorizePrompt = (raw: string) =>
+    escHtml(raw)
+      .replace(/^(\[Host note:[^\]]+\])/gm, '<span class="tok-note">$1</span>')
+      .replace(/^(##\s+[a-z0-9-]+)/gm, '<span class="tok-head">$1</span>')
+      .replace(/^(\[Turn[^\]]+\])/gm, '<span class="tok-cache">$1</span>')
+      .replace(/^(user:|assistant:|tool(?:\s*\(SentWhole\))?:)/gm, '<span class="tok-role">$1</span>')
+      .replace(/^(- [a-z0-9-]+:)/gm, '<span class="tok-part">$1</span>')
+      .replace(/(\(empty[^)]+\)|\(socratic-hints[^)]+\))/g, '<span class="tok-comment">$1</span>')
+
+  const CACHE_STATES = [
+    {
+      histBadge: "2 MSGS · CACHED",
+      sys: `You are a concise math tutor.
+
+You have prompt parts: detailed instructions you are not given until needed. Parts matching this request may appear in a host note; call loadPromptPart with a part's name whenever you need another part's instructions.
+- proofs: Rigorous step-by-step proof rubric and counterexample checks.
+- socratic-hints: Nudging Socratic hints when a learner is stuck.`,
+      hist: `user: "What is 144 / 12?"
+assistant: [tool-call calculator({ a: 144, op: "/", b: 12 })]
+tool: { result: 12 }
+assistant: "144 / 12 is 12."`,
+      tail: `(empty — neither "proofs" nor "socratic-hints" matched "What is 144 / 12?", saving tokens!)`,
+    },
+    {
+      histBadge: "TURN 1 PREFIX REUSED",
+      sys: `You are a concise math tutor.
+
+You have prompt parts: detailed instructions you are not given until needed. Parts matching this request may appear in a host note; call loadPromptPart with a part's name whenever you need another part's instructions.
+- proofs: Rigorous step-by-step proof rubric and counterexample checks.
+- socratic-hints: Nudging Socratic hints when a learner is stuck.`,
+      hist: `[Turn 1 messages — 100% KV-CACHED]
+user: "Help me prove sqrt(2) is irrational, I'm stuck."`,
+      tail: `[Host note: these prompt parts apply to this request: proofs. Follow their instructions.]
+
+## proofs
+Require every deduction step to cite a definition or prior lemma, and check parity assumptions.`,
+    },
+    {
+      histBadge: "SentWhole IN JOURNAL",
+      sys: `You are a concise math tutor.
+
+You have prompt parts: detailed instructions you are not given until needed. Parts matching this request may appear in a host note; call loadPromptPart with a part's name whenever you need another part's instructions.
+- proofs: Rigorous step-by-step proof rubric and counterexample checks.
+- socratic-hints: Nudging Socratic hints when a learner is stuck.`,
+      hist: `[Turn 1 + Turn 2 user message — KV-CACHED]
+assistant: [tool-call loadPromptPart({ part: "socratic-hints" })]
+tool (SentWhole): {
+  part: "socratic-hints",
+  instructions: "Ask one guiding question about p^2 = 2q^2 without revealing the final contradiction."
+}`,
+      tail: `[Host note: these prompt parts apply to this request: proofs. Follow their instructions.]
+
+## proofs
+Require every deduction step to cite a definition or prior lemma, and check parity assumptions.
+(socratic-hints is now in Zone 1 history — never duplicated in Zone 2!)`,
+    },
+    {
+      histBadge: "COMPACTED + REMINDER",
+      sys: `You are a concise math tutor.
+
+You have prompt parts: detailed instructions you are not given until needed. Parts matching this request may appear in a host note; call loadPromptPart with a part's name whenever you need another part's instructions.
+- proofs: Rigorous step-by-step proof rubric and counterexample checks.
+- socratic-hints: Nudging Socratic hints when a learner is stuck.`,
+      hist: `[Host note: the earlier turns of this conversation are replaced by the summary below...]
+user: "Can you give me another nudge on step 3?"`,
+      tail: `[Host note: these prompt parts were loaded earlier, and their instructions are no longer in this conversation: socratic-hints. Call loadPromptPart again with a part's name to read its instructions.]`,
+    },
+  ]
+
+  const cacheSim = document.querySelector<HTMLElement>("[data-cache-sim]")
+  if (cacheSim) {
+    const sysOut = cacheSim.querySelector<HTMLElement>("[data-zone-sys]")!
+    const histOut = cacheSim.querySelector<HTMLElement>("[data-zone-hist]")!
+    const tailOut = cacheSim.querySelector<HTMLElement>("[data-zone-tail]")!
+    const histBadge = cacheSim.querySelector<HTMLElement>("[data-zone-hist-badge]")!
+
+    const setCacheStep = (idx: number) => {
+      const st = CACHE_STATES[idx] ?? CACHE_STATES[0]!
+      sysOut.innerHTML = colorizePrompt(st.sys)
+      histOut.innerHTML = colorizePrompt(st.hist)
+      tailOut.innerHTML = colorizePrompt(st.tail)
+      histBadge.textContent = st.histBadge
+    }
+
+    for (const btn of cacheSim.querySelectorAll<HTMLButtonElement>("[data-cache-step]")) {
+      btn.addEventListener("click", () => {
+        for (const b of cacheSim.querySelectorAll<HTMLButtonElement>("[data-cache-step]")) {
+          b.classList.toggle("active", b === btn)
+        }
+        setCacheStep(Number(btn.dataset.cacheStep ?? "0"))
+      })
+    }
+    setCacheStep(0)
+  }
+
+  // 3. Scoped ModelSpend Resource Monoid Simulator
+  const sim = document.querySelector<HTMLElement>("[data-spend-sim]")
+  if (sim) {
+    const inParent = sim.querySelector<HTMLInputElement>("[data-in-parent]")!
+    const inSettled = sim.querySelector<HTMLInputElement>("[data-in-settled]")!
+    const inChild = sim.querySelector<HTMLInputElement>("[data-in-child]")!
+    const inReq = sim.querySelector<HTMLInputElement>("[data-in-req]")!
+
+    const valParent = sim.querySelector<HTMLElement>("[data-val-parent]")!
+    const valSettled = sim.querySelector<HTMLElement>("[data-val-settled]")!
+    const valChild = sim.querySelector<HTMLElement>("[data-val-child]")!
+    const valReq = sim.querySelector<HTMLElement>("[data-val-req]")!
+
+    const childStatus = sim.querySelector<HTMLElement>("[data-child-status]")!
+    const parentStatus = sim.querySelector<HTMLElement>("[data-parent-status]")!
+    const childBar = sim.querySelector<HTMLElement>("[data-child-bar]")!
+    const parentBar = sim.querySelector<HTMLElement>("[data-parent-bar]")!
+    const verdict = sim.querySelector<HTMLElement>("[data-sim-verdict]")!
+
+    const fmt = (n: number) => `$${n.toFixed(2)}`
+
+    const updateSim = () => {
+      const pCap = Number(inParent.value)
+      const pSet = Number(inSettled.value)
+      const cCap = Number(inChild.value)
+      const req = Number(inReq.value)
+
+      valParent.textContent = fmt(pCap)
+      valSettled.textContent = fmt(pSet)
+      valChild.textContent = fmt(cCap)
+      valReq.textContent = fmt(req)
+
+      const childFits = req <= cCap + 1e-9
+      const parentProjected = pSet + req
+      const parentFits = parentProjected <= pCap + 1e-9
+
+      if (!childFits) {
+        childStatus.textContent = `REFUSED (${fmt(req)} > ${fmt(cCap)} subturn cap)`
+        parentStatus.textContent = `${fmt(pSet)} / ${fmt(pCap)} USD (parent untouched)`
+        childBar.style.width = "100%"
+        childBar.className = "bar-fill danger"
+        parentBar.style.width = `${Math.min(100, (pSet / pCap) * 100)}%`
+        parentBar.className = "bar-fill ember"
+        verdict.className = "sim-verdict refused"
+        verdict.innerHTML = `<strong>&times; Refused by Child Subturn Monoid (Non-Aborting BudgetExhausted)</strong><p>Hold ${fmt(req)} exceeds Subturn budgetUsd (${fmt(cCap)}). Child returns BudgetExhausted with partial findings; sibling subturns continue!</p>`
+      } else if (!parentFits) {
+        childStatus.textContent = `$0.00 / ${fmt(cCap)} USD (rolled back atomically!)`
+        parentStatus.textContent = `REFUSED (${fmt(pSet)} + ${fmt(req)} > ${fmt(pCap)} parent cap)`
+        childBar.style.width = "0%"
+        childBar.className = "bar-fill teal"
+        parentBar.style.width = "100%"
+        parentBar.className = "bar-fill danger"
+        verdict.className = "sim-verdict refused"
+        verdict.innerHTML = `<strong>&times; Refused by Parent Root Monoid &mdash; Child Hold Rolled Back</strong><p>Child accepted ${fmt(req)}, but parent had only ${fmt(Math.max(0, pCap - pSet))} left. Child reservation rolled back to $0.00 with zero leak.</p>`
+      } else {
+        childStatus.textContent = `${fmt(req)} held / ${fmt(cCap)} USD`
+        parentStatus.textContent = `${fmt(parentProjected)} (${fmt(pSet)} + ${fmt(req)}) / ${fmt(pCap)} USD`
+        childBar.style.width = `${Math.min(100, (req / cCap) * 100)}%`
+        childBar.className = "bar-fill teal"
+        parentBar.style.width = `${Math.min(100, (parentProjected / pCap) * 100)}%`
+        parentBar.className = "bar-fill ember"
+        verdict.className = "sim-verdict ok"
+        verdict.innerHTML = `<strong>&check; Homomorphic Hold Acquired in Both Ledgers</strong><p>Child (${fmt(req)} &le; ${fmt(cCap)}) and parent (${fmt(parentProjected)} &le; ${fmt(pCap)}) holds succeeded across Tier 2.</p>`
+      }
+    }
+
+    for (const input of [inParent, inSettled, inChild, inReq]) {
+      input.addEventListener("input", updateSim)
+    }
+    updateSim()
+  }
+</script>
+
+<style>
+  /* Scoped tokens strictly over global.css variables (verified in Light & Dark themes) */
+  .arch-page {
+    --arch-border: #2f4354;
+    --arch-border-strong: #425c72;
+    --arch-danger: #f47067;
+    --arch-term-bg: #111b24;
+    --arch-term-header: #0c141b;
+    --arch-term-fg: #e5edf2;
+    --arch-term-border: #2b3e4e;
+
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 0 1.5rem 5.5rem;
+  }
+
+  :global(:root[data-theme="light"]) .arch-page {
+    --arch-border: #d6c8b2;
+    --arch-border-strong: #b7a487;
+    --arch-danger: #c93b2b;
+    --arch-term-bg: #131e27;
+    --arch-term-header: #0d151c;
+    --arch-term-fg: #e5edf2;
+    --arch-term-border: #2b3a46;
+  }
+
+  .arch-eyebrow {
+    font: 600 0.72rem var(--font-mono);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--accent-2);
+    margin: 0 0 0.75rem;
+  }
+
+  /* SHIKI WINDOW CARDS */
+  .shiki-card,
+  .output-preview {
+    min-width: 0;
+    border: 1.5px solid var(--arch-term-border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--arch-term-bg);
+  }
+
+  .shiki-card.bad-frame {
+    border-color: color-mix(in srgb, var(--arch-danger) 65%, var(--arch-term-border));
+  }
+
+  .shiki-card.good-frame {
+    border-color: color-mix(in srgb, var(--accent-2) 70%, var(--arch-term-border));
+  }
+
+  .sig-card {
+    box-shadow: var(--shadow);
+  }
+
+  .window-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.6rem 1rem;
+    background: var(--arch-term-header);
+    border-bottom: 1px solid var(--arch-term-border);
+  }
+
+  .window-bar.compact {
+    padding: 0.48rem 0.85rem;
+  }
+
+  .win-dots {
+    display: inline-flex;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .win-dots i {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #f47067;
+  }
+
+  .win-dots i:nth-child(2) { background: #ffa657; }
+  .win-dots i:nth-child(3) { background: #a3e635; }
+
+  .win-title {
+    font: 600 0.72rem var(--font-mono);
+    color: #9ab0c3;
+    margin-right: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .arch-page :global(.astro-code) {
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: var(--arch-term-bg) !important;
+    padding: 1rem 1.15rem !important;
+    font-size: 0.76rem !important;
+    line-height: 1.6 !important;
+  }
+
+  /* HERO & 3-TIER DIAGRAM */
+  .arch-hero {
+    padding: 4rem 0 3.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.65rem;
+  }
+
+  .hero-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    gap: 2.5rem;
+    align-items: end;
+  }
+
+  .arch-hero h1 {
+    font-size: clamp(2.45rem, 4.6vw, 3.8rem);
+    line-height: 1.06;
+    letter-spacing: -0.048em;
+    font-weight: 560;
+    margin: 0;
+  }
+
+  .arch-hero h1 em,
+  .sec-head h2 em {
+    font-style: normal;
+    color: var(--accent-2);
+  }
+
+  .hero-lead {
+    font-size: 0.96rem;
+    line-height: 1.66;
+    color: var(--text-dim);
+    margin: 0;
+  }
+
+  .tier-stack {
+    background: var(--surface);
+    border: 1.5px solid var(--arch-border-strong);
+    border-radius: 12px;
+    padding: 1.25rem;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .tier-box {
+    padding: 0.95rem 1.1rem;
+    border-radius: 9px;
+    background: var(--bg-soft);
+    border: 1.5px solid var(--arch-border-strong);
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+
+  .tier-box.tier-1 {
+    border-color: color-mix(in srgb, var(--accent-2) 65%, var(--arch-border-strong));
+  }
+
+  .tier-box.tier-2 {
+    border-color: color-mix(in srgb, var(--accent) 65%, var(--arch-border-strong));
+  }
+
+  .tier-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .tier-meta {
+    font: 700 0.65rem var(--font-mono);
+    letter-spacing: 0.1em;
+    color: var(--text-faint);
+  }
+
+  .tier-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .tier-pills > span {
+    font: 500 0.74rem var(--font-mono);
+    padding: 0.34rem 0.65rem;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--arch-border);
+    color: var(--text);
+  }
+
+  .tier-arrow {
+    text-align: center;
+    font: 600 0.72rem var(--font-mono);
+    color: var(--accent-2);
+    padding: 0.1rem 0;
+  }
+
+  .tier-adapters {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.7rem;
+  }
+
+  .adapter-mini {
+    padding: 0.8rem 0.9rem;
+    border-radius: 8px;
+    background: var(--bg-soft);
+    border: 1.5px solid var(--arch-border-strong);
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .adapter-mini strong {
+    font: 650 0.78rem var(--font-mono);
+    color: var(--text);
+  }
+
+  .adapter-mini span {
+    font-size: 0.76rem;
+    line-height: 1.45;
+    color: var(--text-dim);
+  }
+
+  .jump-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+  }
+
+  .jump-bar a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font: 500 0.73rem var(--font-mono);
+    padding: 0.46rem 0.8rem;
+    border: 1px solid var(--arch-border-strong);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--text);
+    text-decoration: none;
+    transition: border-color 0.15s var(--ease), transform 0.15s var(--ease);
+  }
+
+  .jump-bar a span { color: var(--accent-2); font-weight: 700; }
+  .jump-bar a:hover { border-color: var(--accent-2); transform: translateY(-1px); text-decoration: none; }
+
+  /* SECTIONS */
+  .arch-section {
+    padding: 4rem 0;
+    border-top: 1px solid var(--arch-border);
+    display: flex;
+    flex-direction: column;
+    gap: 1.85rem;
+    scroll-margin-top: 4.5rem;
+  }
+
+  .sec-head { max-width: 78ch; }
+
+  .sec-head h2 {
+    font-size: clamp(1.65rem, 3vw, 2.3rem);
+    letter-spacing: -0.035em;
+    line-height: 1.14;
+    font-weight: 560;
+    margin: 0 0 0.7rem;
+  }
+
+  .sec-head p {
+    margin: 0;
+    color: var(--text-dim);
+    font-size: 0.97rem;
+    line-height: 1.66;
+  }
+
+  /* PILLS */
+  .pill {
+    font: 600 0.63rem var(--font-mono);
+    letter-spacing: 0.08em;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid var(--accent-2);
+    color: var(--accent-2);
+    background: color-mix(in srgb, var(--accent-2) 11%, transparent);
+    white-space: nowrap;
+  }
+
+  .pill.ember {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+
+  .pill.danger-pill {
+    border-color: var(--arch-danger);
+    color: var(--arch-danger);
+    background: color-mix(in srgb, var(--arch-danger) 12%, transparent);
+  }
+
+  /* TABBED EXPLORERS (ENCODINGS, DOMAIN ARCHETYPES, BACKENDS) */
+  .program-explorer {
+    background: var(--surface);
+    border: 1.5px solid var(--arch-border-strong);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+
+  .prog-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    padding: 0.9rem 1.15rem;
+    background: var(--bg-soft);
+    border-bottom: 1px solid var(--arch-border);
+  }
+
+  .prog-tabs button,
+  .cache-steps button {
+    font: 600 0.74rem var(--font-mono);
+    padding: 0.46rem 0.82rem;
+    border-radius: 7px;
+    border: 1px solid var(--arch-border-strong);
+    background: var(--surface);
+    color: var(--text-dim);
+    cursor: pointer;
+    transition: border-color 0.12s, color 0.12s, background-color 0.12s;
+  }
+
+  .prog-tabs button:hover,
+  .cache-steps button:hover {
+    border-color: var(--accent-2);
+    color: var(--text);
+  }
+
+  .prog-tabs button.active,
+  .cache-steps button.active {
+    border: 1.5px solid var(--accent-2);
+    color: var(--accent-2);
+    background: var(--surface-2);
+  }
+
+  .prog-panel[hidden] {
+    display: none !important;
+  }
+
+  .prog-panel-banner {
+    padding: 1.15rem 1.35rem;
+    border-bottom: 1px solid var(--arch-border);
+    background: var(--surface);
+  }
+
+  .prog-panel-banner h3 {
+    margin: 0.55rem 0 0.35rem;
+    font-size: 1.18rem;
+    font-weight: 600;
+  }
+
+  .prog-panel-banner p {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--text-dim);
+    max-width: 84ch;
+    line-height: 1.58;
+  }
+
+  .prog-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  }
+
+  .prog-code-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--arch-term-bg);
+    border-right: 1px solid var(--arch-border);
+  }
+
+  .shiki-scroll {
+    max-height: 690px;
+    overflow: auto;
+    flex: 1;
+  }
+
+  .prog-insights-col {
+    min-width: 0;
+    padding: 1.15rem 1.25rem;
+    background: var(--bg-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .insights-header {
+    font: 700 0.67rem var(--font-mono);
+    letter-spacing: 0.11em;
+    color: var(--text-faint);
+  }
+
+  .insight-cards {
+    display: grid;
+    gap: 0.65rem;
+  }
+
+  .insight-card {
+    padding: 0.78rem 0.92rem;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--arch-border-strong);
+    border-left: 3px solid var(--accent-2);
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+  }
+
+  .insight-card.warn {
+    border-left-color: var(--accent);
+  }
+
+  .insight-tag {
+    font: 700 0.62rem var(--font-mono);
+    letter-spacing: 0.08em;
+    color: var(--accent);
+  }
+
+  .insight-card strong {
+    font-size: 0.86rem;
+    color: var(--text);
+  }
+
+  .insight-card p {
+    margin: 0;
+    font-size: 0.81rem;
+    line-height: 1.53;
+    color: var(--text-dim);
+  }
+
+  .output-preview {
+    margin-top: auto;
+  }
+
+  /* 03. DUAL CODE COMPARISON */
+  .dual-code-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.18fr);
+    gap: 1.25rem;
+    align-items: stretch;
+  }
+
+  .dual-code-grid > .shiki-card {
+    display: flex;
+    flex-direction: column;
+    box-shadow: var(--shadow);
+  }
+
+  .dual-code-grid :global(.astro-code) {
+    flex: 1;
+  }
+
+  /* 06. CACHE SIMULATOR */
+  .cache-sim {
+    background: var(--surface);
+    border: 1.5px solid var(--arch-border-strong);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+
+  .cache-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 0.95rem 1.25rem;
+    background: var(--bg-soft);
+    border-bottom: 1px solid var(--arch-border);
+  }
+
+  .bar-caption {
+    font: 700 0.69rem var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: var(--text-faint);
+  }
+
+  .cache-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .cache-zones {
+    padding: 1.25rem;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.1rem;
+  }
+
+  .zone-card {
+    border: 1.5px solid var(--arch-border-strong);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .zone-card.frozen { border-color: color-mix(in srgb, var(--accent-2) 65%, var(--arch-border-strong)); }
+  .zone-card.tail { border-color: color-mix(in srgb, var(--accent) 65%, var(--arch-border-strong)); }
+
+  .pane-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.8rem 1.05rem;
+    background: var(--surface);
+    border-bottom: 1px solid var(--arch-border);
+    font: 600 0.74rem var(--font-mono);
+  }
+
+  .term-pre {
+    margin: 0;
+    background: var(--arch-term-bg) !important;
+    color: var(--arch-term-fg) !important;
+    padding: 1rem 1.1rem;
+    font: 0.75rem/1.58 var(--font-mono);
+    overflow-x: auto;
+  }
+
+  .term-pre code {
+    background: transparent !important;
+    color: var(--arch-term-fg) !important;
+    padding: 0 !important;
+  }
+
+  .zone-pre {
+    flex: 1;
+    white-space: pre-wrap;
+    min-height: 195px;
+  }
+
+  .cache-sim :global(.tok-note) { color: #ffa657; font-weight: 600; }
+  .cache-sim :global(.tok-head) { color: #78d6c6; font-weight: 700; }
+  .cache-sim :global(.tok-cache) { color: #98c379; font-weight: 600; }
+  .cache-sim :global(.tok-role) { color: #c678dd; font-weight: 600; }
+  .cache-sim :global(.tok-part) { color: #61afef; }
+  .cache-sim :global(.tok-comment) { color: #7f94a8; font-style: italic; }
+
+  /* 07. SPEND SIMULATOR & LAW TABLE */
+  .spend-sim {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 2rem;
+    padding: 1.6rem;
+    background: var(--surface);
+    border: 1.5px solid var(--arch-border-strong);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+  }
+
+  .sim-controls { display: grid; gap: 1rem; }
+
+  .slider-row {
+    display: grid;
+    gap: 0.4rem;
+    padding: 0.65rem 0.85rem;
+    background: var(--bg-soft);
+    border: 1px solid var(--arch-border);
+    border-radius: 8px;
+  }
+
+  .slider-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+    color: var(--text-dim);
+  }
+
+  .slider-label strong { font: 700 0.86rem var(--font-mono); color: var(--accent-2); }
+  .slider-row input[type="range"] { width: 100%; accent-color: var(--accent-2); cursor: pointer; }
+
+  .sim-readout {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+    justify-content: center;
+  }
+
+  .ledger-meter {
+    padding: 0.85rem 1rem;
+    background: var(--bg-soft);
+    border: 1px solid var(--arch-border);
+    border-radius: 8px;
+  }
+
+  .meter-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font: 600 0.76rem var(--font-mono);
+    margin-bottom: 0.5rem;
+  }
+
+  .bar-track {
+    height: 11px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--arch-border-strong);
+    overflow: hidden;
+  }
+
+  .bar-fill { height: 100%; transition: width 160ms ease, background-color 160ms ease; }
+  .bar-fill.teal { background: var(--accent-2); }
+  .bar-fill.ember { background: var(--accent); }
+  .bar-fill.danger { background: var(--arch-danger); }
+
+  .sim-verdict {
+    padding: 1rem 1.15rem;
+    border-radius: 9px;
+    border: 1.5px solid var(--arch-border-strong);
+    font-size: 0.88rem;
+  }
+
+  .sim-verdict.ok {
+    border-color: var(--accent-2);
+    background: color-mix(in srgb, var(--accent-2) 10%, var(--surface));
+  }
+
+  .sim-verdict.refused {
+    border-color: var(--arch-danger);
+    background: color-mix(in srgb, var(--arch-danger) 11%, var(--surface));
+  }
+
+  .sim-verdict p {
+    margin: 0.35rem 0 0;
+    font-size: 0.82rem;
+    color: var(--text-dim);
+    line-height: 1.54;
+  }
+
+  /* TABLES */
+  .law-table-wrap {
+    overflow-x: auto;
+    background: var(--surface);
+    border: 1.5px solid var(--arch-border-strong);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+  }
+
+  .law-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+    line-height: 1.55;
+  }
+
+  .law-table th,
+  .law-table td {
+    text-align: left;
+    padding: 0.9rem 1.05rem;
+    border-bottom: 1px solid var(--arch-border);
+    border-right: 1px solid var(--arch-border);
+    vertical-align: top;
+  }
+
+  .law-table th:last-child,
+  .law-table td:last-child { border-right: 0; }
+
+  .law-table th {
+    font: 700 0.69rem var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: var(--text-dim);
+    background: var(--bg-soft);
+  }
+
+  .law-table tr:last-child td { border-bottom: 0; }
+  .col-alg { white-space: nowrap; font-family: var(--font-mono); font-size: 0.79rem; }
+  .col-mono { font: 0.75rem/1.52 var(--font-mono); color: var(--text-dim); }
+  .col-mono.accent { color: var(--accent-2); font-weight: 600; }
+
+  /* CTA ROW */
+  .cta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding-top: 0.5rem;
+  }
+
+  .btn-primary,
+  .btn-secondary {
+    font: 600 0.78rem var(--font-mono);
+    padding: 0.75rem 1.15rem;
+    border-radius: 7px;
+    text-decoration: none;
+    border: 1.5px solid var(--arch-border-strong);
+    transition: border-color 0.15s var(--ease), filter 0.15s var(--ease);
+  }
+
+  .btn-primary {
+    background: var(--accent-2);
+    color: var(--bg);
+    border-color: var(--accent-2);
+  }
+
+  .btn-primary:hover { filter: brightness(1.08); text-decoration: none; color: var(--bg); }
+  .btn-secondary { background: var(--surface); color: var(--text); }
+  .btn-secondary:hover { border-color: var(--accent-2); color: var(--accent-2); text-decoration: none; }
+
+  @media (max-width: 980px) {
+    .hero-split,
+    .tier-adapters,
+    .prog-split,
+    .dual-code-grid,
+    .cache-zones,
+    .spend-sim {
+      grid-template-columns: 1fr;
+    }
+
+    .prog-code-col {
+      border-right: 0;
+      border-bottom: 1px solid var(--arch-border);
+    }
+  }
+</style>

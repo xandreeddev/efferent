@@ -96,6 +96,25 @@ export const TurnStop = Schema.Literals(["cancelled", "expired", "recovered", "c
 export type TurnStop = typeof TurnStop.Type
 
 /**
+ * Why a session operation was refused (`SessionRefused.reason`).
+ *
+ * @public
+ */
+export const SessionRefusedReason = Schema.Literals([
+  "SessionBusy",
+  "NoOpenTurn",
+  "ReservedName",
+  "NotADraft",
+  "FormatMismatch",
+  "NoClosedTurn",
+  "Contended",
+  "ConversationInTurn",
+  "NotAdmitted",
+  "Unbranchable",
+])
+export type SessionRefusedReason = typeof SessionRefusedReason.Type
+
+/**
  * What a session refuses: a turn begun while one is open (`SessionBusy`), a
  * write to a turn that is not open, or that another writer closed
  * (`NoOpenTurn`), a record a body
@@ -112,7 +131,7 @@ export type TurnStop = typeof TurnStop.Type
  * caller, whether its body began (`began`): read them with `stopOf`, never by matching the message.
  */
 export class SessionRefused extends Schema.TaggedError<SessionRefused>()("SessionRefused", {
-  reason: Schema.Literals(["SessionBusy", "NoOpenTurn", "ReservedName", "NotADraft", "FormatMismatch", "NoClosedTurn", "Contended", "ConversationInTurn", "NotAdmitted", "Unbranchable"]),
+  reason: SessionRefusedReason,
   message: Schema.String,
   stop: Schema.optionalKey(TurnStop),
   began: Schema.optionalKey(Schema.Boolean),

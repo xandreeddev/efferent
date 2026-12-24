@@ -1,0 +1,19 @@
+---
+// Controls bound to loopOptions in engine.ts in lesson 21 (`data-control`).
+---
+
+<div class="learn-controls">
+  <label>
+    <span>Max steps</span>
+    <input type="number" min="1" max="20" step="1" data-control="maxSteps" />
+    <small>The <code>maxSteps</code> line of <code>loopOptions</code> in engine.ts: how many steps one turn may take before running <code>stepCapNote</code>.</small>
+  </label>
+  <label class="wide">
+    <span>Loop system prompt</span>
+    <textarea data-control="system" rows="2"></textarea>
+    <small>The fixed <code>system</code> line of <code>loopOptions</code> in engine.ts (cache-stable across turns; combined with skill and prompt-part catalogues).</small>
+  </label>
+</div>
+<p class="learn-note" data-controls-note hidden>
+  A control is greyed out when its line is missing from your code. Press Reset in the Code pane to bring it back.
+</p>

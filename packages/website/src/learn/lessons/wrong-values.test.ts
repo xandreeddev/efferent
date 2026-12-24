@@ -207,6 +207,17 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     ["tools", TWO_NUMBERS, "tools.ts did not run: tools is not a toolkit. It should be Toolkit.make(calculator)."],
     ["agent", "const main = 42", NO_PROGRAM],
   ],
+  "portable-agents": [
+    ["memory", "42", NO_MEMORY],
+    ["tools", TWO_NUMBERS, "tools.ts did not run: tools is not a toolkit. It should be Toolkit.make(calculator, show)."],
+    ["tools", "const tools = Toolkit.make()\nconst toolsLive = 2", NO_HANDLERS],
+    ["skills", "const units = 1, haiku = 2, unitsLive = 3, skillSet = 4", "skills.ts did not run: skillSet is not a skill set. It should be skills(tools, units, haiku)."],
+    ["definition", "const assistant = 42", 'definition.ts did not run: assistant is not an agent definition. It should be defineAgent({ name: "assistant", skills: skillSet }).'],
+    ["definition", 'const assistant = defineAgent({ name: "   " })', "definition.ts did not run: defineAgent name, when given, must be 1 to 120 non-whitespace characters"],
+    ["engine", "const engineLive = 42\nconst makeLoop = () => engineLive", "engine.ts did not run: engineLive is not a layer. It should be makeLoop(), or kernelEngine(loopOptions)."],
+    ["engine", "const engineLive = kernelEngine({ maxSteps: 0 })\nconst makeLoop = () => engineLive", "engine.ts did not run: loop maxSteps must be a whole number of 1 or more; it was given 0"],
+    ["agent", "const main = 42", NO_PROGRAM],
+  ],
 }
 
 describe("a learner's file that makes the wrong kind of thing", () => {

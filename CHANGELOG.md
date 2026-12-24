@@ -8,6 +8,75 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `@xandreed/sdk`: 3-tier disconnected Free-Algebra agent & loop DSL, Effect
+  4.0.7 middle runtime, capability-only portable agent definitions, configurable
+  loop modules, hybrid progressive prompt parts, the reified `AgentPlan` Free
+  Workflow Algebra, and swappable turn/step backends (ADR 0053) — Tier 1 pure
+  Freer authoring (`defineTool`, `agent(name).init(...).on(...).aroundPrompt(...).aroundInfer(...).aroundTool(...).loop(...)`,
+  `AgentSpec`, `inspectAgent`, closed static topologies `reactLoop`,
+  `parallelReadsSequentialWrites`, `stateGraphLoop`, and imperative
+  `customLoop(function* (step))` lowering homomorphically via `lowerTopology`
+  over the 10-opcode `StepOpTag` signature with value-based `ctx.refuse`
+  middleware and zero `throw` or `async`), Tier 2's `interpretAgent` and
+  `planSpecTurn` middle runtime (fault-isolated co-algebraic `.on()` observers,
+  outside-in `.around*()` Kleisli chains, external two-phase `ModelSpend`
+  reservations, and isolated child/branch `Subturn` execution with non-aborting
+  scoped sub-budgets), Tier 3's `StepBackend` (`stepBackendConformance`) and
+  `StepCheckpointStore` (`stepCheckpointStoreConformance`) ports with four stock
+  adapters (`nativeStepBackend`, `engineFromStepBackend`,
+  `durableReplayStepBackend` + `inMemoryStepCheckpoints`,
+  `foreignStepBackend` / `promiseForeignStepBackend`, and
+  `simulatorStepBackend` / `simulateAgent` with counterfactual `forkAtStep`),
+  `defineAgent` (`AgentDefinition`, `AgentSkillSource`, `AgentServices`,
+  `OwnAgentTools`), `LoopOptions` (`CheckedLoopOptions`, `DEFAULT_MAX_STEPS`,
+  `checkedLoopOptions`, `composeSystemPrompt`, `stepCapNoteText`, `mergeUsage`),
+  progressive prompt parts (`definePromptPart`, `PromptPart`,
+  `PromptPartOptions`, `PromptPartId`, `PromptPartMatchInput`,
+  `PromptPartSource`, `PROMPT_PART_SUMMARY_LIMIT`, `LOAD_PROMPT_PART`,
+  `LoadedPromptPart`, `promptPartCatalogue`, `loadedPromptPartsOf`,
+  `promptPartInstructionsIn`, `matchedPromptPartsOf`, `activePromptPartsNote`,
+  `promptPartsReloadNote`, `promptPartsTailNote`, `noPromptPartNamed`,
+  `promptPartsProblem`, `LoadPromptPart`, `promptParts`, `PromptPartSet`, with
+  `withMemory` passing `memoryWrapperConformance`), the reified `AgentPlan` Free
+  Workflow Algebra (`PlanAst`, `PlanInspection`, `PlanPromptPartInfo`,
+  `IsolationMode`, `PlanToolMiddleware`, `PlanEnv`, `RunPlanOptions`,
+  `planPure`, `planTurn`, `planMap`, `planChain`, `planPipe`, `planSequence`,
+  `planAll`, `planZip`, `planWithBudget`, `planIsolated`, `planAround`,
+  `inspectPlan`, `runPlan`), `AgentEngine` (`agentEngineConformance`,
+  `kernelEngine`, `foreignTurnEngine`, `engineFromStepDriver`,
+  `promiseStepEngine`, `bridgeAgent`, `promiseToolsOf`), and standalone
+  `runTool` (`ToolExecution`), `runningTurn`, and `memoryTurn`.
+- `@xandreed/core`: scoped spend sub-budgets (`makeScopedModelSpend`,
+  `scopedModelSpend`, `withSpendCap`) rolling child holds and settlements into
+  an outer `ModelSpend` ledger, and `SessionRefused` guards
+  (`SessionRefusedReason`, `sessionRefusalReasonOf`, `isSessionBusy`).
+- `@xandreed/sdk`: multimodal conversation attachments over `MediaStore`
+  (ADR 0034) — `MediaAttachment`, `MediaAttachedData`, `mediaAttachedEvent`
+  (`plugin.media.attached`, skippable), `MISSING_MEDIA_NAME_SHOWN`,
+  `attachMedia`, `mediaByUserSeq`, `missingMediaNote`, `appendUserMedia`, and
+  the `withMedia` memory wrapper (passing `memoryWrapperConformance`).
+- `@xandreed/sdk`: stock `modelCurator()` layer implementing `Curator` over
+  `LanguageModel` (passing `curatorConformance`), `onReasoning` and
+  `onToolStart` (`ToolCallStart`) streaming callbacks on `modelAnswer`, root
+  `@xandreed/sdk` exports of `isSpendRefusal` and `spendRefusalOf`
+  (`REFUSAL_KEY`), and `resetSourcesOf` for listing standing knowledge sources
+  to re-curate after an index reset.
+- `@xandreed/website`: Lesson 21 (*Portable agents*) on `/learn`, a live
+  interactive browser agent workbench on `/`, the interactive `/architecture`
+  explorer, and the *Production multi-tenant host* architecture guide.
+
+### Fixed
+
+- `@xandreed/sdk` and `@xandreed/sdk/node`: avoid re-dropping owner vector
+  spaces when `eraseOwnedSources` or `eraseOwnedConversation` is retried with
+  no new tombstones or unredacted sources; and check `pg_catalog.pg_extension`
+  for `vector` before attempting `CREATE EXTENSION IF NOT EXISTS vector` in
+  `postgresVectors` and `postgresPassages` so least-privilege database roles do
+  not require extension-creation privileges when `pgvector` is already
+  installed.
+
 ## 0.27.1 — 2026-12-21
 
 ### Added

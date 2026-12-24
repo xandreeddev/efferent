@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
 import { assistantMessage, Core, JOURNAL_FORMAT, Journal, JournalStorage, kernel, SessionId, Sessions, TurnNumber, userMessage } from "@xandreed/core"
 import {
-  Approval, approve, callTool, curate, curateAgain, CurationFailed, Curator, CurrentTurn, enqueue, erasableInProcessJournal, eraseOwnedSources, factHandlers, factTools,
-  inMemoryVectorSpaces, knowledgeSession, Memory, modelAnswer, ownedKnowledgeSession, OwnerId, QueueId, scriptedModel, sessions, SourceId, Summarizer, summaryMemory,
+  Approval, approve, attachMedia, callTool, curate, curateAgain, CurationFailed, Curator, CurrentTurn, enqueue, erasableInProcessJournal, eraseOwnedSources, factHandlers, factTools,
+  inMemoryVectorSpaces, knowledgeSession, mediaHashOf, Memory, modelAnswer, ownedKnowledgeSession, OwnerId, QueueId, scriptedModel, sessions, SourceId, Summarizer, summaryMemory,
   takeNext, turnSource, turnsOf, withFacts,
 } from "@xandreed/sdk"
 import type { ModelScript } from "@xandreed/sdk"
@@ -201,7 +201,10 @@ const record = (directory: string) => Effect.gen(function* () {
     // A turn run under a claim of ten minutes (ADR 0044), in a conversation of its own: its start records the hold.
     const claimed = Context.get(yield* Layer.build(sessions({ mintId, claim: { holdFor: "10 minutes" } }).pipe(Layer.provide(Layer.succeedContext(yield* Effect.context<Core | JournalStorage>())))), Sessions)
     const held = yield* claimed.create({ owner: "fixture-claimed" })
-    yield* claimed.turn(held, (session) => session.append(userMessage("Keep this turn to ten minutes.")))
+    yield* claimed.turn(held, (session) => Effect.gen(function* () {
+      const sent = yield* session.append(userMessage("Keep this turn to ten minutes."))
+      yield* session.append(attachMedia([{ hash: mediaHashOf(new Uint8Array([137, 80, 78, 71])), mediaType: "image/png", fileName: "diagram.png" }], { forSeq: sent.seq }))
+    }))
     // A turn held past its claim (ADR 0044), in a conversation of its own: the next turn, eleven minutes on, closes it
     // as abandoned and marked `expired`, then runs.
     const lapsed = yield* claimed.create({ owner: "fixture-expired" })

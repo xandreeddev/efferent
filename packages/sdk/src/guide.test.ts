@@ -1,8 +1,17 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Fiber, Layer, Option, Ref, Schema, Stream } from "effect"
-import { assistantMessageEvent, Core, live, liveEvent, messageOf, originOf, userMessageEvent } from "@xandreed/core"
+import { Tool, Toolkit } from "effect/ai"
+import { assistantMessageEvent, Core, kernel, live, liveEvent, messageOf, modelSpendMemory, originOf, userMessageEvent } from "@xandreed/core"
+import { inspectPlan, planTurn, planWithBudget, runPlan } from "./contracts/engine/agent-plan.entity.functions.js"
+import { defineAgent } from "./contracts/engine/engine.entity.functions.js"
 import { messageText, promptMessage } from "./contracts/memory/memory.entity.functions.js"
 import { Memory } from "./contracts/memory/memory.port.js"
+import { kernelEngine } from "./plugins/engine/kernel-engine.adapter.js"
+import { promiseStepEngine } from "./plugins/engine/step-engine.adapter.js"
+import { inProcessJournal } from "./plugins/journal-in-process/journal.adapter.js"
+import { flatMemory } from "./plugins/memory-flat/flat.adapter.js"
+import { scriptedModel } from "./plugins/model-scripted/scripted-model.adapter.js"
+import { sessions } from "./plugins/session/sessions.adapter.js"
 import { answering, open, recording, stack } from "./testing.js"
 
 /*
@@ -80,6 +89,76 @@ describe("the kernel guide's code", () => {
     })))
     expect(result.later).toEqual("Hi.")
     expect(result.received[1]).toEqual([{ role: "system", text: "You are a friendly tutor." }, { role: "user", text: "And now?" }])
+  })
+
+  test("an AgentPlan inspects statically and interprets identically on kernelEngine and promiseStepEngine", async () => {
+    const compared = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { model } = yield* scriptedModel([
+        { _tag: "Calls", pieces: [], calls: [{ name: "double", params: { n: 21 } }] },
+        { _tag: "Answers", pieces: ["It is 42."] },
+      ])
+      // #region portable-agent
+      const Double = Tool.make("double", {
+        description: "Double a number.",
+        parameters: Schema.Struct({ n: Schema.Number }),
+        success: Schema.Number,
+      })
+      const mathTools = Toolkit.make(Double)
+      const mathHandlers = mathTools.toLayer({ double: ({ n }) => Effect.succeed(n * 2) })
+
+      // Pure capability definition: typed tools or skills only — zero prompt text and zero loop bounds.
+      const tutor = defineAgent({
+        name: "math-tutor",
+        tools: mathTools,
+      })
+
+      // Reified Free Workflow Algebra (`AgentPlan`): statically inspectable with zero IO before any engine runs.
+      const workflow = planWithBudget(0.05, planTurn(tutor, { message: "Double 21." }, { maxSteps: 4 }))
+      const profile = inspectPlan(workflow)
+
+      // 1. Interpret on Efferent's stock kernelEngine loop module:
+      const loopOptions = {
+        system: "Answer concisely using your tools.",
+        maxSteps: 4,
+      }
+      const onKernel = yield* runPlan(workflow).pipe(
+        Effect.provide(Layer.mergeAll(
+          kernelEngine(loopOptions).pipe(
+            Layer.provide(Layer.mergeAll(flatMemory, model)),
+            Layer.provide(sessions()),
+            Layer.provide(inProcessJournal()),
+            Layer.provide(kernel()),
+          ),
+          mathHandlers,
+          modelSpendMemory,
+        )),
+      )
+
+      // 2. Or supply one ~10-line Promise step functor (`promiseStepEngine`) and fold the exact same AgentPlan:
+      let step = 0
+      const foreignLoop = promiseStepEngine(async (req) => {
+        step += 1
+        return step === 1 && req.toolsCallable
+          ? { text: "", toolCalls: [{ id: "c1", name: "double", params: { n: 21 } }] }
+          : { text: "It is 42." }
+      }, loopOptions)
+      const onForeign = yield* runPlan(workflow).pipe(
+        Effect.provide(Layer.mergeAll(foreignLoop, mathHandlers, modelSpendMemory)),
+      )
+      // #endregion portable-agent
+      return {
+        turns: profile.turnCount,
+        rootBudget: Option.getOrUndefined(profile.rootBudgetUsd),
+        kernelText: onKernel.text,
+        foreignText: onForeign.text,
+      }
+    })))
+    expect(compared).toEqual({
+      turns: 1,
+      rootBudget: 0.05,
+      kernelText: "It is 42.",
+      foreignText: "It is 42.",
+    })
   })
 })
 
@@ -179,6 +258,7 @@ describe("docs/kernel.md", () => {
       "packages/sdk/src/node/models.test.ts#gateway",
       "packages/sdk/src/node/embedders.test.ts#embedder",
       "packages/sdk/src/node/telemetry.test.ts#telemetry",
+      "packages/sdk/src/guide.test.ts#portable-agent",
       "packages/sdk/src/swap.test.ts#swap",
     ])
     // Every fence of the document is one of the pinned quotes: two fence lines each.

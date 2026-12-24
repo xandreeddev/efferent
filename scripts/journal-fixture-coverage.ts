@@ -29,6 +29,7 @@ export const REQUIRED: ReadonlyArray<Required> = [
   // ADR 0049: a try again of a curation, and an owned erasure's tombstone recording the drop it owes, marked paid.
   named("plugin.knowledge.retried"),
   { name: "an owed drop (plugin.knowledge.tombstone with drop)", is: (event) => event.name === "plugin.knowledge.tombstone" && JSON.stringify(event.data).includes('"drop":') },
+  named("plugin.media.attached"),
   named("plugin.knowledge.curated"),
 ]
 

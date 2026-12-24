@@ -4,7 +4,7 @@ import { TurnNumber } from "./ids.entity.js"
 import type { Seq, SessionId } from "./ids.entity.js"
 import { readJournal } from "./journal.entity.functions.js"
 import type { Journal, UnknownRecord } from "./journal.entity.js"
-import { JOURNAL_FORMAT, SessionRefused, TurnStop } from "./session.entity.js"
+import { JOURNAL_FORMAT, SessionRefused, SessionRefusedReason, TurnStop } from "./session.entity.js"
 import type { Branch, Free, Inspection, NewSession, SessionHeader, SessionState, Stopped, TurnOpen } from "./session.entity.js"
 import type { TurnOutcome } from "./vocabulary.entity.js"
 import { KERNEL_VOCABULARY, turnEndedEvent, turnStartedEvent } from "./vocabulary.entity.js"
@@ -213,3 +213,25 @@ export const stopOf = (error: unknown): Option.Option<Stopped> =>
       began: Predicate.hasProperty(error, "began") && typeof error.began === "boolean" ? Option.some(error.began) : Option.none(),
     }))
     : Option.none()
+
+const decodeRefusedReason = Schema.decodeUnknownOption(SessionRefusedReason)
+
+/**
+ * The reason a `SessionRefused` error carries, matched by tag and field so it holds across copies of `@xandreed/core`;
+ * none for any other failure.
+ *
+ * @public
+ */
+export const sessionRefusalReasonOf = (error: unknown): Option.Option<SessionRefusedReason> =>
+  Predicate.isTagged(error, "SessionRefused") && Predicate.hasProperty(error, "reason")
+    ? decodeRefusedReason(error.reason)
+    : Option.none()
+
+/**
+ * Whether a failure is a session busy with another writer (`SessionBusy` on an open turn, or `Contended` on concurrent
+ * writes, ADR 0040), matched by tag and reason without `instanceof`.
+ *
+ * @public
+ */
+export const isSessionBusy = (error: unknown): boolean =>
+  Option.exists(sessionRefusalReasonOf(error), (reason) => reason === "SessionBusy" || reason === "Contended")
