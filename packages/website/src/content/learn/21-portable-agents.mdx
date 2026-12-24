@@ -1,6 +1,6 @@
 ---
 title: Portable agents
-description: "Author a disconnected Tier 1 Free-Algebra AgentSpec (agent, defineTool, freerToolkit, promptParts, reactLoop, inspectAgent), fold it over Tier 2's interpretAgent, and swap Tier 3 StepBackend layers (nativeStepBackend, promiseForeignStepBackend, durableReplayStepBackend) held to stepBackendConformance."
+description: "Write an agent recipe once (agent, defineTool, promptParts, reactLoop, inspectAgent), run it through interpretAgent, and swap the StepBackend layer underneath it (nativeStepBackend, promiseForeignStepBackend, durableReplayStepBackend), checked by stepBackendConformance."
 minutes: 25
 ---
 
@@ -11,39 +11,39 @@ import Experiments from '../../components/learn/portable-agents/Experiments.astr
 
 <Step n={1} id="build" title="Three tiers, kept apart" focus="code" file="definition">
 
-Over the track, your agent gained tools that emit UI views ([lesson 6](/learn/render/)), skills that unlock new tools mid-turn ([lesson 10](/learn/skills/)), and memories that keep state ([lesson 5](/learn/compaction/)). Efferent separates an agent into **three tiers** so you can inspect, test, benchmark ([lesson 13](/learn/evals/)) or swap the execution backend without rewriting a single tool, skill, interceptor or prompt part:
+Over the track, your agent gained tools that emit UI views ([lesson 6](/learn/render/)), skills that unlock new tools mid-turn ([lesson 10](/learn/skills/)), and memories that keep state ([lesson 5](/learn/compaction/)). Efferent separates an agent into **three tiers** so you can inspect, test, benchmark ([lesson 13](/learn/evals/)) or swap the execution backend without rewriting a single tool, skill, wrapper or prompt part:
 
-1. **Tier 1 — Pure Free-Algebra specification (`definition.ts`)**: `agent("assistant").init({ skills: skillSet, prompts: { system, parts: styleParts } }).aroundTool(…).loop(reactLoop({ maxSteps: MAX_STEPS, stepCapNote }))`. Pure data and `function*` generators, with zero coupling to storage, model clients or durability frameworks — inspectable before a single token is spent with `inspectAgent(assistant)`.
-2. **Tier 2 — Middle runtime (`agent.ts`)**: `interpretAgent(assistant, { message, messages: waiting, session: chat.session, drainSteers: chat.drain, onText })`. Folds any Tier 1 `AgentSpec` over `StepBackend`, running `.aroundTool` Kleisli interceptors outside-in, isolating `.on()` observers, offering unlocked skill tools per step, and composing progressive prompt parts.
-3. **Tier 3 — Swappable `StepBackend` (`engine.ts`)**: a `Layer<StepBackend>` (`nativeStepBackend` by default) that carries out `AssemblePrompt`, `Infer`, `ExecuteTools` and `DrainSteers`, while **skills.ts**, **tools.ts** and **memory.ts** stay untouched from lessons 6 and 10.
+1. **Tier 1 — The agent recipe (`definition.ts`)**: `agent("assistant").init({ skills: skillSet, prompts: { system, parts: styleParts } }).aroundTool(…).loop(reactLoop({ maxSteps: MAX_STEPS, stepCapNote }))`. Plain data and `function*` generator steps with no ties to storage or model clients — what functional programmers call a **free-algebra** specification: an uncommitted recipe of steps before any runner carries them out. Because it does no work on its own, `inspectAgent(assistant)` can read its loop shape, step limit, skills, prompt parts and wrappers before a single token is spent.
+2. **Tier 2 — The middle runtime (`agent.ts`)**: `interpretAgent(assistant, { message, messages: waiting, session: chat.session, drainSteers: chat.drain, onText })`. Walks each step of the Tier 1 recipe over `StepBackend`, running `.aroundTool` wrappers from the outside in (an outer wrapper runs first on the way in and last on the way out), keeping `.on()` listeners isolated so a failing listener never stops a turn, offering unlocked skill tools on each step, and attaching extra **prompt parts** (sections of instructions sent only when a turn needs them).
+3. **Tier 3 — Swappable `StepBackend` (`engine.ts`)**: a `Layer<StepBackend>` (`nativeStepBackend` by default) that actually performs `AssemblePrompt`, `Infer`, `ExecuteTools` and `DrainSteers`, while **skills.ts**, **tools.ts** and **memory.ts** stay untouched from lessons 6 and 10.
 
 </Step>
 
-<Step n={2} id="run" title="Progressive prompts, skills, interceptors and views" focus="chat">
+<Step n={2} id="run" title="Prompt parts, skills, wrappers and views" focus="chat">
 
 This lesson runs on **Echo** with no download, or on any local or hosted model in the Model picker.
 
-Try every piece of the Tier 1 specification through `interpretAgent`:
+Try every piece of the Tier 1 recipe through `interpretAgent`:
 
-1. Press **Show a table of squares to 4.** — `show` appends a `ui`-tagged **Squares to 4** `Table` view via `ctx.emitView`, and `.aroundTool` announces `tool: show` on the status line via `ctx.port(Chat, …)`. Open **Context**: because the request mentioned `"table"`, `interpretAgent` kept the base `system` prefix byte-stable and auto-loaded `## table-layout` as a tail `[Host note: …]`, while keeping `concise-bullets` unloaded as a one-line summary.
-2. Press **Load prompt part concise-bullets.** — the model calls `loadPromptPart({ part: "concise-bullets" })` on demand (`SentWhole`), storing `concise-bullets`'s instructions in the conversation without mutating `system`.
+1. Press **Show a table of squares to 4.** — `show` appends a `ui`-tagged **Squares to 4** `Table` view via `ctx.emitView`, and `.aroundTool` announces `tool: show` on the status line via `ctx.port(Chat, …)`. Open **Context**: because the request mentioned `"table"`, `interpretAgent` left the base `system` text unchanged at the start of the prompt (so a provider's prompt cache can reuse it) and automatically added `## table-layout` at the end inside a `[Host note: …]`, while keeping `concise-bullets` unloaded as a one-line summary.
+2. Press **Load prompt part concise-bullets.** — the model calls `loadPromptPart({ part: "concise-bullets" })` on demand (`SentWhole`), storing `concise-bullets`'s instructions in the conversation without changing `system`.
 3. Press **What is 144 / 12?** and **How far is 5 km in miles?** — `calculator` runs in one step, and `loadSkill` unlocks `convert` mid-turn to answer *5 km is 3.1 mi.*
 
-Open **definition.ts** in the Code pane: `export const profile = inspectAgent(assistant)` extracts the topology (`"react"`), `maxSteps` (`5`), skills flag, prompt-part inventory and `["status-banner"]` interceptor label with zero IO.
+Open **definition.ts** in the Code pane: `export const profile = inspectAgent(assistant)` reads out the loop shape (`"react"`), `maxSteps` (`5`), whether skills are attached, the prompt-part list and the `["status-banner"]` wrapper label without calling a model or touching storage.
 
 </Step>
 
 <Step n={3} id="kit" title="The seven-check StepBackend kit" focus="code" file="engine">
 
-Because `StepBackend` is a port (`Context.Service`), any Tier 3 adapter that implements it must keep seven algebraic promises under `interpretAgent`. `stepBackendConformance` checks all seven:
+Because `StepBackend` is a contract (lesson 3), any Tier 3 module that implements it must keep seven rules when `interpretAgent` runs an agent over it. `stepBackendConformance` checks all seven:
 
-- `direct-answer` — streams text deltas, preserves the base `system` prompt, fires `.on()` observers in order, and completes in one step.
-- `kleisli-outside-in` — composes `.aroundTool` interceptors outside-in (`outer(inner(tool))`) and records `ctx.refuse(…)` values as failed tool results without throwing.
-- `parallel-pair-order` — executes concurrent tool calls (`concurrency: 3`) and commits `ToolResult` records in exact `calls[]` index order.
-- `view-orthogonality` — folds `EmitView` and `ctx.emitView` into `result.views` (last-write-wins per `ViewId`) without leaking view text into prompts.
-- `progressive-prompts` — auto-loads matched `promptParts` at the prompt tail without mutating `system`, and unlocks extra parts via `loadPromptPart`.
-- `step-cap-courtesy` — sends `stepCapNote` with `toolChoice: "none"` when `maxSteps` is reached and finishes with `"step-cap"`.
-- `multi-turn` — preserves earlier conversation history when `result.session` is passed to the next turn.
+- `direct-answer` — streams answer pieces, preserves the base `system` prompt, fires `.on()` listeners in order, and finishes in one step.
+- `kleisli-outside-in` — runs `.aroundTool` wrappers from the outside in (`outer(inner(tool))`) and records `ctx.refuse(…)` values as failed tool results without using `throw`.
+- `parallel-pair-order` — runs three tool calls at once (`concurrency: 3`) and still stores their `ToolResult` records in the exact order `calls[]` listed them.
+- `view-orthogonality` — folds `EmitView` and `ctx.emitView` records into `result.views` (latest view per `ViewId` wins) without leaking view text into model prompts.
+- `progressive-prompts` — adds matched `promptParts` at the end of the prompt without changing `system`, and unlocks extra parts mid-turn via `loadPromptPart`.
+- `step-cap-courtesy` — sends `stepCapNote` with tools turned off (`toolChoice: "none"`) when `maxSteps` is reached and ends the turn with `"step-cap"`.
+- `multi-turn` — keeps earlier conversation history when `result.session` is passed to the next turn.
 
 Press **Run kit** to run all seven checks against **engine.ts**:
 
@@ -53,17 +53,17 @@ Press **Run kit** to run all seven checks against **engine.ts**:
 
 </Step>
 
-<Step n={4} id="backends" title="Foreign Promise drivers and durable checkpoint replay" focus="code" file="engine">
+<Step n={4} id="backends" title="Plain async drivers and checkpoint replay" focus="code" file="engine">
 
 Because Tier 1 (`AgentSpec`) and Tier 2 (`interpretAgent`) never touch storage or streaming clients directly, `@xandreed/sdk` ships interchangeable Tier 3 `StepBackend` layers:
 
-- `nativeStepBackend` — runs steps over fenced `Sessions` journals, `Memory`, `modelAnswer` and `callTool`.
-- `promiseForeignStepBackend(async (req) => …)` — wraps a plain `async` / `await` function (with JSON Schema `req.tools` and an `AbortSignal` tied to fiber interruption) into a `Layer<StepBackend>`, while Tier 2 still runs progressive `skills`, `promptParts`, `.aroundTool` interceptors and `ctx.emitView` UI views.
-- `durableReplayStepBackend({ runId })` + `inMemoryStepCheckpoints()` — decorates any `StepBackend` so committed `Infer` and `ExecuteTools` steps save deterministic `opFingerprint` receipts in `StepCheckpointStore`; an interrupted run resumed under the same `DurableRunId` fast-forwards already-committed steps with zero duplicate model calls or tool side effects.
+- `nativeStepBackend` — runs steps over `Sessions` journals, `Memory`, `modelAnswer` and `callTool`.
+- `promiseForeignStepBackend(async (req) => …)` — wraps a plain JavaScript `async` / `await` function (with each offered tool's parameter shape in `req.tools`, and an `AbortSignal` that cancels the call if the turn stops) into a `Layer<StepBackend>`, while Tier 2 still runs progressive `skills`, `promptParts`, `.aroundTool` wrappers and `ctx.emitView` UI views.
+- `durableReplayStepBackend({ runId })` + `inMemoryStepCheckpoints()` — wraps any `StepBackend` so each finished `Infer` and `ExecuteTools` step saves a receipt in `StepCheckpointStore`, stamped with a short fingerprint of the step and its inputs (`opFingerprint`); if an interrupted run resumes under the same `DurableRunId`, already-finished steps replay from those receipts without calling the model or running a tool twice.
 
 </Step>
 
-<Step n={5} id="experiments" title="Swap backends, wrap durability and break an invariant" focus="code" file="engine">
+<Step n={5} id="experiments" title="Swap backends, add replay and break a rule" focus="code" file="engine">
 
 Adjust `MAX_STEPS` or `system` in **definition.ts** with the controls:
 
@@ -75,10 +75,10 @@ Then run the three experiments on **engine.ts** below (press **Reset** in the Co
 
 When you run the first experiment (**Replace nativeStepBackend with promiseForeignStepBackend**):
 
-1. Press **Clear context**, then press **How far is 5 km in miles?**, **Load prompt part concise-bullets.**, and **Show a table of squares to 4.** Progressive `units`, progressive `promptParts`, `.aroundTool` status banners and the **Squares to 4** table view all work identically, while **definition.ts**, **skills.ts** and **tools.ts** did not change by a single character.
-2. Open the **Context** tab on that turn: because the foreign Promise driver runs `streamText` directly rather than through `modelAnswer`, the step badges show `session.append(assistantMessage(…))` and `toolkit.handle(call.name, call.params)` instead of `modelAnswer(stream, session)` and `callTool(toolkit, call, session)`, while the Journal, Memory and Prompt columns match.
-3. Press **Run kit**: the foreign Promise backend and the durable checkpoint replay backend both pass all seven `stepBackendConformance` checks, while the third experiment is caught immediately by `parallel-pair-order`.
+1. Press **Clear context**, then press **How far is 5 km in miles?**, **Load prompt part concise-bullets.**, and **Show a table of squares to 4.** Progressive `units`, progressive `promptParts`, `.aroundTool` status banners and the **Squares to 4** table view all work the same way, while **definition.ts**, **skills.ts** and **tools.ts** did not change by a single character.
+2. Open the **Context** tab on that turn: because the plain `async` driver runs `streamText` directly rather than through `modelAnswer`, the step badges show `session.append(assistantMessage(…))` and `toolkit.handle(call.name, call.params)` instead of `modelAnswer(stream, session)` and `callTool(toolkit, call, session)`, while the Journal, Memory and Prompt columns match.
+3. Press **Run kit**: the plain `async` backend and the checkpoint-replay backend both pass all seven `stepBackendConformance` checks, while the third experiment is caught at once by `parallel-pair-order`.
 
-**Next:** see how to compare two `StepBackend` stacks as candidates in `@xandreed/evals` in [ADR 0053](/docs/decisions/) and [The guide](/docs/guide/), or explore the multi-process server blueprint in [Production multi-tenant host](/docs/concepts/production-host/).
+**Next:** read [Functional design, from scratch](/docs/concepts/functional-design/) for a plain-TypeScript tour of every functional pattern behind the three tiers, see how to compare two `StepBackend` stacks as candidates in `@xandreed/evals` in [ADR 0053](/docs/decisions/) and [The guide](/docs/guide/), or explore the multi-process server blueprint in [Production multi-tenant host](/docs/concepts/production-host/).
 
 </Step>

@@ -1,6 +1,6 @@
 ---
 title: Your first agent
-description: Define an agent over Efferent's step algebra, run it on the kernel, watch each turn land in the journal, memory and the prompt, then write a memory yourself.
+description: Define an agent as a short recipe of turn steps, run it on the kernel, watch each turn land in the journal, memory and the prompt, then write a memory yourself.
 minutes: 25
 ---
 
@@ -14,7 +14,7 @@ An agent is a program that holds a conversation with a language **model**, the p
 
 An agent has two sides, kept apart so either can change without rewriting the other:
 
-- its **definition** (`agent("tutor")`): pure data describing its instructions and the steps of one turn (`assemblePrompt`, `infer`, `finish`);
+- its **definition** (`agent("tutor")`): a plain recipe describing its instructions and the steps of one turn (`assemblePrompt`, `infer`, `finish`), which does no work on its own;
 - a **step backend** (`nativeStepBackend`): the module that actually carries out each step when `interpretAgent` runs a turn.
 
 `nativeStepBackend` runs your agent on Efferent's small **kernel**, the few pieces every agent needs:
@@ -47,7 +47,7 @@ For real answers use a model on your own machine, where nothing you type leaves 
 
 Read **agent.ts** from the bottom up.
 
-In the code, `yield*` runs one step and waits for what it gives: `const chat = yield* Chat` gets the chat module.
+In the code, a `function*` (a JavaScript generator function) pauses at each `yield*`, hands one step to Effect or the step runner, and goes on with what comes back: `const chat = yield* Chat` gets the chat module.
 
 **`main`** gives `program` the modules it needs: `program` names each one it uses, and `main` must provide it. Each `Effect.provide` hands it one: `nativeStepBackend`, `flatMemory` from memory.ts, the chat that works with this page's Chat pane, sessions, the journal, the kernel and the model you picked. If one is missing, the program stops the first time it asks for it.
 

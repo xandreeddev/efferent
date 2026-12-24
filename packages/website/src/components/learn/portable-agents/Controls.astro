@@ -6,12 +6,12 @@
   <label>
     <span>Max steps</span>
     <input type="number" min="1" max="20" step="1" data-control="maxSteps" />
-    <small>The <code>MAX_STEPS</code> line of definition.ts: how many steps <code>reactLoop</code> may take before running <code>stepCapNote</code>.</small>
+    <small>The <code>MAX_STEPS</code> line of definition.ts: how many steps <code>reactLoop</code> may take before sending <code>stepCapNote</code>.</small>
   </label>
   <label class="wide">
     <span>Base system prompt</span>
     <textarea data-control="system" rows="2"></textarea>
-    <small>The fixed <code>system</code> line of definition.ts (cache-stable across turns; combined with skill and prompt-part catalogues).</small>
+    <small>The fixed <code>system</code> line of definition.ts: stays unchanged at the start of every prompt so prompt caches hold, with skill and prompt-part lists added around it.</small>
   </label>
 </div>
 <p class="learn-note" data-controls-note hidden>

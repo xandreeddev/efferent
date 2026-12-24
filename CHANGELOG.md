@@ -8,6 +8,13 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `@xandreed/website`: add the plain-TypeScript *Functional design, from
+  scratch* concept guide (`/docs/concepts/functional-design/`) and replace
+  unexplained functional and runtime jargon across the 21 `/learn` lessons with
+  plain-English first-use explanations.
+
 ## 0.29.0 — 2026-12-24
 
 ### Breaking

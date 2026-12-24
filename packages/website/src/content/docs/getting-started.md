@@ -136,6 +136,9 @@ provider, and reads what it did back with `turnsOf`.
 
 ## Where to go next
 
+- **[Functional design, from scratch](/docs/concepts/functional-design/)**: plain-TypeScript
+  walkthrough of pure journal folds, values over `throw`, Effect layers, generator
+  free algebras, and `.around*` / `.on` composition.
 - **[Production multi-tenant host](/docs/concepts/production-host/)**: end-to-end
   Postgres, `pgvector`, SSE feeds, `withSpendCap`, `withMedia`, `modelCurator`,
   and GDPR erasure blueprint.

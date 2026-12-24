@@ -40,7 +40,7 @@ The chat's turn passes `onText` to stream its answer as it comes and `drainSteer
 
 **tools.ts** has the helper's tools (`calculator`, declared with `defineTool`) in `helperTools`, and the chat's in `tools`: those, plus `delegate`.
 
-`delegate` needs a helper, but tools.ts does not build one. It declares what it needs, a contract: `Helper`, with one method, `ask(task, parent)`. Main provides it. Inside `execute`, `ctx.port(Helper, …)` asks for `Helper`, so TypeScript knows any agent with `delegate` needs `Helper` provided, while tools.ts depends on what a helper can do, not on the code that does it.
+`delegate` needs a helper, but tools.ts does not build one. It declares what it needs, a contract: `Helper`, with one method, `ask(task, parent)`. Main provides it. Inside `execute`, `ctx.port(Helper, …)` asks for `Helper` through that contract (a **port**: the named doorway a tool asks through without knowing which code stands behind it), so TypeScript knows any agent with `delegate` needs `Helper` provided, while tools.ts depends on what a helper can do, not on the code that does it.
 
 `delegate` also says who is asking. `yield* ctx.effect(CurrentTurn)` reads `CurrentTurn`, the turn the call runs in, which `interpretAgent` supplies to every tool call, and hands that turn's session (`turn.id`) to the helper as the `parent`.
 
