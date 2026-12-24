@@ -39,16 +39,18 @@ DeepSeek V4.1 Flash, through the gateway, stored "The user's name is Ana." as a 
 
 </Step>
 
-<Step n={3} id="tools" title="Two tools, merged" focus="code" file="tools">
+<Step n={3} id="tools" title="Two tools, beside yours" focus="code" file="tools">
 
-**tools.ts** is lesson 2's without `remember`, `recall` and the `notes` array they kept. The calculator is yours. The two tools that remember are the kernel's, `factTools`, and one line makes a toolkit of both: `Toolkit.merge(Toolkit.make(calculator), factTools)`.
+**tools.ts** is lesson 2's without `remember`, `recall` and the `notes` array they kept. `calculator` is yours, declared with `defineTool`, in `tools = [calculator]`.
+
+The two tools that remember are the kernel's, `factTools`, offered beside `tools` in **agent.ts** with `.init({ tools, toolkit: factTools, prompts: { system } })`:
 
 - `rememberFact({ fact })` stores the fact and answers its id. It answers nothing of the text, which the call already holds.
 - `forgetFact({ id })` says that the fact no longer stands, and answers what it forgot.
 
 A fact is one line of 1 to 300 characters. A longer text, or one with a second line, is refused and never cut: half a fact says something else, in every later conversation. The refusal is a failed result, which the model reads: "A fact is one line of 1 to 300 characters. Say it shorter, in one sentence, and call rememberFact again."
 
-The file holds one handler, the calculator's. What the kernel's two tools do is the kernel's: **agent.ts** provides it in `main`, with `Effect.provide(factHandlers)`. Each call is a turn of its own on the memory session, run while the conversation's turn is open.
+What the kernel's two tools do is the kernel's: **agent.ts** provides it in `main`, with `Effect.provide(factHandlers)`. Each call is a turn of its own on the memory session, run while the conversation's turn is open.
 
 agent.ts is the base program, and nothing in its loop changes. Two more things differ. `main` provides memory.ts's `memory`. And the hook that names each turn on the status line passes over a turn that is not the conversation's: a `rememberFact` call opens one, on the memory session.
 

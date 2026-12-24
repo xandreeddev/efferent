@@ -74,11 +74,12 @@ const held = (sources: Record<string, string> = SOURCES): Record<string, string>
 }
 
 /** agent.ts whose turn waits on the test's signal after a step's tools ran, before it drains: a slow tool turn. */
-const RUN_CALLS = `          yield* callTool(toolkit, call, session)
-        }
-`
+const DRAIN_STEERS = "      drainSteers: chat.drain,\n"
 const slowSteps = (sources: Record<string, string>): Record<string, string> => {
-  const agent = (sources.agent ?? "").replace(RUN_CALLS, `${RUN_CALLS}        yield* Effect.promise(() => globalThis.backgroundTasksStep())\n`)
+  const agent = (sources.agent ?? "").replace(
+    DRAIN_STEERS,
+    "      drainSteers: Effect.andThen(Effect.promise(() => globalThis.backgroundTasksStep()), chat.drain),\n",
+  )
   expect(agent).not.toBe(sources.agent)
   return { ...sources, agent }
 }

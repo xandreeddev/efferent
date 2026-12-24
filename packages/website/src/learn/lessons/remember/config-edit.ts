@@ -3,7 +3,7 @@
 // is left alone (None) rather than guessed at.
 import { Option } from "effect"
 import { WRAPPED } from "./memory.source.ts"
-import { HANDLERS_START, TOOLKIT } from "./tools.source.ts"
+import { TOOLS_LIST } from "./tools.source.ts"
 
 /** Replace one exact piece of code, or None when it is not there. */
 const swap = (from: string, to: string) => (source: string): Option.Option<string> =>
@@ -18,34 +18,23 @@ export const memory = flatMemory`
 /** The `recall-tool` experiment's edit of memory.ts: the wrapper goes. */
 export const withoutWrapper = swap(WRAPPED, UNWRAPPED)
 
-/** The tool the `recall-tool` experiment adds, and the toolkit with it. */
-export const RECALL_TOOLKIT = `// A tool of your own that reads the facts. Nothing sends them now: the model must think to call it.
-// It reads the memory session, so it declares the sessions it reads through.
-const recallFacts = Tool.make("recallFacts", {
+/** The tool the `recall-tool` experiment adds, and the list with it. */
+export const RECALL_TOOLS_LIST = `// A tool of your own that reads the facts. Nothing sends them now: the model must think to call it.
+// rememberedFacts reads the memory session through Sessions, so ctx.effect puts Sessions in the
+// tool's requirements.
+export const recallFacts = defineTool("recallFacts", {
   description: "List every fact remembered from earlier conversations, each with its id.",
   success: Schema.Array(Schema.String),
-  dependencies: [Sessions],
+  execute: function* (_params, ctx) {
+    const facts = yield* ctx.effect(rememberedFacts)
+    return facts.map((fact) => \`\${fact.id}: \${fact.text}\`)
+  },
 })
 
-// The agent's own tools, and the kernel's two that remember: one toolkit, each tool with its
-// own type.
-export const tools = Toolkit.merge(Toolkit.make(calculator, recallFacts), factTools)
-`
+export const tools = [calculator, recallFacts]`
 
-/** The start of the handlers with the tool's own: the facts that stand, a line each, as the kernel's note lists them. */
-export const RECALL_HANDLERS_START = `// What the agent's own tools do when they are called. They run here, in your browser.
-// What the kernel's two tools do is the kernel's: agent.ts provides it, as factHandlers.
-export const toolsLive = Toolkit.make(calculator, recallFacts).toLayer({
-  // The facts that stand, a line each with its id. A store that cannot be read is a defect.
-  recallFacts: () =>
-    Effect.orDie(
-      Effect.map(rememberedFacts, (facts) => facts.map((fact) => \`\${fact.id}: \${fact.text}\`)),
-    ),
-`
-
-/** The `recall-tool` experiment's edit of tools.ts: a tool of the lesson's own that returns the facts, in the toolkit, with its handler. */
-export const withRecallTool = (tools: string): Option.Option<string> =>
-  Option.flatMap(swap(TOOLKIT, RECALL_TOOLKIT)(tools), swap(HANDLERS_START, RECALL_HANDLERS_START))
+/** The `recall-tool` experiment's edit of tools.ts: a tool of the lesson's own that returns the facts, in the tool list. */
+export const withRecallTool = swap(TOOLS_LIST, RECALL_TOOLS_LIST)
 
 /** memory.ts with a wrapper of the learner's own, over the kernel's parts, that puts the facts before the conversation. */
 export const FACTS_FIRST = `// A wrapper of your own, written over the kernel's parts: the facts go first, before the

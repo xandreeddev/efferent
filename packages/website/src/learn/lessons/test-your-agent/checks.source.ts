@@ -10,11 +10,16 @@ import { replaced } from "../base/agent.source.ts"
 /** Read-only: where each name the checks use comes from. */
 export const CHECKS_IMPORTS = `import { Effect, Fiber, Option, Queue } from "effect"
 import { ConformanceFailure, kernel, Sessions } from "@xandreed/core"
-import { inProcessJournal, scriptedModel, sessions, turnsOf } from "@xandreed/sdk"
+import {
+  inProcessJournal,
+  nativeStepBackend,
+  scriptedModel,
+  sessions,
+  turnsOf,
+} from "@xandreed/sdk"
 import { program } from "./agent.ts"
 import { Chat, chatOn } from "./chat.ts"
-import { flatMemory } from "./memory.ts"
-import { toolsLive } from "./tools.ts"`
+import { flatMemory } from "./memory.ts"`
 
 /** Everything before the editable part. */
 export const CHECKS_HEADER = `${CHECKS_IMPORTS}\n\n`
@@ -65,7 +70,7 @@ const turnsAfter = (model, messages) =>
       return turnsOf(journal.events)
     }).pipe(
       Effect.scoped,
-      Effect.provide(toolsLive), // what each tool does when it is called
+      Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below
       Effect.provide(flatMemory), // what of the journal the model sees
       Effect.provide(chatOn(pane)), // the chat: a list of messages, where the page has a pane
       Effect.provide(sessions()), // conversations and their turns

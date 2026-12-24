@@ -12,7 +12,7 @@
 import { Cause, Effect, Fiber, Layer, Option, Predicate, Queue, Result, Schema } from "effect"
 import { LanguageModel } from "effect/ai"
 import { kernel, Sessions } from "@xandreed/core"
-import { inProcessJournal, sessions, turnsOf } from "@xandreed/sdk"
+import { inProcessJournal, nativeStepBackend, sessions, turnsOf } from "@xandreed/sdk"
 import {
   compareDecisionTrials,
   decisionTrialOf,
@@ -77,7 +77,7 @@ export const candidateName = (id: string): string => id.replace(/[/@]/g, ":")
 
 /** What runnable.ts imports, but the page's two names and what the other files made. */
 const runnableNames = {
-  Effect, Fiber, Layer, Option, Queue, Schema, kernel, Sessions, inProcessJournal, sessions, turnsOf,
+  Effect, Fiber, Layer, Option, Queue, Schema, kernel, Sessions, inProcessJournal, nativeStepBackend, sessions, turnsOf,
   compareDecisionTrials, decisionTrialOf, defineRunnable, EvalId, EvaluationError, EvaluationRunStore, EvaluationServicesLive,
   evaluationEnvironmentPort, EvidenceProjector, gate, graderFromEvaluator, gradingContext, runEvaluation, runnableExecutionPort,
   tasksFromDataset, TrialRecorder,
@@ -99,7 +99,7 @@ export const evalsOf = (sources: Sources, picked: LoadedModel, changed: (view: E
   Result.flatMap(runStatements("chat.ts did not run: ", chatBodyOf(CHAT), "{ Chat, chatOn }", chatNames), (chat) => {
     const models = modelsFor(picked)
     const stack = { kernel, inProcessJournal, sessions, Chat: named(chat, "Chat"), chatOn: named(chat, "chatOn"), pane: NO_PANE, model: models[0]?.[1] }
-    return Result.flatMap(madeOn(withReadOnly(sources), stack, (memory) => memory), ({ flatMemory, toolsLive, program }) => {
+    return Result.flatMap(madeOn(withReadOnly(sources), stack, (memory) => memory), ({ flatMemory, program }) => {
       if (!Effect.isEffect(program)) return Result.fail("agent.ts did not run: program is not an Effect. It should be the program main runs, exported so that runnable.ts runs the same one.")
       return Result.flatMap(evalsMade(sources.evals ?? ""), (made) => {
         // The board's rows are runnable.ts's, which it makes below: until then, no trial is a row.
@@ -111,7 +111,7 @@ export const evalsOf = (sources: Sources, picked: LoadedModel, changed: (view: E
           changed(board.view())
         }
         const names = {
-          ...runnableNames, program, Chat: stack.Chat, chatOn: stack.chatOn, flatMemory, toolsLive,
+          ...runnableNames, program, Chat: stack.Chat, chatOn: stack.chatOn, flatMemory,
           dataset: made.dataset, evaluators: made.evaluators, repetitions: made.repetitions, gates: made.gates,
           models: Object.fromEntries(models), hear,
         }

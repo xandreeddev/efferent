@@ -4,10 +4,9 @@
 // from then on; the sizes the page states; each experiment and control does
 // what the page says, a preview `pointed` refuses included.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { Effect, Option, Schema } from "effect"
-import { Tool, Toolkit } from "effect/ai"
+import { Option, Schema } from "effect"
 import { toolResultEvent } from "@xandreed/core"
-import { ReadResult, readResult } from "@xandreed/sdk"
+import { defineTool } from "@xandreed/sdk"
 import { emptyChat, hear } from "../../chat-model.ts"
 import { evaluateStatements } from "../../evaluate.ts"
 import { loadEcho } from "../../models/mock.ts"
@@ -16,6 +15,7 @@ import type { Trace } from "../../runtime.ts"
 import { emptyBoard, record, turnNumbersOf, viewOf } from "../../trace-model.ts"
 import type { CallView, PromptRow } from "../../trace-model.ts"
 import { DEFAULT_MEMORY as FLAT_MEMORY } from "../tools/memory.source.ts"
+import { DEFAULT_AGENT } from "./agent.source.ts"
 import { pointers } from "./lesson.ts"
 import { DEFAULT_MEMORY, FLAT_DECLARATION } from "./memory.source.ts"
 import { DEFAULT_TOOLS, toolsBodyOf } from "./tools.source.ts"
@@ -35,7 +35,7 @@ const applied = (id: string, sources = SOURCES) => {
 const withControl = (key: "over" | "preview", value: number, sources = SOURCES) => ({ ...sources, memory: Option.getOrThrow(pointers.controls[key]!.write(sources.memory ?? "", value)) })
 
 /** The articles of the shown tools.ts, read from the text the page runs. */
-const articles = evaluateStatements(toolsBodyOf(DEFAULT_TOOLS), "articles", { Effect, Schema, Tool, Toolkit, ReadResult, readResult }) as Record<"tides" | "volcanoes" | "honeybees", string>
+const articles = evaluateStatements(toolsBodyOf(DEFAULT_TOOLS), "articles", { Schema, defineTool }) as Record<"tides" | "volcanoes" | "honeybees", string>
 const { tides, volcanoes, honeybees } = articles
 
 /** The pointer the model is sent for an article stored at `seq`, with a preview of `shown` characters. */
@@ -229,7 +229,7 @@ describe("lesson 8 on the page (the kernel, Echo)", () => {
     expect(sizes(calls()).slice(0, 2)).toEqual([27, 100])
   })
 
-  test("without ReadResult in tools.ts (an experiment), the pointer still names readResult, and Echo says it has no tool to read on", async () => {
+  test("without ReadResult in agent.ts (an experiment), the pointer still names readResult, and Echo says it has no tool to read on", async () => {
     const { say, replies, prompts, results } = await page(applied("no-read-result"))
     await say("Look up tides.", "Read more.")
     expect(replies()).toEqual([pointed(STARTS.tides, 2347), "I have no tool to read on: readResult is not among my tools."])
@@ -295,7 +295,7 @@ describe("lesson 8 on the page (the kernel, Echo)", () => {
     expect([over!.read(rewritten), over!.write(rewritten, 600), preview!.write(rewritten, 5), pointers.experiments["tiny-preview"]!.apply(rewritten)]).toEqual([Option.none(), Option.none(), Option.none(), Option.none()])
     const reworded = DEFAULT_MEMORY.replace("Option.toArray(sent(record))", "Option.toArray(read(record))")
     expect([pointers.experiments["no-pointers"]!.apply(reworded), pointers.experiments["older-turns"]!.apply(reworded)]).toEqual([Option.none(), Option.none()])
-    expect(pointers.experiments["no-read-result"]!.apply(DEFAULT_TOOLS.replace("Toolkit.make(lookup, ReadResult)", "Toolkit.make(ReadResult, lookup)"))).toEqual(Option.none())
+    expect(pointers.experiments["no-read-result"]!.apply(DEFAULT_AGENT.replace("Toolkit.make(ReadResult)", "Toolkit.empty"))).toEqual(Option.none())
     // Every experiment finds its line in the starter text, and changes it.
     for (const [id, experiment] of Object.entries(pointers.experiments)) {
       const source = SOURCES[experiment.file]!

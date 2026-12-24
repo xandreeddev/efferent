@@ -70,15 +70,16 @@ describe("lesson 6 on the page (the kernel, Echo)", () => {
     expect(last.some((message) => message.role === "tool" && message.text.includes("n | n²"))).toBe(true)
   })
 
-  test("the base program still holds what this lesson replaces in it, and callTool is what gives each call its turn", () => {
+  test("the base program still holds what this lesson replaces in it, and show reaches the open turn through ctx", () => {
     for (const [from] of REPLACED) expect({ from, held: BASE_AGENT.split(from).length - 1 }).toEqual({ from, held: 1 })
     expect(IMPORTS).toBe(BASE_IMPORTS)
     expect(DEFAULT_AGENT).toContain('const system =\n  "You are a helpful assistant. To show the user a table, use show. Answer in one short sentence."')
-    // The loop names no turn itself: callTool provides it, and show, which declares CurrentTurn, takes it from there.
-    expect(DEFAULT_AGENT).toContain("yield* callTool(toolkit, call, session)")
+    // The loop names no turn itself: interpretAgent and nativeStepBackend supply CurrentTurn, and show reaches it through ctx.
+    expect(DEFAULT_AGENT).toContain("reactLoop({ maxSteps: MAX_STEPS })")
+    expect(DEFAULT_AGENT).toContain("yield* interpretAgent(assistant, {")
     expect(`${IMPORTS}\n${DEFAULT_AGENT}`).not.toContain("CurrentTurn")
-    expect(DEFAULT_TOOLS).toContain("dependencies: [CurrentTurn]")
-    expect(DEFAULT_TOOLS).toContain("const session = yield* CurrentTurn")
+    expect(DEFAULT_TOOLS).toContain("yield* ctx.publishProgress({ id, done: i, total: count })")
+    expect(DEFAULT_TOOLS).toContain('yield* ctx.emitView(id, { _tag: "Table", title, columns, rows })')
     // A write through the turn cannot fail in its type, so the handler wraps none of them.
     expect(DEFAULT_TOOLS).not.toContain("Effect.orDie")
   })

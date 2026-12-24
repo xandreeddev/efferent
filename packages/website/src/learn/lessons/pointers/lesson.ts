@@ -3,38 +3,41 @@
 // (`pointed` in place of `messageOf`): the model is sent the start of a long
 // result and a pointer, and reads on with the kernel's `ReadResult`.
 import { Effect, Layer, Option, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { CONVERSATION_VOCABULARY, Core, messageOf, vocabularyOf, readJournal, Sessions, turnStartedEvent, userMessage } from "@xandreed/core"
-import { callTool, Memory, modelAnswer, paired, pointed, promptMessage, ReadResult, readResult } from "@xandreed/sdk"
-import { named, programOf, runStatements } from "../../evaluate.ts"
+import { Toolkit } from "effect/ai"
+import { CONVERSATION_VOCABULARY, Core, messageOf, readJournal, turnStartedEvent, vocabularyOf } from "@xandreed/core"
+import { agent, defineTool, interpretAgent, Memory, nativeStepBackend, paired, pointed, promptMessage, reactLoop, ReadResult, readResult } from "@xandreed/sdk"
+import { programOf, runStatements } from "../../evaluate.ts"
 import type { Lesson, LessonControl, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { CHAT } from "../tools/chat.source.ts"
+import { isDefinedToolsList } from "../tools/tools.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { noPointers, noReadResult, olderTurns, readOver, readPreview, TINY_PREVIEW, writeOver, writePreview } from "./config-edit.ts"
 import { DEFAULT_MEMORY, MEMORY_HEADER, MEMORY_IMPORTS, memoryBodyOf, memoryDocumentOf } from "./memory.source.ts"
 import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "./tools.source.ts"
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, pointed, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit, ReadResult, readResult }
+const toolsNames = { Schema, defineTool }
 
-const agentNames = (parts: PageParts, flatMemory: unknown, tools: unknown, toolsLive: unknown) => ({
-  Effect, Stream, LanguageModel, Prompt,
-  Core, Sessions, turnStartedEvent, userMessage, callTool, Memory, modelAnswer, Chat,
+const agentNames = (parts: PageParts, flatMemory: unknown, tools: unknown) => ({
+  Effect, Stream, Toolkit,
+  Core, turnStartedEvent,
+  agent, interpretAgent, nativeStepBackend, reactLoop, ReadResult, readResult,
+  Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
-  flatMemory, tools, toolsLive, pane: parts.pane, model: parts.model,
+  flatMemory, tools, pane: parts.pane, model: parts.model,
 })
+
+export const BAD_LOOKUP_TOOLS = "tools.ts did not run: tools is not a list of tools. It should be [lookup], made with defineTool."
 
 /** memory.ts, tools.ts, then agent.ts, as the page runs them: main, ready to run. */
 export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Result<Effect.Effect<unknown, unknown>, string> =>
   // memory.ts is statements: the rule is made as the file runs, so numbers `pointed` refuses are refused here, as the build.
   Result.flatMap(runStatements("memory.ts did not run: ", memoryBodyOf(sources.memory ?? ""), "flatMemory", memoryNames), (memory) => {
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-      const tools = named(made, "tools")
-      const toolsLive = named(made, "toolsLive")
-      if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
-      return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, parts.watchMemory(memory), tools, toolsLive)), (main) =>
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return Result.fail(BAD_LOOKUP_TOOLS)
+      return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, parts.watchMemory(memory), tools)), (main) =>
         // The learner's code is untyped JavaScript: what main needs is checked when it runs, a missing module as a defect the page reports.
         programOf(main))
     })
@@ -76,7 +79,7 @@ export const pointers: Lesson = {
     "no-pointers": { file: "memory", apply: noPointers },
     "older-turns": { file: "memory", apply: olderTurns },
     "tiny-preview": { file: "memory", apply: (source) => writePreview(source, TINY_PREVIEW) },
-    "no-read-result": { file: "tools", apply: noReadResult },
+    "no-read-result": { file: "agent", apply: noReadResult },
   },
   evaluate: evaluateLesson,
 }

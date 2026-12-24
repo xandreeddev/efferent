@@ -258,12 +258,62 @@ const isRunEffectPacket = (value: unknown): value is RunEffectPacket<never> =>
  */
 export function defineTool<
   const Name extends string,
+  Success extends Schema.Top,
+  Yielded = never,
+>(
+  name: Name,
+  options: {
+    readonly description: string
+    readonly parameters?: undefined
+    readonly success: Success
+    readonly failure?: undefined
+    readonly sentWhole?: boolean
+    readonly execute: (
+      params: Record<string, never>,
+      ctx: FreerToolContext<string>,
+    ) => Generator<Yielded, Success["Type"], unknown>
+  },
+): DefinedFreerTool<
+  Name,
+  Schema.Struct<Record<string, never>>,
+  Success,
+  typeof Schema.String,
+  Exclude<ReqOfPacket<Yielded>, CurrentTurn>
+>
+export function defineTool<
+  const Name extends string,
+  Success extends Schema.Top,
+  Failure extends Schema.Top,
+  Yielded = never,
+>(
+  name: Name,
+  options: {
+    readonly description: string
+    readonly parameters?: undefined
+    readonly success: Success
+    readonly failure: Failure
+    readonly sentWhole?: boolean
+    readonly execute: (
+      params: Record<string, never>,
+      ctx: FreerToolContext<Failure["Type"]>,
+    ) => Generator<Yielded, Success["Type"], unknown>
+  },
+): DefinedFreerTool<
+  Name,
+  Schema.Struct<Record<string, never>>,
+  Success,
+  Failure,
+  Exclude<ReqOfPacket<Yielded>, CurrentTurn>
+>
+export function defineTool<
+  const Name extends string,
   Params extends Schema.Top,
   Success extends Schema.Top,
   Yielded = never,
 >(
   name: Name,
   options: Omit<DefineFreerToolOptions<Params, Success, typeof Schema.String, Yielded>, "failure"> & {
+    readonly parameters: Params
     readonly failure?: undefined
   },
 ): DefinedFreerTool<Name, Params, Success, typeof Schema.String, Exclude<ReqOfPacket<Yielded>, CurrentTurn>>
@@ -276,20 +326,21 @@ export function defineTool<
 >(
   name: Name,
   options: DefineFreerToolOptions<Params, Success, Failure, Yielded> & {
+    readonly parameters: Params
     readonly failure: Failure
   },
 ): DefinedFreerTool<Name, Params, Success, Failure, Exclude<ReqOfPacket<Yielded>, CurrentTurn>>
 export function defineTool<
   const Name extends string,
-  Params extends Schema.Top,
-  Success extends Schema.Top,
+  Params extends Schema.Top = Schema.Struct<Record<string, never>>,
+  Success extends Schema.Top = Schema.Top,
   Failure extends Schema.Top = typeof Schema.String,
   Yielded = never,
 >(
   name: Name,
   options: {
     readonly description: string
-    readonly parameters: Params
+    readonly parameters?: Params
     readonly success: Success
     readonly failure?: Failure
     readonly sentWhole?: boolean
@@ -299,10 +350,11 @@ export function defineTool<
     ) => Generator<Yielded, Success["Type"], unknown>
   },
 ): DefinedFreerTool<Name, Params, Success, Failure, Exclude<ReqOfPacket<Yielded>, CurrentTurn>> {
+  const parametersSchema = (options.parameters ?? Schema.Struct({})) as Params
   const failureSchema = (options.failure ?? Schema.String) as Failure
   const rawTool = Tool.make(name, {
     description: options.description,
-    parameters: options.parameters,
+    parameters: parametersSchema,
     success: options.success,
     failure: failureSchema,
     failureMode: "return",
@@ -345,7 +397,7 @@ export function defineTool<
   }
 }
 
-const bindSingleFreerEntry = <
+export const bindSingleFreerEntry = <
   Name extends string,
   P extends Schema.Top,
   S extends Schema.Top,

@@ -220,8 +220,8 @@ describe("lesson 13's displayed program", () => {
       come: LENIENT_CHECK.trimEnd().split("\n"),
     })
     expect(changed(DEFAULT_TOOLS, lenient.tools ?? "")).toEqual({
-      gone: ['      : Effect.succeed({ "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]),'],
-      come: ['      : Effect.succeed({ "+": a - b, "-": a - b, "*": a * b, "/": a / b }[op]),'],
+      gone: ['    return { "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]'],
+      come: ['    return { "+": a - b, "-": a - b, "*": a * b, "/": a / b }[op]'],
     })
     expect(changed(DEFAULT_EVALS, applied("once").evals ?? "")).toEqual({ gone: ["export const repetitions = 5"], come: ["export const repetitions = 1"] })
     expect(applied("strict-gate").evals).toBe(`${DEFAULT_EVALS.slice(0, -1)}${STRICT_GATE}]`)

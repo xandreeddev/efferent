@@ -142,9 +142,9 @@ describe("lesson 5 on the page (the kernel, Echo)", () => {
     expect(DEFAULT_AGENT).toContain("Effect.provide(memory)")
     expect(DEFAULT_AGENT).toContain("Effect.provide(summarizerLive)")
     expect(`${IMPORTS}\n${DEFAULT_AGENT}`).not.toContain("flatMemory")
-    // The loop is the base's: the kernel's two functions, and no block written by hand.
-    expect(DEFAULT_AGENT).toContain("yield* modelAnswer(")
-    expect(DEFAULT_AGENT).toContain("yield* callTool(toolkit, call, session)")
-    expect(DEFAULT_AGENT).not.toContain("runTool")
+    // The loop is the base's: reactLoop and interpretAgent, with no customLoop written by hand.
+    expect(DEFAULT_AGENT).toContain("reactLoop({ maxSteps: MAX_STEPS })")
+    expect(DEFAULT_AGENT).toContain("yield* interpretAgent(assistant, {")
+    expect(DEFAULT_AGENT).not.toContain("customLoop")
   })
 })

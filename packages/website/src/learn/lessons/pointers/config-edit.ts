@@ -2,6 +2,7 @@
 // the code and the controls never disagree. A line the learner rewrote
 // beyond recognition is left alone (None) rather than guessed at.
 import { Option } from "effect"
+import { READ_RESULT_LINE, WITH_READ_RESULT } from "./agent.source.ts"
 import { NEW_COMMENT, READ_AS_STORED, READ_WITH_RULE, RULE } from "./memory.source.ts"
 
 const overLine = /(overTokens: )(\d+)/
@@ -59,19 +60,11 @@ export const olderTurns = (memory: string): Option.Option<string> =>
         )
 `))
 
-/** tools.ts's toolkit and the kernel's handler, as it writes them. */
-const OFFERED = `// ReadResult is the kernel's tool: it reads a part of a stored result, from the place a pointer
-// names. A program whose memory sends pointers offers it beside its own tools.
-export const tools = Toolkit.make(lookup, ReadResult)
-`
-const NOT_OFFERED = `// ReadResult, the kernel's tool that reads on from a pointer, is not offered here. Memory still
+const WITHOUT_READ_RESULT = `// ReadResult, the kernel's tool that reads on from a pointer, is not offered here. Memory still
 // sends pointers: they name a tool the model does not have.
-export const tools = Toolkit.make(lookup)
-`
-const HANDLER = `  // The kernel's handler: it reads the result from the journal of the turn its call runs in.
-  readResult,
-`
+const assistant = agent("assistant")
+  .init({ tools, prompts: { system } })`
 
-/** tools.ts without `ReadResult` and its handler: memory still sends pointers, which name a tool the model does not have. */
-export const noReadResult = (tools: string): Option.Option<string> =>
-  Option.flatMap(swap(OFFERED, NOT_OFFERED)(tools), swap(HANDLER, ""))
+/** agent.ts without `ReadResult` and its handler: memory still sends pointers, which name a tool the model does not have. */
+export const noReadResult = (agent: string): Option.Option<string> =>
+  Option.flatMap(swap(WITH_READ_RESULT, WITHOUT_READ_RESULT)(agent), swap(READ_RESULT_LINE, ""))

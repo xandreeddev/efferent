@@ -23,25 +23,28 @@ workspace layer.
 
 ```mermaid
 flowchart LR
-  Def["AgentDefinition (defineAgent)<br/>Instructions · Typed Tools & Skills · Step Policy"]
+  Spec["Tier 1 · AgentSpec (agent + defineTool)<br/>Prompts · Tools & Skills · .on() & .around*() · Topology"]
+  Mid["Tier 2 · Effect 4.0.7 Middle Runtime<br/>interpretAgent · Scopes · Spans · Sub-Budgets"]
+  Backend["Tier 3 · Swappable StepBackend<br/>nativeStepBackend · durableReplay · promiseForeign · simulator"]
   Plugins["4-Way Effect Layer Plugins<br/>Memory · Media · Knowledge · Workspace · Approval · Core.on"]
-  Engine["Swappable AgentEngine<br/>kernelEngine · Custom Loop · bridgeAgent (Foreign SDKs)"]
   Core["@xandreed/core Kernel<br/>Sessions · Append-Only Journal · Events · ModelSpend"]
 
-  Def --> Engine
-  Plugins --> Engine
-  Engine --> Core
+  Spec --> Mid
+  Mid --> Backend
+  Plugins --> Backend
+  Backend --> Core
 ```
 
-- **Your program is the loop — and the definition is apart from the engine ([ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)).**
+- **Your program is the loop — and the agent specification is apart from the backend ([ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)).**
   Write plain `Effect.gen` control flow over `memory.context(session)`,
   `modelAnswer(stream, session)`, and `callTool(toolkit, call, session)` — or
-  define your agent once with `defineAgent` and compare `kernelEngine` against
-  a custom loop or an external SDK (`bridgeAgent` + `promiseToolsOf`) head-to-head
-  in `@xandreed/evals` with zero harness duplication.
+  author a disconnected Free-Algebra `AgentSpec` (`agent(name).init(...).loop(...)` +
+  `defineTool`) once and compare `nativeStepBackend` against
+  `durableReplayStepBackend`, `promiseForeignStepBackend`, or `simulateAgent`
+  head-to-head in `@xandreed/evals` with zero harness duplication.
 - **Four ways plugins compose — and no fifth ([ADR 0001](docs/adr/0001-kernel-plugin-composition.md)).**
-  1. **Replace** a contract's `Layer` (`flatMemory` ↔ `summaryMemory`, `directoryJournal` ↔ `sqliteJournal` ↔ `erasablePostgresJournal`, `kernelEngine` ↔ custom `AgentEngine`).
-  2. **Wrap** a contract with a higher-order `Layer` (`withMedia`, `withFacts`, `withOwnedKnowledgeByMeaning`, `autoApprove`, `withSpendCap`).
+  1. **Replace** a contract's `Layer` (`flatMemory` ↔ `summaryMemory`, `directoryJournal` ↔ `sqliteJournal` ↔ `erasablePostgresJournal`, `nativeStepBackend` ↔ `promiseForeignStepBackend`).
+  2. **Wrap** a contract with a higher-order `Layer` (`withMedia`, `withFacts`, `withOwnedKnowledgeByMeaning`, `autoApprove`, `withSpendCap`, `durableReplayStepBackend`).
   3. **Observe** events with `Core.on` (Neovim `autocmd`-style scoped listeners, background or `{ wait: true }`).
   4. **Record** typed `storedEvent` entries in the journal (`skippable`, folded purely by `turnsOf`, `viewsOf`, `loadedOf`, `grantsOf`, `knowledgeOf`).
 - **Prompt-cache stable by construction.** Transient per-request notes append at
@@ -49,11 +52,11 @@ flowchart LR
   attachments keep only SHA-256 hashes in the journal (`MediaStore` + `withMedia`),
   long tool results clip statelessly via `pointed` + `ReadResult`, and
   `summaryMemory` folds old turns in batches instead of sliding one turn per message.
-- **Compile-time tool dependencies & runnable conformance kits.** `callTool`,
-  `runTool`, and `AgentEngine.run` lift every tool's Effect `dependencies` into
-  TypeScript (`ToolNeeds<Tools>`, refusing `Tool.Any` erasure via
-  `OwnTools<Tools>`), while stateful ports ship conformance kits proven against
-  careless stubs.
+- **Compile-time tool dependencies & runnable conformance kits.** `defineTool`,
+  `interpretAgent`, `callTool`, and `runTool` lift every tool's Effect service
+  requirements into TypeScript (`ToolNeeds<Tools>`, refusing `Tool.Any` erasure
+  via `OwnTools<Tools>`), while stateful ports ship conformance kits proven
+  against careless stubs.
 
 ---
 
@@ -66,7 +69,7 @@ npm install effect @xandreed/core @xandreed/sdk
 | Entry | Runtime | What it provides |
 | --- | --- | --- |
 | `@xandreed/core` | Browser, Node 24, Bun | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions` (`isSessionBusy`, `sessionRefusalReasonOf`), `Core` (`publish`, `on`, `events`), `ModelSpend` (`withSpendCap`, `scopedModelSpend`), and core conformance kits |
-| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, `agent` / `defineTool` / `interpretAgent` / `StepBackend` (`nativeStepBackend`, `durableReplayStepBackend`, `foreignStepBackend`, `simulatorStepBackend`, `simulateAgent`), `modelAnswer`, `callTool`, `runTool`, `memoryTurn` & `aroundTools`, `defineAgent` / `AgentPlan` (`inspectPlan`, `runPlan`) / `kernelEngine` / `promiseStepEngine` / `promptParts` / `AgentEngine` / `bridgeAgent` / `promiseToolsOf`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `withMedia` / `appendUserMedia`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`modelCurator`, `recallOwnedKnowledgeByMeaning`, `resetSourcesOf`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `isSpendRefusal`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
+| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, 3-Tier Free-Algebra DSL (`agent`, `defineTool`, `freerToolkit`, `inspectAgent`, `interpretAgent`, `reactLoop`, `parallelReadsSequentialWrites`, `stateGraphLoop`, `customLoop`), `StepBackend` (`nativeStepBackend`, `plannedStepBackend`, `streamStepBackend`, `durableReplayStepBackend`, `foreignStepBackend`, `promiseForeignStepBackend`, `simulatorStepBackend`, `simulateAgent`, `stepBackendConformance`), `promptParts` (`definePromptPart`, `LoadPromptPart`), `modelAnswer`, `callTool`, `runTool`, `memoryTurn` & `aroundTools`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `withMedia` / `appendUserMedia`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`modelCurator`, `recallOwnedKnowledgeByMeaning`, `resetSourcesOf`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `isSpendRefusal`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
 | `@xandreed/sdk/node` | Node ≥ 24, Bun ≥ 1.3 | `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, multi-writer `postgresJournal`, `erasablePostgresJournal`, `postgresSessionIndex` & `postgresJournalErasure`, `postgresVectors` & `postgresPassages` (`pgvector`), `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, and `otlpTelemetry` / `otlpTelemetryFromEnv` |
 
 `effect` (`4.0.7` or later `4.x`) and `@xandreed/core` are peer dependencies so
@@ -84,20 +87,28 @@ can take the final spend over that limit.
 
 ```ts
 import { Config, Effect, Layer, Schema } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { kernel, modelSpendMemory, Sessions, userMessage } from "@xandreed/core"
+import { kernel, modelSpendMemory, Sessions } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
-import { callTool, flatMemory, Memory, modelAnswer, recoverTurns, sessions } from "@xandreed/sdk"
+import { agent, defineTool, flatMemory, interpretAgent, nativeStepBackend, reactLoop, recoverTurns, sessions } from "@xandreed/sdk"
 import { directoryJournal, openAiCompatibleModel } from "@xandreed/sdk/node"
 
-// A tool: what it does, what it takes and what it gives. It is code, offered with every call and never stored.
-const Add = Tool.make("add", {
+// A portable Freer tool: pure schema + generator body, zero throw or async/await, never stored in the journal.
+const add = defineTool("add", {
   description: "Add two numbers.",
   parameters: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
   success: Schema.Number,
+  execute: function* ({ a, b }) {
+    return a + b
+  },
 })
-const tools = Toolkit.make(Add)
-const toolsLive = tools.toLayer({ add: ({ a, b }) => Effect.succeed(a + b) })
+
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + generator topology, independent of storage or engine.
+const calculator = agent("first-program")
+  .init({
+    tools: [add],
+    prompts: { system: "Use a tool when it helps." },
+  })
+  .loop(reactLoop({ maxSteps: 4 }))
 
 // The provider reserves each call's estimated maximum before sending it.
 // A sent call with no usable bill or token counts settles at that reservation.
@@ -112,22 +123,11 @@ const model = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey
   spend: { prices: { [MODEL]: { input: 0.25, output: 2 } }, caps: { total: 0.1 } },
 })))
 
-// One turn, the host's own loop: the message is stored, then the model answers or asks for tools, whose results are
-// stored before it is asked again. `modelAnswer` and `callTool` each store what they produce.
-const turn = (conversation: SessionId, message: string) => Effect.scoped(Effect.gen(function* () {
-  const memory = yield* Memory
-  const toolkit = yield* tools
-  const session = yield* (yield* Sessions).open(conversation)
-  yield* session.append(userMessage(message))
-  for (let step = 1; step <= 4; step++) {
-    const prompt = Prompt.make([{ role: "system", content: "Use a tool when it helps." }, ...(yield* memory.context(session))])
-    const stream = LanguageModel.streamText({ prompt, toolkit: tools, disableToolCallResolution: true, toolCallValidation: "deferred" })
-    const answer = yield* modelAnswer(stream, session)
-    if (answer.toolCalls.length === 0) return answer.text
-    for (const call of answer.toolCalls) yield* callTool(toolkit, call, session)
-  }
-  return "I stopped after 4 steps."
-}))
+// One turn: fold the AgentSpec on the active StepBackend (`nativeStepBackend` over Sessions, Memory, and LanguageModel).
+const turn = (conversation: SessionId, message: string) =>
+  Effect.map(interpretAgent(calculator, { session: conversation, message }), (result) =>
+    result.outcome === "step-cap" && result.text === "" ? "I stopped after 4 steps." : result.text,
+  )
 
 // The program: close a turn a killed run left open, then go on with the conversation the folder holds, or start one.
 const program = (message: string) => Effect.gen(function* () {
@@ -138,8 +138,9 @@ const program = (message: string) => Effect.gen(function* () {
   return yield* turn(conversation, message)
 })
 
-// The parts, each a layer whose type says what it needs. The journal is a folder, so the next run remembers.
-const agent = (directory: string) => Layer.mergeAll(flatMemory, toolsLive, model).pipe(
+// The parts, each a layer whose type says what it needs. Swap `nativeStepBackend` without changing `calculator`.
+const stack = (directory: string) => nativeStepBackend.pipe(
+  Layer.provideMerge(Layer.merge(flatMemory, model)),
   Layer.provideMerge(sessions()),
   Layer.provideMerge(directoryJournal({ directory })),
   Layer.provideMerge(Layer.merge(kernel(), modelSpendMemory)),
@@ -149,7 +150,7 @@ const agent = (directory: string) => Layer.mergeAll(flatMemory, toolsLive, model
 Run it with `OPENAI_API_KEY` set on Node 24 or Bun:
 
 ```ts
-const reply = await Effect.runPromise(program(process.argv[2] ?? "What is 2 + 3?").pipe(Effect.provide(agent(".agent"))))
+const reply = await Effect.runPromise(program(process.argv[2] ?? "What is 2 + 3?").pipe(Effect.provide(stack(".agent"))))
 console.log(reply)
 ```
 
@@ -331,32 +332,30 @@ const telemetryLive = otlpTelemetryFromEnv()
 void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
 ```
 
-### 5. Capability-only agent definitions, Free Workflow Algebra (`AgentPlan`), step-functor engines, progressive `promptParts` & sub-budgets
+### 5. 3-Tier Free-Algebra `AgentSpec`, `.aroundTool` value guards, progressive `promptParts`, swappable `StepBackend` & sub-budgets
 
-Keep **what your agent has** (`defineAgent`, capability-only) separate from
-**what your workflow does** (`AgentPlan` → `inspectPlan` + `runPlan`) and **the
-configured loop module that runs its turns** (`kernelEngine` or a 10-line
-`promiseStepEngine`, [ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)):
-keep a small, cache-stable base `system` prompt, auto-load partial prompts matching
-`(history, request)` at the prompt tail while letting the model pull deeper
-sections mid-turn via `loadPromptPart`, audit budgets and step bounds statically
-with `inspectPlan`, attach images or PDFs via `withMedia`, or swap in an
-external framework loop via `promiseStepEngine` / `bridgeAgent`:
+Keep **what your agent specifies** (`agent` + `defineTool` → `AgentSpec`,
+statically inspectable via `inspectAgent` with zero IO) separate from **Effect
+4.0.7's middle runtime** (`interpretAgent`) and **the `StepBackend` layer that
+executes steps** (`nativeStepBackend`, `durableReplayStepBackend`,
+`promiseForeignStepBackend`, or `simulateAgent`,
+[ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)):
+keep a small, cache-stable base `system` prompt, auto-load partial prompts
+matching `(history, request)` at the prompt tail while letting the model pull
+deeper sections mid-turn via `loadPromptPart`, refuse policy violations as pure
+`ctx.refuse(...)` values without `throw` or `try/catch`, attach images or PDFs
+via `withMedia`, or swap in an external framework driver via
+`promiseForeignStepBackend`:
 
 ```ts
-import { Effect, Layer } from "effect"
+import { Layer } from "effect"
 import { modelSpendMemory, withSpendCap } from "@xandreed/core"
 import {
-  bridgeAgent, defineAgent, definePromptPart, flatMemory, inMemoryMedia,
-  inspectPlan, kernelEngine, modelCurator, planTurn, planWithBudget,
-  promiseStepEngine, promiseToolsOf, promptParts, runPlan, withMedia,
+  agent, definePromptPart, durableReplayStepBackend, DurableRunId, flatMemory,
+  inMemoryMedia, inMemoryStepCheckpoints, inspectAgent, interpretAgent,
+  modelCurator, nativeStepBackend, promiseForeignStepBackend, promptParts,
+  reactLoop, simulateAgent, withMedia,
 } from "@xandreed/sdk"
-
-// Pure capability definition: progressive skills/tools only — zero prompt text and zero loop bounds.
-const portableCoder = defineAgent({
-  name: "portable-coder",
-  skills: codingKit,
-})
 
 // Hybrid progressive promptParts: auto-load matching partial prompts from (history, request) at the tail
 // without mutating the cached base system prefix, and let the agent pull deeper parts mid-turn via loadPromptPart:
@@ -374,27 +373,42 @@ const coderPrompts = promptParts(
   }),
 )
 
-// Configure the loop module once (`system`, `promptParts`, `maxSteps`, `stepCapNote`):
-const loopOptions = {
-  system: "Inspect workspace files carefully and summarize findings concisely.",
-  promptParts: coderPrompts,
-  maxSteps: 6,
-  stepCapNote: "Summarize what ran so far and what remains.",
-}
-const loopLive = kernelEngine(loopOptions)
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + function* generators, statically inspectable via inspectAgent:
+const portableCoder = agent("portable-coder")
+  .init({
+    skills: codingKit,
+    prompts: {
+      system: "Inspect workspace files carefully and summarize findings concisely.",
+      parts: coderPrompts,
+    },
+    setup: function* () {
+      return { editsMade: 0 }
+    },
+  })
+  .aroundTool("writeFile", function* (call, next, ctx) {
+    if (call.params.path.startsWith("docs/")) return ctx.refuse("docs/ is read-only during triage.")
+    const out = yield* next()
+    if (out._tag === "Executed") yield* ctx.state.update((s) => ({ editsMade: s.editsMade + 1 }))
+    return out
+  }, { label: "guard-docs" })
+  .loop(reactLoop({ maxSteps: 6, stepCapNote: "Summarize what ran so far and what remains." }))
 
-// Reified Free Workflow Algebra (`AgentPlan`): statically inspectable with zero IO, then interpretable on any engine:
-const triagePlan = (message: string) =>
-  planWithBudget(0.05, planTurn(portableCoder, { message }, { promptParts: coderPrompts, maxSteps: 6 }))
-const staticAudit = inspectPlan(triagePlan("Investigate failing CI test"))
+const staticAudit = inspectAgent(portableCoder)
 
-// Multimodal memory + stock curator + 10-line step-functor interpreter (`promiseStepEngine`) or low-level `bridgeAgent`:
+// Fold the exact same AgentSpec on nativeStepBackend, durableReplayStepBackend, promiseForeignStepBackend, or simulateAgent:
 const mediaMemory = withMedia(flatMemory).pipe(Layer.provide(inMemoryMedia()))
 const turnBudget = withSpendCap(0.05)(modelSpendMemory)
-const foreignStepLive = promiseStepEngine(async () => ({ text: "ok" }), loopOptions)
-const runOnAnyEngine = (message: string) => runPlan(triagePlan(message))
-const exportForForeignEngine = bridgeAgent(portableCoder, loopOptions).pipe(Effect.flatMap(promiseToolsOf))
-void [loopLive, staticAudit, mediaMemory, turnBudget, modelCurator(), foreignStepLive, runOnAnyEngine, exportForForeignEngine]
+const durableBackend = durableReplayStepBackend({ runId: DurableRunId.make("triage-42") }).pipe(
+  Layer.provideMerge(inMemoryStepCheckpoints()),
+  Layer.provideMerge(nativeStepBackend),
+)
+const foreignStepLive = promiseForeignStepBackend(async () => ({ text: "ok" }))
+const runOnAnyBackend = (message: string) => interpretAgent(portableCoder, { message })
+const runCounterfactual = simulateAgent(portableCoder, {
+  message: "Investigate failing CI test",
+  rules: [{ _tag: "Answer", text: "Isolated failure." }],
+})
+void [staticAudit, mediaMemory, turnBudget, modelCurator(), durableBackend, foreignStepLive, runOnAnyBackend, runCounterfactual]
 ```
 
 ---
@@ -408,13 +422,13 @@ API**, or **AI Gateway**:
 
 | Arc | Lessons | What you build & break |
 | --- | --- | --- |
-| **I · Foundations** | [1. Your first agent](https://xandreeddev.github.io/efferent/learn/your-first-agent) · [2. Tools](https://xandreeddev.github.io/efferent/learn/tools) · [3. A plugin of your own](https://xandreeddev.github.io/efferent/learn/your-own-plugin) · [4. Sub-agents](https://xandreeddev.github.io/efferent/learn/sub-agents) | Sessions, `modelAnswer` & `callTool`, `Core.on` meters, `Memory` wrappers, child-session helpers |
+| **I · Foundations** | [1. Your first agent](https://xandreeddev.github.io/efferent/learn/your-first-agent) · [2. Tools](https://xandreeddev.github.io/efferent/learn/tools) · [3. A plugin of your own](https://xandreeddev.github.io/efferent/learn/your-own-plugin) · [4. Sub-agents](https://xandreeddev.github.io/efferent/learn/sub-agents) | `agent`, `defineTool`, `customLoop` & `reactLoop` on `nativeStepBackend`, `Core.on` meters, `Memory` wrappers, child-session helpers |
 | **II · Context, UI & Stores** | [5. Compaction](https://xandreeddev.github.io/efferent/learn/compaction) · [6. Render](https://xandreeddev.github.io/efferent/learn/render) · [7. Keep the conversation](https://xandreeddev.github.io/efferent/learn/keep-the-conversation) · [8. Pointers](https://xandreeddev.github.io/efferent/learn/pointers) | Batch `summaryMemory`, `ui`-tagged views, custom `JournalStorage` + conformance kits, `pointed` + `ReadResult` |
 | **III · Safety, Skills & Facts** | [9. Approvals](https://xandreeddev.github.io/efferent/learn/approvals) · [10. Skills](https://xandreeddev.github.io/efferent/learn/skills) · [11. Remember](https://xandreeddev.github.io/efferent/learn/remember) | `Approval` & journal-folded grants, `defineSkill` & `offered(journal)`, cross-session `withFacts` |
 | **IV · Tests, Evals & Retries** | [12. Test your agent](https://xandreeddev.github.io/efferent/learn/test-your-agent) · [13. Evals](https://xandreeddev.github.io/efferent/learn/evals) · [14. Model failures](https://xandreeddev.github.io/efferent/learn/model-failures) | `scriptedModel` & `turnsOf`, `@xandreed/evals` suites & Wilson intervals, `ExecutionPlan` & `AnswerCut` |
 | **V · Branches, Files & Tasks** | [15. Branches](https://xandreeddev.github.io/efferent/learn/branches) · [16. Workspace](https://xandreeddev.github.io/efferent/learn/workspace) · [17. Background tasks](https://xandreeddev.github.io/efferent/learn/background-tasks) | `Sessions.fork`, confined `Files` & app-owned permissions, async `tasks` & single-queue reports |
 | **VI · Curated Knowledge** | [18. Connected memory](https://xandreeddev.github.io/efferent/learn/connected-memory) · [19. Grade the grader](https://xandreeddev.github.io/efferent/learn/grade-the-grader) · [20. Recall by meaning](https://xandreeddev.github.io/efferent/learn/recall-by-meaning) | Post-turn `Curator` & quote checks, `defineGraderCalibration`, hybrid entity + BM25 + vector rank fusion |
-| **VII · Portable Agents** | [21. Portable agents](https://xandreeddev.github.io/efferent/learn/portable-agents) | Pure `defineAgent`, swappable `AgentEngine` (`kernelEngine` vs `bridgeAgent` Promise loop), `agentEngineConformance` |
+| **VII · Portable Agents** | [21. Portable agents](https://xandreeddev.github.io/efferent/learn/portable-agents) | 3-Tier Free-Algebra `AgentSpec`, `inspectAgent`, swappable `StepBackend` (`nativeStepBackend`, `durableReplayStepBackend`, `promiseForeignStepBackend`), `stepBackendConformance` |
 
 ---
 
@@ -445,7 +459,7 @@ Workspace packages share version `0.28.0` on npm under `latest`:
 | Package | Published | What it is |
 | --- | --- | --- |
 | `@xandreed/core` | npm | Kernel core: ids, messages, events, `JournalStorage`, `Sessions`, `Core`, and `ModelSpend` (`withSpendCap`), with conformance kits |
-| `@xandreed/sdk` | npm | Workflow contracts, `defineAgent` / `AgentEngine` / `bridgeAgent`, kits, and browser-safe `Layer` plugins; `@xandreed/sdk/node` holds Node 24, Bun, and Postgres adapters |
+| `@xandreed/sdk` | npm | Workflow contracts, 3-Tier Free-Algebra `agent` / `defineTool` / `interpretAgent` / `StepBackend`, kits, and browser-safe `Layer` plugins; `@xandreed/sdk/node` holds Node 24, Bun, and Postgres adapters |
 | `@xandreed/evals` | npm | Evaluations: tasks, journeys, trials, graders, calibrations, and suites over one shared `ModelSpend` ledger |
 | `@xandreed/evals-cli` | npm | `efferent-eval` Node 24 CLI for running, grading, comparing, and calibrating suites |
 | `@xandreed/evals-langfuse`, `@xandreed/evals-langsmith` | npm | Optional evaluation run exporters for Langfuse and LangSmith |

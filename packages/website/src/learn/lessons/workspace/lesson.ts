@@ -1,22 +1,35 @@
 // Lesson 16, "A workspace": give the agent files to work on. The base program
-// with the kernel's four file tools merged into its toolkit, over the page's
-// workspace: one `Files`, built once per page load, given to the program as a
-// value (`PageParts.files`), so the files outlive every rebuild and a reload
-// starts them over. workspace.ts is the app's permission layer, a function of
-// those files; the file tools ask no one. tools.ts and memory.ts are lesson
-// 2's, shown read-only: the page runs their starter text.
+// with the kernel's four file tools attached (`toolkit: fileTools`), over the
+// page's workspace: one `Files`, built once per page load, given to the
+// program as a value (`PageParts.files`), so the files outlive every rebuild
+// and a reload starts them over. workspace.ts is the app's permission layer, a
+// function of those files; the file tools ask no one. tools.ts and memory.ts
+// are lesson 2's, shown read-only: the page runs their starter text.
 import { Effect, Layer, Option, Predicate, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { CONVERSATION_VOCABULARY, Core, messageOf, readJournal, Sessions, toolResult, turnStartedEvent, userMessage, vocabularyOf } from "@xandreed/core"
+import { CONVERSATION_VOCABULARY, Core, messageOf, readJournal, turnStartedEvent, vocabularyOf } from "@xandreed/core"
 import {
-  Approval, approveIn, callTool, fileHandlers, Files, FilesRefused, fileTools, Memory, modelAnswer, paired, promptMessage, workspacePath,
+  Approval,
+  agent,
+  defineTool,
+  fileHandlers,
+  Files,
+  FilesRefused,
+  fileTools,
+  interpretAgent,
+  Memory,
+  nativeStepBackend,
+  paired,
+  promptMessage,
+  reactLoop,
+  workspacePath,
 } from "@xandreed/sdk"
-import { named, programOf, run, runStatements, textOf } from "../../evaluate.ts"
+import { programOf, run, runStatements, textOf } from "../../evaluate.ts"
 import type { Lesson, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { CHAT } from "../tools/chat.source.ts"
+import { BAD_TOOLS_LIST } from "../tools/lesson.ts"
 import { DEFAULT_MEMORY, memoryDocumentOf } from "../tools/memory.source.ts"
-import { DEFAULT_TOOLS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { askFirst, judged, keepDocs, slowWrites } from "./config-edit.ts"
 import { DEFAULT_WORKSPACE, WORKSPACE_HEADER, WORKSPACE_IMPORTS, workspaceBodyOf, workspaceDocumentOf } from "./workspace.source.ts"
@@ -36,15 +49,16 @@ export const SEED: Readonly<Record<string, string>> = {
 
 /** The read-only files as the page runs them: lesson 2's starter text, whatever any other tab holds. */
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit }
+const toolsNames = { Effect, Schema, defineTool }
 const workspaceNames = { Effect, Layer, Files, FilesRefused }
 
-const agentNames = (parts: PageParts, files: Layer.Layer<Files>, flatMemory: unknown, tools: unknown, toolsLive: unknown, workspace: unknown) => ({
-  Effect, Layer, Predicate, Result, Stream, LanguageModel, Prompt, Toolkit,
-  Core, Sessions, toolResult, turnStartedEvent, userMessage,
-  Approval, approveIn, callTool, fileHandlers, fileTools, Memory, modelAnswer, workspacePath, Chat,
+const agentNames = (parts: PageParts, files: Layer.Layer<Files>, flatMemory: unknown, tools: unknown, workspace: unknown) => ({
+  Effect, Layer, Result, Stream,
+  Core, turnStartedEvent,
+  Approval, agent, fileHandlers, fileTools, interpretAgent, nativeStepBackend, reactLoop, workspacePath,
+  Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
-  flatMemory, tools, toolsLive, workspace,
+  flatMemory, tools, workspace,
   // Named by no import: the page's, as `pane` and `model` are. The workspace, and who is asked, are the host's parts.
   files, approvalOn: parts.approvalOn,
   pane: parts.pane, model: parts.model,
@@ -72,12 +86,10 @@ export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Resul
     onSome: (files) =>
       Result.flatMap(run("memory.ts did not run: ", DEFAULT_MEMORY, memoryNames), (memory) => {
         if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-        return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(DEFAULT_TOOLS), "{ tools, toolsLive }", toolsNames), (made) => {
-          const tools = named(made, "tools")
-          const toolsLive = named(made, "toolsLive")
-          if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
+        return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(DEFAULT_TOOLS), "tools", toolsNames), (tools) => {
+          if (!isDefinedToolsList(tools)) return Result.fail(BAD_TOOLS_LIST)
           return Result.flatMap(workspaceOf(sources, files), (workspace) =>
-            Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, files, parts.watchMemory(memory), tools, toolsLive, workspace)), (main) =>
+            Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, files, parts.watchMemory(memory), tools, workspace)), (main) =>
               // The learner's code is untyped JavaScript: what main needs is checked when it runs, a missing module as a defect the page reports.
               programOf(main)))
         })

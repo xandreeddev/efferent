@@ -1,19 +1,14 @@
-// Comparing two configured loop modules (`kernelEngine(loopOptions)` vs a foreign Promise/JSON-Schema loop over
-// `bridgeAgent` and `promiseToolsOf`) as `@xandreed/evals` candidates running the exact same capability-only
-// `AgentDefinition`, hybrid progressive `promptParts` (auto-loaded from `(history, request)` + on-demand
-// `loadPromptPart`), progressive `skills`, workspace `Files`, and `Approval` policy (ADR 0053).
+// Comparing two Tier 3 `StepBackend` layers (`nativeStepBackend` vs `promiseForeignStepBackend`) as `@xandreed/evals`
+// candidates running the exact same disconnected Tier 1 `AgentSpec` (`agent(...)`), hybrid progressive `promptParts`,
+// progressive `skills`, `.aroundTool` instrumentation, workspace `Files`, and `Approval` policy (ADR 0053).
 import { expect, test } from "bun:test"
 import { Context, Effect, Layer, Option, Predicate, Schema } from "effect"
 import { Toolkit } from "effect/ai"
-import type { Tool } from "effect/ai"
 import { kernel } from "@xandreed/core"
 import {
-  AgentEngine,
-  AgentEngineError,
+  agent,
   Approval,
   autoApprove,
-  bridgeAgent,
-  defineAgent,
   definePromptPart,
   defineSkill,
   fileHandlers,
@@ -23,14 +18,16 @@ import {
   flatMemory,
   inMemoryFiles,
   inProcessJournal,
-  kernelEngine,
-  promiseToolsOf,
+  interpretAgent,
+  nativeStepBackend,
+  promiseForeignStepBackend,
   promptParts,
+  reactLoop,
   scriptedModel,
   sessions,
   skills,
+  StepBackend,
 } from "@xandreed/sdk"
-import type { AgentDefinition, AgentRunInput, AgentRunResult, LoopOptions, OwnAgentTools } from "@xandreed/sdk"
 import {
   defineRunnable,
   EvalId,
@@ -48,7 +45,12 @@ import {
 } from "../index.js"
 import type { EvaluationApp, ScriptedStep } from "./engine-comparison.types.testing.js"
 
-const NotesRunnable = runnableExecutionPort<string, string, { readonly toolCalls: number; readonly tailSeen: boolean }, Files["Service"]>("notes-agent")
+const NotesRunnable = runnableExecutionPort<
+  string,
+  string,
+  { readonly toolCalls: number; readonly tailSeen: boolean },
+  Files["Service"]
+>("notes-agent")
 const NotesEnvironment = evaluationEnvironmentPort<string, Files["Service"]>("notes-workspace")
 
 const notesSkill = defineSkill({
@@ -59,30 +61,30 @@ const notesSkill = defineSkill({
 })
 const notesSkillSet = skills(Toolkit.empty, notesSkill)
 
-/** Pure capability definition — zero prompt text and zero loop bounds. */
-const portableReleaseAgent = defineAgent({
-  name: "release-notes-agent",
-  skills: notesSkillSet,
-})
+const releasePrompts = promptParts(
+  definePromptPart({
+    id: "changelog-format",
+    summary: "Markdown heading rules for release notes.",
+    instructions: "FORMAT_RULE: begin release notes with # Release.",
+    match: ({ request }) => /\brelease\b/i.test(request),
+  }),
+  definePromptPart({
+    id: "breaking-changes",
+    summary: "Migration checklist when breaking changes exist.",
+    instructions: "MIGRATION_RULE: list every removed export.",
+  }),
+)
 
-/** Shared loop configuration: fixed base system prompt + hybrid progressive promptParts + step bound. */
-const releaseLoopOptions: LoopOptions = {
-  system: "Prepare workspace release notes accurately.",
-  promptParts: promptParts(
-    definePromptPart({
-      id: "changelog-format",
-      summary: "Markdown heading rules for release notes.",
-      instructions: "FORMAT_RULE: begin release notes with # Release.",
-      match: ({ request }) => /\brelease\b/i.test(request),
-    }),
-    definePromptPart({
-      id: "breaking-changes",
-      summary: "Migration checklist when breaking changes exist.",
-      instructions: "MIGRATION_RULE: list every removed export.",
-    }),
-  ),
-  maxSteps: 4,
-}
+/** Disconnected Tier 1 Free-Algebra `AgentSpec` shared identically across both candidate backends. */
+const portableReleaseSpec = agent("release-notes-agent")
+  .init({
+    skills: notesSkillSet,
+    prompts: {
+      system: "Prepare workspace release notes accurately.",
+      parts: releasePrompts,
+    },
+  })
+  .loop(reactLoop({ maxSteps: 4 }))
 
 const plannedSteps: ReadonlyArray<ScriptedStep> = [
   { calls: [{ name: "loadSkill", params: { skill: "release-notes" } }] },
@@ -90,131 +92,116 @@ const plannedSteps: ReadonlyArray<ScriptedStep> = [
   { pieces: ["Wrote notes/release.md."] },
 ]
 
-const foreignPromiseEngineLayer = (
+const foreignPromiseCandidateBackend = (
   steps: ReadonlyArray<ScriptedStep>,
-  loopOptions: LoopOptions,
   onTail: (tail: string) => void,
-): Layer.Layer<AgentEngine> =>
-  Layer.succeed(
-    AgentEngine,
-    AgentEngine.of({
-      run: <Tools extends Record<string, Tool.Any>>(
-        agent: AgentDefinition<Tools> & OwnAgentTools<Tools>,
-        input: AgentRunInput<Tools>,
-      ) => Effect.gen(function* () {
-        const bridged = yield* bridgeAgent(agent, {
-          ...loopOptions,
-          ...(input.around === undefined ? {} : { around: input.around }),
-        })
-        const promiseBridge = yield* promiseToolsOf(bridged)
-        return yield* Effect.tryPromise({
-          try: async (): Promise<AgentRunResult> => {
-            await promiseBridge.appendUser(input.message)
-            const firstTail = await promiseBridge.tailNote()
-            onTail(firstTail ?? "")
-            let callsCount = 0
-            for (let step = 1; step <= promiseBridge.maxSteps; step += 1) {
-              const tools = await promiseBridge.tools()
-              const entry = steps[Math.min(step - 1, steps.length - 1)] ?? {}
-              const text = (entry.pieces ?? []).join("")
-              const calls = (entry.calls ?? []).map((c, idx) => ({ id: `fc-${step}-${idx}`, name: c.name, params: c.params }))
-              await promiseBridge.appendAssistant(text, calls)
-              if (calls.length === 0) {
-                return await promiseBridge.finish({
-                  outcome: "completed",
-                  text,
-                  steps: step,
-                  toolCalls: callsCount,
-                })
-              }
-              for (const call of calls) {
-                callsCount += 1
-                const found = tools.find((t) => t.name === call.name)
-                if (found !== undefined) {
-                  await found.execute(call.params, { toolCallId: call.id })
-                }
-              }
-            }
-            return await promiseBridge.finish({
-              outcome: "step-cap",
-              text: "",
-              steps: promiseBridge.maxSteps,
-              toolCalls: callsCount,
-            })
-          },
-          catch: (cause) => new AgentEngineError({ reason: "ExecutionFailed", message: "foreign engine failed", cause }),
-        })
-      }),
+): Layer.Layer<StepBackend> => {
+  let cursor = 0
+  return promiseForeignStepBackend(async (req) => {
+    const idx = cursor
+    cursor += 1
+    if (idx === 0) {
+      onTail(req.tailNote ?? "")
+    }
+    const entry = steps[Math.min(idx, steps.length - 1)] ?? {}
+    for (const piece of entry.pieces ?? []) {
+      await req.onText(piece)
+    }
+    const calls = req.toolsCallable
+      ? (entry.calls ?? []).map((c, cIdx) => ({
+        id: `fc-${idx}-${cIdx}`,
+        name: c.name,
+        params: c.params,
+      }))
+      : []
+    return {
+      text: (entry.pieces ?? []).join(""),
+      toolCalls: calls,
+    }
+  })
+}
+
+const nativeKernelCandidateBackend = (onTail: (tail: string) => void): Layer.Layer<StepBackend> =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const { model, calls } = yield* scriptedModel([
+        { _tag: "Calls", pieces: [], calls: [...(plannedSteps[0]?.calls ?? [])] },
+        { _tag: "Calls", pieces: [], calls: [...(plannedSteps[1]?.calls ?? [])] },
+        { _tag: "Answers", pieces: [...(plannedSteps[2]?.pieces ?? [])] },
+      ])
+      const base = nativeStepBackend.pipe(
+        Layer.provide(Layer.mergeAll(flatMemory, model)),
+        Layer.provide(sessions()),
+        Layer.provide(inProcessJournal()),
+        Layer.provide(kernel()),
+      )
+      return Layer.effect(
+        StepBackend,
+        Effect.map(StepBackend, (inner) =>
+          StepBackend.of({
+            openTurn: (init) =>
+              Effect.map(inner.openTurn(init), (turn) => ({
+                ...turn,
+                inferStep: (inReq) =>
+                  Effect.tap(turn.inferStep(inReq), () =>
+                    Effect.map(calls, (recorded) => {
+                      if (recorded.length === 1) {
+                        onTail(recorded[0]?.at(-1)?.text ?? "")
+                      }
+                    })),
+              })),
+          })),
+      ).pipe(Layer.provide(base))
     }),
   )
 
-const kernelEngineCandidateLayer = (loopOptions: LoopOptions, onTail: (tail: string) => void) =>
-  Layer.unwrap(Effect.gen(function* () {
-    const { model, calls } = yield* scriptedModel([
-      { _tag: "Calls", pieces: [], calls: [...(plannedSteps[0]?.calls ?? [])] },
-      { _tag: "Calls", pieces: [], calls: [...(plannedSteps[1]?.calls ?? [])] },
-      { _tag: "Answers", pieces: [...(plannedSteps[2]?.pieces ?? [])] },
-    ])
-    const base = kernelEngine(loopOptions).pipe(
-      Layer.provide(Layer.mergeAll(flatMemory, model)),
-      Layer.provide(sessions()),
-      Layer.provide(inProcessJournal()),
-      Layer.provide(kernel()),
-    )
-    return Layer.effect(
-      AgentEngine,
-      Effect.map(AgentEngine, (inner) =>
-        AgentEngine.of({
-          run: (agent, input) =>
-            Effect.tap(inner.run(agent, input), () =>
-              Effect.map(calls, (recorded) => {
-                const tailText = recorded[0]?.at(-1)?.text ?? ""
-                onTail(tailText)
-              })),
-        })),
-    ).pipe(Layer.provide(base))
-  }))
-
-test("runEvaluation compares configured kernelEngine and foreign Promise loop modules on one capability-only AgentDefinition with progressive promptParts", async () => {
+test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on one Tier 1 AgentSpec with progressive promptParts", async () => {
   const approvalPolicy = autoApprove(() => true)(
     Layer.succeed(Approval, Approval.of({ ask: () => Effect.succeed({ _tag: "Refused" as const }) })),
   )
 
   const environmentLayer = Layer.succeed(NotesEnvironment, {
     open: () => Effect.map(Layer.build(inMemoryFiles({ "README.md": "# Repo" })), (built) => Context.get(built, Files)),
-    inspect: (files) => files.read(FilePath.make("notes/release.md")).pipe(
-      Effect.map((summary) => ({ state: { summary }, references: ["notes/release.md"] })),
-      Effect.mapError((cause) => new EvaluationError({ code: "missing", message: "missing file", cause })),
-    ),
+    inspect: (files) =>
+      files.read(FilePath.make("notes/release.md")).pipe(
+        Effect.map((summary) => ({ state: { summary }, references: ["notes/release.md"] })),
+        Effect.mapError((cause) => new EvaluationError({ code: "missing", message: "missing file", cause })),
+      ),
   })
 
   const runnableLayer = Layer.succeed(NotesRunnable, {
-    execute: (input, candidate, files) => Effect.gen(function* () {
-      const recorder = yield* TrialRecorder
-      let tailSeen = false
-      const isForeign = Predicate.hasProperty(candidate.configuration, "engine")
-        && candidate.configuration.engine === "foreign-promise"
-      const engineLayer = isForeign
-        ? foreignPromiseEngineLayer(plannedSteps, releaseLoopOptions, (t) => { tailSeen = t.includes("FORMAT_RULE") && !t.includes("MIGRATION_RULE") })
-        : kernelEngineCandidateLayer(releaseLoopOptions, (t) => { tailSeen = t.includes("FORMAT_RULE") && !t.includes("MIGRATION_RULE") })
-      const toolStack = Layer.mergeAll(fileHandlers, notesSkillSet.handlers, approvalPolicy).pipe(
-        Layer.provideMerge(Layer.succeed(Files, files)),
-      )
-      const result = yield* Effect.flatMap(AgentEngine, (engine) =>
-        engine.run(portableReleaseAgent, {
-          message: input,
-          around: (run, call) => Effect.tap(run, () => Effect.orDie(recorder.record("tool.called", { tool: call.name }))),
-        }),
-      ).pipe(
-        Effect.provide(Layer.merge(engineLayer, toolStack)),
-        Effect.mapError((cause) => new EvaluationError({ code: "execution", message: cause.message, cause })),
-      )
-      return { output: result.text, evidence: { toolCalls: result.toolCalls, tailSeen } }
-    }),
+    execute: (input, candidate, files) =>
+      Effect.gen(function* () {
+        const recorder = yield* TrialRecorder
+        let tailSeen = false
+        const isForeign =
+          Predicate.hasProperty(candidate.configuration, "backend") &&
+          candidate.configuration.backend === "foreign-promise"
+        const backendLayer = isForeign
+          ? foreignPromiseCandidateBackend(plannedSteps, (t) => {
+            tailSeen = t.includes("FORMAT_RULE") && !t.includes("MIGRATION_RULE")
+          })
+          : nativeKernelCandidateBackend((t) => {
+            tailSeen = t.includes("FORMAT_RULE") && !t.includes("MIGRATION_RULE")
+          })
+
+        const observedSpec = portableReleaseSpec.on("ToolFinished", ({ toolName }) =>
+          Effect.orDie(recorder.record("tool.called", { tool: toolName })),
+        )
+
+        const toolStack = Layer.mergeAll(fileHandlers, notesSkillSet.handlers, approvalPolicy).pipe(
+          Layer.provideMerge(Layer.succeed(Files, files)),
+        )
+        const result = yield* interpretAgent(observedSpec, { message: input }).pipe(
+          Effect.provide(Layer.merge(backendLayer, toolStack)),
+          Effect.mapError((cause) => new EvaluationError({ code: "execution", message: cause.message, cause })),
+        )
+        return { output: result.text, evidence: { toolCalls: result.toolCalls, tailSeen } }
+      }),
   })
 
   const app: EvaluationApp = {
-    id: "engine-comparison",
+    id: "step-backend-comparison",
     fingerprints: {},
     commands: {},
     calibrations: [],
@@ -223,7 +210,7 @@ test("runEvaluation compares configured kernelEngine and foreign Promise loop mo
         id: EvalId.make("portable-harness"),
         version: "1",
         purpose: "regression",
-        description: "Compare swappable loop modules on one capability-only AgentDefinition",
+        description: "Compare swappable StepBackend layers on one disconnected Tier 1 AgentSpec",
         repetitions: 1,
         concurrency: 2,
         timeoutMs: 5000,
@@ -244,8 +231,8 @@ test("runEvaluation compares configured kernelEngine and foreign Promise loop mo
           },
         ],
         candidates: [
-          { id: EvalId.make("kernel-engine"), configuration: { engine: "kernel" }, fingerprints: {} },
-          { id: EvalId.make("foreign-promise-engine"), configuration: { engine: "foreign-promise" }, fingerprints: {} },
+          { id: EvalId.make("native-step-backend"), configuration: { backend: "native" }, fingerprints: {} },
+          { id: EvalId.make("foreign-promise-backend"), configuration: { backend: "foreign-promise" }, fingerprints: {} },
         ],
         gates: [
           {
@@ -306,14 +293,17 @@ test("runEvaluation compares configured kernelEngine and foreign Promise loop mo
               readonly outcome?: { readonly summary?: string }
               readonly tools?: ReadonlyArray<string | undefined>
             }
-            const passed = projected.output === "Wrote notes/release.md."
-              && projected.outcome?.summary === "# Release\nVerified portable harness."
-              && (projected.tools ?? []).join(",") === "loadSkill,writeFile"
-              && projected.evidence?.tailSeen === true
+            const passed =
+              projected.output === "Wrote notes/release.md." &&
+              projected.outcome?.summary === "# Release\nVerified portable harness." &&
+              (projected.tools ?? []).join(",") === "loadSkill,writeFile" &&
+              projected.evidence?.tailSeen === true
             return Effect.succeed({
               status: "scored",
               metrics: [{ kind: "boolean", name: "accurate", value: passed }],
-              reason: passed ? "both loop modules auto-loaded the matching partial prompt and wrote identical files" : "mismatch",
+              reason: passed
+                ? "both StepBackend candidates auto-loaded the matching partial prompt and wrote identical files"
+                : "mismatch",
               usage: unknownEvaluationUsage,
               metadata: {},
             })
@@ -329,15 +319,15 @@ test("runEvaluation compares configured kernelEngine and foreign Promise loop mo
     writeRun: () => Effect.void,
   })
   const report = await Effect.runPromise(
-    runEvaluation(app, "engine-bakeoff", { ids: ["portable-harness"], split: "validation" }).pipe(
+    runEvaluation(app, "step-backend-bakeoff", { ids: ["portable-harness"], split: "validation" }).pipe(
       Effect.provide(Layer.merge(EvaluationServicesLive(app), store)),
     ),
   )
 
   expect(report.trials).toHaveLength(2)
   expect(report.trials.map((t) => [String(t.candidate.id), t.status])).toEqual([
-    ["kernel-engine", "completed"],
-    ["foreign-promise-engine", "completed"],
+    ["native-step-backend", "completed"],
+    ["foreign-promise-backend", "completed"],
   ])
   expect(report.trials.every((t) => t.grades[0]?.metrics[0]?.value === true)).toBe(true)
   expect(report.gates.every((g) => g.passed)).toBe(true)

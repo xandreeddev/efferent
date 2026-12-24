@@ -16,7 +16,7 @@ const experiments = [
   },
   {
     exp: "plan-alone", title: "The plan alone", button: "Effect's plan without planned",
-    text: "agent.ts asks for the answer with Effect's Stream.withExecutionPlan(plan) in place of planned(plan), and failures.ts is the cut of the experiment before. Press Hello. The chat shows Half, then, a second later, the whole answer of the next try after it, and modelAnswer stores both as one text: the answer was made twice. The status line says nothing of the tries: Effect's plan says nothing about the turn. This is the rule planned adds.",
+    text: "agent.ts runs each model call's stream with Effect's Stream.withExecutionPlan(plan) in place of planned(plan), and failures.ts is the cut of the experiment before. Press Hello. The chat shows Half, then, a second later, the whole answer of the next try after it, and both are stored as one text: the answer was made twice. The status line says nothing of the tries: Effect's plan says nothing about the turn. This is the rule planned adds.",
   },
   {
     exp: "no-while", title: "No while", button: "A step without while",

@@ -1,8 +1,8 @@
 // Lesson 6's four files, compiled as written, type-checked, and run on the
 // kernel with a scripted model: show stores a view in the turn its call runs
-// in, the model's next prompt holds a few words and none of the cells, and
-// a program that runs show's handler with no one to give it its turn does
-// not compile.
+// in via ctx.emitView, the model's next prompt holds a few words and none of
+// the cells, and invoking show.run directly outside a turn fails to compile
+// because CurrentTurn is missing.
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -12,9 +12,10 @@ import type { LanguageModel } from "effect/ai"
 import { scriptedModel } from "@xandreed/sdk"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_MEMORY, memoryModuleOf } from "../tools/memory.source.ts"
+import { DEFAULT_TOOLS as BASE_TOOLS, TOOLS_IMPORTS as BASE_TOOLS_IMPORTS } from "../tools/tools.source.ts"
 import { DEFAULT_AGENT, moduleOf } from "./agent.source.ts"
-import { tableAsResult } from "./config-edit.ts"
-import { DEFAULT_TOOLS, toolsModuleOf } from "./tools.source.ts"
+import { slowShow, tableAsResult } from "./config-edit.ts"
+import { DEFAULT_TOOLS, REPLACED_TOOLS, REPLACED_TOOLS_IMPORTS, toolsModuleOf } from "./tools.source.ts"
 
 const dir = new URL("./generated-program-check/", import.meta.url)
 const tsconfig = new URL("./tsconfig.json", dir)
@@ -59,7 +60,6 @@ const runMain = (file: URL, messages: ReadonlyArray<string>, script: Parameters<
     showError: (error) => { note("errors", String(error)); settled() },
     showStatus: (text) => { note("status", text); onStatus(text, send) },
   }
-  // The journal, read through the program's own sessions: the test's main provides them, so they are taken from a probe.
   const program = yield* Effect.forkChild(run(pane, model))
   const given = yield* Deferred.await(sent)
   messages.forEach(given)
@@ -77,6 +77,13 @@ const script = [
 ]
 
 describe("lesson 6's displayed program", () => {
+  test("lesson 2's tools.ts still holds every piece this lesson replaces in it", () => {
+    for (const [from] of REPLACED_TOOLS) expect({ from, held: BASE_TOOLS.split(from).length - 1 }).toEqual({ from, held: 1 })
+    for (const [from] of REPLACED_TOOLS_IMPORTS) expect({ from, held: BASE_TOOLS_IMPORTS.split(from).length - 1 }).toEqual({ from, held: 1 })
+    expect(DEFAULT_TOOLS).toContain('export const show = defineTool("show", {')
+    expect(DEFAULT_TOOLS).toContain("export const tools = [calculator, remember, recall, show]")
+  })
+
   test("show stores the view it worked out in the turn its call runs in, and no message the model reads holds the table", async () => {
     const result = await Effect.runPromise(runMain(write("shows"), ["Show me squares."], script))
     expect(result.shown.replies).toEqual(["There it is."])
@@ -92,16 +99,23 @@ describe("lesson 6's displayed program", () => {
     expect(result.calls[1]?.at(-1)?.text).toContain("n | n²")
   })
 
-  test("a program that runs show's handler itself, with no one to give it its turn, does not compile; with callTool it does", () => {
-    // What running a program asks of it: that it needs nothing more than it was given.
-    const runnable = "\nexport const runnable: (pane: ChatPane, model: Layer.Layer<LanguageModel.LanguageModel>) => Effect.Effect<void, unknown, never> = run\n"
-    const byHand = DEFAULT_AGENT.replace("yield* callTool(toolkit, call, session)", 'yield* toolkit.handle("show", { id: "squares", table: "squares", n: 3 })')
-    expect(byHand).not.toBe(DEFAULT_AGENT)
+  test("type-level: invoking show.run directly outside a turn does not compile because CurrentTurn is missing; interpretAgent with nativeStepBackend compiles", () => {
+    const runnable = "\nexport const runnable: (pane: ChatPane, model: Layer.Layer<LanguageModel.LanguageModel>) => Effect.Effect<unknown, unknown, never> = run\n"
+    const directAgent = DEFAULT_AGENT.replace(
+      "    const waiting = yield* chat.drain",
+      '    yield* show.run({ id: ViewId.make("squares"), table: "squares", n: 3 }, "call-1")\n    const waiting = yield* chat.drain',
+    )
+    expect(directAgent).not.toBe(DEFAULT_AGENT)
+    const directModule = moduleOf(directAgent)
+      .replace('import { tools } from "./tools.ts"', 'import { show, tools } from "./tools.ts"\nimport { ViewId } from "@xandreed/sdk"')
     const at = new URL("./refused/", dir)
-    for (const [name, agent] of [["with-turn", DEFAULT_AGENT], ["no-turn", byHand]] as const) {
+    for (const [name, content] of [
+      ["with-turn", `${moduleOf(DEFAULT_AGENT)}${runnable}`],
+      ["no-turn", `${directModule}${runnable}`],
+    ] as const) {
       const folder = new URL(`./${name}/`, at)
       mkdirSync(folder, { recursive: true })
-      writeFileSync(new URL("./agent.ts", folder), `${moduleOf(agent)}${runnable}`)
+      writeFileSync(new URL("./agent.ts", folder), content)
       writeFileSync(new URL("./chat.ts", folder), CHAT)
       writeFileSync(new URL("./memory.ts", folder), memoryModuleOf(DEFAULT_MEMORY))
       writeFileSync(new URL("./tools.ts", folder), toolsModuleOf(DEFAULT_TOOLS))
@@ -109,16 +123,20 @@ describe("lesson 6's displayed program", () => {
     const config = new URL("./tsconfig.json", at)
     writeFileSync(config, JSON.stringify({ extends: "../../../../../../tsconfig.learn.json", include: ["./*/*.ts"], exclude: [] }))
     const checked = Bun.spawnSync(["bunx", "tsc", "-p", fileURLToPath(config)], { cwd: fileURLToPath(new URL("../../../../", import.meta.url)) })
-    const errors = checked.stdout.toString().split("\n").filter((line) => line.includes("error TS"))
-    // One error, in the program that ran the handler by hand, where it is said to need nothing: it still needs its turn.
-    expect(errors).toHaveLength(1)
-    expect(errors[0]).toContain("refused/no-turn/agent.ts")
-    expect(checked.stdout.toString()).toContain("CurrentTurn")
+    const said = `${checked.stdout.toString()}${checked.stderr.toString()}`
+    const errors = said.split("\n").filter((line) => line.includes("error TS"))
+    rmSync(at, { recursive: true, force: true })
+    // Only the folder that called show.run directly fails, naming CurrentTurn.
+    expect(errors.length).toBeGreaterThanOrEqual(1)
+    expect(errors.every((line) => line.includes("refused/no-turn/agent.ts"))).toBe(true)
+    expect(said).toContain("CurrentTurn")
     expect(checked.exitCode).not.toBe(0)
   }, 120_000)
 
-  test("type-checks as TypeScript, all four files", () => {
+  test("type-checks as TypeScript, all four files and both experiments", () => {
     write("typed")
+    write("typed-slow", DEFAULT_AGENT, Option.getOrThrow(slowShow(DEFAULT_TOOLS)))
+    write("typed-as-result", DEFAULT_AGENT, Option.getOrThrow(tableAsResult(DEFAULT_TOOLS)))
     writeFileSync(tsconfig, JSON.stringify({ extends: "../../../../../tsconfig.learn.json", include: ["./*/*.ts"], exclude: [] }))
     const checked = Bun.spawnSync(["bunx", "tsc", "-p", fileURLToPath(tsconfig)], { cwd: fileURLToPath(new URL("../../../../", import.meta.url)) })
     expect(`${checked.stdout.toString()}${checked.stderr.toString()}`).toBe("")

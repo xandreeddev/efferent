@@ -8,16 +8,21 @@ const swap = (from: string, to: string) => (source: string): Option.Option<strin
 
 /** The wrong way: the helper works in the chat's own session. The chat's turn is open, so the helper's is refused. */
 export const sameSession = swap(
-  `            const session = yield* sessions.create({ owner: "helper", parent })`,
-  `            // The wrong way: the chat's own session. Its turn is open, so this one is refused.
-            const session = chat.session`,
+  `          const session = yield* sessions.create({ owner: "helper", parent })`,
+  `          // The wrong way: the chat's own session. Its turn is open, so this one is refused.
+          const session = chat.session`,
 )
+
+const ANSWER = `    return { "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]`
 
 /** The helper's calculator takes four seconds: time to send the chat a message while the helper works. */
 export const slowHelper = swap(
-  `      : Effect.succeed({ "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]),`,
-  `      : Effect.succeed({ "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]).pipe(Effect.delay("4 seconds")),`,
+  ANSWER,
+  `    yield* ctx.effect(Effect.sleep("4 seconds"))\n${ANSWER}`,
 )
 
 /** The chat's agent gets the helper's tools only: no delegate, so it works everything out in its own session. */
-export const noDelegate = swap(`  const toolkit = yield* tools\n`, `  const toolkit = yield* helperTools\n`)
+export const noDelegate = swap(
+  `  .init({ tools, prompts: { system } })`,
+  `  .init({ tools: helperTools, prompts: { system } })`,
+)

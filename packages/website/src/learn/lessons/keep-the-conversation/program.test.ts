@@ -116,7 +116,7 @@ describe("lesson 7's displayed program", () => {
     // The program is the base's but for where the journal is kept; it names no in-process journal any more.
     expect(`${IMPORTS}\n${DEFAULT_AGENT}`).not.toContain("inProcessJournal")
     expect(DEFAULT_AGENT).toContain('  Effect.provide(store(localStorage, { prefix: "agent:" })), // where every record is kept: your store\n')
-    expect(DEFAULT_AGENT).toContain("const session = yield* sessions.open(chat.session)")
+    expect(DEFAULT_AGENT).toContain("      session: chat.session,\n")
     // chat.ts creates no session of its own accord: it shows what `resume` gives.
     const chat = chatModuleOf(DEFAULT_RESUME)
     expect(chat).toContain("      const session = yield* resume\n")

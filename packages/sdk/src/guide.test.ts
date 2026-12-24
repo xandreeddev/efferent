@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Fiber, Layer, Option, Ref, Schema, Stream } from "effect"
-import { Tool, Toolkit } from "effect/ai"
 import { assistantMessageEvent, Core, kernel, live, liveEvent, messageOf, modelSpendMemory, originOf, userMessageEvent } from "@xandreed/core"
-import { inspectPlan, planTurn, planWithBudget, runPlan } from "./contracts/engine/agent-plan.entity.functions.js"
-import { defineAgent } from "./contracts/engine/engine.entity.functions.js"
+import { defineTool } from "./contracts/engine/freer.entity.functions.js"
+import { interpretAgent } from "./contracts/engine/interpret-agent.usecase.js"
+import { agent, inspectAgent, reactLoop } from "./contracts/engine/step-algebra.entity.functions.js"
 import { messageText, promptMessage } from "./contracts/memory/memory.entity.functions.js"
 import { Memory } from "./contracts/memory/memory.port.js"
-import { kernelEngine } from "./plugins/engine/kernel-engine.adapter.js"
-import { promiseStepEngine } from "./plugins/engine/step-engine.adapter.js"
+import { promiseForeignStepBackend } from "./plugins/engine/foreign-step-backend.adapter.js"
+import { nativeStepBackend } from "./plugins/engine/native-step-backend.adapter.js"
 import { inProcessJournal } from "./plugins/journal-in-process/journal.adapter.js"
 import { flatMemory } from "./plugins/memory-flat/flat.adapter.js"
 import { scriptedModel } from "./plugins/model-scripted/scripted-model.adapter.js"
@@ -91,72 +91,75 @@ describe("the kernel guide's code", () => {
     expect(result.received[1]).toEqual([{ role: "system", text: "You are a friendly tutor." }, { role: "user", text: "And now?" }])
   })
 
-  test("an AgentPlan inspects statically and interprets identically on kernelEngine and promiseStepEngine", async () => {
+  test("a Tier 1 AgentSpec inspects statically and interprets identically on nativeStepBackend and promiseForeignStepBackend", async () => {
     const compared = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const { model } = yield* scriptedModel([
         { _tag: "Calls", pieces: [], calls: [{ name: "double", params: { n: 21 } }] },
         { _tag: "Answers", pieces: ["It is 42."] },
       ])
       // #region portable-agent
-      const Double = Tool.make("double", {
+      const double = defineTool("double", {
         description: "Double a number.",
         parameters: Schema.Struct({ n: Schema.Number }),
         success: Schema.Number,
-      })
-      const mathTools = Toolkit.make(Double)
-      const mathHandlers = mathTools.toLayer({ double: ({ n }) => Effect.succeed(n * 2) })
-
-      // Pure capability definition: typed tools or skills only — zero prompt text and zero loop bounds.
-      const tutor = defineAgent({
-        name: "math-tutor",
-        tools: mathTools,
+        execute: function* ({ n }) {
+          return n * 2
+        },
       })
 
-      // Reified Free Workflow Algebra (`AgentPlan`): statically inspectable with zero IO before any engine runs.
-      const workflow = planWithBudget(0.05, planTurn(tutor, { message: "Double 21." }, { maxSteps: 4 }))
-      const profile = inspectPlan(workflow)
+      // Disconnected Tier 1 Free-Algebra AgentSpec: pure data + function* generators, statically inspectable with zero IO.
+      const tutor = agent("math-tutor")
+        .init({
+          tools: [double],
+          prompts: { system: "Answer concisely using your tools." },
+          setup: function* () {
+            return { allowedMax: 100 }
+          },
+        })
+        .aroundTool("double", function* (call, next, ctx) {
+          const { allowedMax } = yield* ctx.state.get
+          if (call.params.n > allowedMax) return ctx.refuse(`Pick a number up to ${allowedMax}.`)
+          return yield* next()
+        }, { label: "bound-input" })
+        .loop(reactLoop({ maxSteps: 4 }))
 
-      // 1. Interpret on Efferent's stock kernelEngine loop module:
-      const loopOptions = {
-        system: "Answer concisely using your tools.",
-        maxSteps: 4,
-      }
-      const onKernel = yield* runPlan(workflow).pipe(
-        Effect.provide(Layer.mergeAll(
-          kernelEngine(loopOptions).pipe(
+      const profile = inspectAgent(tutor)
+
+      // 1. Fold on Efferent's native kernel StepBackend (Sessions + Memory + LanguageModel):
+      const onNative = yield* interpretAgent(tutor, { message: "Double 21." }).pipe(
+        Effect.provide(
+          nativeStepBackend.pipe(
             Layer.provide(Layer.mergeAll(flatMemory, model)),
             Layer.provide(sessions()),
             Layer.provide(inProcessJournal()),
             Layer.provide(kernel()),
           ),
-          mathHandlers,
-          modelSpendMemory,
-        )),
+        ),
       )
 
-      // 2. Or supply one ~10-line Promise step functor (`promiseStepEngine`) and fold the exact same AgentPlan:
+      // 2. Or supply one ~10-line Promise StepBackend (`promiseForeignStepBackend`) and fold the exact same AgentSpec:
       let step = 0
-      const foreignLoop = promiseStepEngine(async (req) => {
+      const foreignBackend = promiseForeignStepBackend(async (req) => {
         step += 1
         return step === 1 && req.toolsCallable
           ? { text: "", toolCalls: [{ id: "c1", name: "double", params: { n: 21 } }] }
           : { text: "It is 42." }
-      }, loopOptions)
-      const onForeign = yield* runPlan(workflow).pipe(
-        Effect.provide(Layer.mergeAll(foreignLoop, mathHandlers, modelSpendMemory)),
+      })
+      const onForeign = yield* interpretAgent(tutor, { message: "Double 21." }).pipe(
+        Effect.provide(Layer.merge(foreignBackend, modelSpendMemory)),
       )
       // #endregion portable-agent
       return {
-        turns: profile.turnCount,
-        rootBudget: Option.getOrUndefined(profile.rootBudgetUsd),
-        kernelText: onKernel.text,
+        topology: profile.topologyKind,
+        interceptors: profile.interceptors.tool,
+        nativeText: onNative.text,
         foreignText: onForeign.text,
       }
     })))
     expect(compared).toEqual({
-      turns: 1,
-      rootBudget: 0.05,
-      kernelText: "It is 42.",
+      topology: "react",
+      interceptors: ["bound-input"],
+      nativeText: "It is 42.",
       foreignText: "It is 42.",
     })
   })

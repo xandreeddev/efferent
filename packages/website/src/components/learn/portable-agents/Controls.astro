@@ -1,17 +1,17 @@
 ---
-// Controls bound to loopOptions in engine.ts in lesson 21 (`data-control`).
+// Controls bound to MAX_STEPS and system in definition.ts in lesson 21 (`data-control`).
 ---
 
 <div class="learn-controls">
   <label>
     <span>Max steps</span>
     <input type="number" min="1" max="20" step="1" data-control="maxSteps" />
-    <small>The <code>maxSteps</code> line of <code>loopOptions</code> in engine.ts: how many steps one turn may take before running <code>stepCapNote</code>.</small>
+    <small>The <code>MAX_STEPS</code> line of definition.ts: how many steps <code>reactLoop</code> may take before running <code>stepCapNote</code>.</small>
   </label>
   <label class="wide">
-    <span>Loop system prompt</span>
+    <span>Base system prompt</span>
     <textarea data-control="system" rows="2"></textarea>
-    <small>The fixed <code>system</code> line of <code>loopOptions</code> in engine.ts (cache-stable across turns; combined with skill and prompt-part catalogues).</small>
+    <small>The fixed <code>system</code> line of definition.ts (cache-stable across turns; combined with skill and prompt-part catalogues).</small>
   </label>
 </div>
 <p class="learn-note" data-controls-note hidden>

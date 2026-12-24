@@ -21,11 +21,11 @@ import type { Trace } from "../../runtime.ts"
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS } from "../base/agent.source.ts"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_TOOLS as NOTE_TOOLS, TOOLS_IMPORTS as NOTE_IMPORTS } from "../tools/tools.source.ts"
-import { CHAT_HOOK, DEFAULT_AGENT, documentOf, FACTS_LINE, IMPORTS, MEMORY_LINE, moduleOf, OWN_LINE, REPLACED, REPLACED_IMPORTS } from "./agent.source.ts"
-import { FACTS_FIRST, factsFirst, LIMIT_ONE, limitOne, RECALL_HANDLERS_START, RECALL_TOOLKIT, UNWRAPPED, withoutWrapper, withRecallTool } from "./config-edit.ts"
+import { CHAT_HOOK, DEFAULT_AGENT, documentOf, FACTS_INIT, FACTS_LINE, IMPORTS, MEMORY_LINE, moduleOf, REPLACED, REPLACED_IMPORTS } from "./agent.source.ts"
+import { FACTS_FIRST, factsFirst, LIMIT_ONE, limitOne, RECALL_TOOLS_LIST, UNWRAPPED, withoutWrapper, withRecallTool } from "./config-edit.ts"
 import { remember as rememberLesson } from "./lesson.ts"
 import { DEFAULT_MEMORY, INTRO, MEMORY_IMPORTS, memoryDocumentOf, memoryModuleOf, WRAPPED } from "./memory.source.ts"
-import { DEFAULT_TOOLS, HANDLERS_START, REPLACED as REPLACED_TOOLS, TOOLKIT, TOOLS_IMPORTS, toolsDocumentOf, toolsModuleOf } from "./tools.source.ts"
+import { DEFAULT_TOOLS, REPLACED as REPLACED_TOOLS, REPLACED_IMPORTS as REPLACED_TOOLS_IMPORTS, TOOLS_IMPORTS, TOOLS_LIST, toolsDocumentOf, toolsModuleOf } from "./tools.source.ts"
 
 const dir = new URL("./generated-program-check/", import.meta.url)
 const tsconfig = new URL("./tsconfig.json", dir)
@@ -159,20 +159,20 @@ const applied = (id: string): Files => {
 }
 
 describe("lesson 11's displayed program", () => {
-  test("agent.ts is the base program with the boot hook naming only the conversation's turns, the kernel's handlers in main, and memory.ts's memory: nothing else differs", () => {
+  test("agent.ts is the base program with factTools on assistant, the boot hook naming only the conversation's turns, the kernel's handlers in main, and memory.ts's memory: nothing else differs", () => {
     for (const [from] of REPLACED) expect({ from, held: BASE_AGENT.split(from).length - 1 }).toEqual({ from, held: 1 })
     for (const [from] of REPLACED_IMPORTS) expect({ from, held: BASE_IMPORTS.split(from).length - 1 }).toEqual({ from, held: 1 })
     expect(changed(BASE_AGENT, DEFAULT_AGENT)).toEqual({
       gone: [
+        "  .init({ tools, prompts: { system } })",
         "    // On boot: hook an event, to run code when it fires. Here, the chat's status line names each turn.",
         "    yield* core.on(turnStartedEvent, ({ data }) => chat.status(`turn ${data.turn}`), {",
         '      name: "boot",',
         "      wait: true,",
-        "    })",
-        "  Effect.provide(toolsLive), // what each tool does when it is called",
         "  Effect.provide(flatMemory), // what of the journal the model sees",
       ],
       come: [
+        "  .init({ tools, toolkit: factTools, prompts: { system } })",
         "    // On boot: hook an event, to run code when it fires. Here, the chat's status line names each",
         "    // turn of the conversation. A rememberFact call opens a turn too, on the memory session: the",
         "    // hook passes that one over.",
@@ -181,64 +181,56 @@ describe("lesson 11's displayed program", () => {
         "      (event) =>",
         "        event.session === chat.session ? chat.status(`turn ${event.data.turn}`) : Effect.void,",
         '      { name: "boot", wait: true },',
-        "  Effect.provide(toolsLive), // what the agent's own tool does when it is called",
         "  Effect.provide(factHandlers), // the kernel's two tools: each call is a turn on the memory session",
         "  Effect.provide(memory), // what the model sees: the conversation, then the facts that stand",
       ],
     })
+    expect(DEFAULT_AGENT).toContain(FACTS_INIT)
     expect(DEFAULT_AGENT).toContain(CHAT_HOOK)
-    // The kernel's handlers are given right after the calculator's, and before the sessions they write through.
-    expect(DEFAULT_AGENT).toContain(`${OWN_LINE}${FACTS_LINE}${MEMORY_LINE}  Effect.provide(chatOn(pane)), // the chat pane: your messages in, answers out\n  Effect.provide(sessions()), // conversations and their turns\n`)
-    // Nothing in the loop changes: one turn, from its comment to the program's, is the base's text.
-    const loopOf = (agent: string) => agent.slice(agent.indexOf("// One turn: a loop."), agent.indexOf("// The program: it runs as long as the page is open."))
-    expect(loopOf(BASE_AGENT).length).toBeGreaterThan(1500)
-    expect(loopOf(DEFAULT_AGENT)).toBe(loopOf(BASE_AGENT))
-    // Its imports beside the base's: the kernel's handlers, and memory.ts's one name.
+    // The kernel's handlers are given right after nativeStepBackend, and before the sessions they write through.
+    expect(DEFAULT_AGENT).toContain(`  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n${FACTS_LINE}${MEMORY_LINE}  Effect.provide(chatOn(pane)), // the chat pane: your messages in, answers out\n  Effect.provide(sessions()), // conversations and their turns\n`)
+    // Nothing in the turn function changes: one turn, from its comment to the program's, is the base's text.
+    const turnOf = (agent: string) => agent.slice(agent.indexOf("// One turn:"), agent.indexOf("// The program: it runs as long as the page is open."))
+    expect(turnOf(BASE_AGENT).length).toBeGreaterThan(300)
+    expect(turnOf(DEFAULT_AGENT)).toBe(turnOf(BASE_AGENT))
+    // Its imports beside the base's: the kernel's factTools and factHandlers, and memory.ts's one name.
     expect(changed(BASE_IMPORTS, IMPORTS)).toEqual({
-      gone: ['import { callTool, inProcessJournal, Memory, modelAnswer, sessions } from "@xandreed/sdk"', 'import { flatMemory } from "./memory.ts"'],
-      come: ['import { callTool, factHandlers, inProcessJournal, Memory, modelAnswer, sessions } from "@xandreed/sdk"', 'import { memory } from "./memory.ts"'],
+      gone: ['import { flatMemory } from "./memory.ts"'],
+      come: ["  factHandlers,", "  factTools,", 'import { memory } from "./memory.ts"'],
     })
     expect(documentOf(DEFAULT_AGENT).startsWith(`${IMPORTS}\n\n// The system text`)).toBe(true)
   })
 
-  test("tools.ts is lesson 2's with its two note tools, their handlers and the notes gone, and the kernel's two tools merged into the toolkit", () => {
+  test("tools.ts is lesson 2's with its two note tools and the notes array gone, leaving calculator as the agent's own tool", () => {
     for (const [from] of REPLACED_TOOLS) expect({ from, held: NOTE_TOOLS.split(from).length - 1 }).toEqual({ from, held: 1 })
+    for (const [from] of REPLACED_TOOLS_IMPORTS) expect({ from, held: NOTE_IMPORTS.split(from).length - 1 }).toEqual({ from, held: 1 })
     expect(changed(NOTE_TOOLS, DEFAULT_TOOLS)).toEqual({
       gone: [
-        'const remember = Tool.make("remember", {',
+        "// The notes live in this file, not in the journal: Rebuild runs it again, and they are gone.",
+        "const notes = []",
+        'export const remember = defineTool("remember", {',
         '  description: "Save a note, to read later with recall.",',
         "  parameters: Schema.Struct({ note: Schema.String }),",
         "  success: Schema.String,",
-        'const recall = Tool.make("recall", {',
+        "  execute: function* ({ note }) {",
+        "    notes.push(note)",
+        "    return `Saved. ${notes.length} notes so far.`",
+        'export const recall = defineTool("recall", {',
         '  description: "Read every note saved with remember.",',
         "  success: Schema.Array(Schema.String),",
-        "export const tools = Toolkit.make(calculator, remember, recall)",
-        "// What each tool does when it is called. It runs here, in your browser.",
-        "// The notes live in this file, not in the journal: Rebuild runs it again, and they are gone.",
-        "const notes = []",
-        "export const toolsLive = tools.toLayer({",
-        "  remember: ({ note }) =>",
-        "    Effect.sync(() => {",
-        "      notes.push(note)",
-        "      return `Saved. ${notes.length} notes so far.`",
-        "    }),",
-        "  recall: () => Effect.sync(() => [...notes]),",
+        "  execute: function* () {",
+        "    return [...notes]",
+        "export const tools = [calculator, remember, recall]",
       ],
       come: [
-        "// The agent's own tool, and the kernel's two that remember: one toolkit, each tool with its own",
-        "// type. rememberFact stores a fact in the memory session, and forgetFact says that one no longer",
-        "// stands.",
-        "export const tools = Toolkit.merge(Toolkit.make(calculator), factTools)",
-        "// What the agent's own tool does when it is called. It runs here, in your browser.",
-        "// What the kernel's two tools do is the kernel's: agent.ts provides it, as factHandlers.",
-        "export const toolsLive = Toolkit.make(calculator).toLayer({",
+        "// The agent's own tool. The kernel's two that remember across sessions (factTools) join it in",
+        "// agent.ts: rememberFact stores a fact in the memory session, and forgetFact forgets one.",
+        "export const tools = [calculator]",
       ],
     })
-    expect(DEFAULT_TOOLS).toContain(TOOLKIT)
-    expect(DEFAULT_TOOLS).toContain(`${HANDLERS_START}  calculator: ({ a, op, b }) =>\n`)
-    // The toolkit is never annotated: the merge keeps each tool's type.
+    expect(DEFAULT_TOOLS).toContain(TOOLS_LIST)
     expect(DEFAULT_TOOLS).not.toMatch(/Toolkit\.Any|: Toolkit\b|\bas (?:never|any|unknown)\b/)
-    expect(TOOLS_IMPORTS).toBe(`${NOTE_IMPORTS}\nimport { Sessions } from "@xandreed/core"\nimport { factTools, rememberedFacts } from "@xandreed/sdk"`)
+    expect(TOOLS_IMPORTS).toBe('import { Effect, Schema } from "effect"\nimport { defineTool, rememberedFacts } from "@xandreed/sdk"')
     expect(toolsDocumentOf(DEFAULT_TOOLS)).toBe(`${TOOLS_IMPORTS}\n\n${DEFAULT_TOOLS}\n`)
   })
 
@@ -263,19 +255,8 @@ describe("lesson 11's displayed program", () => {
     expect(changed(DEFAULT_MEMORY, Option.getOrThrow(withoutWrapper(DEFAULT_MEMORY)))).toEqual({ gone: wrapped, come: UNWRAPPED.split("\n") })
     expect(Option.getOrThrow(withoutWrapper(DEFAULT_MEMORY))).not.toContain("withFacts")
     expect(changed(DEFAULT_TOOLS, Option.getOrThrow(withRecallTool(DEFAULT_TOOLS)))).toEqual({
-      gone: [
-        "// The agent's own tool, and the kernel's two that remember: one toolkit, each tool with its own",
-        "// type. rememberFact stores a fact in the memory session, and forgetFact says that one no longer",
-        "// stands.",
-        "export const tools = Toolkit.merge(Toolkit.make(calculator), factTools)",
-        "// What the agent's own tool does when it is called. It runs here, in your browser.",
-        "export const toolsLive = Toolkit.make(calculator).toLayer({",
-      ],
-      come: [
-        ...RECALL_TOOLKIT.trimEnd().split("\n").filter((line) => line.length > 0 && line !== "})"),
-        "// What the agent's own tools do when they are called. They run here, in your browser.",
-        ...RECALL_HANDLERS_START.trimEnd().split("\n").slice(2),
-      ],
+      gone: TOOLS_LIST.split("\n"),
+      come: RECALL_TOOLS_LIST.split("\n").filter((line) => line.length > 0 && line !== "  }," && line !== "})"),
     })
     // The recall-tool experiment is both edits: the tool in tools.ts, its own file, and no wrapper in memory.ts.
     const recall = rememberLesson.experiments["recall-tool"]!
@@ -286,7 +267,7 @@ describe("lesson 11's displayed program", () => {
     const rewritten = DEFAULT_MEMORY.replace("limit: 5", "limit: 3")
     expect([factsFirst(rewritten), limitOne(rewritten), withoutWrapper(rewritten)]).toEqual([Option.none(), Option.none(), Option.none()])
     expect(applyExperiment(recall, (file) => (file === "memory" ? rewritten : STARTERS[file] ?? ""))).toEqual(Option.none())
-    expect(withRecallTool(DEFAULT_TOOLS.replace("Toolkit.make(calculator).toLayer", "own.toLayer"))).toEqual(Option.none())
+    expect(withRecallTool(DEFAULT_TOOLS.replace("export const tools = [calculator]", "export const tools = []"))).toEqual(Option.none())
     expect(applyExperiment(recall, (file) => (file === "tools" ? "const tools = 1" : STARTERS[file] ?? ""))).toEqual(Option.none())
   })
 
@@ -377,18 +358,19 @@ describe("lesson 11's displayed program", () => {
     expect(result.calls[4]?.slice(-2)).toEqual([called("recallFacts", {}), answered([`f1: ${NAME}`])])
   })
 
-  test("type-level: the program that leaves out the kernel's handlers does not compile, and the compiler names them; nor does a tool that reads the facts without declaring Sessions", () => {
-    // `run` says its program needs nothing more. The toolkit holds the kernel's two tools, so a call of it needs
-    // their handlers: take main's line away, and tsc refuses the program where its type is written out.
+  test("type-level: the program that leaves out the kernel's handlers or sessions() does not compile, and the compiler names what is missing", () => {
+    // `run` says its program needs nothing more. The agent uses `factTools`, so running it needs `factHandlers`:
+    // take main's line away, and tsc refuses the program where its type is written out.
     const withoutHandlers = DEFAULT_AGENT.replace(FACTS_LINE, "")
     expect(withoutHandlers).not.toContain("factHandlers")
     write("missing/handlers", { agent: withoutHandlers })
-    // The recall-tool experiment's tool reads the memory session through `Sessions`. Without the line that declares
-    // it, the handler needs a service its tool does not name, and tsc refuses the handler where it is written.
+    // `recallFacts` yields `ctx.effect(rememberedFacts)`, putting `Sessions` in its requirements: without `sessions()`
+    // in `main`, tsc refuses the program naming `Sessions`.
     const recall = applied("recall-tool")
-    const undeclared = (recall.tools ?? "").replace("  dependencies: [Sessions],\n", "")
-    expect(undeclared).not.toBe(recall.tools)
-    write("missing/sessions", { ...recall, tools: undeclared })
+    const sessionsLine = "  Effect.provide(sessions()), // conversations and their turns\n"
+    const withoutSessions = DEFAULT_AGENT.replace(sessionsLine, "")
+    expect(withoutSessions).not.toBe(DEFAULT_AGENT)
+    write("missing/sessions", { ...recall, agent: withoutSessions })
     const missing = new URL("./missing/tsconfig.json", dir)
     writeFileSync(missing, JSON.stringify({ extends: "../../../../../../tsconfig.learn.json", include: ["./*/*.ts"], exclude: [] }))
     const checked = Bun.spawnSync(["bunx", "tsc", "-p", fileURLToPath(missing)], { cwd: fileURLToPath(new URL("../../../../", import.meta.url)) })
@@ -396,11 +378,11 @@ describe("lesson 11's displayed program", () => {
     rmSync(new URL("./missing/", dir), { recursive: true, force: true })
     expect(checked.exitCode).not.toBe(0)
     const errors = said.split("\n").filter((line) => line.includes("error TS"))
-    expect(errors.map((line) => line.slice(0, line.indexOf("(")))).toEqual(["src/learn/lessons/remember/generated-program-check/missing/handlers/agent.ts", "src/learn/lessons/remember/generated-program-check/missing/sessions/tools.ts"])
-    // One error a program, each on the line that is wrong: main, and the handler of the tool that reads the facts.
-    expect(errors[0]).toContain("Handler<\"rememberFact\"> | Handler<\"forgetFact\">")
+    expect(errors.map((line) => line.slice(0, line.indexOf("(")))).toEqual(["src/learn/lessons/remember/generated-program-check/missing/handlers/agent.ts", "src/learn/lessons/remember/generated-program-check/missing/sessions/agent.ts"])
+    expect(errors[0]).toContain("rememberFact")
+    expect(errors[0]).toContain("forgetFact")
     expect(said).toContain("Type 'Handler<\"rememberFact\">' is not assignable to type 'never'")
-    expect(errors[1]).toContain("Type 'Effect<string[], never, Sessions>' is not assignable to type")
+    expect(errors[1]).toContain("Sessions")
     expect(said).toContain("Type 'Sessions' is not assignable to type 'never'")
   }, 120_000)
 

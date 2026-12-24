@@ -184,10 +184,10 @@ describe("lesson 1 on the page (the kernel, Echo)", () => {
   })
 
   test("a record written by hand is refused: the turn fails, and the chat says how a record is made", async () => {
-    // What a learner might try: the record's fields written out, instead of userMessage(text).
+    // What a learner might try: the record's fields written out as `draft`, instead of a record `userMessage` made.
     const byHand = DEFAULT_AGENT.replace(
-      "yield* session.append(userMessage(text))",
-      'yield* session.append({ name: "conversation.user.message", data: {}, skippable: false, tags: [], message: { _tag: "User", text: "x" } })',
+      "      message,",
+      '      message,\n      draft: { name: "conversation.user.message", data: {}, skippable: false, tags: [], message: { _tag: "User", text: "x" } },',
     )
     expect(byHand).not.toBe(DEFAULT_AGENT)
     const { runtime, heard, built } = await start({ ...SOURCES, agent: byHand })

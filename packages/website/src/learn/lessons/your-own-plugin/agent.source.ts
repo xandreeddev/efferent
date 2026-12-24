@@ -1,10 +1,9 @@
 // The one source of truth for lesson 3's agent.ts: the base program (lesson
-// 2's, on the kernel's modelAnswer and callTool), with two plugins of the
-// learner's own from plugin.ts provided in main, and the boot hook gone: the
-// meter does that job. The page shows IMPORTS (read-only, folded) above the
-// code the learner edits, and runs that text as written; program.test.ts
-// compiles this exact text, and checks the base still holds each piece
-// replaced here.
+// 2's, on reactLoop and interpretAgent), with two plugins of the learner's own
+// from plugin.ts provided in main, and the boot hook gone: the meter does that
+// job. The page shows IMPORTS (read-only, folded) above the code the learner
+// edits, and runs that text as written; program.test.ts compiles this exact
+// text, and checks the base still holds each piece replaced here.
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"
 
 /** The base's boot hook, which named each turn on the status line. */
@@ -33,8 +32,8 @@ const PLUGIN_LINES = `  Effect.provide(meter), // your event plugin: it counts w
 /** What this lesson replaces in the base's imports, as `[from, to]`: no `Core` or `turnStartedEvent`, and plugin.ts. */
 export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
   [
-    'import { Core, kernel, Sessions, turnStartedEvent, userMessage } from "@xandreed/core"',
-    'import { kernel, Sessions, userMessage } from "@xandreed/core"',
+    'import { Core, kernel, turnStartedEvent } from "@xandreed/core"',
+    'import { kernel } from "@xandreed/core"',
   ],
   [
     'import { flatMemory } from "./memory.ts"',

@@ -11,7 +11,7 @@ import Experiments from '../../components/learn/workspace/Experiments.astro'
 
 An agent that edits code, notes or a document works on files. This lesson gives yours a **workspace**: files it reads and changes through four tools, which the page keeps in memory.
 
-The program is the base one, lesson 2's loop on the kernel's `modelAnswer` and `callTool`, with the kernel's four file tools added to the tools it offers. One file is new, **workspace.ts**, and the Code pane has a tab beside **Context**: **Files**, the workspace as it is.
+The program is the base one, lesson 2's agent on `reactLoop`, with the kernel's four file tools added to the tools it offers. One file is new, **workspace.ts**, and the Code pane has a tab beside **Context**: **Files**, the workspace as it is.
 
 Send **List the files.** Echo answers *I see 3 files: docs/guide.md, notes/long.md, notes/todo.md.* Then **Read notes/todo.md.**: *I read notes/todo.md, characters 0 to 22 of 22: "- buy milk - call Ana"*. Then **In notes/todo.md replace call Ana with call Ana at noon.**: *I changed notes/todo.md: it holds 30 characters now.*
 
@@ -44,7 +44,7 @@ This page builds its `Files` once, when the page loads, with three files in it, 
 
 **agent.ts** is the base program with three changes:
 
-- the loop offers and calls `Toolkit.merge(tools, fileTools)`: tools.ts's three tools and the kernel's four, each keeping its own type;
+- `assistant` initializes with `.init({ tools, toolkit: fileTools, prompts: { system } })`: tools.ts's three tools and the kernel's four, each keeping its own type;
 - main provides `fileHandlers`, what the four tools do;
 - main provides `workspace(files)`, the page's files as **workspace.ts** gives them.
 
@@ -98,7 +98,7 @@ It reads the workspace again when a tool says it wrote a file, with the live eve
 The file tools never ask anyone. Whether a write is allowed is decided by the app that composes the agent, and ADR 0017 names three ways, each a layer the app puts around the tools:
 
 - **a workspace that declines**: workspace.ts wraps the page's files with a `write` of its own that fails with `FilesRefused` and a reason. The tool hands the reason to the model. A `Files` cannot ask a person: its calls run with no turn, and an answer is stored in a turn.
-- **asking a person**: the loop asks before it runs a call that writes, with `approveIn`, as lesson 9's experiment that asks in the loop did. The key, the name an answer is stored under, is chosen by the app: here one per file, so "Always" covers that file alone.
+- **asking a person**: the agent asks before it runs a call that writes, with `.aroundTool(["writeFile", "editFile"], …)` and `ctx.approve`, as lesson 9's experiment that asks before every call did. The key, the name an answer is stored under, is chosen by the app: here one per file, so "Always" covers that file alone.
 - **a judge, then a person**: a **judge** is code that decides first, a rule or a model. An `Approval` of the app's over the person's answers `Allowed` for what it finds safe and passes the rest on.
 
 As it starts, your program provides no `Approval` and asks nobody: the sandbox. Each of the three is an experiment of the last step.
@@ -107,7 +107,7 @@ As it starts, your program provides no `Approval` and asks nobody: the sandbox. 
 
 <Step n={8} id="interrupted" title="An interrupted write" focus="chat">
 
-`callTool` stores a call's result after the tool returns. A write that is made, then stopped before its result is stored, leaves the file changed and the call with no result.
+A call's result is stored after the tool returns. A write that is made, then stopped before its result is stored, leaves the file changed and the call with no result.
 
 Press **Answer writes late** in the last step: workspace.ts then makes each write at once and answers four seconds later. Send **Write late.txt: hello** and press **Stop** before the answer. The turn ends, stopped, and the Files tab, which reads the workspace again at every turn's end, lists late.txt. No `plugin.files.written` was said: the tool never got that far. The call with no result is never sent again, and the next read shows the file as it is.
 

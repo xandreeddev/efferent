@@ -35,19 +35,16 @@ DeepSeek V4.1 Flash, through the gateway, saved "The user likes tea." with `reme
 
 </Step>
 
-<Step n={3} id="tool" title="One line in the tool" focus="code" file="tools">
+<Step n={3} id="tool" title="Asking in the tool" focus="code" file="tools">
 
-**tools.ts** is lesson 2's, with `forget` added. Two lines of its declaration matter here:
+**tools.ts** is lesson 2's, with `forget` added through `defineTool`. Like the calculator, it declares `failure: Schema.String`, a failure that is a string (a `Schema` describes the shape of a value): a refusal goes back to the model as the tool's answer.
 
-- `failure: Schema.String`, a failure that is a string (a `Schema` describes the shape of a value), with `failureMode: "return"`, as the calculator has: a refusal goes back to the model as the tool's answer;
-- `dependencies: [Approval, CurrentTurn]`, which no other tool here has: who the tool asks, and the turn it asks in.
-
-Its handler starts with the one new line: `yield* approve({ action: "notes.forget", detail: … })`.
+Its `execute` starts by asking: `const decision = yield* ctx.approve({ action: "notes.forget", detail: … })`.
 
 - `action` names the kind of thing, the same every time.
 - `detail` says what this call would do, for the person to read: *Delete all 2 notes.*
 
-Nothing below that line runs unless the answer is yes. A no fails the handler with a fixed text, which `callTool` stores as the call's failed result: "The user did not approve this action, so it was not done. Do not try it again unless the user asks for it." The model reads it, and the turn goes on.
+`ctx.approve` answers with a value: `{ _tag: "Approved" }`, or `{ _tag: "Refused", message }` with a fixed text, "The user did not approve this action, so it was not done. Do not try it again unless the user asks for it." On `Refused`, `return yield* ctx.fail(decision.message)` stops there and stores that text as the call's failed result: nothing below it runs unless the answer is yes. The model reads it, and the turn goes on.
 
 `remember` and `recall` do not ask.
 
@@ -57,9 +54,9 @@ Nothing below that line runs unless the answer is yes. A no fails the handler wi
 
 The kernel has no person. `Approval` is a contract with one function, `ask(request)`, which takes the tool's **request**, its action and its detail, and answers with a decision: `Approved`, `ApprovedAlways` (yes to every later call of the same action in this conversation), `Refused`, or `Allowed` (yes from a rule in code, not from a person). The host provides it. Each host gets the answer its own way: this page asks you with buttons, and a host with no person at hand answers from a **policy**, a rule in code that answers without asking anyone.
 
-**agent.ts** is the base program with one module more in `main`: `Effect.provide(approvalOn(pane))`. The **base program** is lesson 2's agent.ts written on `modelAnswer` and `callTool`; later lessons change it piece by piece. `approvalOn` is this page's part, as `pane` (the chat area, as your program reaches it) and `model` are: it puts the question in the chat and waits for your answer.
+**agent.ts** is the base program with one module more in `main`: `Effect.provide(approvalOn(pane))`. The **base program** is lesson 2's agent.ts written on `reactLoop`; later lessons change it piece by piece. `approvalOn` is this page's part, as `pane` (the chat area, as your program reaches it) and `model` are: it puts the question in the chat and waits for your answer.
 
-The approval is given to the program, not to the tools' layer. The program is what calls the tool, and what a tool declares in `dependencies` is needed by the call.
+The approval is given to the program, not to tools.ts. The program is what runs the agent and calls the tool, and `ctx.approve` puts `Approval` in what `interpretAgent` needs.
 
 While a question waits, the turn is open. You can still send a message: it waits, and joins the turn once the tool has answered.
 
@@ -75,7 +72,7 @@ Open **Context** at turn 3, the one you refused.
 - It is tagged `trace`, the tag of a record that says what happened and is no part of the conversation, and it holds no message. It is not conversation, and memory skips it: no prompt carries it.
 - **Prompt**, at the turn's second model call: what the model reads of your answer is the last row, the tool's failed result.
 
-`approve` stores the record. The page's approval stores nothing: it only answers.
+`ctx.approve` stores the record. The page's approval stores nothing: it only answers.
 
 The chat's line *Refused: Delete all 2 notes.* is drawn from that record. A chat drawn again from the journal shows it in the same place, and shows no question: a question is said, never stored.
 
@@ -89,7 +86,7 @@ Press **Forget my notes.** again. You are asked again: a refusal is no standing 
 
 Press **Remember to buy milk.**, then **Forget my notes.** There is no question. `forget` runs: *Deleted 1 notes.* Nothing more is stored about it: the turn holds the call and its result, with no record between them.
 
-The standing approval is the record you made a moment ago. `grantsOf(journal)` lists the actions approved for good, and `approve` reads that list before it asks. It covers the action, `notes.forget`, not the one detail you were shown, which is why the button names the action.
+The standing approval is the record you made a moment ago. `grantsOf(journal)` lists the actions approved for good, and `ctx.approve` reads that list before it asks. It covers the action, `notes.forget`, not the one detail you were shown, which is why the button names the action.
 
 </Step>
 

@@ -1,9 +1,9 @@
 // The one source of truth for lesson 12's agent.ts: the base program (lesson
-// 2's, on the kernel's modelAnswer and callTool) with one change: `program`
-// is exported, so a check runs the program `main` runs. Nothing in the loop,
-// the boot hook or `main` changes, and the imports are the base's. The page
-// shows IMPORTS (read-only, folded) above the code the learner edits;
-// program.test.ts compiles and runs this exact text.
+// 2's, on reactLoop) with one change: `program` is exported, so a check runs
+// the program `main` runs. Nothing in the agent, the turn, the boot hook or
+// `main` changes, and the imports are the base's. The page shows IMPORTS
+// (read-only, folded) above the code the learner edits; program.test.ts
+// compiles and runs this exact text.
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced } from "../base/agent.source.ts"
 
 /** The base's declaration of the program, with its comment. */
@@ -50,6 +50,7 @@ export const moduleOf = (agent: string): string => {
   const at = agent.indexOf(RUN_IT)
   return `${IMPORTS.replace('import { Chat, chatOn } from "./chat.ts"', 'import { Chat, chatOn } from "./chat.ts"\nimport type { ChatPane } from "./chat.ts"')}
 import type { Layer } from "effect"
+import type { LanguageModel } from "effect/ai"
 
 ${agent.slice(0, at).replace("const turn = (message) =>", "const turn = (message: string) =>")}export const run = (pane: ChatPane, model: Layer.Layer<LanguageModel.LanguageModel>): Effect.Effect<unknown, unknown> => {
 ${agent.slice(at)}

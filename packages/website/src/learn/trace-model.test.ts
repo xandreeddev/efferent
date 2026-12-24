@@ -20,6 +20,7 @@ import { connectedMemory } from "./lessons/connected-memory/lesson.ts"
 import { skillsLesson } from "./lessons/skills/lesson.ts"
 import { subAgents } from "./lessons/sub-agents/lesson.ts"
 import { yourOwnPlugin } from "./lessons/your-own-plugin/lesson.ts"
+import { portableAgents } from "./lessons/portable-agents/lesson.ts"
 import type { Lesson } from "./lesson.ts"
 import { loadEcho } from "./models/mock.ts"
 import { LessonRuntime } from "./runtime.ts"
@@ -143,14 +144,19 @@ describe("the Context tab's model", () => {
     expect(Option.getOrThrow(view.calls.at(-1)!.prompt).map((row) => row.source)).toEqual(["code", "memory", "added"])
   })
 
-  test("a step names the line that did it: a loop written by hand, or the kernel's two functions", async () => {
+  test("a step names the line that did it: a foreign driver outside CurrentTurn, or nativeStepBackend's two kernel functions", async () => {
     const startersOf = (lesson: Lesson) => Object.fromEntries(lesson.files.map((file) => [file.id, file.defaultText]))
-    const codeOf = async (lesson: Lesson) => {
-      const view = viewOf(await boardAfter(["What is 12 * 3?"], startersOf(lesson), lesson), 1)
+    const codeOf = async (lesson: Lesson, sources = startersOf(lesson)) => {
+      const view = viewOf(await boardAfter(["What is 12 * 3?"], sources, lesson), 1)
       return ["stored-answer-1", "tools-1", "stored-answer-2"].map((id) => view.steps.find((step) => step.id === id)?.code)
     }
-    // Lesson 2 writes both blocks by hand; lesson 3's loop is the base's, on modelAnswer and callTool.
-    expect(await codeOf(tools)).toEqual(["session.append(assistantMessage(…))", "toolkit.handle(call.name, call.params)", "session.append(assistantMessage(…))"])
+    const portableStarters = startersOf(portableAgents)
+    const foreignSources = {
+      ...portableStarters,
+      engine: Option.getOrThrow(portableAgents.experiments["promise-backend"]!.apply(portableStarters.engine!)),
+    }
+    expect(await codeOf(portableAgents, foreignSources)).toEqual(["session.append(assistantMessage(…))", "toolkit.handle(call.name, call.params)", "session.append(assistantMessage(…))"])
+    expect(await codeOf(tools)).toEqual(["modelAnswer(stream, session)", "callTool(toolkit, call, session)", "modelAnswer(stream, session)"])
     expect(await codeOf(yourOwnPlugin)).toEqual(["modelAnswer(stream, session)", "callTool(toolkit, call, session)", "modelAnswer(stream, session)"])
   })
 
@@ -318,8 +324,8 @@ describe("the Context tab's row of sessions", () => {
   test("lesson 4, a turn in a session of the program's own making: that session is no helper, and its helper is a child of another session's", async () => {
     const sources = Object.fromEntries(subAgents.files.map((file) => [file.id, file.defaultText]))
     const elsewhere = sources.agent!.replace(
-      "        const session = yield* sessions.open(chat.session)\n",
-      "        const session = yield* sessions.open(yield* sessions.create({ owner: \"another\" }))\n",
+      "          session: chat.session,\n",
+      "          session: yield* (yield* Sessions).create({ owner: \"another\" }),\n",
     )
     expect(elsewhere).not.toBe(sources.agent)
     const { runtime, heard, all } = await boardsAfter(subAgents, ["Ask a helper: what is 6 * 7?"], { ...sources, agent: elsewhere })

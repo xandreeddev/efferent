@@ -1,27 +1,28 @@
 import { Clock, Effect, Layer, Option, Ref, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { assistantMessageEvent, Core, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Sessions, turnEndedEvent, turnStartedEvent, userMessage } from "@xandreed/core"
-import { callTool, estimateTokens, hostNote, Memory, messageText, modelAnswer, paired, promptMessage } from "@xandreed/sdk"
+import { assistantMessageEvent, CONVERSATION_VOCABULARY, Core, messageOf, readJournal, turnEndedEvent, turnStartedEvent, userMessage, vocabularyOf } from "@xandreed/core"
+import { agent, defineTool, estimateTokens, hostNote, interpretAgent, Memory, messageText, nativeStepBackend, paired, promptMessage, reactLoop } from "@xandreed/sdk"
 import { named, programOf, run, runStatements } from "../../evaluate.ts"
 import type { Lesson, LessonControl, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { readSystem, writeSystem } from "../your-first-agent/config-edit.ts"
 import { CHAT } from "../tools/chat.source.ts"
+import { BAD_TOOLS_LIST } from "../tools/lesson.ts"
 import { DEFAULT_MEMORY, MEMORY_INTRO, memoryDocumentOf } from "../tools/memory.source.ts"
-import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { dropFirst, slowMeter, storeClock, unplugMeter } from "./config-edit.ts"
 import { DEFAULT_PLUGIN, PLUGIN_HEADER, PLUGIN_IMPORTS, pluginBodyOf, pluginDocumentOf } from "./plugin.source.ts"
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit }
+const toolsNames = { Effect, Schema, defineTool }
 const pluginNames = { Clock, Effect, Layer, Ref, assistantMessageEvent, Core, turnEndedEvent, turnStartedEvent, userMessage, estimateTokens, hostNote, Memory, messageText, Chat }
 
-const agentNames = (parts: PageParts, flatMemory: unknown, tools: unknown, toolsLive: unknown, meter: unknown, withClock: unknown) => ({
-  Effect, Stream, LanguageModel, Prompt,
-  Sessions, userMessage, callTool, Memory, modelAnswer, Chat,
+const agentNames = (parts: PageParts, flatMemory: unknown, tools: unknown, meter: unknown, withClock: unknown) => ({
+  Effect, Stream,
+  agent, interpretAgent, nativeStepBackend, reactLoop,
+  Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
-  flatMemory, tools, toolsLive, meter, withClock, pane: parts.pane, model: parts.model,
+  flatMemory, meter, withClock, tools, pane: parts.pane, model: parts.model,
 })
 
 const fail = (message: string) => Result.fail(message)
@@ -30,10 +31,8 @@ const fail = (message: string) => Result.fail(message)
 export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Result<Effect.Effect<unknown, unknown>, string> =>
   Result.flatMap(run("memory.ts did not run: ", sources.memory ?? "", memoryNames), (memory) => {
     if (!Layer.isLayer(memory)) return fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-      const tools = named(made, "tools")
-      const toolsLive = named(made, "toolsLive")
-      if (!Layer.isLayer(toolsLive)) return fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return fail(BAD_TOOLS_LIST)
       return Result.flatMap(runStatements("plugin.ts did not run: ", pluginBodyOf(sources.plugin ?? ""), "{ meter, withClock }", pluginNames), (plugins) => {
         const meter = named(plugins, "meter")
         const withClock = named(plugins, "withClock")
@@ -42,7 +41,7 @@ export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Resul
         // The page watches the flat memory, below the wrapper: the Context tab shows what memory returned, and the
         // Prompt column what was sent, with the clock's note as code's.
         const watched = parts.watchMemory(memory)
-        return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, watched, tools, toolsLive, meter, withClock)), (main) =>
+        return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, watched, tools, meter, withClock)), (main) =>
           programOf(main))
       })
     })

@@ -1,73 +1,81 @@
 // The one source of truth for lesson 17's agent.ts: the base program (lesson
-// 2's, on the kernel's modelAnswer and callTool) given background tasks. The
-// loop offers and calls the kernel's two task tools beside tools.ts's three,
-// and takes what comes in from the chat's one queue (`chat.inputs`): a
-// message, as before, or a task's report, stored with `taskReport` in the
-// session that started the task. main provides the task tools' handlers, the
-// tasks plugin over helper.ts's helper, and the page's `reportsOn(pane)`,
-// which puts a report in that queue; they come before tools.ts's handlers,
-// which the helper's tool calls use too. The boot hook names only the
+// 2's, on the SDK's reactLoop) given background tasks. The agent offers and
+// calls the kernel's two task tools beside tools.ts's three (`toolkit: taskTools`),
+// and `turn` takes what comes in from the chat's one queue (`chat.inputs`): a
+// message, as before, or a task's report, stored with `taskReport` (`draft`)
+// in the session that started the task. main provides the task tools' handlers,
+// the tasks plugin over helper.ts's helper, and the page's `reportsOn(pane)`,
+// which puts a report in that queue; they come before `nativeStepBackend`,
+// which the helper's `interpretAgent` uses too. The boot hook names only the
 // conversation's turns: a task's turn runs in a session of its own. The page
 // shows IMPORTS (read-only, folded) above the code the learner edits;
 // program.test.ts compiles and runs this exact text.
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"
 
 /**
- * What this lesson replaces in the base's imports, as `[from, to]`: `Toolkit` to merge the tools, the kernel's task
- * tools, their handlers, the plugin and `taskReport`, and helper.ts's helper.
+ * What this lesson replaces in the base's imports, as `[from, to]`: the kernel's task tools, their handlers, the
+ * plugin and `taskReport`, and helper.ts's helper.
  */
 export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
-  ['import { LanguageModel, Prompt } from "effect/ai"', 'import { LanguageModel, Prompt, Toolkit } from "effect/ai"'],
   [
-    'import { callTool, inProcessJournal, Memory, modelAnswer, sessions } from "@xandreed/sdk"',
-    'import { callTool, inProcessJournal, Memory, modelAnswer, sessions, taskHandlers, taskReport, tasks, taskTools } from "@xandreed/sdk"',
+    `import {
+  agent,
+  inProcessJournal,
+  interpretAgent,
+  nativeStepBackend,
+  reactLoop,
+  sessions,
+} from "@xandreed/sdk"`,
+    `import {
+  agent,
+  inProcessJournal,
+  interpretAgent,
+  nativeStepBackend,
+  reactLoop,
+  sessions,
+  taskHandlers,
+  taskReport,
+  tasks,
+  taskTools,
+} from "@xandreed/sdk"`,
   ],
   ['import { flatMemory } from "./memory.ts"', 'import { helper } from "./helper.ts"\nimport { flatMemory } from "./memory.ts"'],
 ]
 
+const INIT_LINE = "  .init({ tools, prompts: { system } })\n"
+
+/** The agent's tools: tools.ts's three, and the kernel's two, each keeping its own type. */
+export const MERGED = `  // The tools: tools.ts's three, and the kernel's two that start and cancel a task.
+  .init({ tools, toolkit: taskTools, prompts: { system } })
+`
+
 /** The base's comment and first line of the turn: it takes a message. */
-const TURN_HEAD = `// One turn: a loop. The model answers, or asks for tools; their results are stored,
-// and the model is asked again.
+const TURN_HEAD = `// One turn: run the agent on your message, and every one that waited behind it.
 const turn = (message) =>`
 
 /** This lesson's: the turn takes one input, a message or a report. */
-export const INPUT_TURN = `// One turn, for one input: your message, or a task's report. A loop: the model answers, or
-// asks for tools; their results are stored, and the model is asked again.
+export const INPUT_TURN = `// One turn, for one input: your message, or a task's report.
 const turn = (input) =>`
 
-const TOOLKIT_LINE = "      const toolkit = yield* tools\n"
+/** The base's lines inside `turn` that drain waiting messages and call `interpretAgent`. */
+const RUN_MESSAGE = `    const waiting = yield* chat.drain
+    const result = yield* interpretAgent(assistant, {
+      message,
+      messages: waiting,
+      session: chat.session,`
 
-/** The toolkit the loop offers and calls: tools.ts's three, and the kernel's two, each keeping its own type. */
-export const MERGED = `      // The tools: tools.ts's three, and the kernel's two that start and cancel a task.
-      const toolkit = yield* Toolkit.merge(tools, taskTools)
-`
-
-/** The base's lines that store the turn's message and the ones that waited behind it. */
-const STORE_MESSAGE = `      const session = yield* sessions.open(chat.session)
-      // Store your message, and every one that waited behind it: this turn answers them all.
-      const waiting = yield* chat.drain
-      for (const text of [message, ...waiting]) {
-        yield* session.append(userMessage(text))
-      }
-`
-
-/** The loop's one change: a report is stored with `taskReport`, in the session that started the task. */
-export const STORE_INPUT = `      // A task's report goes to the session that started the task, stored with taskReport: a
-      // message whose \`from\` is the task's session, so nothing takes it for your words. Your
-      // message goes to the chat's session, as before.
-      const session = yield* sessions.open(
-        input._tag === "Report" ? input.report.parent : chat.session,
-      )
-      yield* session.append(
-        input._tag === "Report" ? taskReport(input.report) : userMessage(input.text),
-      )
-      // Store every message that waited behind it: this turn answers them all. A report that
-      // waits is not taken: it gets a turn of its own.
-      const waiting = yield* chat.drain
-      for (const text of waiting) {
-        yield* session.append(userMessage(text))
-      }
-`
+/** The turn's one change: a report is passed as `draft: taskReport(input.report)`, on the session that started the task. */
+export const STORE_INPUT = `    // Every message that waited behind it joins this turn; a report that waits gets its own turn.
+    const waiting = yield* chat.drain
+    // A task's report goes to the session that started the task, stored with taskReport: a message
+    // whose \`from\` is the task's session, so nothing takes it for your words.
+    const entry =
+      input._tag === "Report"
+        ? { draft: taskReport(input.report), session: input.report.parent }
+        : { message: input.text, session: chat.session }
+    const result = yield* interpretAgent(assistant, {
+      ...entry,
+      messages: waiting,`
 
 /** The base's boot hook, which names every turn that starts, in any session. */
 const BOOT_HOOK = `    // On boot: hook an event, to run code when it fires. Here, the chat's status line names each turn.
@@ -103,7 +111,7 @@ const PAGE_COMMENT = "// `pane` and `model` come from the page: the chat on the 
 /** The line this lesson adds under the base's comment on what the page gives: `reportsOn`. */
 export const PAGE_GIVES = "// So does `reportsOn`, which puts a task's report in the chat's queue, behind your messages.\n"
 
-const TOOLS_LINE = "  Effect.provide(toolsLive), // what each tool does when it is called\n"
+const BACKEND_LINE = "  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n"
 
 /** main's line that provides the tasks plugin over the helper: the line the one-at-a-time experiment edits. */
 export const TASKS_LINE = "  Effect.provide(tasks(helper)), // tasks: each one runs the helper in a session of its own\n"
@@ -115,17 +123,17 @@ ${TASKS_LINE}  Effect.provide(reportsOn(pane)), // where a task's report goes: t
 
 /**
  * What this lesson replaces in the base's program, as `[from, to]`. program.test.ts fails when the base no longer
- * holds one. The task lines go before tools.ts's handlers in main: the helper calls tools.ts's tools too, and a
+ * holds one. The task lines go before `nativeStepBackend` in main: the helper runs `interpretAgent` too, and a
  * module can use only the ones given after it.
  */
 export const REPLACED: ReadonlyArray<readonly [string, string]> = [
+  [INIT_LINE, MERGED],
   [TURN_HEAD, INPUT_TURN],
-  [TOOLKIT_LINE, MERGED],
-  [STORE_MESSAGE, STORE_INPUT],
+  [RUN_MESSAGE, STORE_INPUT],
   [BOOT_HOOK, CHAT_HOOK],
   [ON_EACH_MESSAGE, ON_EACH_INPUT],
   [PAGE_COMMENT, `${PAGE_COMMENT}${PAGE_GIVES}`],
-  [TOOLS_LINE, `${TASK_LINES}${TOOLS_LINE}`],
+  [BACKEND_LINE, `${TASK_LINES}${BACKEND_LINE}`],
 ]
 
 /** Read-only: what the program imports. */
@@ -145,8 +153,14 @@ export const documentOf = (agent: string): string => `${HEADER}${agent}\n`
  * and `reportsOn` is a parameter of `run`, as `pane` and `model` are.
  */
 export const TYPED: ReadonlyArray<readonly [string, string]> = [
-  ['import type { ChatPane } from "./chat.ts"', 'import type { ChatPane, Input } from "./chat.ts"\nimport type { TaskReports } from "@xandreed/sdk"'],
-  ["export const run = (pane: ChatPane,", "export const run = (reportsOn: (pane: ChatPane) => Layer.Layer<TaskReports>, pane: ChatPane,"],
+  [
+    'import type { ChatPane } from "./chat.ts"',
+    'import type { ChatPane, Input } from "./chat.ts"\nimport type { TaskReports } from "@xandreed/sdk"',
+  ],
+  [
+    "export const run = (pane: ChatPane,",
+    "export const run = (reportsOn: (pane: ChatPane) => Layer.Layer<TaskReports>, pane: ChatPane,",
+  ],
   ["const turn = (input) =>", "const turn = (input: Input) =>"],
 ]
 

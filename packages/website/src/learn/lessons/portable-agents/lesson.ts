@@ -1,133 +1,118 @@
-// Lesson 21, "Portable agents": what an agent has (`defineAgent`) lives apart
-// from the configured loop module that runs its turns (`engine.ts`: `system`,
-// progressive `promptParts`, `maxSteps`, `stepCapNote`). The learner defines
-// one capability-only agent over Lesson 6's `calculator` and `show`
-// (`CurrentTurn`) plus Lesson 10's `units` and `haiku` skills, runs it on
-// `kernelEngine(loopOptions)`, runs the eight-check `agentEngineConformance`
-// kit over `engine.ts`, and swaps `makeLoop` for an async Promise loop over
-// `bridgeAgent` and `promiseToolsOf` without changing `definition.ts`.
-import { Context, Effect, Layer, Match, Option, Predicate, Ref, Result, Schema, Stream } from "effect"
+// Lesson 21, "Portable agents": Efferent's 3-Tier Free-Algebra Architecture
+// (`ADR 0053`). Tier 1 (`definition.ts`) defines `assistant` over Lesson 6's
+// `calculator` and `show` (`ctx.emitView`) plus Lesson 10's `units` and `haiku`
+// skills, hybrid progressive `promptParts` (`table-layout` auto-matched on
+// "table", `concise-bullets` pulled on demand via `loadPromptPart`), an
+// `.aroundTool` Kleisli status interceptor, `reactLoop`, and `inspectAgent`.
+// Tier 2 (`agent.ts`) folds `assistant` via `interpretAgent` over Tier 3
+// (`engine.ts`: `nativeStepBackend`, swapped to `promiseForeignStepBackend` or
+// `durableReplayStepBackend`, and verified by `stepBackendConformance`).
+import { Context, Effect, Layer, Match, Option, Predicate, Ref, Result, Schema, Scope, Stream } from "effect"
 import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import type { Response } from "effect/ai"
-import { CONVERSATION_VOCABULARY, Core, kernel, messageOf, readJournal, Sessions, turnStartedEvent, vocabularyOf } from "@xandreed/core"
+import { CONVERSATION_VOCABULARY, Core, kernel, messageOf, readJournal, turnStartedEvent, vocabularyOf } from "@xandreed/core"
 import {
-  AgentEngine,
-  AgentEngineError,
-  agentEngineConformance,
-  bridgeAgent,
-  CurrentTurn,
-  defineAgent,
+  agent,
   definePromptPart,
   defineSkill,
+  defineTool,
+  durableReplayStepBackend,
+  DurableRunId,
   flatMemory,
+  freerToolkit,
+  inMemoryStepCheckpoints,
   inProcessJournal,
-  kernelEngine,
-  LoadPromptPart,
-  LOAD_PROMPT_PART,
+  inspectAgent,
+  interpretAgent,
   Memory,
+  nativeStepBackend,
   paired,
-  progressEvent,
-  promiseToolsOf,
+  promiseForeignStepBackend,
   promptMessage,
   promptParts,
+  reactLoop,
   sessions,
-  showView,
   skills,
-  stepCapNoteText,
-  ViewData,
+  StepBackend,
+  stepBackendConformance,
+  StepCheckpointStore,
   ViewId,
 } from "@xandreed/sdk"
-import type { AgentDefinition, EngineObservedStep, EngineScriptStep, LoopOptions } from "@xandreed/sdk"
+import type { StepBackendObservedStep, StepBackendScriptStep } from "@xandreed/sdk"
 import { named, programOf, run, runStatements } from "../../evaluate.ts"
 import type { Lesson, LessonControl, LessonKit, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_MEMORY, MEMORY_INTRO, memoryDocumentOf } from "../tools/memory.source.ts"
-import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../render/tools.source.ts"
+import { BAD_RENDER_TOOLS_LIST } from "../render/lesson.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../render/tools.source.ts"
+import { isSkillSet } from "../skills/lesson.ts"
 import { DEFAULT_SKILLS, SKILLS_HEADER, SKILLS_IMPORTS, skillsBodyOf, skillsDocumentOf } from "../skills/skills.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
-import { dropAround, oneStepCap, promiseEngine, readMaxSteps, readSystem, writeMaxSteps, writeSystem } from "./config-edit.ts"
+import { brokenBackend, durableBackend, promiseBackend, readMaxSteps, readSystem, writeMaxSteps, writeSystem } from "./config-edit.ts"
 import { DEFAULT_DEFINITION, DEFINITION_HEADER, DEFINITION_IMPORTS, definitionBodyOf, definitionDocumentOf } from "./definition.source.ts"
 import { DEFAULT_ENGINE, ENGINE_HEADER, ENGINE_IMPORTS, engineBodyOf, engineDocumentOf } from "./engine.source.ts"
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit, CurrentTurn, progressEvent, showView, ViewData, ViewId }
-const skillsNames = (tools: unknown) => ({ Effect, Schema, Tool, Toolkit, defineSkill, skills, tools })
-const definitionNames = (skillSet: unknown) => ({ defineAgent, skillSet })
+const toolsNames = { Effect, Schema, defineTool, ViewId }
+const skillsNames = (tools: unknown) => ({ Schema, Toolkit, defineSkill, defineTool, freerToolkit, skills, tools })
+const definitionNames = (skillSet: unknown) => ({ agent, definePromptPart, inspectAgent, promptParts, reactLoop, Chat, skillSet })
 const engineNames = {
-  Effect, Layer, Option, Predicate, Stream, LanguageModel, Prompt, Toolkit, Sessions,
-  AgentEngine, AgentEngineError, bridgeAgent, definePromptPart, kernelEngine, LoadPromptPart, LOAD_PROMPT_PART,
-  Memory, promiseToolsOf, promptParts, stepCapNoteText,
+  Context, Effect, Layer, Predicate, Ref, Stream,
+  LanguageModel, Prompt, Tool, Toolkit,
+  durableReplayStepBackend, DurableRunId, inMemoryStepCheckpoints,
+  nativeStepBackend, promiseForeignStepBackend, StepBackend, StepCheckpointStore,
 }
 
-type EngineLayer = Layer.Layer<AgentEngine, never, Sessions | Memory | LanguageModel.LanguageModel>
+const isAgentSpec = (value: unknown): boolean =>
+  Predicate.isTagged(value, "AgentSpec") && typeof named(value, "instantiate") === "function"
 
-const isSkillSet = (value: unknown): boolean =>
-  Predicate.isObject(value)
-  && typeof named(value, "catalogue") === "string"
-  && typeof named(value, "offered") === "function"
-  && Layer.isLayer(named(value, "handlers"))
-  && Predicate.hasProperty(named(value, "toolkit"), "tools")
-
-const isAgentDefinition = (value: unknown): value is AgentDefinition<Record<string, Tool.Any>> =>
-  Predicate.isObject(value)
-  && Option.isOption(named(value, "name"))
-  && Option.isOption(named(value, "catalogue"))
-  && typeof named(value, "offered") === "function"
-
-export const engineModulePartsOf = (
+export const evaluateEngine = (
   sources: Sources,
-): Result.Result<{ readonly engineLive: EngineLayer; readonly makeLoop: (options?: LoopOptions) => EngineLayer }, string> =>
-  Result.flatMap(runStatements("engine.ts did not run: ", engineBodyOf(sources.engine ?? ""), "{ engineLive, makeLoop }", engineNames), (evaluated) => {
-    const engineLive = named(evaluated, "engineLive")
-    const makeLoop = named(evaluated, "makeLoop")
-    if (!Layer.isLayer(engineLive)) {
-      return Result.fail("engine.ts did not run: engineLive is not a layer. It should be makeLoop(), or kernelEngine(loopOptions).")
-    }
-    if (typeof makeLoop !== "function") {
-      return Result.fail("engine.ts did not run: makeLoop is not a function. It should be (options = loopOptions) => kernelEngine(options).")
-    }
-    const checkFactory = (options?: LoopOptions): EngineLayer => {
-      const built = (makeLoop as (opts?: LoopOptions) => unknown)(options)
-      if (!Layer.isLayer(built)) {
-        throw new Error("makeLoop(options) did not return a Layer<AgentEngine>")
+): Result.Result<{ readonly backendLive: unknown; readonly makeBackend: unknown }, string> =>
+  Result.flatMap(
+    runStatements("engine.ts did not run: ", engineBodyOf(sources.engine ?? ""), "{ backendLive, makeBackend }", engineNames),
+    (evaluated) => {
+      const backendLive = named(evaluated, "backendLive")
+      const makeBackend = named(evaluated, "makeBackend")
+      if (!Layer.isLayer(backendLive)) {
+        return Result.fail("engine.ts did not run: backendLive is not a layer. It should be makeBackend(), or nativeStepBackend.")
       }
-      return built as EngineLayer
-    }
-    return Result.succeed({
-      engineLive: engineLive as EngineLayer,
-      makeLoop: checkFactory,
-    })
-  })
+      if (typeof makeBackend !== "function") {
+        return Result.fail("engine.ts did not run: makeBackend is not a function. It should be () => nativeStepBackend.")
+      }
+      return Result.succeed({ backendLive, makeBackend })
+    },
+  )
 
 export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Result<Effect.Effect<unknown, unknown>, string> =>
   Result.flatMap(run("memory.ts did not run: ", sources.memory ?? "", memoryNames), (memory) => {
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (madeTools) => {
-      const tools = named(madeTools, "tools")
-      const toolsLive = named(madeTools, "toolsLive")
-      if (!Predicate.hasProperty(tools, "tools") || !Predicate.isObject(tools.tools)) {
-        return Result.fail("tools.ts did not run: tools is not a toolkit. It should be Toolkit.make(calculator, show).")
-      }
-      if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
-      return Result.flatMap(runStatements("skills.ts did not run: ", skillsBodyOf(sources.skills ?? ""), "{ skillSet, unitsLive }", skillsNames(tools)), (madeSkills) => {
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return Result.fail(BAD_RENDER_TOOLS_LIST)
+      return Result.flatMap(runStatements("skills.ts did not run: ", skillsBodyOf(sources.skills ?? ""), "{ baseLive, skillSet, unitsLive }", skillsNames(tools)), (madeSkills) => {
+        const baseLive = named(madeSkills, "baseLive")
         const skillSet = named(madeSkills, "skillSet")
         const unitsLive = named(madeSkills, "unitsLive")
-        if (!isSkillSet(skillSet)) return Result.fail("skills.ts did not run: skillSet is not a skill set. It should be skills(tools, units, haiku).")
-        if (!Layer.isLayer(unitsLive)) return Result.fail("skills.ts did not run: unitsLive is not a layer. It should be units.tools.toLayer({ … }).")
+        if (!isSkillSet(skillSet)) return Result.fail("skills.ts did not run: skillSet is not a skill set. It should be skills(base.toolkit, units, haiku).")
+        if (!Layer.isLayer(baseLive)) return Result.fail("skills.ts did not run: baseLive is not a layer. It should be base.handlers, from freerToolkit(...tools).")
+        if (!Layer.isLayer(unitsLive)) return Result.fail("skills.ts did not run: unitsLive is not a layer. It should be unitTools.handlers, from freerToolkit(convert).")
         return Result.flatMap(runStatements("definition.ts did not run: ", definitionBodyOf(sources.definition ?? ""), "assistant", definitionNames(skillSet)), (assistant) => {
-          if (!isAgentDefinition(assistant)) {
-            return Result.fail("definition.ts did not run: assistant is not an agent definition. It should be defineAgent({ name: \"assistant\", skills: skillSet }).")
+          if (!isAgentSpec(assistant)) {
+            return Result.fail('definition.ts did not run: assistant is not an agent specification. It should be agent("assistant").init(…).loop(…).')
           }
-          return Result.flatMap(engineModulePartsOf(sources), ({ engineLive }) => {
+          return Result.flatMap(evaluateEngine(sources), ({ backendLive }) => {
             const agentNames = {
-              Effect, Stream, Core, turnStartedEvent, AgentEngine, Chat,
+              Effect, Stream,
+              Core, turnStartedEvent,
+              interpretAgent,
+              Chat,
               kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
               flatMemory: parts.watchMemory(memory),
-              toolsLive, unitsLive, skillSet, assistant, engineLive,
+              assistant, backendLive, baseLive, skillSet, unitsLive,
               pane: parts.pane, model: parts.model,
             }
-            return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames), (main) => programOf(main))
+            return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames), programOf)
           })
         })
       })
@@ -154,15 +139,15 @@ const promptTextOf = (prompt: Prompt.Prompt): string =>
     .map((msg) => `${msg.role}: ${typeof msg.content === "string" ? msg.content : msg.content.map(partText).join("")}`)
     .join("\n")
 
-const observedModel = (script: ReadonlyArray<EngineScriptStep>) => Effect.gen(function* () {
-  const steps = yield* Ref.make<ReadonlyArray<EngineObservedStep>>([])
+const observedModel = (script: ReadonlyArray<StepBackendScriptStep>) => Effect.gen(function* () {
+  const steps = yield* Ref.make<ReadonlyArray<StepBackendObservedStep>>([])
   const model = yield* LanguageModel.make({
     generateText: () => Effect.die("stream only"),
     streamText: (options) => Stream.unwrap(Ref.modify(steps, (seen) => {
       const idx = Math.min(seen.length, Math.max(0, script.length - 1))
       const entry = script[idx]
       const toolsCallable = options.toolChoice !== "none"
-      const record: EngineObservedStep = {
+      const record: StepBackendObservedStep = {
         offeredTools: options.tools.map((t) => t.name),
         promptText: promptTextOf(options.prompt),
         toolsCallable,
@@ -178,7 +163,12 @@ const observedModel = (script: ReadonlyArray<EngineScriptStep>) => Effect.gen(fu
         { type: "text-start", id: `t-${seen.length}` },
         ...(entry.pieces ?? []).map((delta) => ({ type: "text-delta" as const, id: `t-${seen.length}`, delta })),
         { type: "text-end", id: `t-${seen.length}` },
-        ...calls.map((c, i) => ({ type: "tool-call" as const, id: `c-${seen.length + 1}-${i + 1}`, name: c.name, params: c.params })),
+        ...calls.map((c, i) => ({
+          type: "tool-call" as const,
+          id: `c-${seen.length + 1}-${i + 1}`,
+          name: c.name,
+          params: Predicate.isObject(c.params) ? c.params : {},
+        })),
         { type: "finish", reason: calls.length > 0 ? "tool-calls" : "stop", usage: zeroUsage },
       ]
       const okStream: Stream.Stream<Response.StreamPartEncoded, AiError.AiError> = Stream.fromIterable(parts)
@@ -188,20 +178,39 @@ const observedModel = (script: ReadonlyArray<EngineScriptStep>) => Effect.gen(fu
   return { model: Layer.succeed(LanguageModel.LanguageModel, model), observed: Ref.get(steps) }
 })
 
-/** Run all eight checks of `agentEngineConformance` over the `makeLoop` factory `engine.ts` defines. */
-const engineKit: LessonKit["checks"] = (sources) =>
-  Result.map(engineModulePartsOf(sources), ({ makeLoop }) =>
-    agentEngineConformance({
-      open: (script, kitLoopOptions) => Effect.gen(function* () {
+/** Run all seven checks of `stepBackendConformance` over the `makeBackend` factory `engine.ts` defines. */
+const backendKit: LessonKit["checks"] = (sources) =>
+  Result.map(evaluateEngine(sources), () =>
+    stepBackendConformance({
+      open: (script) => Effect.gen(function* () {
         const { model, observed } = yield* observedModel(script)
-        const stack = makeLoop(kitLoopOptions).pipe(
-          Layer.provide(Layer.mergeAll(flatMemory, model)),
-          Layer.provide(sessions()),
-          Layer.provide(inProcessJournal()),
-          Layer.provide(kernel()),
+        const kitStack = Layer.mergeAll(flatMemory, model).pipe(
+          Layer.provideMerge(sessions()),
+          Layer.provideMerge(inProcessJournal()),
+          Layer.provideMerge(kernel()),
         )
-        const built = yield* Effect.orDie(Layer.build(stack))
-        return { engine: Context.get(built, AgentEngine), observed }
+        const buildEffect = Result.flatMap(
+          runStatements(
+            "engine.ts did not run: ",
+            engineBodyOf(sources.engine ?? ""),
+            "Layer.build(Layer.provide(makeBackend(), __kitStack))",
+            { ...engineNames, __kitStack: kitStack },
+          ),
+          programOf,
+        )
+        if (Result.isFailure(buildEffect)) {
+          return yield* Effect.fail({ _tag: "KitBuildFailed", message: buildEffect.failure })
+        }
+        const scope = yield* Effect.scope
+        const built = yield* Effect.orDie(Effect.provideService(buildEffect.success, Scope.Scope, scope))
+        if (!Context.isContext(built)) {
+          return yield* Effect.fail({ _tag: "KitBuildFailed", message: "makeBackend() did not build an Effect Context" })
+        }
+        const backendOpt = Context.getOption(built, StepBackend)
+        if (Option.isNone(backendOpt)) {
+          return yield* Effect.fail({ _tag: "KitBuildFailed", message: "makeBackend() did not provide StepBackend" })
+        }
+        return { backend: backendOpt.value, observed }
       }),
     }))
 
@@ -245,12 +254,12 @@ export const portableAgents: Lesson = {
       editableFrom: 0, formatPrefix: "", sections: [], folded: [], readOnly: true,
     },
   ],
-  mainFile: "engine",
+  mainFile: "definition",
   chips: [
     "What is 144 / 12?",
     "Show a table of squares to 4.",
     "How far is 5 km in miles?",
-    "Load prompt part table-layout.",
+    "Load prompt part concise-bullets.",
   ],
   three: [
     "What is 144 / 12?",
@@ -264,14 +273,14 @@ export const portableAgents: Lesson = {
     "What did I say earlier?",
   ],
   controls: {
-    maxSteps: control("engine", readMaxSteps, (source, value) => writeMaxSteps(source, value)),
-    system: control("engine", readSystem, (source, value) => writeSystem(source, String(value))),
+    maxSteps: control("definition", readMaxSteps, (source, value) => writeMaxSteps(source, Number(value))),
+    system: control("definition", readSystem, (source, value) => writeSystem(source, String(value))),
   },
   experiments: {
-    "promise-engine": { file: "engine", apply: promiseEngine },
-    "drop-around": { file: "engine", apply: dropAround },
-    "one-step-cap": { file: "engine", apply: oneStepCap },
+    "promise-backend": { file: "engine", apply: promiseBackend },
+    "durable-backend": { file: "engine", apply: durableBackend },
+    "broken-backend": { file: "engine", apply: brokenBackend },
   },
   evaluate: evaluateLesson,
-  kits: { engine: { checks: engineKit } },
+  kits: { backend: { checks: backendKit } },
 }

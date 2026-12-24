@@ -1,9 +1,9 @@
 // The one source of truth for lesson 6's agent.ts: the base program (lesson
-// 2's, on the kernel's modelAnswer and callTool), with a system text that
-// names the show tool. Its loop runs each call with callTool, which gives the
-// call its turn (`CurrentTurn`), so a tool can show a view. The page shows
-// IMPORTS (read-only, folded) above the code the learner edits;
-// program.test.ts compiles and runs this exact text.
+// 2's, on reactLoop and interpretAgent), with a system text that names the show
+// tool. nativeStepBackend runs each call in its open turn (`CurrentTurn`), so
+// a tool can publish progress and emit a view. The page shows IMPORTS
+// (read-only, folded) above the code the learner edits; program.test.ts
+// compiles and runs this exact text.
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"
 
 const SYSTEM = 'const system =\n  "You are a helpful assistant. Use a tool when it helps, then answer in one short sentence."'

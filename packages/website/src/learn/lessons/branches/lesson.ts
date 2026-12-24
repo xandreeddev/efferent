@@ -5,20 +5,20 @@
 // the chat the page asks for (`chosen`) when it is one of the learner's own.
 // store.ts is lesson 7's, shown read-only: lesson 7 owns it, and its kit.
 import { Effect, Layer, Option, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import {
-  CONVERSATION_VOCABULARY, Core, currentFormat, messageOf, readJournal, SessionId, Sessions, turnStartedEvent, TurnNumber, userMessage, vocabularyOf,
+  CONVERSATION_VOCABULARY, Core, currentFormat, messageOf, readJournal, SessionId, Sessions, turnStartedEvent, TurnNumber, vocabularyOf,
 } from "@xandreed/core"
-import { callTool, Memory, modelAnswer, paired, promptMessage } from "@xandreed/sdk"
+import { agent, defineTool, interpretAgent, Memory, nativeStepBackend, paired, promptMessage, reactLoop } from "@xandreed/sdk"
 import type { KeyValueStore } from "@xandreed/sdk"
-import { named, programOf, run, runStatements, textOf } from "../../evaluate.ts"
+import { programOf, run, runStatements, textOf } from "../../evaluate.ts"
 import type { Lesson, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { storeOf } from "../keep-the-conversation/lesson.ts"
 import { DEFAULT_STORE, storeDocumentOf } from "../keep-the-conversation/store.source.ts"
 import { slowCalculator } from "../tools/config-edit.ts"
+import { BAD_TOOLS_LIST } from "../tools/lesson.ts"
 import { DEFAULT_MEMORY, MEMORY_INTRO, memoryDocumentOf } from "../tools/memory.source.ts"
-import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { BRANCH_HEADER, BRANCH_IMPORTS, branchDocumentOf, DEFAULT_BRANCH } from "./branch.source.ts"
 import { CHAT_INTRO, chatDocumentOf, DEFAULT_RESUME } from "./chat.source.ts"
@@ -31,7 +31,7 @@ export const STORAGE_PREFIX = "efferent-learn:branches:"
 const STORE_SOURCES: Sources = { store: DEFAULT_STORE }
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit }
+const toolsNames = { Effect, Schema, defineTool }
 const branchNames = { Effect, Sessions, TurnNumber }
 /** What chat.ts's `resume` imports, and `chosen`, which the page gives it. */
 const resumeNames = (chosen: Option.Option<SessionId>) => ({ Effect, Option, Result, currentFormat, Sessions, chosen })
@@ -53,10 +53,12 @@ const sessionIdOf = (made: unknown, gave: string): Effect.Effect<SessionId, { re
     return yield* Effect.mapError(Schema.decodeUnknownEffect(SessionId)(value), () => ({ message: `${gave} no conversation's id: it gave ${String(JSON.stringify(value))}.` }))
   })
 
-const agentNames = (parts: PageParts, resume: Effect.Effect<SessionId, { readonly message: string }, Sessions>, flatMemory: unknown, tools: unknown, toolsLive: unknown) =>
+const agentNames = (parts: PageParts, resume: Effect.Effect<SessionId, { readonly message: string }, Sessions>, flatMemory: unknown, tools: unknown) =>
   Result.map(storeOf(STORE_SOURCES), (store) => ({
-    Effect, Stream, LanguageModel, Prompt,
-    Core, Sessions, turnStartedEvent, userMessage, callTool, Memory, modelAnswer, Chat,
+    Effect, Stream,
+    Core, turnStartedEvent,
+    agent, interpretAgent, nativeStepBackend, reactLoop,
+    Chat,
     kernel: parts.kernel, sessions: parts.sessions,
     // Lesson 7's store, built as written; the page's base goes through it from then on.
     store: (storage: KeyValueStore, options: { readonly prefix: string }) => parts.storeOn(store(storage, options)),
@@ -64,7 +66,7 @@ const agentNames = (parts: PageParts, resume: Effect.Effect<SessionId, { readonl
     localStorage: parts.storage,
     // The chat is the page's, and the conversation it shows is the one the learner's `resume` gives.
     chatOn: () => parts.chatWith(resume),
-    flatMemory, tools, toolsLive, pane: parts.pane, model: parts.model,
+    flatMemory, tools, pane: parts.pane, model: parts.model,
   }))
 
 const NOT_A_BRANCH = "branch.ts did not run: branchFrom is not a function. It should take the conversation and a turn, and give the branch Sessions.fork makes."
@@ -89,15 +91,13 @@ const branchWith: NonNullable<Lesson["branch"]> = (sources, conversation, turn) 
 export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Result<Effect.Effect<unknown, unknown>, string> =>
   Result.flatMap(run("memory.ts did not run: ", sources.memory ?? "", memoryNames), (memory) => {
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-      const tools = named(made, "tools")
-      const toolsLive = named(made, "toolsLive")
-      if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return Result.fail(BAD_TOOLS_LIST)
       return Result.flatMap(run("chat.ts did not run: ", sources.chat ?? "", resumeNames(parts.chosen)), (resume) => {
         if (!Effect.isEffect(resume)) return Result.fail("chat.ts did not run: resume is not an Effect. It should give the conversation to go on with.")
         // A branch.ts that makes no function refuses the build, as any file that makes the wrong thing does.
         return Result.flatMap(branchFromOf(sources), () =>
-          Result.flatMap(agentNames(parts, sessionIdOf(resume, "chat.ts's resume gave"), parts.watchMemory(memory), tools, toolsLive), (names) =>
+          Result.flatMap(agentNames(parts, sessionIdOf(resume, "chat.ts's resume gave"), parts.watchMemory(memory), tools), (names) =>
             Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", names), (main) => programOf(main))))
       })
     })

@@ -35,13 +35,14 @@ export const cut = listOf(CUT)
 /** The `no-while` experiment's failures.ts: three failures for good. */
 export const threeDown = listOf(THREE_DOWN)
 
-/** agent.ts's line that asks for the answer under the plan, through the kernel's `planned`. */
-export const PLANNED_LINE = "          }).pipe(planned(plan)),\n"
+/** agent.ts's line that runs every model call's stream under the plan, through the kernel's `planned`. */
+export const PLANNED_LINE = "  Effect.provide(streamStepBackend((stream) => stream.pipe(planned(plan)))),\n"
 
 /** The same line with Effect's plan alone: nothing holds that an answer is made once. */
-export const PLAN_ALONE_LINE = "          }).pipe(Stream.withExecutionPlan(plan)),\n"
+export const PLAN_ALONE_LINE =
+  "  Effect.provide(streamStepBackend((stream) => stream.pipe(Stream.withExecutionPlan(plan)))),\n"
 
-/** The `plan-alone` experiment's agent.ts: the call under Effect's plan, without `planned`. */
+/** The `plan-alone` experiment's agent.ts: the stream under Effect's plan, without `planned`. */
 export const planAlone = swap(PLANNED_LINE, PLAN_ALONE_LINE)
 
 /** The step's `while`, with its comment. */

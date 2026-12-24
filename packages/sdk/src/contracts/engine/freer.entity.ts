@@ -194,7 +194,7 @@ export interface DefineFreerToolOptions<
   Yielded,
 > {
   readonly description: string
-  readonly parameters: Params
+  readonly parameters?: Params
   readonly success: Success
   readonly failure?: Failure
   readonly sentWhole?: boolean

@@ -3,15 +3,16 @@
 // the learner's summarizer to fold old turns into a summary, stores it once,
 // and starts every later context with it.
 import { Effect, Layer, Option, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { Core, Sessions, turnStartedEvent, userMessage } from "@xandreed/core"
-import { callTool, framed, Memory, messageText, modelAnswer, Summarizer, SummaryFailed, summaryMemory } from "@xandreed/sdk"
-import { named, programOf, run, runStatements } from "../../evaluate.ts"
+import { LanguageModel, Prompt } from "effect/ai"
+import { Core, turnStartedEvent } from "@xandreed/core"
+import { agent, defineTool, framed, interpretAgent, messageText, nativeStepBackend, reactLoop, Summarizer, SummaryFailed, summaryMemory } from "@xandreed/sdk"
+import { programOf, run, runStatements } from "../../evaluate.ts"
 import type { Lesson, LessonControl, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { readSystem, writeSystem } from "../your-first-agent/config-edit.ts"
 import { CHAT } from "../tools/chat.source.ts"
-import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
+import { BAD_TOOLS_LIST } from "../tools/lesson.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
 import { brokenCalculator } from "../tools/config-edit.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { EVERY_TURN_BUDGET, failingSummarizer, keepNone, readBudget, writeBudget } from "./config-edit.ts"
@@ -20,13 +21,15 @@ import { DEFAULT_SUMMARIZER, SUMMARIZER_INTRO, summarizerDocumentOf } from "./su
 
 const memoryNames = { summaryMemory }
 const summarizerNames = { Effect, Layer, Option, Stream, LanguageModel, Prompt, framed, messageText, Summarizer, SummaryFailed }
-const toolsNames = { Effect, Schema, Tool, Toolkit }
+const toolsNames = { Effect, Schema, defineTool }
 
-const agentNames = (parts: PageParts, memory: unknown, summarizerLive: unknown, tools: unknown, toolsLive: unknown) => ({
-  Effect, Stream, LanguageModel, Prompt,
-  Core, Sessions, turnStartedEvent, userMessage, callTool, Memory, modelAnswer, Chat,
+const agentNames = (parts: PageParts, memory: unknown, summarizerLive: unknown, tools: unknown) => ({
+  Effect, Stream,
+  Core, turnStartedEvent,
+  agent, interpretAgent, nativeStepBackend, reactLoop,
+  Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
-  memory, summarizerLive, tools, toolsLive, pane: parts.pane, model: parts.model,
+  memory, summarizerLive, tools, pane: parts.pane, model: parts.model,
 })
 
 /** memory.ts, summarizer.ts, tools.ts, then agent.ts, as the page runs them: main, ready to run. */
@@ -35,13 +38,11 @@ export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Resul
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: memory is not a layer. It should be summaryMemory({ … }).")
     return Result.flatMap(run("summarizer.ts did not run: ", sources.summarizer ?? "", summarizerNames), (summarizer) => {
       if (!Layer.isLayer(summarizer)) return Result.fail("summarizer.ts did not run: summarizerLive is not a layer. It should be Layer.effect(Summarizer, …).")
-      return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-        const tools = named(made, "tools")
-        const toolsLive = named(made, "toolsLive")
-        if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
+      return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+        if (!isDefinedToolsList(tools)) return Result.fail(BAD_TOOLS_LIST)
         const watched = parts.watchMemory(memory)
         const summarizerLive = parts.watchSummarizer(summarizer)
-        return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, watched, summarizerLive, tools, toolsLive)), (main) =>
+        return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, watched, summarizerLive, tools)), (main) =>
           // The learner's code is untyped JavaScript: what main needs is checked when it runs, a missing module as a defect the page reports.
           programOf(main))
       })

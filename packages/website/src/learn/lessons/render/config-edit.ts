@@ -7,9 +7,12 @@ const swap = (from: string, to: string) => (source: string): Option.Option<strin
 
 /** Each row takes half a second: watch the progress bar, and Stop it halfway. */
 export const slowShow = swap(
-  "      for (let i = 1; i <= count; i++) {\n",
-  "      for (let i = 1; i <= count; i++) {\n        yield* Effect.sleep(\"500 millis\")\n",
+  "    for (let i = 1; i <= count; i++) {\n",
+  '    for (let i = 1; i <= count; i++) {\n      yield* ctx.effect(Effect.sleep("500 millis"))\n',
 )
 
 /** The wrong way: the tool returns the table itself, which the model reads in every later request. */
-export const tableAsResult = swap("      return `shown as ${id}`", "      return [columns, ...rows].map((cells) => cells.join(\" | \")).join(\"\\n\")")
+export const tableAsResult = swap(
+  "    return `shown as ${id}`",
+  '    return [columns, ...rows].map((cells) => cells.join(" | ")).join("\\n")',
+)

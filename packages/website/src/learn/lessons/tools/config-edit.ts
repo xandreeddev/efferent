@@ -19,13 +19,22 @@ const swap = (from: string | RegExp, to: string) => (source: string): Option.Opt
   (typeof from === "string" ? source.includes(from) : from.test(source)) ? Option.some(source.replace(from, to)) : Option.none()
 
 /** The calculator's answer, as tools.ts computes it. */
-const ANSWER = `Effect.succeed({ "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op])`
+const ANSWER = `    return { "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]`
 
 /** The calculator fails, whatever it is asked: the model reads the failure as its answer. */
-export const brokenCalculator = swap(/  calculator: \(\{ a, op, b \}\) =>[\s\S]*?\}\[op\]\),\n/, `  calculator: () => Effect.fail("the calculator is out of order"),\n`)
+export const brokenCalculator = swap(
+  /  execute: function\* \(\{ a, op, b \}, ctx\) \{[\s\S]*?\}\[op\]\n  \},\n/,
+  `  execute: function* (_params, ctx) {\n    return yield* ctx.fail("the calculator is out of order")\n  },\n`,
+)
 
 /** The calculator takes four seconds: time to send a message while the turn works. */
-export const slowCalculator = swap(`: ${ANSWER},`, `: ${ANSWER}.pipe(Effect.delay("4 seconds")),`)
+export const slowCalculator = swap(
+  ANSWER,
+  `    yield* ctx.effect(Effect.sleep("4 seconds"))\n${ANSWER}`,
+)
 
 /** The turn no longer takes the messages sent while it works: they wait for their own turn. */
-export const withoutSteering = swap(/\n\n\s*\/\/ Messages you sent while it worked steer it[^\n]*\n[^\n]*\n\s*if \(step < MAX_STEPS\) \{\n\s*const steers = yield\* chat\.drain\n\s*for \(const steer of steers\) \{\n\s*yield\* session\.append\(userMessage\(steer\)\)\n\s*\}\n\s*\}/, "")
+export const withoutSteering = swap(
+  /\n\n\s*\/\/ Messages you sent while it worked steer it[^\n]*\n[^\n]*\n\s*if \(n < MAX_STEPS\) yield\* step\.drainSteers\(\)/,
+  "",
+)

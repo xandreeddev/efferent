@@ -1,11 +1,11 @@
-// Lesson 1, "Your first agent": the learner's program (agent.ts) is the
-// loop. It takes each message from the chat (chat.ts, read-only), opens a
-// turn, stores the message, asks memory (memory.ts, theirs to write) for the
-// context, calls the model and stores the answer.
+// Lesson 1, "Your first agent": the learner defines an agent (agent.ts) over
+// the step algebra and interprets each message from the chat (chat.ts,
+// read-only) on nativeStepBackend, which opens a turn, stores the message,
+// asks memory (memory.ts, theirs to write) for the context, calls the model
+// and stores the answer.
 import { Effect, Layer, Option, Result, Stream } from "effect"
-import { LanguageModel, Prompt } from "effect/ai"
-import { assistantMessage, Core, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Sessions, turnStartedEvent, userMessage } from "@xandreed/core"
-import { Memory, promptMessage } from "@xandreed/sdk"
+import { Core, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, turnStartedEvent } from "@xandreed/core"
+import { agent, customLoop, interpretAgent, Memory, nativeStepBackend, promptMessage } from "@xandreed/sdk"
 import { programOf, run, runStatements } from "../../evaluate.ts"
 import type { Lesson, LessonControl, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
@@ -19,8 +19,10 @@ const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf,
 
 /** The names agent.ts imports, with the page's stand-ins for the modules it is given, and `pane` and `model`. */
 const agentNames = (parts: PageParts, flatMemory: unknown) => ({
-  Effect, Stream, LanguageModel, Prompt,
-  assistantMessage, Core, Sessions, turnStartedEvent, userMessage, Memory, Chat,
+  Effect, Stream,
+  Core, turnStartedEvent,
+  agent, customLoop, interpretAgent, nativeStepBackend,
+  Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
   flatMemory, pane: parts.pane, model: parts.model,
 })

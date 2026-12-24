@@ -13,7 +13,7 @@ const experiments = [
     text: "The model is sent the first 20 characters. Press Clear context, then Look up tides.: Echo answers The article starts: \"Tides are the regula\". The prompt after the lookup is 100 tokens, where a preview of 40 gave 135. A shorter preview costs less in every prompt, and tells the model less about whether to read on.",
   },
   {
-    id: "no-read-result", title: "A pointer with no tool behind it", button: "Take ReadResult out of tools.ts",
+    id: "no-read-result", title: "A pointer with no tool behind it", button: "Take ReadResult out of agent.ts",
     text: "Memory still sends pointers, and each one names readResult. Press Clear context, then Look up tides., then Read more.: Echo answers \"I have no tool to read on: readResult is not among my tools.\" Nothing checks this for you: memory does not know the tools. A model that calls readResult anyway reads a failure, the tool was not found.",
   },
 ]

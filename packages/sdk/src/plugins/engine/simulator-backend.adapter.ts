@@ -122,9 +122,15 @@ const makeSimulatorLayerWithCapture = (
                   return next
                 })))
 
-          const storedUser = yield* sync(buf.append(userMessage(init.message)))
+          const firstDraft = Option.isSome(init.initialDraft ?? Option.none())
+            ? Option.getOrThrow(init.initialDraft ?? Option.none())
+            : userMessage(init.message)
+          const storedUser = yield* sync(buf.append(firstDraft))
           if (init.attachments.length > 0) {
             yield* sync(buf.append(attachMedia(init.attachments, { forSeq: storedUser.seq })))
+          }
+          for (const extra of init.extraMessages ?? []) {
+            yield* sync(buf.append(userMessage(extra)))
           }
 
           const inferStep = Effect.fn("step_backend.simulator.infer")(function* (

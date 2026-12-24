@@ -1,7 +1,6 @@
 // The one source of truth for lesson 5's agent.ts: the base program (lesson
-// 2's, on the kernel's modelAnswer and callTool), with the summary memory of
-// memory.ts and the summarizer of summarizer.ts provided in main. The page
-// shows IMPORTS (read-only, folded) above the code the learner edits, and
+// 2's, on reactLoop and interpretAgent), with the summary memory of memory.ts
+// and the summarizer of summarizer.ts provided in main. The page shows IMPORTS (read-only, folded) above the code the learner edits, and
 // runs that text as written; program.test.ts compiles and runs this exact
 // text on the kernel.
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"

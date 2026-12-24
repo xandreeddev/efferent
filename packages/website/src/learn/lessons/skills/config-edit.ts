@@ -2,34 +2,30 @@
 // the buttons never disagree. A line the learner rewrote beyond recognition
 // is left alone (None) rather than guessed at.
 import { Option } from "effect"
-import { OFFERED, SYSTEM, UNITS_LINE } from "./agent.source.ts"
+import { INIT_SKILLS, UNITS_LINE } from "./agent.source.ts"
 
 /** Replace one exact piece of code, or None when it is not there. */
 const swap = (from: string, to: string) => (source: string): Option.Option<string> =>
   source.includes(from) ? Option.some(source.replace(from, () => to)) : Option.none()
 
-/** The system text with both skills' instructions in it, and no catalogue: there is nothing left to load. */
-export const SYSTEM_WITH_INSTRUCTIONS = `// Every skill's instructions are in the system text, in every prompt: there is nothing to load,
-// so there is no catalogue.
-const system = \`\${opening}\\n\\n\${units.instructions}\\n\\n\${haiku.instructions}\`
-`
-
-/** The loop's toolkit when every tool is offered at every step. */
-export const WHOLE_TOOLKIT = `        // Every tool is offered at every step, whatever is loaded: the whole toolkit.
-        const toolkit = yield* skillSet.toolkit
+/** `.init` when every tool is offered at every step and both skills' instructions are in the system text. */
+export const INIT_ALWAYS_ON = `  // Every tool is offered at every step, and every skill's instructions go in the system text.
+  .init({
+    toolkit: skillSet.toolkit,
+    prompts: { system: \`\${system}\\n\\n\${units.instructions}\\n\\n\${haiku.instructions}\` },
+  })
 `
 
 /** agent.ts with everything always on: the instructions in the system text, and every tool offered from the first step. */
-export const alwaysOn = (agent: string): Option.Option<string> =>
-  Option.flatMap(swap(SYSTEM, SYSTEM_WITH_INSTRUCTIONS)(agent), swap(OFFERED, WHOLE_TOOLKIT))
+export const alwaysOn = swap(INIT_SKILLS, INIT_ALWAYS_ON)
 
-/** The system text that names no skill. */
-export const SYSTEM_ALONE = `// The catalogue is left out: nothing tells the model that it has skills, or what they are.
-const system = opening
+/** `.init` when the catalogue is left out of the prompt. */
+export const INIT_NO_CATALOGUE = `  // The catalogue is left out: nothing tells the model that it has skills, or what they are.
+  .init({ skills: { ...skillSet, catalogue: "" }, prompts: { system } })
 `
 
 /** agent.ts whose system text has no catalogue: the skills are there, and the model is not told. */
-export const noCatalogue = swap(SYSTEM, SYSTEM_ALONE)
+export const noCatalogue = swap(INIT_SKILLS, INIT_NO_CATALOGUE)
 
 /** What main says where the units skill's handlers were. */
 export const NO_UNITS_LINE = "  // The units skill's handlers are not given here: nothing can run its tool.\n"

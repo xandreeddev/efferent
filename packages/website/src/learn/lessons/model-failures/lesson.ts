@@ -1,34 +1,36 @@
-// Lesson 14, "When the model fails": a model call fails, and the loop asks
-// for its answer under a plan, Effect's `ExecutionPlan` through the kernel's
-// `planned`: the model picked is tried again, then the call goes to a spare.
-// The base program over lesson 2's tools, memory and chat, and a new file,
-// failures.ts: the calls of the model picked the page makes fail, so the
+// Lesson 14, "When the model fails": a model call fails, and the backend runs
+// every answer stream under a plan, Effect's `ExecutionPlan` through the
+// kernel's `planned`: the model picked is tried again, then the call goes to a
+// spare. The base program over lesson 2's tools, memory and chat, and a new
+// file, failures.ts: the calls of the model picked the page makes fail, so the
 // lesson shows a failure on any model. The page hands agent.ts the model
 // picked failing as that list says (`PageParts.failing`), as `model`, and a
 // second Echo, as `spare`.
 import { Effect, ExecutionPlan, Layer, Option, Predicate, Result, Schedule, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { CONVERSATION_VOCABULARY, Core, messageOf, vocabularyOf, readJournal, Sessions, turnStartedEvent, userMessage } from "@xandreed/core"
-import { callTool, Memory, modelAnswer, paired, planned, promptMessage, retryable } from "@xandreed/sdk"
+import { CONVERSATION_VOCABULARY, Core, messageOf, readJournal, turnStartedEvent, vocabularyOf } from "@xandreed/core"
+import { agent, defineTool, interpretAgent, Memory, paired, planned, promptMessage, reactLoop, retryable, streamStepBackend } from "@xandreed/sdk"
 import { named, programOf, run, runStatements } from "../../evaluate.ts"
 import type { Lesson, MadeFailure, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { CHAT } from "../tools/chat.source.ts"
+import { BAD_TOOLS_LIST } from "../tools/lesson.ts"
 import { DEFAULT_MEMORY, MEMORY_INTRO, memoryDocumentOf } from "../tools/memory.source.ts"
-import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { cut, down, failsOnce, noWhile, planAlone, threeDown } from "./config-edit.ts"
 import { DEFAULT_FAILURES, FAILURES_INTRO, failuresDocumentOf } from "./failures.source.ts"
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit }
+const toolsNames = { Effect, Schema, defineTool }
 
 /** What agent.ts imports, and what the page gives it: the model picked, failing as failures.ts says, and the spare. */
-const agentNames = (parts: PageParts, failures: ReadonlyArray<MadeFailure>, flatMemory: unknown, tools: unknown, toolsLive: unknown) => ({
-  Effect, ExecutionPlan, Schedule, Stream, LanguageModel, Prompt,
-  Core, Sessions, turnStartedEvent, userMessage, callTool, Memory, modelAnswer, planned, retryable, Chat,
+const agentNames = (parts: PageParts, failures: ReadonlyArray<MadeFailure>, flatMemory: unknown, tools: unknown) => ({
+  Effect, ExecutionPlan, Schedule, Stream,
+  Core, turnStartedEvent,
+  agent, interpretAgent, planned, reactLoop, retryable, streamStepBackend,
+  Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
-  flatMemory, tools, toolsLive, pane: parts.pane,
+  flatMemory, tools, pane: parts.pane,
   // Named by no import: the page's. `failing` is called once a build, so the list starts again with every build.
   model: parts.failing(failures),
   spare: parts.spare,
@@ -66,12 +68,10 @@ export const failuresOf = (source: string): Result.Result<ReadonlyArray<MadeFail
 export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Result<Effect.Effect<unknown, unknown>, string> =>
   Result.flatMap(run("memory.ts did not run: ", sources.memory ?? "", memoryNames), (memory) => {
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-      const tools = named(made, "tools")
-      const toolsLive = named(made, "toolsLive")
-      if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return Result.fail(BAD_TOOLS_LIST)
       return Result.flatMap(failuresOf(sources.failures ?? ""), (failures) =>
-        Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, failures, parts.watchMemory(memory), tools, toolsLive)), (main) =>
+        Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames(parts, failures, parts.watchMemory(memory), tools)), (main) =>
           // The learner's code is untyped JavaScript: what main needs is checked when it runs, a missing module as a defect the page reports.
           programOf(main)))
     })

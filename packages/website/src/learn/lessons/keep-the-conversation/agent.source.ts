@@ -1,16 +1,22 @@
 // The one source of truth for lesson 7's agent.ts: the base program (lesson
-// 2's, on the kernel's modelAnswer and callTool) with one line of main
-// replaced: the journal is kept by the learner's store, in the browser's
-// storage, where the base kept it in the process. Everything else is the
-// base's: the turn still opens `chat.session`, which chat.ts now finds
-// again after a reload.
+// 2's, on reactLoop) with one line of main replaced: the journal is kept by
+// the learner's store, in the browser's storage, where the base kept it in
+// the process. Everything else is the base's: the turn still runs on
+// `chat.session`, which chat.ts now finds again after a reload.
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"
 
 /** What this lesson replaces in the base's imports, as `[from, to]`: store.ts for the in-process journal. */
 export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
   [
-    'import { callTool, inProcessJournal, Memory, modelAnswer, sessions } from "@xandreed/sdk"',
-    'import { callTool, Memory, modelAnswer, sessions } from "@xandreed/sdk"',
+    `import {
+  agent,
+  inProcessJournal,
+  interpretAgent,
+  nativeStepBackend,
+  reactLoop,
+  sessions,
+} from "@xandreed/sdk"`,
+    'import { agent, interpretAgent, nativeStepBackend, reactLoop, sessions } from "@xandreed/sdk"',
   ],
   ['import { flatMemory } from "./memory.ts"', 'import { flatMemory } from "./memory.ts"\nimport { store } from "./store.ts"'],
 ]

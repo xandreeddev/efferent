@@ -46,10 +46,10 @@ describe("lesson 3's displayed program", () => {
     expect(IMPORTS).toContain('import { meter, withClock } from "./plugin.ts"')
     expect(DEFAULT_AGENT).toContain("    // On boot, the plugins main provides set up: the meter hooks its events there, not here.\n    // Then, on each message you send: one turn, in order.\n")
     expect(DEFAULT_AGENT).toContain("  Effect.provide(meter), // your event plugin: it counts what each turn cost\n  Effect.provide(withClock(flatMemory)), // your wrapper: the flat memory, with the time after it\n")
-    // The loop is the base's: the kernel's two functions, and no block written by hand.
-    expect(DEFAULT_AGENT).toContain("yield* modelAnswer(")
-    expect(DEFAULT_AGENT).toContain("yield* callTool(toolkit, call, session)")
-    expect(DEFAULT_AGENT).not.toContain("runTool")
+    // The loop is the base's: reactLoop and interpretAgent, with no customLoop written by hand.
+    expect(DEFAULT_AGENT).toContain("reactLoop({ maxSteps: MAX_STEPS })")
+    expect(DEFAULT_AGENT).toContain("yield* interpretAgent(assistant, {")
+    expect(DEFAULT_AGENT).not.toContain("customLoop")
   })
 
   test("the clock as the page shows it passes the wrapper kit", async () => {

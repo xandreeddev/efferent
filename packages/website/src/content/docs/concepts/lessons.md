@@ -193,21 +193,23 @@ conventions decay under fast iteration unless the compiler enforces them.
   [13. Evals](/learn/evals) ·
   [19. Grade the grader](/learn/grade-the-grader)
 
-## 10. Split what an agent is from the engine that runs it
+## 10. Split what an agent specifies from the backend that executes its steps
 
 Locking tool definitions, progressive skills, approval policies, and UI view
 emissions inside one framework's proprietary loop prevents teams from running
-fair A/B comparisons across execution engines — or reusing their tested harness
+fair A/B comparisons across execution backends — or reusing their tested harness
 when experimenting with another runtime.
 
-- **What replaced it ([ADR 0053](/docs/decisions/)):** `defineAgent` captures an
-  agent's typed `Toolkit` or `SkillSet` alone as a pure, capability-only
-  `AgentDefinition` value with full compile-time `OwnTools` and `ToolNeeds`
-  safety and zero prompt text or loop bounds. Prompts and step bounds configure
-  once on the loop module (`kernelEngine({ system, promptParts, maxSteps, stepCapNote })`),
-  where `promptParts` auto-loads partial prompts matching `(history, request)`
-  at the tail (preserving prompt-cache prefixes) and offers `loadPromptPart` so
-  the model can pull deeper sections mid-turn, all held to the eight-check
-  `agentEngineConformance` kit across `kernelEngine` and foreign bridges.
+- **What replaced it ([ADR 0053](/docs/decisions/)):** `defineTool` and
+  `agent(name).init(...).on(...).around*().loop(...)` capture an agent's tools,
+  progressive `skills`, progressive `promptParts` (auto-loading matching partial
+  prompts at the tail while offering `loadPromptPart` mid-turn so prompt-cache
+  prefixes stay byte-stable), value-based `ctx.refuse` middleware, and loop
+  topology (`reactLoop`, `parallelReadsSequentialWrites`, `stateGraphLoop`, or
+  `customLoop`) as a disconnected Free-Algebra `AgentSpec` (`inspectAgent`),
+  folded by Effect 4.0.7's `interpretAgent` across swappable `Layer<StepBackend>`
+  adapters (`nativeStepBackend`, `durableReplayStepBackend`,
+  `promiseForeignStepBackend`, `simulatorStepBackend`) held to the seven-check
+  `stepBackendConformance` kit.
 - **Try it live:** [21. Portable agents](/learn/portable-agents) ·
   [Production multi-tenant host](/docs/concepts/production-host/)

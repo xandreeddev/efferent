@@ -1,9 +1,9 @@
 // Pure, DOM-free controller for the landing page's live browser agent workbench.
 // Runs real `@xandreed/core` and `@xandreed/sdk` layers (`kernel`,
-// `inProcessJournal`, `sessions`, `defineAgent`, `skills`, `fileTools`,
-// `factTools`, `showView`, `Approval`/`autoApprove`, `withFacts`,
-// `flatMemoryWith`, and swappable `kernelEngine` vs `bridgeAgent` +
-// `promiseToolsOf` Promise-loop engine) on deterministic in-browser Echo rules.
+// `inProcessJournal`, `sessions`, `agent`, `defineTool`, `freerToolkit`,
+// `skills`, `fileTools`, `factTools`, `ctx.emitView`, `Approval`/`autoApprove`,
+// `withFacts`, `flatMemoryWith`, and swappable `nativeStepBackend` vs
+// `promiseForeignStepBackend` async Promise driver) on deterministic Echo rules.
 import { Context, Deferred, Effect, Exit, Layer, Option, Predicate, Scope, Schema, Stream } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import {
@@ -15,15 +15,12 @@ import {
 } from "@xandreed/core"
 import type { SessionId, StoredEvent } from "@xandreed/core"
 import {
-  AgentEngine,
-  AgentEngineError,
+  agent,
   Approval,
   autoApprove,
-  bridgeAgent,
-  CurrentTurn,
-  defineAgent,
   definePromptPart,
   defineSkill,
+  defineTool,
   estimateTokens,
   factHandlers,
   factTools,
@@ -33,32 +30,30 @@ import {
   fileTools,
   flatMemory,
   flatMemoryWith,
+  freerToolkit,
   inMemoryFiles,
   inProcessJournal,
-  kernelEngine,
-  LoadPromptPart,
-  LOAD_PROMPT_PART,
-  Memory,
+  interpretAgent,
   messageText,
-  promiseToolsOf,
+  nativeStepBackend,
+  promiseForeignStepBackend,
   promptParts,
+  reactLoop,
   ReadResult,
   readResult,
   sessions,
-  showView,
   skills,
-  stepCapNoteText,
   ViewData,
   ViewId,
   viewsOf,
   withFacts,
 } from "@xandreed/sdk"
-import type { AgentDefinition, AgentRunInput, AgentServices, Decision, LoopOptions, OwnAgentTools, Shown } from "@xandreed/sdk"
+import type { Decision, Shown } from "@xandreed/sdk"
 import { echoChoice, echoReply, echoStep } from "../learn/models/mock.ts"
 import { makeBrowserModel } from "../learn/models/make.ts"
 import { settledParts, streamDelta, streamEnd, streamFinish, streamStart, toChatMessages, usageOf } from "../learn/prompt-map.ts"
 
-export type EngineMode = "kernel" | "bridge"
+export type EngineMode = "native" | "foreign"
 
 export interface WorkbenchToggles {
   readonly engine: EngineMode
@@ -69,7 +64,7 @@ export interface WorkbenchToggles {
 }
 
 export const DEFAULT_TOGGLES: WorkbenchToggles = {
-  engine: "kernel",
+  engine: "native",
   facts: true,
   pointers: true,
   meter: true,
@@ -114,7 +109,7 @@ const ARTICLES: Record<string, string> = {
     "Forager honeybees communicate the direction and distance of nectar sources through the figure-eight waggle dance on vertical comb surfaces. The angle of the waggle run relative to straight up encodes the solar bearing outside the hive, while the duration of each waggle run encodes flight energy and distance.",
 }
 
-const Calculator = Tool.make("calculator", {
+const calculator = defineTool("calculator", {
   description: "Work out a op b, where op is +, -, * or /.",
   parameters: Schema.Struct({
     a: Schema.Number,
@@ -123,20 +118,25 @@ const Calculator = Tool.make("calculator", {
   }),
   success: Schema.Number,
   failure: Schema.String,
-  failureMode: "return",
+  execute: function* ({ a, op, b }, ctx) {
+    if (op === "/" && b === 0) return yield* ctx.fail("cannot divide by zero")
+    return { "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]
+  },
 })
 
-const Lookup = Tool.make("lookup", {
+const lookup = defineTool("lookup", {
   description: "Look up an encyclopedia article on tides, volcanoes or honeybees.",
   parameters: Schema.Struct({
     topic: Schema.Literals(["tides", "volcanoes", "honeybees"]),
   }),
   success: Schema.String,
   failure: Schema.String,
-  failureMode: "return",
+  execute: function* ({ topic }) {
+    return ARTICLES[topic] ?? ""
+  },
 })
 
-const Show = Tool.make("show", {
+const show = defineTool("show", {
   description: "Show a table of squares, cubes or a times table.",
   parameters: Schema.Struct({
     id: ViewId,
@@ -145,11 +145,24 @@ const Show = Tool.make("show", {
   }),
   success: Schema.String,
   failure: Schema.String,
-  failureMode: "return",
-  dependencies: [CurrentTurn],
+  execute: function* ({ id, table, n }, ctx) {
+    const spec = table === "squares"
+      ? { title: `Squares to ${n}`, columns: ["n", "n²"], rows: Array.from({ length: n }, (_, i) => [String(i + 1), String((i + 1) ** 2)]) }
+      : table === "cubes"
+        ? { title: `Cubes to ${n}`, columns: ["n", "n³"], rows: Array.from({ length: n }, (_, i) => [String(i + 1), String((i + 1) ** 3)]) }
+        : { title: `Times table of ${n}`, columns: ["expr", "value"], rows: Array.from({ length: 6 }, (_, i) => [`${i + 1} × ${n}`, String((i + 1) * n)]) }
+    const decoded = yield* ctx.effect(
+      Schema.decodeUnknownEffect(ViewData)({
+        id,
+        view: { _tag: "Table", ...spec },
+      }).pipe(Effect.mapError((err) => err.message)),
+    )
+    yield* ctx.emitView(decoded.id, decoded.view)
+    return `shown as ${id}`
+  },
 })
 
-const Convert = Tool.make("convert", {
+const convert = defineTool("convert", {
   description: "Convert a length between km and mi.",
   parameters: Schema.Struct({
     value: Schema.Number,
@@ -157,13 +170,19 @@ const Convert = Tool.make("convert", {
     to: Schema.Literals(["km", "mi"]),
   }),
   success: Schema.Number,
+  execute: function* ({ value, from, to }) {
+    return from === to ? value : from === "km" ? value / 1.609344 : value * 1.609344
+  },
 })
+
+const freerBase = freerToolkit(calculator, lookup, show)
+const freerUnits = freerToolkit(convert)
 
 const unitsSkill = defineSkill({
   id: "units",
   summary: "Convert a length between kilometres and miles.",
   instructions: "Convert lengths with convert using km or mi, and report to one decimal.",
-  tools: Toolkit.make(Convert),
+  tools: freerUnits.toolkit,
 })
 
 const workspaceSkill = defineSkill({
@@ -174,7 +193,7 @@ const workspaceSkill = defineSkill({
 })
 
 const baseToolkit = Toolkit.merge(
-  Toolkit.make(Calculator, Lookup, Show, ReadResult),
+  Toolkit.merge(freerBase.toolkit, Toolkit.make(ReadResult)),
   factTools,
 )
 
@@ -194,49 +213,28 @@ export const heroPromptParts = promptParts(
   }),
 )
 
-export const HERO_LOOP_OPTIONS: LoopOptions = {
-  system: "You are an interactive Efferent agent running live in the browser. Use your tools and skills concisely.",
-  promptParts: heroPromptParts,
-  maxSteps: 6,
-  stepCapNote: "Summarize what ran so far in one short sentence.",
-}
+export const HERO_SYSTEM =
+  "You are an interactive Efferent agent running live in the browser. Use your tools and skills concisely."
 
-export const heroAgent = defineAgent({
-  name: "workbench-agent",
-  skills: heroSkills,
-})
-
-const baseHandlers = Toolkit.make(Calculator, Lookup, Show, ReadResult).toLayer({
-  calculator: ({ a, op, b }) =>
-    op === "/" && b === 0
-      ? Effect.fail("cannot divide by zero")
-      : Effect.succeed({ "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]),
-  lookup: ({ topic }) => Effect.succeed(ARTICLES[topic] ?? ""),
-  readResult,
-  show: ({ id, table, n }) =>
-    Effect.gen(function* () {
-      const turn = yield* CurrentTurn
-      const spec = table === "squares"
-        ? { title: `Squares to ${n}`, columns: ["n", "n²"], rows: Array.from({ length: n }, (_, i) => [String(i + 1), String((i + 1) ** 2)]) }
-        : table === "cubes"
-          ? { title: `Cubes to ${n}`, columns: ["n", "n³"], rows: Array.from({ length: n }, (_, i) => [String(i + 1), String((i + 1) ** 3)]) }
-          : { title: `Times table of ${n}`, columns: ["expr", "value"], rows: Array.from({ length: 6 }, (_, i) => [`${i + 1} × ${n}`, String((i + 1) * n)]) }
-      const decoded = yield* Schema.decodeUnknownEffect(ViewData)({
-        id,
-        view: { _tag: "Table", ...spec },
-      }).pipe(Effect.mapError((err) => err.message))
-      yield* turn.append(showView(decoded.id, decoded.view))
-      return `shown as ${id}`
+export const heroAgent = agent("workbench-agent")
+  .init({
+    skills: heroSkills,
+    prompts: {
+      system: HERO_SYSTEM,
+      parts: heroPromptParts,
+    },
+  })
+  .loop(
+    reactLoop({
+      maxSteps: 6,
+      stepCapNote: "Summarize what ran so far in one short sentence.",
     }),
-})
+  )
 
-const unitsHandlers = unitsSkill.tools.toLayer({
-  convert: ({ value, from, to }) =>
-    Effect.succeed(from === to ? value : from === "km" ? value / 1.609344 : value * 1.609344),
-})
+const readResultLayer = Toolkit.make(ReadResult).toLayer({ readResult })
 
 const SEED_FILES: Readonly<Record<string, string>> = {
-  "notes/roadmap.md": "# Efferent Kernel\n- Sessions + append-only journal\n- 4-way Effect Layer plugins\n- Swappable AgentEngine",
+  "notes/roadmap.md": "# Efferent Kernel\n- Sessions + append-only journal\n- 4-way Effect Layer plugins\n- 3-Tier Free-Algebra AgentSpec & StepBackend",
 }
 
 /** Fast deterministic Echo model for crisp interactive landing-page responses, recording prompt prefixes to verify cache stability. */
@@ -284,132 +282,59 @@ const makeFastEcho = (
   )
 }
 
-/** Second swappable loop module built as an async Promise loop over `bridgeAgent` and `promiseToolsOf`. */
-const bridgePromiseEngine = (
-  options: LoopOptions = HERO_LOOP_OPTIONS,
-): Layer.Layer<AgentEngine, never, Sessions | Memory | LanguageModel.LanguageModel> =>
-  Layer.effect(
-    AgentEngine,
-    Effect.gen(function* () {
-      const allSessions = yield* Sessions
-      const memory = yield* Memory
-      const model = yield* LanguageModel.LanguageModel
-      return AgentEngine.of({
-        run: <Tools extends Record<string, Tool.Any>>(
-          agent: AgentDefinition<Tools> & OwnAgentTools<Tools>,
-          input: AgentRunInput<Tools>,
-        ) =>
-          Effect.scoped(
-            Effect.gen(function* () {
-              const sessionId = input.session ?? (yield* allSessions.create({ owner: input.owner ?? "hero" }))
-              const session = yield* allSessions.open(sessionId)
-              const bridged = yield* bridgeAgent(agent, {
-                ...options,
-                session,
-                ...(input.around === undefined ? {} : { around: input.around }),
-              })
-              const foreign = yield* promiseToolsOf(bridged)
-              const services = yield* Effect.context<AgentServices<Tools>>()
-              const runEffect = Effect.runPromiseWith(services)
-              const askModel = async (toolsCallable: boolean, extraNote?: string) => {
-                const history = await runEffect(memory.context(session))
-                const events = await runEffect(session.journal)
-                const baseOffered = await runEffect(agent.offered(events))
-                const stepTools: Tools = { ...baseOffered.tools }
-                if (options.promptParts !== undefined && !Object.hasOwn(baseOffered.tools, LOAD_PROMPT_PART)) {
-                  Reflect.set(stepTools, LOAD_PROMPT_PART, LoadPromptPart)
-                }
-                const stepToolkit: Toolkit.WithHandler<Tools> = { ...baseOffered, tools: stepTools }
-                const partsNote = await foreign.tailNote(history)
-                const tailText = [partsNote, extraNote].filter((s): s is string => s !== undefined && s.length > 0).join("\n\n")
-                const prompt = Prompt.make([
-                  ...(foreign.systemPrompt === undefined ? [] : [{ role: "system" as const, content: foreign.systemPrompt }]),
-                  ...history,
-                  ...(tailText.length === 0 ? [] : [{ role: "user" as const, content: tailText }]),
-                ])
-                const parts = await runEffect(
-                  Stream.runCollect(
-                    model
-                      .streamText({
-                        prompt,
-                        toolkit: stepToolkit,
-                        ...(toolsCallable ? {} : { toolChoice: "none" as const }),
-                        disableToolCallResolution: true,
-                        toolCallValidation: "deferred",
-                      })
-                      .pipe(
-                        Stream.tap((part) =>
-                          part.type === "error"
-                            ? Effect.fail(part.error)
-                            : part.type === "text-delta" && input.onText !== undefined
-                              ? input.onText(part.delta)
-                              : Effect.void),
-                      ),
-                  ),
-                )
-                const list = Array.from(parts)
-                return {
-                  text: list.filter((p) => p.type === "text-delta").map((p) => p.delta).join(""),
-                  calls: toolsCallable ? list.filter((p) => p.type === "tool-call") : [],
-                }
+/** Second swappable `StepBackend` built as an async `Promise` step driver via `promiseForeignStepBackend`. */
+const makeForeignPromiseBackend = (modelService: ReturnType<typeof makeFastEcho>) =>
+  promiseForeignStepBackend(async (req) => {
+    const toolkit = Toolkit.make(
+      ...req.tools.map((t) =>
+        Tool.dynamic(t.name, {
+          description: t.description,
+          ...(Predicate.isObject(t.parameters) ? { parameters: t.parameters } : {}),
+        }),
+      ),
+    )
+    const prompt = Prompt.make([
+      ...(req.system === undefined ? [] : [{ role: "system" as const, content: req.system }]),
+      ...req.messages,
+      ...(req.tailNote === undefined ? [] : [{ role: "user" as const, content: req.tailNote }]),
+    ])
+    const parts = await Effect.runPromise(
+      Stream.runCollect(
+        modelService
+          .streamText(
+            req.toolsCallable
+              ? {
+                prompt,
+                toolkit,
+                disableToolCallResolution: true,
+                toolCallValidation: "deferred",
               }
-              return yield* Effect.tryPromise({
-                try: async () => {
-                  await foreign.appendUser(input.message)
-                  let toolCalls = 0
-                  let lastText = ""
-                  for (let step = 1; step <= foreign.maxSteps; step += 1) {
-                    const tools = await foreign.tools()
-                    const reply = await askModel(true)
-                    if (reply.text.trim().length > 0 || step === 1) lastText = reply.text
-                    await foreign.appendAssistant(reply.text, reply.calls)
-                    if (reply.calls.length === 0) {
-                      return await foreign.finish({
-                        outcome: "completed",
-                        text: reply.text,
-                        steps: step,
-                        toolCalls,
-                        session: Option.some(sessionId),
-                      })
-                    }
-                    for (const call of reply.calls) {
-                      toolCalls += 1
-                      const found = tools.find((t) => t.name === call.name)
-                      if (found !== undefined) {
-                        await found.execute(call.params, { toolCallId: call.id })
-                      } else {
-                        await runEffect(bridged.runCall(call))
-                      }
-                    }
-                  }
-                  let steps = foreign.maxSteps
-                  if (Option.isSome(foreign.stepCapNote)) {
-                    const closing = await askModel(false, stepCapNoteText(foreign.stepCapNote.value))
-                    steps += 1
-                    if (closing.text.trim().length > 0) lastText = closing.text
-                    await foreign.appendAssistant(closing.text, [])
-                  }
-                  return await foreign.finish({
-                    outcome: "step-cap",
-                    text: lastText,
-                    steps,
-                    toolCalls,
-                    session: Option.some(sessionId),
-                  })
-                },
-                catch: (cause) =>
-                  new AgentEngineError({ reason: "ExecutionFailed", message: String(cause), cause }),
-              })
-            }).pipe(
-              Effect.mapError((cause) =>
-                Predicate.isTagged(cause, "AgentEngineError")
-                  ? cause
-                  : new AgentEngineError({ reason: "SessionFailed", message: String(cause), cause })),
-            ),
+              : {
+                prompt,
+                toolkit,
+                toolChoice: "none",
+                disableToolCallResolution: true,
+                toolCallValidation: "deferred",
+              },
+          )
+          .pipe(
+            Stream.tap((part) => (part.type === "error" ? Effect.fail(part.error) : Effect.void)),
           ),
-      })
-    }),
-  )
+      ),
+      { signal: req.signal },
+    )
+    let text = ""
+    const toolCalls: Array<{ readonly id: string; readonly name: string; readonly params: unknown }> = []
+    for (const part of parts) {
+      if (part.type === "text-delta") {
+        text += part.delta
+        await req.onText(part.delta)
+      } else if (part.type === "tool-call" && req.toolsCallable) {
+        toolCalls.push({ id: part.id, name: part.name, params: part.params })
+      }
+    }
+    return { text, toolCalls }
+  })
 
 const foldItems = (events: ReadonlyArray<StoredEvent>): ReadonlyArray<ChatTurnItem> => {
   const callsById = new Map<string, { readonly name: string; readonly params: unknown }>()
@@ -477,7 +402,10 @@ export const createHeroWorkbench = async (options: {
   let approvalCounter = 0
   let standingGrants = new Set<string>()
 
-  const buildBase = async () => {
+  const buildBase = async (): Promise<{
+    readonly base: Context.Context<Sessions | Core | Files>
+    readonly session: SessionId
+  }> => {
     const baseLayer = Layer.mergeAll(
       sessions().pipe(Layer.provideMerge(inProcessJournal()), Layer.provideMerge(kernel())),
       inMemoryFiles(SEED_FILES),
@@ -622,7 +550,11 @@ export const createHeroWorkbench = async (options: {
     })
     const modelLayer = Layer.succeed(LanguageModel.LanguageModel, modelService)
 
-    const engineLayer = (toggles.engine === "bridge" ? bridgePromiseEngine(HERO_LOOP_OPTIONS) : kernelEngine(HERO_LOOP_OPTIONS)).pipe(
+    const stepBackendLayer = (
+      toggles.engine === "foreign"
+        ? makeForeignPromiseBackend(modelService)
+        : nativeStepBackend
+    ).pipe(
       Layer.provide(Layer.mergeAll(memoryLayer, modelLayer, baseLayer)),
     )
 
@@ -668,31 +600,32 @@ export const createHeroWorkbench = async (options: {
     const worldLayer = Layer.merge(baseLayer, guardedFilesLayer)
 
     const toolStack = Layer.mergeAll(
-      baseHandlers,
-      unitsHandlers,
+      freerBase.handlers,
+      freerUnits.handlers,
+      readResultLayer,
       heroSkills.handlers,
       factHandlers,
       fileHandlers,
       approvalLayer,
     ).pipe(Layer.provideMerge(worldLayer))
 
+    const meteredAgent = heroAgent.on("ToolStarted", () =>
+      Effect.sync(() => {
+        if (toggles.meter) meteredCalls += 1
+      }),
+    )
+
     try {
       await Effect.runPromise(
-        Effect.flatMap(AgentEngine, (engine) =>
-          engine.run(heroAgent, {
-            message: trimmed,
-            session,
-            onText: (piece) =>
-              Effect.sync(() => {
-                streamingText += piece
-                notify()
-              }),
-            around: (run) =>
-              Effect.tap(run, () =>
-                Effect.sync(() => {
-                  if (toggles.meter) meteredCalls += 1
-                })),
-          })).pipe(Effect.provide(Layer.merge(engineLayer, toolStack))),
+        interpretAgent(meteredAgent, {
+          message: trimmed,
+          session,
+          onText: (piece) =>
+            Effect.sync(() => {
+              streamingText += piece
+              notify()
+            }),
+        }).pipe(Effect.provide(Layer.merge(stepBackendLayer, toolStack))),
       )
     } finally {
       busy = false

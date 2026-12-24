@@ -16,15 +16,16 @@ Neovim ([ADR 0001](/docs/decisions/), [ADR 0002](/docs/decisions/)):
   (`JournalStorage`, `Sessions`), the event bus (`Core`), and the spend ledger
   (`ModelSpend`). It knows nothing of loops, prompts, memories, tools, or IO,
   and runs identically in a browser tab and on Node 24 or Bun.
-- **Your program is the loop — and your agent definition is independent of the configured loop module.**
+- **Your program is the loop — and your agent specification is independent of the step backend.**
   Write your turn directly in Effect over `modelAnswer` and `callTool`, or
-  capture your typed `Toolkit` / progressive `skills` once with `defineAgent`
-  ([ADR 0053](/docs/decisions/)), configure your fixed base `system` prompt,
+  author a pure Free-Algebra `AgentSpec` once with `agent(...)` and `defineTool`
+  ([ADR 0053](/docs/decisions/)), configure a fixed base `system` prompt and
   progressive `promptParts` (auto-matched from history + request and loadable on
-  demand via `loadPromptPart`), and step bounds on the loop module
-  (`kernelEngine(options)`), and swap `kernelEngine`, your own `AgentEngine`
-  loop, or an external framework via `bridgeAgent` and `promiseToolsOf` without
-  changing a single tool, approval, `showView` UI record, or workspace layer.
+  demand via `loadPromptPart`), add value-based `.aroundTool` guards, and fold
+  the exact same `AgentSpec` via `interpretAgent` across `nativeStepBackend`,
+  `durableReplayStepBackend`, `promiseForeignStepBackend`, or `simulateAgent`
+  without changing a single tool, approval, `showView` UI record, or workspace
+  layer.
 - **Plugins are plain Effect `Layer`s.** Workflow contracts (`Memory`,
   `Approval`, `Files`, `Shell`, `Search`, `Curator`, `Embedder`, `VectorStore`,
   `VectorSpaces`, `PassageStore`, `JournalErasure`, `SessionIndex`, `Feed`,

@@ -7,21 +7,22 @@
 // kernel's own parts and the shown chat.ts, so the page hears nothing of a
 // check.
 import { Context, Effect, Fiber, Layer, Option, Queue, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { ConformanceFailure, CONVERSATION_VOCABULARY, Core, kernel, messageOf, readJournal, Sessions, turnStartedEvent, userMessage, vocabularyOf } from "@xandreed/core"
-import { callTool, inProcessJournal, Memory, modelAnswer, paired, promptMessage, scriptedModel, sessions, turnsOf } from "@xandreed/sdk"
+import type { LanguageModel } from "effect/ai"
+import { ConformanceFailure, CONVERSATION_VOCABULARY, Core, kernel, messageOf, readJournal, Sessions, turnStartedEvent, vocabularyOf } from "@xandreed/core"
+import { agent, defineTool, inProcessJournal, interpretAgent, Memory, nativeStepBackend, paired, promptMessage, reactLoop, scriptedModel, sessions, turnsOf } from "@xandreed/sdk"
 import { named, programOf, run, runStatements } from "../../evaluate.ts"
 import type { KitCheck, Lesson, LessonKit, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
+import { BAD_TOOLS_LIST } from "../tools/lesson.ts"
 import { DEFAULT_MEMORY, MEMORY_INTRO, memoryDocumentOf } from "../tools/memory.source.ts"
-import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
+import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../tools/tools.source.ts"
 import { agentBodyOf, DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { CHAT, chatBodyOf } from "./chat.source.ts"
 import { CHECKS_HEADER, CHECKS_IMPORTS, checksBodyOf, checksDocumentOf, DEFAULT_CHECKS } from "./checks.source.ts"
 import { breakCalculator, vacuous, withLive } from "./config-edit.ts"
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
-const toolsNames = { Effect, Schema, Tool, Toolkit }
+const toolsNames = { Effect, Schema, defineTool }
 export const chatNames = { Context, Effect, Layer, Queue, Stream, Sessions }
 
 /**
@@ -39,22 +40,22 @@ export interface Stack {
   readonly model: unknown
 }
 
-const agentNames = (stack: Stack, flatMemory: unknown, tools: unknown, toolsLive: unknown) => ({
-  Effect, Stream, LanguageModel, Prompt,
-  Core, Sessions, turnStartedEvent, userMessage, callTool, Memory, modelAnswer,
-  ...stack, flatMemory, tools, toolsLive,
+const agentNames = (stack: Stack, flatMemory: unknown, tools: unknown) => ({
+  Effect, Stream,
+  Core, turnStartedEvent,
+  agent, interpretAgent, nativeStepBackend, reactLoop,
+  ...stack, flatMemory, tools,
 })
 
 /** What checks.ts imports: the kernel's own parts, and what the other files made for this check's stack. */
-const checksNames = (made: { readonly program: unknown; readonly Chat: unknown; readonly chatOn: unknown; readonly flatMemory: unknown; readonly toolsLive: unknown; readonly model: unknown }) => ({
-  Effect, Fiber, Option, Queue, ConformanceFailure, kernel, Sessions, inProcessJournal, scriptedModel, sessions, turnsOf,
+const checksNames = (made: { readonly program: unknown; readonly Chat: unknown; readonly chatOn: unknown; readonly flatMemory: unknown; readonly model: unknown }) => ({
+  Effect, Fiber, Option, Queue, ConformanceFailure, kernel, Sessions, inProcessJournal, nativeStepBackend, scriptedModel, sessions, turnsOf,
   ...made,
 })
 
 /** What memory.ts, tools.ts and agent.ts made, run in that order over one stack. */
 export interface Made {
   readonly flatMemory: unknown
-  readonly toolsLive: unknown
   readonly main: unknown
   readonly program: unknown
 }
@@ -67,14 +68,12 @@ export interface Made {
 export const madeOn = (sources: Sources, stack: Stack, memoryOf: <E, R>(memory: Layer.Layer<Memory, E, R>) => unknown): Result.Result<Made, string> =>
   Result.flatMap(run("memory.ts did not run: ", sources.memory ?? "", memoryNames), (memory) => {
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-      const tools = named(made, "tools")
-      const toolsLive = named(made, "toolsLive")
-      if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return Result.fail(BAD_TOOLS_LIST)
       // agent.ts makes two names, `main` and `program`. One it does not define is read as undefined, and refused below in words.
       const both = '{ main: typeof main === "undefined" ? undefined : main, program: typeof program === "undefined" ? undefined : program }'
-      return Result.map(runStatements("agent.ts did not run: ", agentBodyOf(sources.agent ?? ""), both, agentNames(stack, memoryOf(memory), tools, toolsLive)), (agent) =>
-        ({ flatMemory: memory, toolsLive, main: named(agent, "main"), program: named(agent, "program") }))
+      return Result.map(runStatements("agent.ts did not run: ", agentBodyOf(sources.agent ?? ""), both, agentNames(stack, memoryOf(memory), tools)), (made) =>
+        ({ flatMemory: memory, main: named(made, "main"), program: named(made, "program") }))
     })
   })
 
@@ -104,9 +103,9 @@ const checkOf = (entry: unknown, index: number): Result.Result<KitCheck, string>
 const checksOf = (sources: Sources, model: Layer.Layer<LanguageModel.LanguageModel>): Result.Result<ReadonlyArray<KitCheck>, string> =>
   Result.flatMap(runStatements("chat.ts did not run: ", chatBodyOf(CHAT), "{ Chat, chatOn }", chatNames), (chat) => {
     const stack = { kernel, inProcessJournal, sessions, Chat: named(chat, "Chat"), chatOn: named(chat, "chatOn"), pane: NO_PANE, model }
-    return Result.flatMap(madeOn(sources, stack, (memory) => memory), ({ flatMemory, toolsLive, program }) => {
+    return Result.flatMap(madeOn(sources, stack, (memory) => memory), ({ flatMemory, program }) => {
       if (!Effect.isEffect(program)) return Result.fail("agent.ts did not run: program is not an Effect. It should be the program main runs, exported so that checks.ts runs the same one.")
-      const names = checksNames({ program, Chat: stack.Chat, chatOn: stack.chatOn, flatMemory, toolsLive, model })
+      const names = checksNames({ program, Chat: stack.Chat, chatOn: stack.chatOn, flatMemory, model })
       return Result.flatMap(runStatements("checks.ts did not run: ", checksBodyOf(sources.checks ?? ""), "checks", names), (checks) => {
         if (!Array.isArray(checks)) return Result.fail(NOT_A_LIST)
         const entries: ReadonlyArray<unknown> = checks

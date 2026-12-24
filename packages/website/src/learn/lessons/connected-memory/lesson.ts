@@ -1,22 +1,23 @@
 // Lesson 18, "A memory that keeps itself": a curator, outside the agent,
 // keeps the memory after each turn, and each request is sent what is stored
 // about what the conversation names. The base program over lesson 2's
-// calculator alone, with no tool that remembers; curator.ts's `keep`, which
-// agent.ts runs after each turn's answer (the kernel's curation step over the
-// page's curator model); and the kernel's flat memory wrapped with
-// `withKnowledge`, which chooses by the conversation's words, with no model
-// and nothing embedded. The page's Clear context is the next conversation:
-// the store, and the knowledge session in it, stay. Load the world writes 654
-// sentences into the knowledge session (load-world.ts); the controls edit the
-// `limit` and `walk` of memory.ts's one call.
-import { Clock, Effect, Layer, Option, Predicate, Result, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
-import { Core, Sessions, turnStartedEvent, userMessage } from "@xandreed/core"
-import { callTool, curate, curateAgain, CurationFailed, Curator, flatMemory, knowledgeOf, knowledgeSession, Memory, modelAnswer, turnSource, turnsOf, withKnowledge } from "@xandreed/sdk"
+// calculator alone (`defineTool`), with no tool that remembers; curator.ts's
+// `keep`, which agent.ts runs after each turn's answer (the kernel's curation
+// step over the page's curator model); and the kernel's flat memory wrapped
+// with `withKnowledge`, which chooses by the conversation's words, with no
+// model and nothing embedded. The page's Clear context is the next
+// conversation: the store, and the knowledge session in it, stay. Load the
+// world writes 654 sentences into the knowledge session (load-world.ts); the
+// controls edit the `limit` and `walk` of memory.ts's one call.
+import { Clock, Effect, Layer, Option, Result, Schema, Stream } from "effect"
+import { LanguageModel } from "effect/ai"
+import { Core, Sessions, turnStartedEvent } from "@xandreed/core"
+import { agent, curate, curateAgain, CurationFailed, Curator, defineTool, flatMemory, interpretAgent, knowledgeOf, knowledgeSession, nativeStepBackend, reactLoop, turnSource, turnsOf, withKnowledge } from "@xandreed/sdk"
 import { named, programOf, runStatements } from "../../evaluate.ts"
 import type { Lesson, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
 import { CHAT } from "../tools/chat.source.ts"
+import { isDefinedToolsList } from "../tools/tools.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { CONTROLS, reviewOn, walkZero } from "./config-edit.ts"
 import { CURATOR_HEADER, CURATOR_IMPORTS, curatorBodyOf, curatorDocumentOf, DEFAULT_CURATOR } from "./curator.source.ts"
@@ -30,7 +31,7 @@ import { DEFAULT_TOOLS, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentO
  * memories the wrapper added after it as the code's, never as something the user said.
  */
 const memoryNames = (parts: PageParts) => ({ flatMemory: parts.watchMemory(flatMemory), withKnowledge })
-export const toolsNames = { Effect, Schema, Tool, Toolkit }
+export const toolsNames = { Effect, Schema, defineTool }
 export const curatorNames = { Clock, Effect, Layer, Option, Stream, LanguageModel, Sessions, curate, curateAgain, CurationFailed, Curator, knowledgeOf, knowledgeSession, turnSource, turnsOf, Chat }
 
 /** What the status line adds to a curation's line when the page's Echo curated in place of the model picked. */
@@ -48,26 +49,26 @@ export const chatFor = (parts: PageParts) => (pane: unknown): Layer.Layer<Chat, 
 /** Whether a status line says what a curation did: "Curated turn 2: …", or "s1: …" for a source taken up again. */
 export const isCurationLine = (text: string): boolean => /^(?:Curated turn \d+|s\d+): /.test(text)
 
-export const agentNames = (parts: PageParts, memory: unknown, tools: unknown, toolsLive: unknown, curatorOn: unknown, keep: unknown) => ({
-  Effect, Stream, LanguageModel, Prompt,
-  Core, Sessions, turnStartedEvent, userMessage, callTool, Memory, modelAnswer, Chat,
+export const agentNames = (parts: PageParts, memory: unknown, tools: unknown, curatorOn: unknown, keep: unknown) => ({
+  Effect, Stream,
+  Core, turnStartedEvent,
+  agent, interpretAgent, nativeStepBackend, reactLoop,
+  Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: chatFor(parts),
-  memory, tools, toolsLive, curatorOn, keep, pane: parts.pane, model: parts.model, curatorModel: parts.curatorModel,
+  memory, tools, curatorOn, keep, pane: parts.pane, model: parts.model, curatorModel: parts.curatorModel,
 })
+
+export const BAD_KNOWLEDGE_TOOLS = "tools.ts did not run: tools is not a list of tools. It should be [calculator], made with defineTool."
 
 /**
  * How a lesson on this program differs where the page runs it (lesson 20 reuses it): the names memory.ts is handed,
- * what the build says when memory.ts makes no layer, the names agent.ts is handed (from the page and the files made),
- * and the chat agent.ts is handed.
+ * what the build says when memory.ts makes no layer, and the names agent.ts is handed (from the page and the files made).
  */
 export interface KnowledgeProgram {
   readonly memoryNames: (parts: PageParts) => Readonly<Record<string, unknown>>
   readonly memoryShould: string
-  readonly agentNames: (parts: PageParts, memory: unknown, tools: unknown, toolsLive: unknown, curatorOn: unknown, keep: unknown) => Readonly<Record<string, unknown>>
+  readonly agentNames: (parts: PageParts, memory: unknown, tools: unknown, curatorOn: unknown, keep: unknown) => Readonly<Record<string, unknown>>
 }
-
-/** Whether a value is a toolkit as agent.ts reads one: it is yielded for its handlers, and it holds its tools by name. */
-const isToolkit = (value: unknown): boolean => Effect.isEffect(value) && Predicate.hasProperty(value, "tools") && Predicate.isObject(value.tools)
 
 /**
  * curator.ts as the page runs it: its curator, made over the curator's model once here, so one that makes no layer
@@ -96,14 +97,11 @@ export const evaluateKnowledge = (program: KnowledgeProgram) => (sources: Source
   // memory.ts is statements: the wrapper is made as the file runs, so options the wrapper refuses are refused here, as the build.
   Result.flatMap(runStatements("memory.ts did not run: ", memoryBodyOf(sources.memory ?? ""), "memory", program.memoryNames(parts)), (memory) => {
     if (!Layer.isLayer(memory)) return Result.fail(`memory.ts did not run: memory is not a layer. It should be ${program.memoryShould}.`)
-    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "{ tools, toolsLive }", toolsNames), (made) => {
-      const tools = named(made, "tools")
-      const toolsLive = named(made, "toolsLive")
-      if (!isToolkit(tools)) return Result.fail("tools.ts did not run: tools is not a toolkit. It should be Toolkit.make(calculator).")
-      if (!Layer.isLayer(toolsLive)) return Result.fail("tools.ts did not run: toolsLive is not a layer. It should be tools.toLayer({ … }).")
+    return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
+      if (!isDefinedToolsList(tools)) return Result.fail(BAD_KNOWLEDGE_TOOLS)
       return Result.flatMap(curatorOf(sources, parts), ({ curatorOn, keep }) =>
         // The memory is handed on as the file made it: the page watches the flat memory under the wrapper, not the wrapper.
-        Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", program.agentNames(parts, memory, tools, toolsLive, curatorOn, keep)), (main) =>
+        Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", program.agentNames(parts, memory, tools, curatorOn, keep)), (main) =>
           // The learner's code is untyped JavaScript: what main needs is checked when it runs, a missing module as a defect the page reports.
           programOf(main)))
     })
