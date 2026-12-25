@@ -3,8 +3,9 @@ import { Toolkit } from "effect/ai"
 import type { Tool } from "effect/ai"
 import type { ModelSpend, StoredEvent } from "@xandreed/core"
 import { showView } from "../render/render.entity.functions.js"
+import type { SkillId } from "../skill/skill.entity.js"
 import { AgentEngineError, DEFAULT_MAX_STEPS } from "./engine.entity.js"
-import type { AgentOutcome, AgentSkillSource } from "./engine.entity.js"
+import type { AgentFreerSkillSource, AgentOutcome, AgentSkillSource } from "./engine.entity.js"
 import {
   eraseToolkitWithHandler,
   freerApproveOp,
@@ -501,17 +502,31 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     Option.filter((s) => s.length > 0),
   )
   const promptParts = Option.fromNullishOr(internal.prompts.parts)
-  const skillCatalogue = internal.binding._tag === "EffectSkills"
-    ? Option.some(internal.binding.skills.catalogue)
-    : Option.none<string>()
+  const skillCatalogue = Match.valueTags(internal.binding, {
+    None: () => Option.none<string>(),
+    FreerTools: () => Option.none<string>(),
+    EffectToolkit: () => Option.none<string>(),
+    FreerAndEffectToolkit: () => Option.none<string>(),
+    EffectSkills: ({ skills }) => Option.some(skills.catalogue),
+    FreerSkills: ({ skills }) => Option.some(skills.catalogue),
+  })
+  const skillIds: ReadonlyArray<SkillId> = Match.valueTags(internal.binding, {
+    None: () => [],
+    FreerTools: () => [],
+    EffectToolkit: () => [],
+    FreerAndEffectToolkit: () => [],
+    EffectSkills: ({ skills }) => skills.skillIds ?? [],
+    FreerSkills: ({ skills }) => skills.skillIds,
+  })
   const baseToolNames: ReadonlyArray<string> = Match.valueTags(internal.binding, {
     None: () => [],
     FreerTools: ({ tools }) => tools.map((t) => t.name),
     EffectToolkit: ({ toolkit }) => Object.keys(toolkit.tools),
     FreerAndEffectToolkit: ({ baseNames }) => baseNames,
     EffectSkills: ({ skills }) => Object.keys(skills.offered([]).tools),
+    FreerSkills: ({ skills }) => skills.baseToolNames,
   })
-  const usesSkills = internal.binding._tag === "EffectSkills"
+  const usesSkills = internal.binding._tag === "EffectSkills" || internal.binding._tag === "FreerSkills"
 
   const instantiate = Effect.fnUntraced(function* (setupInput: AgentSetupInput): Effect.fn.Return<
     InstantiatedSpecSession<State>,
@@ -545,6 +560,11 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
             names: Object.keys(kit.tools),
           })),
         EffectSkills: ({ resolveOffered }) =>
+          Effect.map(Effect.provide(resolveOffered(records), ambient), (kit) => ({
+            toolkit: kit,
+            names: Object.keys(kit.tools),
+          })),
+        FreerSkills: ({ resolveOffered }) =>
           Effect.map(Effect.provide(resolveOffered(records), ambient), (kit) => ({
             toolkit: kit,
             names: Object.keys(kit.tools),
@@ -604,6 +624,7 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     system,
     promptParts,
     skillCatalogue,
+    skillIds,
     baseToolNames,
     usesSkills,
     observers: internal.observers,
@@ -721,7 +742,10 @@ const makeInitializedBuilder = <Tools extends Record<string, Tool.Any>, State, R
 interface RawInitConfig<InitReq> {
   readonly tools?: ReadonlyArray<DefinedFreerTool<string, any, any, any, any>> | undefined
   readonly toolkit?: Toolkit.Toolkit<Record<string, Tool.Any>> | undefined
-  readonly skills?: AgentSkillSource<Record<string, Tool.Any>> | undefined
+  readonly skills?:
+    | AgentSkillSource<Record<string, Tool.Any>>
+    | AgentFreerSkillSource<Record<string, Tool.Any>, InitReq>
+    | undefined
   readonly prompts?: AgentPromptsConfig | undefined
   readonly setup?: ((input: AgentSetupInput, ctx: typeof freerPortOps) => Generator<RunEffectPacket<InitReq>, unknown, unknown>) | undefined
 }
@@ -787,19 +811,30 @@ const buildRawInitialized = <InitReq = never>(
           >,
         }
         : config?.skills !== undefined
-          ? {
-            _tag: "EffectSkills",
-            skills: config.skills,
-            allToolkit: config.skills.toolkit ?? config.skills.offered([]),
-            resolveOffered: (records) =>
-              Effect.flatMap(Effect.context<InitReq>(), (amb) =>
-                Effect.map(config.skills!.offered(records), (kit) =>
-                  eraseToolkitWithHandler(kit, amb))) as Effect.Effect<
-                Toolkit.WithHandler<Record<string, BoundErasedTool>>,
-                never,
-                InitReq
-              >,
-          }
+          ? Predicate.isTagged(config.skills, "FreerSkillSet")
+            ? (() => {
+              const freerSkillSet = config.skills
+              return {
+                _tag: "FreerSkills" as const,
+                skills: freerSkillSet,
+                resolveOffered: (records: ReadonlyArray<StoredEvent>) => freerSkillSet.resolveOffered(records),
+              }
+            })()
+            : {
+              _tag: "EffectSkills",
+              skills: config.skills,
+              allToolkit: config.skills.toolkit ?? config.skills.offered([]),
+              resolveOffered: (records) => {
+                const effectSkills = config.skills as AgentSkillSource<Record<string, Tool.Any>>
+                return Effect.flatMap(Effect.context<InitReq>(), (amb) =>
+                  Effect.map(effectSkills.offered(records), (kit) =>
+                    eraseToolkitWithHandler(kit, amb))) as Effect.Effect<
+                  Toolkit.WithHandler<Record<string, BoundErasedTool>>,
+                  never,
+                  InitReq
+                >
+              },
+            }
           : { _tag: "None" }
 
   return makeInitializedBuilder({
@@ -828,9 +863,13 @@ export const agent = (name: string): UninitializedAgentBuilder => {
     )
   }
 
+  function initImpl<InitReq = never>(config?: RawInitConfig<InitReq>) {
+    return buildRawInitialized<InitReq>(trimmed, config)
+  }
+
   return {
     name: trimmed,
-    init: ((config?: RawInitConfig<never>) => buildRawInitialized(trimmed, config)) as UninitializedAgentBuilder["init"],
+    init: initImpl as UninitializedAgentBuilder["init"],
   }
 }
 

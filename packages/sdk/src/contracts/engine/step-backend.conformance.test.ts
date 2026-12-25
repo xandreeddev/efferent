@@ -809,7 +809,7 @@ describe("3-Tier Domain Archetypes, Durable Crash-Replay, Counterfactual Simulat
     expect(outcome.records.filter((r) => r.message?._tag === "ToolResult")).toEqual([])
   })
 
-  test("Exploration B (stateGraphLoop) and AgentPlan (planSpecTurn) inspect statically and execute cleanly", async () => {
+  test("Exploration B (stateGraphLoop) and progressive promptParts inspect statically and execute cleanly", async () => {
     const graphAgent = agent("state-graph-verifier")
       .init({
         prompts: {

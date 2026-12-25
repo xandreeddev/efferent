@@ -6,7 +6,7 @@ import type { Context } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { JournalStorage, ModelSpend, modelSpendMemory, Sessions } from "@xandreed/core"
-import { flatMemory, Memory } from "@xandreed/sdk"
+import { defineTool, flatMemory, Memory } from "@xandreed/sdk"
 import { anthropicModel } from "@xandreed/sdk/node"
 import { gitCheckout } from "./checkout-git.adapter.js"
 import { Checkout } from "./checkout.port.js"
@@ -24,7 +24,8 @@ import { reviewModel } from "./review-model.adapter.js"
 import { withEffort } from "./review-model.entity.functions.js"
 import { REQUEST_SLACK_BYTES } from "./file-group.entity.js"
 import { firstCallBytes } from "./file-group.entity.functions.js"
-import { kernelTurns } from "./review-turn.adapter.js"
+import { CurrentReviewed } from "./current-reviewed.port.js"
+import { freerHostTools, kernelTurns } from "./review-turn.adapter.js"
 import type { HostTools, KernelTurnsOptions } from "./review-turn.adapter.js"
 import { reviewTools } from "./review-tools.adapter.js"
 import { CONTEXT_FULL, TurnJournalFailed } from "./review-turn.entity.js"
@@ -314,6 +315,53 @@ describe("a host's own tools", () => {
     const asked: Array<string> = []
     const ran = await turn([asks(["findDefinition", { name: "sum" }]), asks(["verdict", VERDICT]), says("never sent")], { stage: { _tag: "Verify", check: CheckNumber.make(1) }, turnsOf: withDefinitions(asked) })
     expect<unknown>([ran.result.ended, ran.verdict, asked, ran.kept.map((one) => one.tools)]).toEqual([{ _tag: "Judged" }, Option.some({ ...VERDICT, check: 1 }), ["sum"], [0, 1].map(() => [...SIX, "findDefinition"])])
+  })
+
+  test("freerHostTools runs defineTool host tools over CurrentReviewed and Checkout without manual Toolkit layers, and tracks extra port requirements", async () => {
+    const asked: Array<string> = []
+    const freerFindDefinition = defineTool("findDefinition", {
+      description: "Find where a name is defined at the commit under review.",
+      parameters: Schema.Struct({ name: Schema.String.annotate({ description: "The name, such as sum." }) }),
+      success: Schema.String,
+      execute: function* ({ name }, ctx) {
+        asked.push(name)
+        const reviewed = yield* ctx.port(CurrentReviewed, Effect.succeed)
+        const shown = yield* ctx.port(Checkout, (c) => c.show(reviewed.repo, reviewed.at, "src/sum.ts"))
+        return `${name} (${Option.getOrElse(shown, () => "").length} chars) at ${reviewed.at}.`
+      },
+    })
+
+    const ran = await turn(
+      [asks(["findDefinition", { name: "sum" }]), says("Checked with Freer host tool."), says("none")],
+      { turnsOf: (model) => kernelTurns({ model, hostTools: freerHostTools(freerFindDefinition) }) },
+    )
+    expect(asked).toEqual(["sum"])
+    expect(ran.result.ended).toEqual({ _tag: "Answered", summary: "Checked with Freer host tool." })
+    expect(JSON.stringify(ran.kept[1]?.messages)).toContain(`at ${head}.`)
+
+    const model = testModel({})
+    const clashingFreer = defineTool("readLines", {
+      description: "Clashes with stock readLines.",
+      success: Schema.String,
+      execute: function* () {
+        return ""
+      },
+    })
+    // @ts-expect-error: freerHostTools cannot take the name of one of the review's six tools
+    const clashLayer = kernelTurns({ model, hostTools: freerHostTools(clashingFreer) })
+
+    const needingSessions = defineTool("readSessionCount", {
+      description: "Count sessions.",
+      success: Schema.Number,
+      execute: function* (_params, ctx) {
+        const list = yield* ctx.port(Sessions, (s) => s.list)
+        return list.length
+      },
+    })
+    const turnsWithExtra = kernelTurns({ model, hostTools: freerHostTools(needingSessions) })
+    // @ts-expect-error: extra service Sessions yielded inside defineTool is required by kernelTurns
+    const missingExtra: Layer.Layer<ReviewTurns, never, Checkout | Findings> = turnsWithExtra
+    expect([Layer.isLayer(clashLayer), Layer.isLayer(missingExtra)]).toEqual([true, true])
   })
 })
 

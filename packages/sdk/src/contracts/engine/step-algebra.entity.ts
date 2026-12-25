@@ -13,6 +13,7 @@ import type { CurrentTurn } from "../turn/current-turn.port.js"
 import type { ModelToolCall, OwnTools } from "../turn/tool-call.entity.functions.js"
 import type {
   AgentEngineError,
+  AgentFreerSkillSource,
   AgentOutcome,
   AgentServices,
   AgentSkillSource,
@@ -650,6 +651,13 @@ export type AgentToolBinding<Tools extends Record<string, Tool.Any>, Req = never
       records: ReadonlyArray<StoredEvent>,
     ) => Effect.Effect<Toolkit.WithHandler<Record<string, BoundErasedTool>>, never, Req>
   }
+  | {
+    readonly _tag: "FreerSkills"
+    readonly skills: AgentFreerSkillSource<Tools, Req>
+    readonly resolveOffered: (
+      records: ReadonlyArray<StoredEvent>,
+    ) => Effect.Effect<Toolkit.WithHandler<Record<string, BoundErasedTool>>, never, Req>
+  }
 
 /**
  * Variance-erased view of any sealed `AgentSpec` requiring Effect services `Req` (used by `Subturn` and `interpretAgent`).
@@ -662,6 +670,7 @@ export interface AnyAgentSpec<out Req = never> {
   readonly system: Option.Option<string>
   readonly promptParts: Option.Option<PromptPartSource>
   readonly skillCatalogue: Option.Option<string>
+  readonly skillIds: ReadonlyArray<SkillId>
   readonly baseToolNames: ReadonlyArray<string>
   readonly usesSkills: boolean
   readonly observers: ReadonlyArray<AgentObserverEntry<Req>>
@@ -851,6 +860,27 @@ export interface UninitializedAgentBuilder {
       Tools,
       State,
       AgentServices<Tools> | ReqOfGenerator<Generator<SetupYield, State, unknown>>
+    >
+
+    /** Initialize with zero-layer progressive `freerSkills(baseTools, ...freerSkills)`. */
+    <
+      Tools extends Record<string, Tool.Any>,
+      SkillReq = never,
+      State = void,
+      SetupYield = never,
+    >(config: {
+      readonly skills: AgentFreerSkillSource<Tools, SkillReq>
+      readonly tools?: undefined
+      readonly toolkit?: undefined
+      readonly prompts?: AgentPromptsConfig
+      readonly setup?: (
+        input: AgentSetupInput,
+        ctx: FreerPortOps,
+      ) => Generator<SetupYield, State, unknown>
+    }): InitializedAgentBuilder<
+      Tools,
+      State,
+      SkillReq | ReqOfGenerator<Generator<SetupYield, State, unknown>>
     >
 
     /** Initialize with progressive `skills(baseToolkit, ...skills)`. */

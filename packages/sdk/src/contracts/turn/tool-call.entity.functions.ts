@@ -143,7 +143,7 @@ export const aroundTools = <Tools extends Record<string, Tool.Any>>(
 
 /**
  * Internal SDK helper applying `around` to a `Toolkit.WithHandler<Tools>` after `OwnTools<Tools>` was already checked
- * at an outer boundary (`aroundTools`, `AgentEngine.run`, `bridgeAgent`).
+ * at an outer boundary (`aroundTools`, `interpretAgent`).
  */
 export const wrapKnownTools = <Tools extends Record<string, Tool.Any>>(
   around: ToolWrapper<Tools>,
@@ -198,7 +198,7 @@ export const callTool = <Tools extends Record<string, Tool.Any>>(
 ): Effect.Effect<StoredEvent, JournalStorageError | ListenerFailed | SessionRefused, ToolNeeds<Tools>> =>
   callCheckedTool(toolkit, call, session)
 
-/** Internal SDK entry for `callTool` when `OwnTools<Tools>` was already checked at an outer boundary (`AgentEngine.run`). */
+/** Internal SDK entry for `callTool` when `OwnTools<Tools>` was already checked at an outer boundary (`interpretAgent`). */
 export const callCheckedTool = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.WithHandler<Tools>,
   call: ModelToolCall,
@@ -236,7 +236,7 @@ export const runTool = <Tools extends Record<string, Tool.Any>>(
 ): Effect.Effect<ToolExecution, never, ToolNeeds<Tools>> =>
   runCheckedTool(toolkit, call, turn)
 
-/** Internal SDK entry for `runTool` when `OwnTools<Tools>` was already checked at an outer boundary (`bridgeAgent`). */
+/** Internal SDK entry for `runTool` when `OwnTools<Tools>` was already checked at an outer boundary (`interpretAgent`). */
 export const runCheckedTool = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.WithHandler<Tools>,
   call: ModelToolCall,

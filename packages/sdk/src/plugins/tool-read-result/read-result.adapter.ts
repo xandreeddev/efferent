@@ -1,9 +1,12 @@
 import { Effect, Schema } from "effect"
-import { Tool } from "effect/ai"
+import { Tool, Toolkit } from "effect/ai"
+import { defineTool } from "../../contracts/engine/freer.entity.functions.js"
 import { pageOf } from "../../contracts/memory/pointer.entity.functions.js"
 import { READ_RESULT, READ_RESULT_PAGE, ResultPage } from "../../contracts/memory/pointer.entity.js"
 import { CurrentTurn } from "../../contracts/turn/current-turn.port.js"
 import { SentWhole } from "../../contracts/turn/sent-whole.port.js"
+
+const READ_RESULT_DESCRIPTION = `Read more of a tool result that was cut short. Returns \`text\`, the characters from \`from\` up to \`to\`, and \`total\`, the result's length: while \`to\` is less than \`total\`, call again with \`from\` set to \`to\`. One call reads at most ${READ_RESULT_PAGE} characters. Use only the numbers a cut-short result names.`
 
 /** What the model sends to read on: the result a pointer named, where to start, and how much. */
 const ReadResultParameters = Schema.Struct({
@@ -15,13 +18,14 @@ const ReadResultParameters = Schema.Struct({
 
 /**
  * The tool that reads on from a pointer (ADR 0011): a part of a stored tool result's text, by the place the pointer
- * named. A host that sends pointers (`pointed`) offers it: `Toolkit.make(…, ReadResult)`, with `readResult` as its
- * handler. Its own answers are sent whole (`SentWhole`), and it reaches the journal through its turn (`CurrentTurn`).
+ * named. A host that sends pointers (`pointed`) offers it: `Toolkit.make(…, ReadResult)` or `readResultTools`, with
+ * `readResult` / `readResultHandlers`, or `readResultTool` in `agent(name).init({ tools })`. Its own answers are sent
+ * whole (`SentWhole`), and it reaches the journal through its turn (`CurrentTurn`).
  *
  * @public
  */
 export const ReadResult = Tool.make(READ_RESULT, {
-  description: `Read more of a tool result that was cut short. Returns \`text\`, the characters from \`from\` up to \`to\`, and \`total\`, the result's length: while \`to\` is less than \`total\`, call again with \`from\` set to \`to\`. One call reads at most ${READ_RESULT_PAGE} characters. Use only the numbers a cut-short result names.`,
+  description: READ_RESULT_DESCRIPTION,
   parameters: ReadResultParameters,
   success: ResultPage,
   failure: Schema.String,
@@ -39,4 +43,36 @@ export const ReadResult = Tool.make(READ_RESULT, {
 export const readResult = Effect.fn("read_result.read")(function* (params: typeof ReadResultParameters.Type) {
   const turn = yield* CurrentTurn
   return yield* Effect.fromResult(pageOf(yield* turn.journal, params.result, params.from, Math.min(params.length ?? READ_RESULT_PAGE, READ_RESULT_PAGE)))
+})
+
+/**
+ * Effect AI `Toolkit` containing `ReadResult` (`Toolkit.make(ReadResult)`), matching `fileTools`, `shellTools`, and
+ * `searchTools`.
+ *
+ * @public
+ */
+export const readResultTools = Toolkit.make(ReadResult)
+
+/**
+ * Handler `Layer` for `readResultTools`, matching `fileHandlers`, `shellHandlers`, and `searchHandlers`.
+ *
+ * @public
+ */
+export const readResultHandlers = readResultTools.toLayer({ readResult })
+
+/**
+ * Zero-layer Freer `readResult` tool (`DefinedFreerTool`, `Req = never`) for `agent(name).init({ tools })` when using
+ * pointer-clipping memories (`flatMemoryWith`, `summaryMemory({ pointers })`).
+ *
+ * @public
+ */
+export const readResultTool = defineTool(READ_RESULT, {
+  description: READ_RESULT_DESCRIPTION,
+  parameters: ReadResultParameters,
+  success: ResultPage,
+  failure: Schema.String,
+  sentWhole: true,
+  execute: function* (params, ctx) {
+    return yield* ctx.effect(readResult(params), "read_result.read")
+  },
 })

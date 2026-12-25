@@ -95,7 +95,7 @@ export interface PromptPartLoaderTool {
 }
 
 /**
- * Structural prompt-part bundle accepted by `kernelEngine({ promptParts })` and `bridgeAgent(agent, { promptParts })`:
+ * Structural prompt-part bundle accepted by `agent(name).init({ prompts: { parts } })`:
  * any `PromptPartSet` built by `promptParts(...)` satisfies this shape without coupling `contracts/engine` to
  * `plugins/engine`.
  *

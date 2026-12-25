@@ -24,6 +24,7 @@
     "api:update": "bun run build:packages && bun scripts/api-snapshot.ts",
     "publish:packages": "bun scripts/publish-packages.ts",
     "publish:landing": "bun scripts/publish-npm-landing.ts",
+    "publish:retired": "bun scripts/publish-retired-packages.ts",
     "release:publish": "bun scripts/release-publish.ts",
     "docs:generate": "bun scripts/sync-guides.ts",
     "eval:cli": "bun packages/evals-cli/src/main.ts",

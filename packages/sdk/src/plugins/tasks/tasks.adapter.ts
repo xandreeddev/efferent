@@ -2,12 +2,25 @@ import { Cause, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } fro
 import { Tool, Toolkit } from "effect/ai"
 import { Sessions } from "@xandreed/core"
 import type { OpenSession, SessionId } from "@xandreed/core"
+import { defineTool } from "../../contracts/engine/freer.entity.functions.js"
 import { CANCEL_TASK, DEFAULT_RUNNING, START_TASK, StartedTask, TASK_LIMIT, TaskRefused, TASKS_OWNER } from "../../contracts/task/task.entity.js"
 import type { TaskId, TaskReport, TasksOptions } from "../../contracts/task/task.entity.js"
 import { cancelledTask, nextTaskId, noTaskRunning, TASK_DIED, taskFrom, taskIdOf, tooMany } from "../../contracts/task/task.entity.functions.js"
 import { TaskReports, Tasks } from "../../contracts/task/task.port.js"
 import { CurrentTurn } from "../../contracts/turn/current-turn.port.js"
 import { ownTrace } from "../../contracts/turn/telemetry.entity.functions.js"
+
+const START_TASK_DESCRIPTION = `Start a task that a helper works on in the background, while the conversation goes on. Returns the task's id at once, such as t1. The helper's answer comes later, as a message of its own that starts with a host note naming the task: answer the user then. Use it for work that takes a while and need not be waited for. To stop a task, call ${CANCEL_TASK} with its id.`
+
+const StartTaskParameters = Schema.Struct({
+  task: Schema.String.annotate({ description: `What the helper is to do, said in full: it sees only this text, not the conversation. At most ${TASK_LIMIT} characters.` }),
+})
+
+const CANCEL_TASK_DESCRIPTION = "Stop a task that is still running. Returns that it was cancelled; a cancelled task sends no answer. A task that has ended has sent its answer already."
+
+const CancelTaskParameters = Schema.Struct({
+  task: Schema.String.annotate({ description: `The task's id, as ${START_TASK} returned it, such as t1.` }),
+})
 
 /**
  * The work of one task, the host's (ADR 0018): a turn in the task's own session, from the task's text to its answer.
@@ -107,10 +120,8 @@ export const tasks = <E, R>(run: TaskRun<E, R>, options: TasksOptions = {}): Lay
  * @public
  */
 export const StartTask = Tool.make(START_TASK, {
-  description: `Start a task that a helper works on in the background, while the conversation goes on. Returns the task's id at once, such as t1. The helper's answer comes later, as a message of its own that starts with a host note naming the task: answer the user then. Use it for work that takes a while and need not be waited for. To stop a task, call ${CANCEL_TASK} with its id.`,
-  parameters: Schema.Struct({
-    task: Schema.String.annotate({ description: `What the helper is to do, said in full: it sees only this text, not the conversation. At most ${TASK_LIMIT} characters.` }),
-  }),
+  description: START_TASK_DESCRIPTION,
+  parameters: StartTaskParameters,
   success: StartedTask,
   failure: Schema.String,
   failureMode: "return",
@@ -123,10 +134,8 @@ export const StartTask = Tool.make(START_TASK, {
  * @public
  */
 export const CancelTask = Tool.make(CANCEL_TASK, {
-  description: `Stop a task that is still running. Returns that it was cancelled; a cancelled task sends no answer. A task that has ended has sent its answer already.`,
-  parameters: Schema.Struct({
-    task: Schema.String.annotate({ description: `The task's id, as ${START_TASK} returned it, such as t1.` }),
-  }),
+  description: CANCEL_TASK_DESCRIPTION,
+  parameters: CancelTaskParameters,
   success: Schema.String,
   failure: Schema.String,
   failureMode: "return",
@@ -141,6 +150,20 @@ export const CancelTask = Tool.make(CANCEL_TASK, {
  */
 export const taskTools = Toolkit.make(StartTask, CancelTask)
 
+const execStartTask = ({ task }: typeof StartTaskParameters.Type) =>
+  Effect.gen(function* () {
+    const caller = yield* CurrentTurn
+    const text = yield* Effect.fromResult(taskFrom(task))
+    return yield* Effect.mapError((yield* Tasks).start(caller.id, text), (refused) => refused.message)
+  })
+
+const execCancelTask = ({ task }: typeof CancelTaskParameters.Type) =>
+  Effect.gen(function* () {
+    const caller = yield* CurrentTurn
+    const id = yield* Option.match(taskIdOf(task), { onNone: () => Effect.fail(noTaskRunning(task)), onSome: Effect.succeed })
+    return (yield* (yield* Tasks).cancel(caller.id, id)) ? cancelledTask(id) : yield* Effect.fail(noTaskRunning(task))
+  })
+
 /**
  * What the two task tools do: `startTask` starts a task for the session its call runs in (the caller, from
  * `CurrentTurn`), `cancelTask` stops one that session started. A text that is no task, as many tasks running as may, and an id no running
@@ -149,14 +172,46 @@ export const taskTools = Toolkit.make(StartTask, CancelTask)
  * @public
  */
 export const taskHandlers = taskTools.toLayer({
-  startTask: ({ task }) => Effect.gen(function* () {
-    const caller = yield* CurrentTurn
-    const text = yield* Effect.fromResult(taskFrom(task))
-    return yield* Effect.mapError((yield* Tasks).start(caller.id, text), (refused) => refused.message)
-  }),
-  cancelTask: ({ task }) => Effect.gen(function* () {
-    const caller = yield* CurrentTurn
-    const id = yield* Option.match(taskIdOf(task), { onNone: () => Effect.fail(noTaskRunning(task)), onSome: Effect.succeed })
-    return (yield* (yield* Tasks).cancel(caller.id, id)) ? cancelledTask(id) : yield* Effect.fail(noTaskRunning(task))
-  }),
+  startTask: execStartTask,
+  cancelTask: execCancelTask,
 })
+
+/**
+ * Zero-layer Freer `startTask` tool (`DefinedFreerTool`, requiring `Tasks` alone) for `agent(name).init({ tools })`
+ * and `defineFreerSkill`.
+ *
+ * @public
+ */
+export const startTaskTool = defineTool(START_TASK, {
+  description: START_TASK_DESCRIPTION,
+  parameters: StartTaskParameters,
+  success: StartedTask,
+  failure: Schema.String,
+  execute: function* (params, ctx) {
+    return yield* ctx.effect(execStartTask(params), "tasks.start_task")
+  },
+})
+
+/**
+ * Zero-layer Freer `cancelTask` tool (`DefinedFreerTool`, requiring `Tasks` alone) for `agent(name).init({ tools })`
+ * and `defineFreerSkill`.
+ *
+ * @public
+ */
+export const cancelTaskTool = defineTool(CANCEL_TASK, {
+  description: CANCEL_TASK_DESCRIPTION,
+  parameters: CancelTaskParameters,
+  success: Schema.String,
+  failure: Schema.String,
+  execute: function* (params, ctx) {
+    return yield* ctx.effect(execCancelTask(params), "tasks.cancel_task")
+  },
+})
+
+/**
+ * Both stock background task tools (`[startTaskTool, cancelTaskTool]`) ready for
+ * `agent(name).init({ tools: freerTaskTools })` with only `Tasks` required.
+ *
+ * @public
+ */
+export const freerTaskTools = [startTaskTool, cancelTaskTool] as const

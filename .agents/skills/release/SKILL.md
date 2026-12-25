@@ -66,8 +66,9 @@ the 6-package framework cohort. `bun run publish:landing` previews its
 isolated package locally; live uploads require the CI context. Resume only
 when the registry records the same source commit and packed integrity.
 The final registry audit checks all 7 names and reports provenance presence;
-the 18 packages of the old engine stay on npm at 0.22.0 and are never
-audited, deprecated, unpublished or published again (ADR 0036).
+the 18 retired packages of the old engine keep `0.22.0` untouched and carry a
+one-time `0.23.0` deprecation-notice stub published idempotently by the
+`retired` job of `release.yml` (`scripts/publish-retired-packages.ts`, ADR 0036).
 Use `bun run release:status --root <release-checkout> --wait 180` to repeat
 that read-only check. Add `--require-provenance` when verifying that every
 package was published with attestations through CI.

@@ -23,38 +23,46 @@ export type { ApprovalRefusal } from "./contracts/approval/approval.entity.js"
 export { APPROVAL_REFUSED, ApprovalRequest, DecidedData, decidedEvent, Decision, DETAIL_LIMIT } from "./contracts/approval/approval.entity.js"
 export { approve, approveIn, grantsOf } from "./contracts/approval/approval.entity.functions.js"
 export { autoApprove } from "./plugins/approval-auto/auto-approve.adapter.js"
-export { ReadResult, readResult } from "./plugins/tool-read-result/read-result.adapter.js"
+export { ReadResult, readResult, readResultHandlers, readResultTool, readResultTools } from "./plugins/tool-read-result/read-result.adapter.js"
 export type { Skill, SkillOptions } from "./contracts/skill/skill.entity.js"
 export { LOAD_SKILL, LoadedSkill, SkillId } from "./contracts/skill/skill.entity.js"
 export type { Offered, OwnSkills } from "./contracts/skill/skill.entity.functions.js"
 export { catalogue, defineSkill, loadedOf } from "./contracts/skill/skill.entity.functions.js"
-export type { SkillSet, SkillTools } from "./plugins/skills/skills.adapter.js"
-export { LoadSkill, skills } from "./plugins/skills/skills.adapter.js"
+export type {
+  FreerSkill,
+  FreerSkillOptions,
+  FreerSkillReq,
+  FreerSkillSet,
+  FreerSkillTools,
+  SkillSet,
+  SkillTools,
+} from "./plugins/skills/skills.adapter.js"
+export { defineFreerSkill, freerSkills, LoadSkill, skills } from "./plugins/skills/skills.adapter.js"
 export type { Fact, FactsOptions } from "./contracts/facts/facts.entity.js"
 export { FACT_LIMIT, FactId, FACTS_OWNER, FactText, FORGET_FACT, ForgottenData, forgottenEvent, LearnedData, learnedEvent, REMEMBER_FACT, RememberedFact } from "./contracts/facts/facts.entity.js"
 export { factsNote, factsOf, relevant } from "./contracts/facts/facts.entity.functions.js"
-export { factHandlers, factTools, ForgetFact, memorySession, rememberedFacts, RememberFact, withFacts } from "./plugins/facts/facts.adapter.js"
+export { factHandlers, factTools, ForgetFact, forgetFactTool, freerFactTools, memorySession, rememberedFacts, RememberFact, rememberFactTool, withFacts } from "./plugins/facts/facts.adapter.js"
 export { Files } from "./contracts/files/files.port.js"
 export { EDIT_FILE, Expected, FILE_PAGE, FileChanged, FileList, FileNotFound, FilePage, FilePath, FilesRefused, FilesUnavailable, FileWritten, LIST_FILES, LIST_LIMIT, PATH_LIMIT, READ_FILE, WRITE_FILE, WRITE_LIMIT, WrittenData, writtenEvent } from "./contracts/files/files.entity.js"
 export { workspacePath } from "./contracts/files/files.entity.functions.js"
 export { filesConformance } from "./contracts/files/files.conformance.js"
 export type { FilesSubject } from "./contracts/files/files.conformance.js"
 export { inMemoryFiles } from "./plugins/files-in-memory/in-memory-files.adapter.js"
-export { EditFile, fileHandlers, fileTools, ListFiles, ReadFile, WriteFile } from "./plugins/tool-files/file-tools.adapter.js"
+export { EditFile, editFileTool, fileHandlers, fileTools, freerFileTools, ListFiles, listFilesTool, ReadFile, readFileTool, WriteFile, writeFileTool } from "./plugins/tool-files/file-tools.adapter.js"
 export { Shell } from "./contracts/shell/shell.port.js"
 export { COMMAND_TIMEOUT_LIMIT, CommandRun, Ran, RUN_COMMAND, RunEnded, RunRequest, ShellRefused, ShellUnavailable } from "./contracts/shell/shell.entity.js"
 export { shellConformance } from "./contracts/shell/shell.conformance.js"
 export type { ShellSubject } from "./contracts/shell/shell.conformance.js"
 export { scriptedShell } from "./plugins/shell-scripted/scripted-shell.adapter.js"
 export type { ScriptedRun } from "./plugins/shell-scripted/scripted-shell.adapter.js"
-export { RunCommand, shellHandlers, shellTools } from "./plugins/tool-shell/shell-tool.adapter.js"
+export { freerShellTools, RunCommand, runCommandTool, shellHandlers, shellTools } from "./plugins/tool-shell/shell-tool.adapter.js"
 export { Search } from "./contracts/search/search.port.js"
 export { Found, LINE_BEFORE, LINE_SHOWN, PATTERN_LIMIT, PatternInvalid, PatternProblem, SEARCH_FILES, SEARCH_LIMIT, SearchMatch, SearchQuery, SearchUnavailable } from "./contracts/search/search.entity.js"
 export { searchConformance } from "./contracts/search/search.conformance.js"
 export type { SearchSubject } from "./contracts/search/search.conformance.js"
 export { filesSearch } from "./plugins/search-files/files-search.adapter.js"
 export type { FilesSearchOptions } from "./plugins/search-files/files-search.entity.js"
-export { SearchFiles, searchHandlers, searchTools } from "./plugins/tool-search/search-tool.adapter.js"
+export { freerSearchTools, SearchFiles, searchFilesTool, searchHandlers, searchTools } from "./plugins/tool-search/search-tool.adapter.js"
 export { Embedder } from "./contracts/embedder/embedder.port.js"
 export { EmbedAs, EmbedFailed, Vector } from "./contracts/embedder/embedder.entity.js"
 export { cosine, unitVector } from "./contracts/embedder/embedder.entity.functions.js"
@@ -96,6 +104,7 @@ export { inMemoryPassages } from "./plugins/passages-in-memory/in-memory-passage
 export { MediaStore } from "./contracts/media/media.port.js"
 export { MEDIA_LIMIT, MediaAttachedData, mediaAttachedEvent, MediaAttachment, MediaDamaged, MediaHash, MediaRefused, MediaRefusedBecause, MediaUnavailable, MISSING_MEDIA_NAME_SHOWN } from "./contracts/media/media.entity.js"
 export { attachMedia, checkedBytes, mediaByUserSeq, mediaHashOf, missingMediaNote } from "./contracts/media/media.entity.functions.js"
+export { resolveMediaMessages } from "./contracts/media/media.usecase.js"
 export { mediaStoreConformance } from "./contracts/media/media.conformance.js"
 export type { MediaStoreSubject } from "./contracts/media/media.conformance.js"
 export { inMemoryMedia } from "./plugins/media-in-memory/in-memory-media.adapter.js"
@@ -161,7 +170,7 @@ export { TaskReports, Tasks } from "./contracts/task/task.port.js"
 export { CANCEL_TASK, DEFAULT_RUNNING, REPORT_LIMIT, START_TASK, StartedTask, TASK_LIMIT, TaskId, TaskOutcome, TaskRefused, TaskReport, TASKS_OWNER } from "./contracts/task/task.entity.js"
 export type { TasksOptions } from "./contracts/task/task.entity.js"
 export { reportText, taskReport } from "./contracts/task/task.entity.functions.js"
-export { CancelTask, StartTask, taskHandlers, tasks, taskTools } from "./plugins/tasks/tasks.adapter.js"
+export { CancelTask, cancelTaskTool, freerTaskTools, StartTask, startTaskTool, taskHandlers, tasks, taskTools } from "./plugins/tasks/tasks.adapter.js"
 export type { TaskRun } from "./plugins/tasks/tasks.adapter.js"
 export { Inbox } from "./contracts/inbox/inbox.port.js"
 export type { InboxTurn, InboxTurnFailure, Queued } from "./contracts/inbox/inbox.port.js"
@@ -189,6 +198,7 @@ export {
   IsolationMode,
 } from "./contracts/engine/engine.entity.js"
 export type {
+  AgentFreerSkillSource,
   AgentServices,
   AgentSkillSource,
   BridgedTool,

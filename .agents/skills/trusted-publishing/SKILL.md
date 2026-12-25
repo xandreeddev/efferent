@@ -15,8 +15,9 @@ publish a different version to work around a permission failure.
 The 6 framework names in `scripts/release-version-plan.ts` share a version.
 The unscoped `efferent` name is the 7th publication, containing documentation.
 The 18 names of the old engine (`@xandreed/runtime`, `@xandreed/process-host`
-and the `@xandreed/plugin-*` packages) stay on npm at 0.22.0 as they are:
-never deprecated, unpublished or published again.
+and the `@xandreed/plugin-*` packages) keep `0.22.0` untouched and receive a
+one-time `0.23.0` deprecation-notice stub via the `retired` job in
+`release.yml` (`scripts/publish-retired-packages.ts`, ADR 0036).
 It is separate from the Changesets fixed group.
 
 Each npm package needs its own trusted publisher. Use GitHub owner

@@ -15,6 +15,8 @@ import type {
 } from "../../contracts/engine/step-backend.entity.js"
 import { StepBackend } from "../../contracts/engine/step-backend.port.js"
 import { attachMedia } from "../../contracts/media/media.entity.functions.js"
+import { MediaStore } from "../../contracts/media/media.port.js"
+import { resolveMediaMessages } from "../../contracts/media/media.usecase.js"
 import { paired, promptMessage } from "../../contracts/memory/memory.entity.functions.js"
 import { Memory } from "../../contracts/memory/memory.port.js"
 import { takeSteers } from "../../contracts/queue/queue.usecase.js"
@@ -57,6 +59,18 @@ export const contextMessagesFromRecords = (
   records: ReadonlyArray<StoredEvent>,
 ): ReadonlyArray<Prompt.MessageEncoded> =>
   paired(records.flatMap((event) => (event.message === undefined ? [] : [event.message]))).map(promptMessage)
+
+export const contextMessagesWithOptionalMedia = (
+  recordsEffect: Effect.Effect<ReadonlyArray<StoredEvent>, AgentEngineError>,
+  mediaOpt: Option.Option<Effect.Success<typeof MediaStore>>,
+): Effect.Effect<ReadonlyArray<Prompt.MessageEncoded>, AgentEngineError> =>
+  Effect.flatMap(recordsEffect, (events) => {
+    const base = contextMessagesFromRecords(events)
+    return Option.match(mediaOpt, {
+      onNone: () => Effect.succeed(base),
+      onSome: (store) => Effect.mapError(resolveMediaMessages(events, base, store), mapForeignMemoryError),
+    })
+  })
 
 /**
  * Request handed to a Promise-based foreign step runtime (`promiseForeignStepBackend`), including an `AbortSignal`
@@ -123,6 +137,7 @@ export const foreignStepBackend = (
     Effect.gen(function* () {
       const layerSessions = yield* Effect.serviceOption(Sessions)
       const layerMemory = yield* Effect.serviceOption(Memory)
+      const layerMedia = yield* Effect.serviceOption(MediaStore)
       const sessionsRef = yield* Ref.make<ReadonlyMap<string, ReadonlyArray<StoredEvent>>>(new Map())
       const counterRef = yield* Ref.make(0)
 
@@ -132,8 +147,10 @@ export const foreignStepBackend = (
         ): Effect.fn.Return<StepBackendTurn, AgentEngineError, Scope.Scope> {
           const callSessions = yield* Effect.serviceOption(Sessions)
           const callMemory = yield* Effect.serviceOption(Memory)
+          const callMedia = yield* Effect.serviceOption(MediaStore)
           const activeSessions = Option.orElse(callSessions, () => layerSessions)
           const activeMemory = Option.orElse(callMemory, () => layerMemory)
+          const activeMedia = Option.orElse(callMedia, () => layerMedia)
 
           if (Option.isSome(activeSessions)) {
             const allSessions = activeSessions.value
@@ -256,7 +273,7 @@ export const foreignStepBackend = (
               records: readRecords,
               append: appendRecord,
               contextMessages: Option.match(activeMemory, {
-                onNone: () => Effect.map(readRecords, contextMessagesFromRecords),
+                onNone: () => contextMessagesWithOptionalMedia(readRecords, activeMedia),
                 onSome: (mem) => Effect.mapError(mem.context(open), mapForeignMemoryError),
               }),
               inferStep,
@@ -374,7 +391,7 @@ export const foreignStepBackend = (
             providerChargesSpend: false,
             records: buf.records,
             append: (draft: StoredDraft) => syncRecords(buf.append(draft)),
-            contextMessages: Effect.map(buf.records, contextMessagesFromRecords),
+            contextMessages: contextMessagesWithOptionalMedia(buf.records, activeMedia),
             inferStep,
             executeToolsStep,
             drainSteersStep: () => Effect.succeed([]),
