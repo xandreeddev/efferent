@@ -21,7 +21,7 @@ Bun (journals on disk or in Postgres, model providers and embedders, a disk
 workspace and a shell, a media folder, SSE peers, OTLP export) are on
 `@xandreed/sdk/node`.
 
-This guide follows version `0.29.0`.
+This guide follows version `0.30.0`.
 
 ## A first program
 

@@ -8,6 +8,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+## 0.30.0 — 2026-12-25
+
 ### Added
 
 - `@xandreed/sdk`: zero-layer Freer stock tool definitions (`readFileTool`,
@@ -31,6 +33,10 @@ section into the new version. Releases before 0.11.0 are not recorded here.
   scratch* concept guide (`/docs/concepts/functional-design/`) and replace
   unexplained functional and runtime jargon across the 21 `/learn` lessons with
   plain-English first-use explanations.
+
+### Changes
+
+- Add zero-layer Freer stock tool definitions (`freerFileTools`, `freerShellTools`, `freerSearchTools`, `freerFactTools`, `freerTaskTools`, `readResultTool`, `readResultTools`, `readResultHandlers`), zero-layer progressive skills (`defineFreerSkill` and `freerSkills`), automatic compacted-skill `reloadNote` parity in `interpretAgent`, and `MediaStore` attachment resolution (`resolveMediaMessages`) across `foreignStepBackend` and `simulatorStepBackend`.
 
 ## 0.29.0 — 2026-12-24
 
