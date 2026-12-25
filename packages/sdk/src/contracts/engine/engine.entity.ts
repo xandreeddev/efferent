@@ -2,8 +2,10 @@ import { Schema } from "effect"
 import type { Effect, Option } from "effect"
 import type { Tool, Toolkit } from "effect/ai"
 import type { StoredEvent, Usage } from "@xandreed/core"
+import type { SkillId } from "../skill/skill.entity.js"
 import type { ToolCallStart, ToolParamsPiece } from "../turn/model-answer.entity.js"
 import type { ModelToolCall, OwnTools, ToolExecution, ToolNeeds } from "../turn/tool-call.entity.functions.js"
+import type { BoundErasedTool, FreerReqCarrier } from "./freer.entity.js"
 
 /**
  * Default maximum number of model steps a loop topology takes per turn when `maxSteps` is omitted.
@@ -66,8 +68,30 @@ export class AgentEngineError extends Schema.TaggedError<AgentEngineError>()("Ag
  */
 export interface AgentSkillSource<Tools extends Record<string, Tool.Any>> {
   readonly toolkit?: Toolkit.Toolkit<Tools>
+  readonly skillIds?: ReadonlyArray<SkillId>
   readonly catalogue: string
   readonly offered: (journal: ReadonlyArray<StoredEvent>) => Toolkit.Toolkit<Tools>
+}
+
+/**
+ * Structural zero-layer Freer skill-set source accepted by `agent(name).init({ skills })`: built by
+ * `freerSkills(baseTools, ...skills)`, carrying `DefinedFreerTool` implementations internally while lifting only
+ * underlying port requirements `Req` into `AgentSpec`.
+ *
+ * @public
+ */
+export interface AgentFreerSkillSource<
+  Tools extends Record<string, Tool.Any>,
+  out Req = never,
+> extends FreerReqCarrier<Req> {
+  readonly _tag: "FreerSkillSet"
+  readonly catalogue: string
+  readonly skillIds: ReadonlyArray<SkillId>
+  readonly baseToolNames: ReadonlyArray<string>
+  readonly toolkit: Toolkit.Toolkit<Tools>
+  readonly resolveOffered: (
+    journal: ReadonlyArray<StoredEvent>,
+  ) => Effect.Effect<Toolkit.WithHandler<Record<string, BoundErasedTool>>, never, Req>
 }
 
 /**

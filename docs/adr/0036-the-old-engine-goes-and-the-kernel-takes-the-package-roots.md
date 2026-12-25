@@ -12,7 +12,10 @@
 - **Amended:** 19 November 2026, by its second step: each kernel folder is its package's `src`, the entries are
   `@xandreed/core`, `@xandreed/sdk` and `@xandreed/sdk/node`, `./kernel` and `./kernel/node` are gone, and the service
   keys are `@xandreed/<package>/<Name>`, frozen from 0.23.0 ("The second step" below); 26 November 2026, by ADR 0038:
-  journals can be kept in Postgres again (`postgresJournal`), and CI runs a Postgres service again for its tests
+  journals can be kept in Postgres again (`postgresJournal`), and CI runs a Postgres service again for its tests;
+  25 December 2026 (0.30.0): the 18 retired npm names receive a one-time `0.23.0` deprecation-notice stub via
+  `release.yml` (`scripts/publish-retired-packages.ts`) pointing new installs to `@xandreed/core` and `@xandreed/sdk`
+  while leaving `0.22.0` untouched for legacy `^0.22.0` pins
 - **Skill:** `kernel-architecture` and `release` load this record before a change to the release line or the
   package roots
 

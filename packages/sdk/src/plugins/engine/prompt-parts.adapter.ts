@@ -35,7 +35,7 @@ const promptLoaderToolkit = Toolkit.make(LoadPromptPart)
 
 /**
  * Modular progressive prompt bundle (`promptParts(...)`, `ADR 0053`): pass directly to
- * `kernelEngine({ system, promptParts })` or `bridgeAgent(agent, { system, promptParts })`, or compose `catalogue`,
+ * `agent(name).init({ prompts: { system, parts } })`, or compose `catalogue`,
  * `toolkit`, `handlers`, and `withMemory` directly in a custom `modelAnswer` / `callTool` loop.
  *
  * @public

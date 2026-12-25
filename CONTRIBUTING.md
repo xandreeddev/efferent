@@ -318,9 +318,11 @@ without republishing the framework packages or moving the release tag.
 The final CI audit checks all 7 names for the release version, source commit
 and archive integrity metadata, and reports whether provenance is present.
 The 18 packages of the old engine (`@xandreed/runtime`,
-`@xandreed/process-host` and the `@xandreed/plugin-*` packages) stay on npm
-at their last version as they are: the audit does not expect them at a new version, and
-they are never deprecated, unpublished or published again (ADR 0036).
+`@xandreed/process-host` and the `@xandreed/plugin-*` packages) keep `0.22.0`
+untouched for legacy `^0.22.0` pins and carry a one-time `0.23.0` deprecation
+notice (`scripts/publish-retired-packages.ts`, run idempotently by the `retired`
+job of `release.yml`, ADR 0036); `release:status` audits only the 7 active
+names at each framework release version.
 To repeat it from a checkout of the release source:
 
 ```sh

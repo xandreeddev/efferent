@@ -11,33 +11,34 @@ and writes its own loop over `modelAnswer` and `callTool`
 The six packages that are still published are `@xandreed/core`, `@xandreed/sdk`
 and the four eval packages.
 
-The eighteen packages below were last published at **0.22.0**. They stay on npm
-as they are: they are not deprecated, not unpublished and not published again,
-so nothing on npm says they ended. A host that depends on them keeps working at
-0.22.0, with every package pinned to that one version; nothing of 0.23.0 can be
-mixed with them, since `@xandreed/core` and `@xandreed/sdk` no longer export the
-old engine.
+The eighteen packages below shipped their final functional engine release at
+**0.22.0**, followed by a one-time **0.23.0** deprecation-notice stub pointing
+new installs and `npm` search results to `@xandreed/core` and `@xandreed/sdk`.
+Existing hosts pinned to `0.22.0` (including `^0.22.0` and `~0.22.0`, which stay
+below `0.23.0` under SemVer `0.y.z`) continue to resolve `0.22.0` unchanged;
+nothing of `0.23.0` or later can be mixed with them, since `@xandreed/core` and
+`@xandreed/sdk` no longer export the old engine.
 
-| Package | Last version | What a host writes instead |
-| --- | --- | --- |
-| `@xandreed/runtime` | 0.22.0 | Nothing: each part is an Effect layer, composed with `Layer.provideMerge` or provided to the program; a stack missing a part does not compile |
-| `@xandreed/process-host` | 0.22.0 | None yet |
-| `@xandreed/plugin-agent-loop` | 0.22.0 | The host's own loop over `modelAnswer` and `callTool`; `aroundTools` for wrapping tool calls; `planned` for retries and fallbacks |
-| `@xandreed/plugin-memory-window` | 0.22.0 | `summaryMemory` over the host's `Summarizer`, for a conversation kept to a budget; `flatMemory` for the whole of it |
-| `@xandreed/plugin-memory-summary` | 0.22.0 | `summaryMemory` over the host's `Summarizer` |
-| `@xandreed/plugin-memory-digest` | 0.22.0 | None yet; a long tool result is sent as its start and a pointer (`pointed`, the `ReadResult` tool) |
-| `@xandreed/plugin-memory` | 0.22.0 | `curate` and `withKnowledge` (memory kept by a curator); `withFacts` with `factTools` (facts the model keeps itself); for its embedding model, an `Embedder`: `openAiCompatibleEmbedder` on `@xandreed/sdk/node` |
-| `@xandreed/plugin-rag` | 0.22.0 | `withKnowledgeByMeaning` / `withOwnedKnowledgeByMeaning` and standalone `recallKnowledgeByMeaning` / `recallOwnedKnowledgeByMeaning` over an `Embedder` and a `VectorStore` / `VectorSpaces` recall memories by meaning; document passage indexing and hybrid retrieval: `PassageStore` (`passagesOf`, `indexPassages`, `findPassages`, `inMemoryPassages`, and `postgresPassages` on `@xandreed/sdk/node`) |
-| `@xandreed/plugin-knowledge-postgres` | 0.22.0 | `postgresVectors` (`VectorSpaces` over pgvector) and `postgresPassages` (`PassageStore` over pgvector), multi-writer `postgresJournal`, `erasablePostgresJournal`, `postgresJournalErasure` and `postgresSessionIndex` on `@xandreed/sdk/node`, as well as on a disk (`directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`) |
-| `@xandreed/plugin-tool-discovery` | 0.22.0 | Skills: `defineSkill`, `skills(base, ...skills)` and the `loadSkill` tool |
-| `@xandreed/plugin-models` | 0.22.0 | `openAiCompatibleModel` and `anthropicModel` on `@xandreed/sdk/node`, which charge the spend ledger; the router, the credential and settings stores and the subscription sign-ins: none yet |
-| `@xandreed/plugin-session-files` | 0.22.0 | `directoryJournal` and `erasableDirectoryJournal`; `directoryMedia` for its media folder |
-| `@xandreed/plugin-session-sqlite` | 0.22.0 | `sqliteJournal` and `erasableSqliteJournal`, on Node and on Bun |
-| `@xandreed/plugin-sessions` | 0.22.0 | `sessions({ claim: { holdFor }, admit })` over a journal, `Sessions.cancel`, `Sessions.note` and `session.transact`, `recoverTurns`, `SessionIndex` (`owned`, `children`), the stored input queue (`enqueue`, `takeSteers`, `takeNext`), and the inbox (`inbox`, `inboxOf`) |
-| `@xandreed/plugin-tasks` | 0.22.0 | `tasks(run)` with the `startTask` and `cancelTask` tools |
-| `@xandreed/plugin-render` | 0.22.0 | View records (`showView`, `viewsOf`) and live progress (`progressEvent`); the feed over SSE: `Feed` with `feed`, `serveSse` and `sseNodePeer` on `@xandreed/sdk/node`; a WebSocket transport and a snapshot fold for a cold client: none |
-| `@xandreed/plugin-workspace` | 0.22.0 | `diskFiles`, `processShell` and `filesSearch`, with their tools; image resizing and a skills directory: none yet |
-| `@xandreed/plugin-telemetry` | 0.22.0 | The kernel's own spans and metrics, exported with `otlpTelemetry` or `otlpTelemetryFromEnv` |
+| Package | Last engine version | Deprecation notice | What a host writes instead |
+| --- | --- | --- | --- |
+| `@xandreed/runtime` | 0.22.0 | 0.23.0 | Nothing: each part is an Effect layer, composed with `Layer.provideMerge` or provided to the program; or define an `AgentSpec` with `agent(...).init(...).loop(...)` and `interpretAgent` |
+| `@xandreed/process-host` | 0.22.0 | 0.23.0 | None yet |
+| `@xandreed/plugin-agent-loop` | 0.22.0 | 0.23.0 | `agent(...).init(...).loop(...)` with `interpretAgent` and `StepBackend` (or a custom loop over `modelAnswer` and `callTool`); `.aroundTool` / `aroundTools` for wrapping tool calls; `planned` / `plannedStepBackend` for retries and fallbacks |
+| `@xandreed/plugin-memory-window` | 0.22.0 | 0.23.0 | `summaryMemory` over the host's `Summarizer`, for a conversation kept to a budget; `flatMemory` for the whole of it |
+| `@xandreed/plugin-memory-summary` | 0.22.0 | 0.23.0 | `summaryMemory` over the host's `Summarizer` |
+| `@xandreed/plugin-memory-digest` | 0.22.0 | 0.23.0 | None yet; a long tool result is sent as its start and a pointer (`pointed`, `readResultTool` / `ReadResult`) |
+| `@xandreed/plugin-memory` | 0.22.0 | 0.23.0 | `curate` and `withKnowledge` (memory kept by a curator); `withFacts` with `freerFactTools` / `factTools` (facts the model keeps itself); for its embedding model, an `Embedder`: `openAiCompatibleEmbedder` on `@xandreed/sdk/node` |
+| `@xandreed/plugin-rag` | 0.22.0 | 0.23.0 | `withKnowledgeByMeaning` / `withOwnedKnowledgeByMeaning` and standalone `recallKnowledgeByMeaning` / `recallOwnedKnowledgeByMeaning` over an `Embedder` and a `VectorStore` / `VectorSpaces` recall memories by meaning; document passage indexing and hybrid retrieval: `PassageStore` (`passagesOf`, `indexPassages`, `findPassages`, `inMemoryPassages`, and `postgresPassages` on `@xandreed/sdk/node`) |
+| `@xandreed/plugin-knowledge-postgres` | 0.22.0 | 0.23.0 | `postgresVectors` (`VectorSpaces` over pgvector) and `postgresPassages` (`PassageStore` over pgvector), multi-writer `postgresJournal`, `erasablePostgresJournal`, `postgresJournalErasure` and `postgresSessionIndex` on `@xandreed/sdk/node`, as well as on a disk (`directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`) |
+| `@xandreed/plugin-tool-discovery` | 0.22.0 | 0.23.0 | Progressive skills: `defineFreerSkill` and `freerSkills(baseTools, ...skills)` (or `defineSkill`, `skills(base, ...skills)` and `LoadSkill`) |
+| `@xandreed/plugin-models` | 0.22.0 | 0.23.0 | `openAiCompatibleModel` and `anthropicModel` on `@xandreed/sdk/node`, which charge the spend ledger; the router, the credential and settings stores and the subscription sign-ins: none yet |
+| `@xandreed/plugin-session-files` | 0.22.0 | 0.23.0 | `directoryJournal` and `erasableDirectoryJournal`; `directoryMedia` for its media folder |
+| `@xandreed/plugin-session-sqlite` | 0.22.0 | 0.23.0 | `sqliteJournal` and `erasableSqliteJournal`, on Node and on Bun |
+| `@xandreed/plugin-sessions` | 0.22.0 | 0.23.0 | `sessions({ claim: { holdFor }, admit })` over a journal, `Sessions.cancel`, `Sessions.note` and `session.transact`, `recoverTurns`, `SessionIndex` (`owned`, `children`), the stored input queue (`enqueue`, `takeSteers`, `takeNext`), and the inbox (`inbox`, `inboxOf`) |
+| `@xandreed/plugin-tasks` | 0.22.0 | 0.23.0 | `tasks(run)` with `freerTaskTools` (`startTaskTool`, `cancelTaskTool`) or `taskTools` |
+| `@xandreed/plugin-render` | 0.22.0 | 0.23.0 | View records (`showView`, `viewsOf`) and live progress (`progressEvent`); the feed over SSE: `Feed` with `feed`, `serveSse` and `sseNodePeer` on `@xandreed/sdk/node`; a WebSocket transport and a snapshot fold for a cold client: none |
+| `@xandreed/plugin-workspace` | 0.22.0 | 0.23.0 | `diskFiles`, `processShell` and `filesSearch`, with `freerFileTools`, `freerShellTools` and `freerSearchTools` (or `fileTools`, `shellTools` and `searchTools`); image resizing and a skills directory: none yet |
+| `@xandreed/plugin-telemetry` | 0.22.0 | 0.23.0 | The kernel's own spans and metrics, exported with `otlpTelemetry` or `otlpTelemetryFromEnv` |
 
 `@xandreed/core` and `@xandreed/sdk` are still published, but what they held
 of the engine is gone: core's old root, `./conformance` and `./internal` (the

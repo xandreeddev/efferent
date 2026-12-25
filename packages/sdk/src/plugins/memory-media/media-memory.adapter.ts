@@ -1,10 +1,10 @@
-import { Effect, Layer, Option } from "effect"
-import type { Prompt } from "effect/ai"
-import { messageOf, userMessage, userMessageEvent } from "@xandreed/core"
-import type { JournalStorageError, ListenerFailed, OpenSession, Seq, SessionRefused, StoredEvent, UserMessageData } from "@xandreed/core"
-import { attachMedia, mediaByUserSeq, missingMediaNote } from "../../contracts/media/media.entity.functions.js"
-import type { MediaAttachment, MediaHash } from "../../contracts/media/media.entity.js"
+import { Effect, Layer } from "effect"
+import { userMessage } from "@xandreed/core"
+import type { JournalStorageError, ListenerFailed, OpenSession, SessionRefused, StoredEvent, UserMessageData } from "@xandreed/core"
+import { attachMedia } from "../../contracts/media/media.entity.functions.js"
+import type { MediaAttachment } from "../../contracts/media/media.entity.js"
 import { MediaStore } from "../../contracts/media/media.port.js"
+import { resolveMediaMessages } from "../../contracts/media/media.usecase.js"
 import { Memory } from "../../contracts/memory/memory.port.js"
 
 /**
@@ -26,33 +26,6 @@ export const appendUserMedia = Effect.fn("media.append_user")(function* (
   }
   return storedMessage
 })
-
-/**
- * Match the trailing un-compacted `conversation.user.message` records of `events` onto the corresponding user messages
- * in `context` (walking backwards so compacted earlier turns in `summaryMemory` are skipped cleanly).
- */
-const matchedUserMessages = (
-  events: ReadonlyArray<StoredEvent>,
-  context: ReadonlyArray<Prompt.MessageEncoded>,
-): ReadonlyMap<number, Seq> => {
-  const userRecords = events.flatMap((event) => {
-    if (event.name !== userMessageEvent.name) return []
-    const msg = messageOf(event)
-    return Option.isSome(msg) && msg.value._tag === "User" ? [{ seq: event.seq, text: msg.value.text }] : []
-  })
-  const matches = new Map<number, Seq>()
-  let recordIdx = userRecords.length - 1
-  for (let ctxIdx = context.length - 1; ctxIdx >= 0 && recordIdx >= 0; ctxIdx -= 1) {
-    const item = context[ctxIdx]
-    const record = userRecords[recordIdx]
-    if (item === undefined || record === undefined || item.role !== "user") continue
-    if (typeof item.content === "string" && item.content === record.text) {
-      matches.set(ctxIdx, record.seq)
-      recordIdx -= 1
-    }
-  }
-  return matches
-}
 
 /**
  * Higher-order `Memory` wrapper (ADR 0034, completed) that resolves `plugin.media.attached` records on un-compacted
@@ -78,44 +51,7 @@ export const withMedia = <E, R>(
       context: Effect.fn("media_memory.context")(function* (session: OpenSession) {
         const below = yield* memory.context(session)
         const events = yield* session.journal
-        const bySeq = mediaByUserSeq(events)
-        if (bySeq.size === 0) return below
-        const indexToSeq = matchedUserMessages(events, below)
-        const needed = new Set<MediaHash>()
-        for (const [idx, seq] of indexToSeq) {
-          const item = below[idx]
-          const attached = bySeq.get(seq)
-          if (item !== undefined && attached !== undefined) {
-            for (const one of attached) needed.add(one.hash)
-          }
-        }
-        if (needed.size === 0) return below
-        const resolved = new Map<MediaHash, Option.Option<Uint8Array>>()
-        yield* Effect.forEach([...needed], (hash) =>
-          Effect.map(store.get(hash), (bytes) => {
-            resolved.set(hash, bytes)
-          }), { concurrency: 1, discard: true })
-        return below.map((item, idx): Prompt.MessageEncoded => {
-          const seq = indexToSeq.get(idx)
-          const attached = seq === undefined ? undefined : bySeq.get(seq)
-          if (item.role !== "user" || typeof item.content !== "string" || attached === undefined || attached.length === 0) {
-            return item
-          }
-          const parts: Array<Prompt.UserMessagePartEncoded> = [
-            ...(item.content.length > 0 ? [{ type: "text" as const, text: item.content }] : []),
-            ...attached.map((attachment): Prompt.UserMessagePartEncoded =>
-              Option.match(resolved.get(attachment.hash) ?? Option.none(), {
-                onSome: (data) => ({
-                  type: "file" as const,
-                  mediaType: attachment.mediaType,
-                  data,
-                  ...(attachment.fileName === undefined ? {} : { fileName: attachment.fileName }),
-                }),
-                onNone: () => ({ type: "text" as const, text: missingMediaNote(attachment) }),
-              })),
-          ]
-          return { role: "user", content: parts }
-        })
+        return yield* resolveMediaMessages(events, below, store)
       }),
     })
   })).pipe(Layer.provide(inner))

@@ -14,7 +14,7 @@ import { QueueId } from "../queue/queue.entity.js"
 import { steerable } from "../queue/queue.entity.functions.js"
 import { progressEvent } from "../render/render.entity.js"
 import { showView, viewsOf } from "../render/render.entity.functions.js"
-import { loadedOf } from "../skill/skill.entity.functions.js"
+import { instructionsIn, loadedOf, reloadNote } from "../skill/skill.entity.functions.js"
 import { SentWhole } from "../turn/sent-whole.port.js"
 import { spendRefusalOf } from "../turn/spend-refusal.entity.functions.js"
 import { refusedArguments, runCheckedTool } from "../turn/tool-call.entity.functions.js"
@@ -552,6 +552,24 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
           })
 
           const tailNotes: Array<string> = []
+
+          if (spec.usesSkills) {
+            const heldSkills = instructionsIn(messages)
+            const loadedSkills = loadedOf(records)
+            const knownLoaded = spec.skillIds.length > 0
+              ? loadedSkills.filter((id) => spec.skillIds.includes(id))
+              : loadedSkills
+            const gone = knownLoaded.filter((id) => !heldSkills.includes(id))
+            if (gone.length > 0) {
+              const note = reloadNote(gone)
+              const alreadyInMessages = messages.some(
+                (msg) => msg.role === "user" && typeof msg.content === "string" && msg.content === note,
+              )
+              if (!alreadyInMessages) {
+                tailNotes.push(note)
+              }
+            }
+          }
 
           if (Option.isSome(spec.promptParts)) {
             const autoOrReload = promptPartsTailNote(spec.promptParts.value.parts, records, messages)

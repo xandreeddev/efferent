@@ -2,6 +2,7 @@ import { Effect, Layer, Option, Result, Schema, Semaphore } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { readJournal, Sessions } from "@xandreed/core"
 import type { InvalidSession, JournalStorageError, SessionId, UnknownRecord } from "@xandreed/core"
+import { defineTool } from "../../contracts/engine/freer.entity.functions.js"
 import { checkedLimit, factFrom, FACTS_VOCABULARY, factsNote, factsOf, factToForget, forgotten, learned, MEMORY_BUSY, nextFactId, relevant } from "../../contracts/facts/facts.entity.functions.js"
 import { FACT_LIMIT, FACTS_OWNER, FORGET_FACT, REMEMBER_FACT, RememberedFact } from "../../contracts/facts/facts.entity.js"
 import type { Fact, FactsOptions } from "../../contracts/facts/facts.entity.js"
@@ -19,6 +20,18 @@ const laneFor = (sessions: object): Semaphore.Semaphore => {
   return made
 }
 const decodeFacts = readJournal(FACTS_VOCABULARY)
+
+const REMEMBER_FACT_DESCRIPTION = "Remember a fact for later conversations: something the user told you that will still matter another day. Returns the fact's id. Do not use it for what matters only in this conversation."
+
+const RememberFactParameters = Schema.Struct({
+  fact: Schema.String.annotate({ description: `The fact, as one sentence of at most ${FACT_LIMIT} characters that can be read on its own.` }),
+})
+
+const FORGET_FACT_DESCRIPTION = "Forget a remembered fact, when the user asks you to or says it is no longer true. Returns what was forgotten."
+
+const ForgetFactParameters = Schema.Struct({
+  id: Schema.String.annotate({ description: "The fact's id, as the list of remembered facts gives it, such as f1." }),
+})
 
 /**
  * The memory session (ADR 0014): the journal that holds an agent's facts. It is the first session, by creation,
@@ -55,8 +68,8 @@ export const rememberedFacts: Effect.Effect<ReadonlyArray<Fact>, JournalStorageE
  * @public
  */
 export const RememberFact = Tool.make(REMEMBER_FACT, {
-  description: `Remember a fact for later conversations: something the user told you that will still matter another day. Returns the fact's id. Do not use it for what matters only in this conversation.`,
-  parameters: Schema.Struct({ fact: Schema.String.annotate({ description: `The fact, as one sentence of at most ${FACT_LIMIT} characters that can be read on its own.` }) }),
+  description: REMEMBER_FACT_DESCRIPTION,
+  parameters: RememberFactParameters,
   success: RememberedFact,
   failure: Schema.String,
   failureMode: "return",
@@ -69,8 +82,8 @@ export const RememberFact = Tool.make(REMEMBER_FACT, {
  * @public
  */
 export const ForgetFact = Tool.make(FORGET_FACT, {
-  description: "Forget a remembered fact, when the user asks you to or says it is no longer true. Returns what was forgotten.",
-  parameters: Schema.Struct({ id: Schema.String.annotate({ description: "The fact's id, as the list of remembered facts gives it, such as f1." }) }),
+  description: FORGET_FACT_DESCRIPTION,
+  parameters: ForgetFactParameters,
   success: Schema.String,
   failure: Schema.String,
   failureMode: "return",
@@ -94,6 +107,33 @@ export const factTools = Toolkit.make(RememberFact, ForgetFact)
 const said = (error: string | { readonly _tag: string; readonly reason?: string }): Effect.Effect<never, string> =>
   typeof error === "string" ? Effect.fail(error) : error._tag === "SessionRefused" && (error.reason === "SessionBusy" || error.reason === "Contended") ? Effect.fail(MEMORY_BUSY) : Effect.die(error)
 
+const execRememberFact = Effect.fn("facts.remember")(function* ({ fact }: typeof RememberFactParameters.Type) {
+  const sessions = yield* Sessions
+  const caller = yield* CurrentTurn
+  const text = yield* Effect.fromResult(factFrom(fact))
+  // The id is decided on the journal at the place the fact is stored (ADR 0040): another writer's fact between the
+  // read and the write has it decided again, so no two facts share an id.
+  return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) =>
+    Effect.map(Effect.fromResult(decodeFacts(events)), (known) => {
+      const next = nextFactId(known)
+      return { draft: Option.some(learned({ id: next, text, from: { session: caller.id, turn: caller.turn } })), result: { id: next } }
+    })), (done) => done.result))
+}, Effect.catch(said))
+
+const execForgetFact = Effect.fn("facts.forget")(function* ({ id }: typeof ForgetFactParameters.Type) {
+  const sessions = yield* Sessions
+  // Read first, so an id no fact has opens no turn; then decided again where the record is stored (ADR 0040), so a
+  // fact another writer forgot meanwhile is not forgotten twice.
+  yield* Effect.fromResult(factToForget(yield* rememberedFacts, id))
+  return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) => Effect.flatMap(
+    Effect.fromResult(decodeFacts(events)),
+    (known) => Effect.map(
+      Effect.fromResult(factToForget(factsOf(known), id)),
+      (fact) => ({ draft: Option.some(forgotten(fact.id)), result: `Forgot ${fact.id}: ${fact.text}` }),
+    ),
+  )), (done) => done.result))
+}, Effect.catch(said))
+
 /**
  * What the two tools do: each call is one turn on the memory session, which stores the record with the
  * conversation and turn it came from. A text that is no fact, an id no standing fact has and a memory session
@@ -102,32 +142,49 @@ const said = (error: string | { readonly _tag: string; readonly reason?: string 
  * @public
  */
 export const factHandlers = factTools.toLayer({
-  rememberFact: Effect.fn("facts.remember")(function* ({ fact }) {
-    const sessions = yield* Sessions
-    const caller = yield* CurrentTurn
-    const text = yield* Effect.fromResult(factFrom(fact))
-    // The id is decided on the journal at the place the fact is stored (ADR 0040): another writer's fact between the
-    // read and the write has it decided again, so no two facts share an id.
-    return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) =>
-      Effect.map(Effect.fromResult(decodeFacts(events)), (known) => {
-        const next = nextFactId(known)
-        return { draft: Option.some(learned({ id: next, text, from: { session: caller.id, turn: caller.turn } })), result: { id: next } }
-      })), (done) => done.result))
-  }, Effect.catch(said)),
-  forgetFact: Effect.fn("facts.forget")(function* ({ id }) {
-    const sessions = yield* Sessions
-    // Read first, so an id no fact has opens no turn; then decided again where the record is stored (ADR 0040), so a
-    // fact another writer forgot meanwhile is not forgotten twice.
-    yield* Effect.fromResult(factToForget(yield* rememberedFacts, id))
-    return yield* sessions.turn(yield* memorySession, (session) => Effect.map(session.transact((events) => Effect.flatMap(
-      Effect.fromResult(decodeFacts(events)),
-      (known) => Effect.map(
-        Effect.fromResult(factToForget(factsOf(known), id)),
-        (fact) => ({ draft: Option.some(forgotten(fact.id)), result: `Forgot ${fact.id}: ${fact.text}` }),
-      ),
-    )), (done) => done.result))
-  }, Effect.catch(said)),
+  rememberFact: execRememberFact,
+  forgetFact: execForgetFact,
 })
+
+/**
+ * Zero-layer Freer `rememberFact` tool (`DefinedFreerTool`, requiring `Sessions` alone) for `agent(name).init({ tools })`
+ * and `defineFreerSkill`.
+ *
+ * @public
+ */
+export const rememberFactTool = defineTool(REMEMBER_FACT, {
+  description: REMEMBER_FACT_DESCRIPTION,
+  parameters: RememberFactParameters,
+  success: RememberedFact,
+  failure: Schema.String,
+  execute: function* (params, ctx) {
+    return yield* ctx.effect(execRememberFact(params), "facts.remember")
+  },
+})
+
+/**
+ * Zero-layer Freer `forgetFact` tool (`DefinedFreerTool`, requiring `Sessions` alone) for `agent(name).init({ tools })`
+ * and `defineFreerSkill`.
+ *
+ * @public
+ */
+export const forgetFactTool = defineTool(FORGET_FACT, {
+  description: FORGET_FACT_DESCRIPTION,
+  parameters: ForgetFactParameters,
+  success: Schema.String,
+  failure: Schema.String,
+  execute: function* (params, ctx) {
+    return yield* ctx.effect(execForgetFact(params), "facts.forget")
+  },
+})
+
+/**
+ * Both stock cross-conversation fact tools (`[rememberFactTool, forgetFactTool]`) ready for
+ * `agent(name).init({ tools: freerFactTools })` with only `Sessions` required.
+ *
+ * @public
+ */
+export const freerFactTools = [rememberFactTool, forgetFactTool] as const
 
 /**
  * A wrapper of `Memory` (ADR 0005, ADR 0014): for each request it reads the facts that stand in the memory

@@ -15,7 +15,7 @@ and 0003). In `foundry.config.ts`, `SDK_BROWSER` lists one
 `sdk-kernel-plugin-<name>` per plugin folder. Declare each direct dependency
 by its contract name or `core`. The shared conformance and checkpoint helpers
 have separate layers. Contracts can reach only earlier contracts and core.
-Plugins cannot import each other. Only the memory, skill and turn contracts
+Plugins cannot import each other. Only the memory, skill, turn and engine contracts
 use `effect/ai`. The entry (`sdk-kernel`) reaches all registered browser folders.
 The `sdk-kernel-tests` layer comes first and covers every test glob the
 build leaves out, including tests beside a contract or plugin. Core is the

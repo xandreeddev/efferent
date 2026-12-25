@@ -10,6 +10,23 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
+- `@xandreed/sdk`: zero-layer Freer stock tool definitions (`readFileTool`,
+  `listFilesTool`, `writeFileTool`, `editFileTool`, `freerFileTools`,
+  `runCommandTool`, `freerShellTools`, `searchFilesTool`, `freerSearchTools`,
+  `rememberFactTool`, `forgetFactTool`, `freerFactTools`, `startTaskTool`,
+  `cancelTaskTool`, `freerTaskTools`, `readResultTool`, `readResultTools`, and
+  `readResultHandlers`), zero-layer progressive skills (`defineFreerSkill` and
+  `freerSkills`), automatic compacted-skill `reloadNote` emission in
+  `interpretAgent`, and `MediaStore` attachment resolution
+  (`resolveMediaMessages`) on `foreignStepBackend`,
+  `promiseForeignStepBackend`, `simulatorStepBackend`, and `simulateAgent`.
+- `@xandreed/review`: `freerHostTools` and `CurrentReviewed` so review turns
+  accept portable `defineTool` host tools without manual `Toolkit` handler
+  layers.
+- Release pipeline (`release.yml`): idempotent `retired` job
+  (`scripts/publish-retired-packages.ts`) publishing a one-time `0.23.0`
+  deprecation-notice stub across the 18 retired pre-`0.23.0` npm packages while
+  leaving `0.22.0` untouched for legacy `^0.22.0` pins.
 - `@xandreed/website`: add the plain-TypeScript *Functional design, from
   scratch* concept guide (`/docs/concepts/functional-design/`) and replace
   unexplained functional and runtime jargon across the 21 `/learn` lessons with

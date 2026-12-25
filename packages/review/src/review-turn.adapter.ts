@@ -3,10 +3,11 @@ import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import type { Response } from "effect/ai"
 import { JournalStorage, kernel, messageOf, ModelSpend, Sessions, toolResult, userMessage } from "@xandreed/core"
 import type { SessionId, SpendHold } from "@xandreed/core"
-import { callTool, clipTo, flatMemory, Memory, modelAnswer, recoverTurns, retryable, sessions } from "@xandreed/sdk"
-import type { OwnTools, ToolNeeds } from "@xandreed/sdk"
+import { callTool, clipTo, flatMemory, freerToolkit, Memory, modelAnswer, recoverTurns, retryable, sessions } from "@xandreed/sdk"
+import type { BoundErasedTool, DefinedFreerTool, FreerToolsMap, FreerToolsReq, OwnTools, ToolNeeds } from "@xandreed/sdk"
 import { directoryJournal, isSpendRefusal } from "@xandreed/sdk/node"
 import type { Checkout } from "./checkout.port.js"
+import { CurrentReviewed } from "./current-reviewed.port.js"
 import { Findings } from "./findings.port.js"
 import { CHARS_PER_TOKEN, CLOSING_ASKS, CONTEXT_FULL, SUMMARY_KEPT, TurnJournalFailed } from "./review-turn.entity.js"
 import { thoughtsOf, withThoughts } from "./review-turn.entity.functions.js"
@@ -61,9 +62,31 @@ const malformedCall = (error: unknown): boolean =>
  * made with `Toolkit.make` or `Toolkit.merge` is both. Its descriptions and parameters are the host's text the model
  * reads, and none of its tools may take a name of the six (`NoStockNames`).
  */
-export interface HostTools<Tools extends Record<string, Tool.Any>> {
+export interface HostTools<Tools extends Record<string, Tool.Any>, R = never> {
   readonly toolkit: Toolkit.Toolkit<Tools> & Effect.Effect<Toolkit.WithHandler<Tools> & OwnTools<Tools>, never, Tool.HandlersFor<Tools>>
-  readonly handlers: (reviewed: Reviewed) => Layer.Layer<Tool.HandlersFor<Tools>, never, Checkout | Findings>
+  readonly handlers: (reviewed: Reviewed) => Layer.Layer<Tool.HandlersFor<Tools>, never, Checkout | Findings | R>
+}
+
+/**
+ * Lift portable `defineTool(...)` Freer tools into `HostTools` for `kernelTurns({ model, hostTools: freerHostTools(...) })`.
+ * Automatically provides `CurrentReviewed` for each turn's `Reviewed` context while lifting any extra Effect services
+ * yielded by the tools into `kernelTurns`'s `R` channel and refusing collisions with the review's six stock tools.
+ */
+export function freerHostTools<
+  const List extends ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>,
+>(
+  ...tools: List
+): HostTools<FreerToolsMap<List>, Exclude<FreerToolsReq<List>, Checkout | Findings | CurrentReviewed>>
+export function freerHostTools(
+  ...tools: ReadonlyArray<DefinedFreerTool<string, Schema.Codec<unknown>, Schema.Codec<unknown>, Schema.Codec<unknown>, any>>
+): HostTools<Record<string, BoundErasedTool>, never> {
+  const bundle = freerToolkit(
+    ...(tools as ReadonlyArray<DefinedFreerTool<string, Schema.Codec<unknown>, Schema.Codec<unknown>, Schema.Codec<unknown>, never>>),
+  )
+  return {
+    toolkit: bundle.toolkit,
+    handlers: (reviewed) => bundle.handlers.pipe(Layer.provide(Layer.succeed(CurrentReviewed, reviewed))),
+  }
 }
 
 /**
@@ -75,7 +98,7 @@ export type NoStockNames<Tools> = [Extract<keyof typeof reviewTools.tools, keyof
   : "a host's tool cannot take the name of one of the review's six tools"
 
 /** The toolkit every request offers: the review's six in their order, then the host's tools in theirs. */
-const offeredWith = <Tools extends Record<string, Tool.Any>>(host: HostTools<Tools>) => Toolkit.merge(reviewTools, host.toolkit)
+const offeredWith = <Tools extends Record<string, Tool.Any>, R = never>(host: HostTools<Tools, R>) => Toolkit.merge(reviewTools, host.toolkit)
 
 type Offered<Tools extends Record<string, Tool.Any>> = Toolkit.Tools<ReturnType<typeof offeredWith<Tools>>>
 
@@ -92,7 +115,7 @@ export type HostToolNeeds<Tools extends Record<string, Tool.Any>> =
  * as the reviewer's wire (`openAiCompatibleModel`) sends each, `{"type":"function","function":{name, description,
  * parameters}}` and the comma before it.
  */
-const offeredOf = <Tools extends Record<string, Tool.Any>>(host: HostTools<Tools>): HostToolsOffered => {
+const offeredOf = <Tools extends Record<string, Tool.Any>, R = never>(host: HostTools<Tools, R>): HostToolsOffered => {
   const tools: ReadonlyArray<Tool.Any> = Object.values(host.toolkit.tools)
   const declared = tools.map((tool) => JSON.stringify({ type: "function", function: { name: tool.name, description: Tool.getDescription(tool) ?? "", parameters: Tool.getJsonSchema(tool) } }))
   return { names: tools.map((tool) => tool.name), declarationBytes: declared.reduce((sum, text) => sum + new TextEncoder().encode(text).length + 1, 0) }
@@ -111,13 +134,13 @@ const NO_HOST_TOOLS: HostTools<NoTools> = { toolkit: Toolkit.empty, handlers: ()
  * offered after the six (`HostTools`; none by default), and the journal kept at an input's `journalAt` (a
  * `directoryJournal` in that folder by default), whose failure to open is a `TurnJournalFailed`.
  */
-export interface KernelTurnsOptions<Tools extends Record<string, Tool.Any> = NoTools> {
+export interface KernelTurnsOptions<Tools extends Record<string, Tool.Any> = NoTools, R = never> {
   readonly model: Layer.Layer<LanguageModel.LanguageModel, never, ModelSpend>
   /** The checks' model, when it differs from the finder turns' (another reasoning effort): `model` by default. */
   readonly verifyModel?: Layer.Layer<LanguageModel.LanguageModel, never, ModelSpend>
   readonly memory?: Layer.Layer<Memory>
   readonly tools?: typeof reviewToolHandlers
-  readonly hostTools?: HostTools<Tools>
+  readonly hostTools?: HostTools<Tools, R>
   readonly journal?: (at: string) => Layer.Layer<JournalStorage, TurnJournalFailed>
   /**
    * Whether each answer's thinking that came with the provider's metadata (a signature) is sent back, as it came, at
@@ -161,7 +184,7 @@ const folderJournal = (at: string): Layer.Layer<JournalStorage, TurnJournalFaile
  * is given, the other turns wait on that call, so a failure of it worth another try (`retryable`: a rate limit, a
  * provider's error, a lost connection) is asked once more first; so is it with `retryFirstCall` (a focused group's turn).
  */
-const runTurn = <Tools extends Record<string, Tool.Any>>(parts: Required<KernelTurnsOptions<Tools>>) => Effect.fn("review.turn")(function* (input: TurnInput) {
+const runTurn = <Tools extends Record<string, Tool.Any>, R = never>(parts: Required<KernelTurnsOptions<Tools, R>>) => Effect.fn("review.turn")(function* (input: TurnInput) {
   const own = yield* stageSpend(input.spend, Option.none())
   const settled = Effect.map(Effect.orDie(own.totals), (totals) => totals.settled)
   const findings = yield* Findings
@@ -354,7 +377,7 @@ const runTurn = <Tools extends Record<string, Tool.Any>>(parts: Required<KernelT
 })
 
 /** The turns over their parts: what the tools need, the host's included (`HostToolNeeds`), is the layer's to be given. */
-const turnsOver = <Tools extends Record<string, Tool.Any>>(parts: Required<KernelTurnsOptions<Tools>>): Layer.Layer<ReviewTurns, never, Checkout | Findings | HostToolNeeds<Tools>> => {
+const turnsOver = <Tools extends Record<string, Tool.Any>, R = never>(parts: Required<KernelTurnsOptions<Tools, R>>): Layer.Layer<ReviewTurns, never, Checkout | Findings | HostToolNeeds<Tools> | R> => {
   const run = runTurn(parts)
   const hostTools = offeredOf(parts.hostTools)
   const limits: TurnLimits = {
@@ -362,7 +385,7 @@ const turnsOver = <Tools extends Record<string, Tool.Any>>(parts: Required<Kerne
     readTokens: Number.isFinite(parts.readTokens) ? Option.some(parts.readTokens) : Option.none(),
   }
   return Layer.effect(ReviewTurns, Effect.gen(function* () {
-    const needs = yield* Effect.context<Checkout | Findings | HostToolNeeds<Tools>>()
+    const needs = yield* Effect.context<Checkout | Findings | HostToolNeeds<Tools> | R>()
     return ReviewTurns.of({ run: (input) => run(input).pipe(Effect.provide(needs)), hostTools, limits })
   }))
 }
@@ -374,7 +397,7 @@ const turnsOver = <Tools extends Record<string, Tool.Any>>(parts: Required<Kerne
  * in every step; what they need beyond their handlers (`HostToolNeeds`, `never` for plain tools) the layer needs too.
  * With none, every request is the six's alone, as before there were host tools.
  */
-export const kernelTurns = <Tools extends Record<string, Tool.Any> = NoTools>(options: KernelTurnsOptions<Tools> & NoStockNames<Tools>): Layer.Layer<ReviewTurns, never, Checkout | Findings | HostToolNeeds<Tools>> => {
+export const kernelTurns = <Tools extends Record<string, Tool.Any> = NoTools, R = never>(options: KernelTurnsOptions<Tools, R> & NoStockNames<Tools>): Layer.Layer<ReviewTurns, never, Checkout | Findings | HostToolNeeds<Tools> | R> => {
   const parts = {
     model: options.model,
     verifyModel: options.verifyModel ?? options.model,

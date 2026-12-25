@@ -115,6 +115,18 @@ test("the documentation-only npm landing page uses the verified source after fra
   expect(landing.steps[audit]?.run).toBe('bun pipeline/scripts/release-status.ts --root "$GITHUB_WORKSPACE/source" --wait 180')
 })
 
+test("the retired-packages deprecation notice job runs idempotently from the verified source after framework publication", async () => {
+  const retired = job(await read("release"), "retired")
+  expect(retired.needs).toEqual(["target", "publish"])
+  expect(retired.if).toBe("needs.target.outputs.eligible == 'true'")
+  expect(retired.permissions).toEqual({ contents: "read", "id-token": "write" })
+  const source = retired.steps.find((entry) => entry.with?.path === "source")
+  expect(source?.with?.ref).toBe("${{ needs.target.outputs.sha }}")
+  expect(source?.with?.["persist-credentials"]).toBe(false)
+  expect(step(retired, "retired").run).toBe('bun pipeline/scripts/publish-retired-packages.ts --ci --root "$GITHUB_WORKSPACE/source" --publish')
+  expect(step(retired, "retired").env).toEqual({ NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" })
+})
+
 test("release previews retain their branch for maintainer-owned PR CI without dispatch permission", async () => {
   const workflow = await read("release-pr")
   const version = job(workflow, "version")

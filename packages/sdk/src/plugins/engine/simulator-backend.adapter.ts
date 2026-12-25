@@ -22,9 +22,10 @@ import type {
 } from "../../contracts/engine/step-backend.entity.js"
 import { StepBackend } from "../../contracts/engine/step-backend.port.js"
 import { attachMedia } from "../../contracts/media/media.entity.functions.js"
+import { MediaStore } from "../../contracts/media/media.port.js"
 import { memoryTurn } from "../../contracts/turn/running-turn.entity.functions.js"
 import type { ModelToolCall } from "../../contracts/turn/tool-call.entity.functions.js"
-import { contextMessagesFromRecords } from "./foreign-step-backend.adapter.js"
+import { contextMessagesWithOptionalMedia } from "./foreign-step-backend.adapter.js"
 
 /**
  * Declarative step rule driving Adapter D (`simulatorStepBackend` and `simulateAgent`) with zero sockets or disk IO.
@@ -99,6 +100,7 @@ const makeSimulatorLayerWithCapture = (
   Layer.effect(
     StepBackend,
     Effect.gen(function* () {
+      const layerMedia = yield* Effect.serviceOption(MediaStore)
       const cursorRef = yield* Ref.make(0)
       const sessionsRef = yield* Ref.make<ReadonlyMap<string, ReadonlyArray<StoredEvent>>>(new Map())
       const sessionSeqRef = yield* Ref.make(0)
@@ -107,6 +109,8 @@ const makeSimulatorLayerWithCapture = (
         openTurn: Effect.fn("step_backend.simulator.open")(function* (
           init: StepBackendTurnInit,
         ): Effect.fn.Return<StepBackendTurn, AgentEngineError, Scope.Scope> {
+          const callMedia = yield* Effect.serviceOption(MediaStore)
+          const activeMedia = Option.orElse(callMedia, () => layerMedia)
           const minted = yield* Ref.updateAndGet(sessionSeqRef, (n) => n + 1)
           const sessionId = Option.getOrElse(init.session, () => SessionId.make(`sim-session-${minted}`))
           const prior = yield* Ref.get(sessionsRef)
@@ -238,7 +242,7 @@ const makeSimulatorLayerWithCapture = (
             providerChargesSpend: false,
             records: buf.records,
             append: (draft: StoredDraft) => sync(buf.append(draft)),
-            contextMessages: Effect.map(buf.records, contextMessagesFromRecords),
+            contextMessages: contextMessagesWithOptionalMedia(buf.records, activeMedia),
             inferStep,
             executeToolsStep,
             drainSteersStep: () => Effect.succeed([]),

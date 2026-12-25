@@ -117,7 +117,7 @@ const SDK_BROWSER = [
   sdkFolder("plugin", "curator-model", ["knowledge"], ["effect", "effect/ai"]),
   sdkFolder("plugin", "embedder-recorded", ["embedder"]),
   sdkFolder("plugin", "engine", ["core", "approval", "engine", "media", "memory", "queue", "render", "skill", "turn"], ["effect", "effect/ai"]),
-  sdkFolder("plugin", "facts", ["core", "facts", "memory", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "facts", ["core", "engine", "facts", "memory", "turn"], ["effect", "effect/ai"]),
   sdkFolder("plugin", "feed", ["core", "feed"]),
   sdkFolder("plugin", "files-in-memory", ["files"]),
   sdkFolder("plugin", "inbox", ["core", "inbox", "turn"]),
@@ -126,19 +126,19 @@ const SDK_BROWSER = [
   sdkFolder("plugin", "knowledge", ["core", "embedder", "erasure", "knowledge", "media", "memory", "vector-store"]),
   sdkFolder("plugin", "media-in-memory", ["media"]),
   sdkFolder("plugin", "memory-flat", ["core", "memory"]),
-  sdkFolder("plugin", "memory-media", ["core", "media", "memory"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "memory-media", ["core", "media", "memory"]),
   sdkFolder("plugin", "memory-summary", ["core", "checkpoint", "memory", "summary", "turn"]),
   sdkFolder("plugin", "model-scripted", [], ["effect", "effect/ai"]),
   sdkFolder("plugin", "passages-in-memory", ["embedder", "erasure", "passages"]),
   sdkFolder("plugin", "search-files", ["files", "search"]),
   sdkFolder("plugin", "session", ["core", "checkpoint", "turn"]),
   sdkFolder("plugin", "shell-scripted", ["shell"]),
-  sdkFolder("plugin", "skills", ["core", "memory", "skill", "turn"], ["effect", "effect/ai"]),
-  sdkFolder("plugin", "tasks", ["core", "task", "turn"], ["effect", "effect/ai"]),
-  sdkFolder("plugin", "tool-files", ["files", "turn"], ["effect", "effect/ai"]),
-  sdkFolder("plugin", "tool-read-result", ["memory", "turn"], ["effect", "effect/ai"]),
-  sdkFolder("plugin", "tool-search", ["files", "search"], ["effect", "effect/ai"]),
-  sdkFolder("plugin", "tool-shell", ["shell"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "skills", ["core", "engine", "memory", "skill", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tasks", ["core", "engine", "task", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tool-files", ["engine", "files", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tool-read-result", ["engine", "memory", "turn"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tool-search", ["engine", "files", "search"], ["effect", "effect/ai"]),
+  sdkFolder("plugin", "tool-shell", ["engine", "shell"], ["effect", "effect/ai"]),
   sdkFolder("plugin", "vectors-in-memory", ["embedder", "erasure", "vector-store"]),
 ]
 const SDK_BROWSER_IMPORTS = SDK_BROWSER.map((layer) => layer.name)
@@ -346,7 +346,7 @@ const config: typeof GateSuiteConfig.Encoded = {
       // evals reaches core only for the ModelSpend ledger its runs share across their trials.
       // The eval tests also reach `@xandreed/sdk` and its Node entry (`@xandreed/sdk/node`, a devDependency, a
       // restricted subpath of `sdk-kernel`): one runs a run's budget over a real model provider of the kernel's
-      // (ADR 0026) and another compares swappable `AgentEngine` candidates on one `AgentDefinition` (ADR 0053).
+      // (ADR 0026) and another compares swappable `StepBackend` candidates on one `AgentSpec` (ADR 0053).
       // The package's own code never imports the sdk.
       ...testLayer("evals", ["evals", "core-kernel", "sdk-kernel", "sdk-kernel/node"], ["effect", "effect/ai", "effect/http", "node:", "bun:test"]),
       { name: "evals", path: src("evals"), canImport: ["core-kernel"], externals: ["effect", "effect/ai", "@noble/hashes/"] },
