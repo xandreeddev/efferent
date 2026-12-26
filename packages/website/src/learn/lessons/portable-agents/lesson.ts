@@ -13,13 +13,13 @@ import type { Response } from "effect/ai"
 import { CONVERSATION_VOCABULARY, Core, kernel, messageOf, readJournal, turnStartedEvent, vocabularyOf } from "@xandreed/core"
 import {
   agent,
+  defineFreerSkill,
   definePromptPart,
-  defineSkill,
   defineTool,
   durableReplayStepBackend,
   DurableRunId,
   flatMemory,
-  freerToolkit,
+  freerSkills,
   inMemoryStepCheckpoints,
   inProcessJournal,
   inspectAgent,
@@ -32,7 +32,6 @@ import {
   promptParts,
   reactLoop,
   sessions,
-  skills,
   StepBackend,
   stepBackendConformance,
   StepCheckpointStore,
@@ -46,16 +45,15 @@ import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_MEMORY, MEMORY_INTRO, memoryDocumentOf } from "../tools/memory.source.ts"
 import { BAD_RENDER_TOOLS_LIST } from "../render/lesson.ts"
 import { DEFAULT_TOOLS, isDefinedToolsList, TOOLS_HEADER, TOOLS_IMPORTS, toolsBodyOf, toolsDocumentOf } from "../render/tools.source.ts"
-import { isSkillSet } from "../skills/lesson.ts"
-import { DEFAULT_SKILLS, SKILLS_HEADER, SKILLS_IMPORTS, skillsBodyOf, skillsDocumentOf } from "../skills/skills.source.ts"
 import { DEFAULT_AGENT, documentOf, HEADER, IMPORTS } from "./agent.source.ts"
 import { brokenBackend, durableBackend, promiseBackend, readMaxSteps, readSystem, writeMaxSteps, writeSystem } from "./config-edit.ts"
 import { DEFAULT_DEFINITION, DEFINITION_HEADER, DEFINITION_IMPORTS, definitionBodyOf, definitionDocumentOf } from "./definition.source.ts"
 import { DEFAULT_ENGINE, ENGINE_HEADER, ENGINE_IMPORTS, engineBodyOf, engineDocumentOf } from "./engine.source.ts"
+import { DEFAULT_SKILLS, SKILLS_HEADER, SKILLS_IMPORTS, skillsBodyOf, skillsDocumentOf } from "./skills.source.ts"
 
 const memoryNames = { Effect, Layer, Option, CONVERSATION_VOCABULARY, messageOf, vocabularyOf, readJournal, Memory, paired, promptMessage }
 const toolsNames = { Effect, Schema, defineTool, ViewId }
-const skillsNames = (tools: unknown) => ({ Schema, Toolkit, defineSkill, defineTool, freerToolkit, skills, tools })
+const skillsNames = (tools: unknown) => ({ Schema, defineFreerSkill, defineTool, freerSkills, tools })
 const definitionNames = (skillSet: unknown) => ({ agent, definePromptPart, inspectAgent, promptParts, reactLoop, Chat, skillSet })
 const engineNames = {
   Context, Effect, Layer, Predicate, Ref, Stream,
@@ -90,13 +88,10 @@ export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Resul
     if (!Layer.isLayer(memory)) return Result.fail("memory.ts did not run: flatMemory is not a layer. It should be Layer.succeed(Memory, …).")
     return Result.flatMap(runStatements("tools.ts did not run: ", toolsBodyOf(sources.tools ?? ""), "tools", toolsNames), (tools) => {
       if (!isDefinedToolsList(tools)) return Result.fail(BAD_RENDER_TOOLS_LIST)
-      return Result.flatMap(runStatements("skills.ts did not run: ", skillsBodyOf(sources.skills ?? ""), "{ baseLive, skillSet, unitsLive }", skillsNames(tools)), (madeSkills) => {
-        const baseLive = named(madeSkills, "baseLive")
-        const skillSet = named(madeSkills, "skillSet")
-        const unitsLive = named(madeSkills, "unitsLive")
-        if (!isSkillSet(skillSet)) return Result.fail("skills.ts did not run: skillSet is not a skill set. It should be skills(base.toolkit, units, haiku).")
-        if (!Layer.isLayer(baseLive)) return Result.fail("skills.ts did not run: baseLive is not a layer. It should be base.handlers, from freerToolkit(...tools).")
-        if (!Layer.isLayer(unitsLive)) return Result.fail("skills.ts did not run: unitsLive is not a layer. It should be unitTools.handlers, from freerToolkit(convert).")
+      return Result.flatMap(runStatements("skills.ts did not run: ", skillsBodyOf(sources.skills ?? ""), "skillSet", skillsNames(tools)), (skillSet) => {
+        if (!Predicate.isTagged(skillSet, "FreerSkillSet")) {
+          return Result.fail("skills.ts did not run: skillSet is not a skill set. It should be freerSkills(tools, units, haiku).")
+        }
         return Result.flatMap(runStatements("definition.ts did not run: ", definitionBodyOf(sources.definition ?? ""), "assistant", definitionNames(skillSet)), (assistant) => {
           if (!isAgentSpec(assistant)) {
             return Result.fail('definition.ts did not run: assistant is not an agent specification. It should be agent("assistant").init(…).loop(…).')
@@ -109,7 +104,7 @@ export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Resul
               Chat,
               kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
               flatMemory: parts.watchMemory(memory),
-              assistant, backendLive, baseLive, skillSet, unitsLive,
+              assistant, backendLive,
               pane: parts.pane, model: parts.model,
             }
             return Result.flatMap(runStatements("agent.ts did not run: ", sources.agent ?? "", "main", agentNames), programOf)

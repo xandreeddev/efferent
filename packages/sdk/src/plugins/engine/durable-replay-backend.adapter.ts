@@ -1,7 +1,7 @@
 import { Effect, Layer, Option, Ref } from "effect"
 import { assistantMessage } from "@xandreed/core"
 import { AgentEngineError } from "../../contracts/engine/engine.entity.js"
-import type { DurableRunId } from "../../contracts/engine/step-algebra.entity.js"
+import { DurableRunId } from "../../contracts/engine/step-algebra.entity.js"
 import { StepBackend } from "../../contracts/engine/step-backend.port.js"
 import type {
   CommittedInferReceipt,
@@ -89,10 +89,28 @@ export const durableReplayStepBackend = (options: {
     Effect.gen(function* () {
       const checkpoints = yield* StepCheckpointStore
       const innerBackend = yield* StepBackend
+      const openStackRef = yield* Ref.make<
+        ReadonlyArray<{ readonly runId: DurableRunId; readonly childSeq: Ref.Ref<number> }>
+      >([])
 
       return StepBackend.of({
         openTurn: Effect.fn("step_backend.durable.open")(function* (init) {
-          const prior = yield* checkpoints.loadReceipts(options.runId)
+          const activeStack = yield* Ref.get(openStackRef)
+          const parentFrame = activeStack.at(-1)
+          const activeRunId: DurableRunId =
+            parentFrame === undefined
+              ? options.runId
+              : DurableRunId.make(
+                `${parentFrame.runId}/sub-${yield* Ref.updateAndGet(parentFrame.childSeq, (n) => n + 1)}`,
+              )
+          const childSeq = yield* Ref.make(0)
+          const thisFrame = { runId: activeRunId, childSeq }
+          yield* Ref.update(openStackRef, (stack) => [...stack, thisFrame])
+          yield* Effect.addFinalizer(() =>
+            Ref.update(openStackRef, (stack) => stack.filter((frame) => frame !== thisFrame)),
+          )
+
+          const prior = yield* checkpoints.loadReceipts(activeRunId)
           const inferBySeq = new Map<number, CommittedInferReceipt>(
             prior.inferReceipts.map((r) => [r.stepSeq, r]),
           )
@@ -136,7 +154,7 @@ export const durableReplayStepBackend = (options: {
                 calls: liveReply.calls,
                 usage: liveReply.usage,
               }
-              yield* checkpoints.putInferReceipt(options.runId, receipt)
+              yield* checkpoints.putInferReceipt(activeRunId, receipt)
               inferBySeq.set(input.stepSeq, receipt)
               return liveReply
             }),
@@ -171,7 +189,7 @@ export const durableReplayStepBackend = (options: {
                 outcomes,
                 drafts,
               }
-              yield* checkpoints.putToolsReceipt(options.runId, receipt)
+              yield* checkpoints.putToolsReceipt(activeRunId, receipt)
               toolsBySeq.set(input.stepSeq, receipt)
               return outcomes
             }),

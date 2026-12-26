@@ -1,6 +1,6 @@
 # ADR 0052: Consistent reads for journals and passages
 
-- **Status:** proposed, 12 December 2026
+- **Status:** accepted, 12 December 2026
 - **Applies to:** `@xandreed/core`, `@xandreed/sdk` and `@xandreed/sdk/node`
 - **Amends:** ADRs 0008, 0010, 0039, 0047 and 0048
 

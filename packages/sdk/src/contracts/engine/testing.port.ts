@@ -9,3 +9,8 @@ export class CanvasDoc extends Context.Service<
     readonly rollback: (docId: string, checkpointId: string) => Effect.Effect<void>
   }
 >()("@xandreed/sdk/test/CanvasDoc") {}
+
+export class LookupPort extends Context.Service<
+  LookupPort,
+  { readonly read: (key: string) => Effect.Effect<string, Error> }
+>()("@xandreed/sdk/test/LookupPort") {}

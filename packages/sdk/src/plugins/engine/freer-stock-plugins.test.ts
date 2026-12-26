@@ -369,8 +369,8 @@ describe("defineFreerSkill, freerSkills, and automatic compacted-skill reloadNot
     expect(trace.result.text).toBe("21")
     expect(trace.frames[0]?.prompt.offeredToolNames).toEqual(["ping", "loadSkill"])
     expect(trace.frames[2]?.prompt.offeredToolNames).toEqual(["ping", "loadSkill", "scale"])
-    // Step 1 premature call did not reach `.aroundTool("scale", ...)` handler execution success; Step 3 did:
-    expect(intercepted).toContain(7)
+    // Step 1 premature call to an unloaded skill tool does NOT trigger `.aroundTool("scale", ...)`; only unlocked Step 3 does:
+    expect(intercepted).toEqual([7])
     // Also check unknown skill error message matches `noSkillNamed`
     const badLoad = await Effect.runPromise(
       simulateAgent(skilledSpec, {

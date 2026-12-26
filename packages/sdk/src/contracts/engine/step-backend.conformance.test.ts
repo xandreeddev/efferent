@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Context, Effect, ExecutionPlan, Layer, Option, Order, Ref, Result, Schedule, Schema, Stream } from "effect"
-import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
+import { Array as Arr, Context, Deferred, Effect, ExecutionPlan, Fiber, Layer, Option, Order, Ref, Result, Schedule, Schema, Stream } from "effect"
+import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import type { Response } from "effect/ai"
 import {
   kernel,
@@ -21,6 +21,7 @@ import { AgentEngineError } from "./engine.entity.js"
 import { defineTool } from "./freer.entity.functions.js"
 import { interpretAgent } from "./interpret-agent.usecase.js"
 import { definePromptPart } from "./prompt-part.entity.functions.js"
+import { LOAD_PROMPT_PART, PromptPartId } from "./prompt-part.entity.js"
 import {
   agent,
   customLoop,
@@ -55,7 +56,7 @@ import { scriptedModel } from "../../plugins/model-scripted/scripted-model.adapt
 import { inProcessJournal } from "../../plugins/journal-in-process/journal.adapter.js"
 import { sessions } from "../../plugins/session/sessions.adapter.js"
 import { skills } from "../../plugins/skills/skills.adapter.js"
-import { CanvasDoc } from "./testing.port.js"
+import { CanvasDoc, LookupPort } from "./testing.port.js"
 
 const ids = (checks: ReadonlyArray<ConformanceCheck>) => checks.map((c) => c.id)
 
@@ -86,6 +87,7 @@ const promptTextOf = (prompt: Prompt.Prompt): string =>
 const makeRecordingLanguageModel = (
   script: ReadonlyArray<StepBackendScriptStep>,
   observedRef: Ref.Ref<ReadonlyArray<StepBackendObservedStep>>,
+  failAtCall?: (callOneBased: number) => boolean,
 ): Layer.Layer<LanguageModel.LanguageModel> =>
   Layer.effect(
     LanguageModel.LanguageModel,
@@ -108,6 +110,15 @@ const makeRecordingLanguageModel = (
                   toolsCallable,
                 },
               ])
+              if (failAtCall?.(idx + 1) === true) {
+                return Stream.fail(
+                  AiError.make({
+                    module: "RecordingModel",
+                    method: "streamText",
+                    reason: new AiError.UnknownError({ description: "simulated crash on parent step 2" }),
+                  }),
+                )
+              }
 
               const parts: Array<Response.StreamPartEncoded> = []
               const pieces = spec.pieces ?? []
@@ -161,43 +172,79 @@ describe("stepCheckpointStoreConformance", () => {
     expect(await failedChecks(checks)).toEqual([])
   })
 
-  test("careless checkpoint store that forgets writes fails roundtrip-receipts and clear-run", async () => {
-    const forgetful: StepCheckpointStoreSubject = {
-      open: Effect.succeed(
+  test("careless checkpoint store that seeds unvisited runs with a phantom receipt fails empty-run alone", async () => {
+    const phantomEmpty: StepCheckpointStoreSubject = {
+      open: Effect.map(built(StepCheckpointStore, inMemoryStepCheckpoints(), Layer.empty), (inner) =>
         StepCheckpointStore.of({
-          loadReceipts: () => Effect.succeed({ inferReceipts: [], toolReceipts: [] }),
-          putInferReceipt: () => Effect.void,
-          putToolsReceipt: () => Effect.void,
-          clearRun: () => Effect.void,
-        }),
-      ),
-    }
-    expect(await failedChecks(stepCheckpointStoreConformance(forgetful))).toEqual(["clear-run", "roundtrip-receipts"])
-  })
-
-  test("careless checkpoint store that shares one bucket across all runIds fails run-isolation and clear-run", async () => {
-    const sharedBucket: StepCheckpointStoreSubject = {
-      open: Effect.map(Ref.make({ inferReceipts: [] as any[], toolReceipts: [] as any[] }), (ref) =>
-        StepCheckpointStore.of({
-          loadReceipts: () => Ref.get(ref),
-          putInferReceipt: (_id, r) =>
-            Ref.update(ref, (cur) => ({
-              ...cur,
-              inferReceipts: [...cur.inferReceipts.filter((x) => x.stepSeq !== r.stepSeq), r].toSorted(
-                (a, b) => a.stepSeq - b.stepSeq,
-              ),
-            })),
-          putToolsReceipt: (_id, r) =>
-            Ref.update(ref, (cur) => ({
-              ...cur,
-              toolReceipts: [...cur.toolReceipts.filter((x) => x.stepSeq !== r.stepSeq), r].toSorted(
-                (a, b) => a.stepSeq - b.stepSeq,
-              ),
-            })),
-          clearRun: () => Ref.set(ref, { inferReceipts: [], toolReceipts: [] }),
+          ...inner,
+          loadReceipts: (runId) =>
+            runId === DurableRunId.make("run-empty")
+              ? Effect.succeed({
+                inferReceipts: [
+                  { stepSeq: 1, opFingerprint: "fp_phantom", text: "ghost", calls: [], usage: Option.none() },
+                ],
+                toolReceipts: [],
+              })
+              : inner.loadReceipts(runId),
         })),
     }
-    expect(await failedChecks(stepCheckpointStoreConformance(sharedBucket))).toEqual(["clear-run", "run-isolation"])
+    expect(await failedChecks(stepCheckpointStoreConformance(phantomEmpty))).toEqual(["empty-run"])
+  })
+
+  test("careless checkpoint store that omits toolReceipts fails roundtrip-receipts alone", async () => {
+    const dropsTools: StepCheckpointStoreSubject = {
+      open: Effect.map(built(StepCheckpointStore, inMemoryStepCheckpoints(), Layer.empty), (inner) =>
+        StepCheckpointStore.of({
+          ...inner,
+          putToolsReceipt: () => Effect.void,
+        })),
+    }
+    expect(await failedChecks(stepCheckpointStoreConformance(dropsTools))).toEqual(["roundtrip-receipts"])
+  })
+
+  test("careless checkpoint store whose clearRun is a no-op fails clear-run alone", async () => {
+    const ignoresClear: StepCheckpointStoreSubject = {
+      open: Effect.map(built(StepCheckpointStore, inMemoryStepCheckpoints(), Layer.empty), (inner) =>
+        StepCheckpointStore.of({
+          ...inner,
+          clearRun: () => Effect.void,
+        })),
+    }
+    expect(await failedChecks(stepCheckpointStoreConformance(ignoresClear))).toEqual(["clear-run"])
+  })
+
+  test("careless checkpoint store that leaks reads across sibling runIds fails run-isolation alone", async () => {
+    const leakyIsolation: StepCheckpointStoreSubject = {
+      open: Effect.gen(function* () {
+        const inner = yield* built(StepCheckpointStore, inMemoryStepCheckpoints(), Layer.empty)
+        const tagged = yield* Ref.make<ReadonlyArray<{ readonly owner: string; readonly r: any }>>([])
+        const cleared = yield* Ref.make<ReadonlySet<string>>(new Set())
+        return StepCheckpointStore.of({
+          loadReceipts: (runId) =>
+            Effect.gen(function* () {
+              if (runId === DurableRunId.make("run-empty")) return yield* inner.loadReceipts(runId)
+              const removed = yield* Ref.get(cleared)
+              if (removed.has(runId)) return { inferReceipts: [], toolReceipts: [] }
+              const own = yield* inner.loadReceipts(runId)
+              if (own.inferReceipts.length > 0 || own.toolReceipts.length > 0) return own
+              const all = (yield* Ref.get(tagged)).filter((e) => !removed.has(e.owner)).map((e) => e.r)
+              return { inferReceipts: all, toolReceipts: [] }
+            }),
+          putInferReceipt: (runId, receipt) =>
+            Effect.andThen(
+              Ref.update(tagged, (prev) => [...prev, { owner: runId, r: receipt }]),
+              inner.putInferReceipt(runId, receipt),
+            ),
+          putToolsReceipt: (runId, receipt) => inner.putToolsReceipt(runId, receipt),
+          clearRun: (runId) =>
+            Effect.andThen(
+              Ref.update(cleared, (s) => new Set([...s, runId])),
+              inner.clearRun(runId),
+            ),
+        })
+      }),
+    }
+    expect(await failedChecks(stepCheckpointStoreConformance(leakyIsolation))).toEqual(["run-isolation"])
   })
 })
 
@@ -345,31 +392,6 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
         const simServices = yield* Layer.build(simulatorStepBackend(rules))
         const rawSim = Context.get(simServices, StepBackend)
 
-        const observingBackend = StepBackend.of({
-          openTurn: (init) =>
-            Effect.map(rawSim.openTurn(init), (turn) => ({
-              ...turn,
-              inferStep: (inReq) =>
-                Effect.tap(
-                  Ref.update(framesRef, (prev) => [
-                    ...prev,
-                    {
-                      offeredTools: inReq.prompt.offeredToolNames,
-                      promptText: [
-                        Option.getOrElse(inReq.prompt.system, () => ""),
-                        ...inReq.prompt.messages.map((m) =>
-                          typeof m.content === "string" ? m.content : JSON.stringify(m.content)),
-                        ...inReq.prompt.tailNotes,
-                      ].join("\n"),
-                      toolsCallable: inReq.toolChoice !== "none",
-                    },
-                  ]),
-                  () => turn.inferStep(inReq),
-                ).pipe(Effect.andThen(turn.inferStep(inReq))),
-            })),
-        })
-
-        // Fix double-call above: run Ref.update BEFORE turn.inferStep once!
         const cleanObservingBackend = StepBackend.of({
           openTurn: (init) =>
             Effect.map(rawSim.openTurn(init), (turn) => ({
@@ -393,7 +415,6 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
                 ),
             })),
         })
-        void observingBackend
 
         return {
           backend: cleanObservingBackend,
@@ -420,6 +441,49 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
     expect(await failedChecks(stepBackendConformance(simulatorSubject))).toEqual([])
   })
 
+  test("careless StepBackend that drops streaming onText deltas fails direct-answer alone", async () => {
+    const noStreamDeltas: StepBackendSubject = {
+      open: (script) =>
+        Effect.map(nativeSubject.open(script), (opened) => ({
+          ...opened,
+          backend: StepBackend.of({
+            openTurn: (init) =>
+              Effect.map(opened.backend.openTurn(init), (turn) => ({
+                ...turn,
+                inferStep: (inReq) => turn.inferStep({ ...inReq, onText: () => Effect.void }),
+              })),
+          }),
+        })),
+    }
+    expect(await failedChecks(stepBackendConformance(noStreamDeltas))).toEqual(["direct-answer"])
+  })
+
+  test("careless StepBackend that drops refused ToolResult drafts from the journal fails kleisli-outside-in alone", async () => {
+    const dropsRefused: StepBackendSubject = {
+      open: (script) =>
+        Effect.map(nativeSubject.open(script), (opened) => ({
+          ...opened,
+          backend: StepBackend.of({
+            openTurn: (init) =>
+              Effect.map(opened.backend.openTurn(init), (turn) => ({
+                ...turn,
+                executeToolsStep: ({ calls, concurrency, executeOne }) =>
+                  Effect.forEach(calls, executeOne, { concurrency }).pipe(
+                    Effect.tap((items) =>
+                      Effect.forEach(
+                        items.filter((i) => i.outcome._tag !== "Refused"),
+                        (i) => turn.append(i.draft),
+                        { concurrency: 1, discard: true },
+                      )),
+                    Effect.map((items) => items.map((i) => i.outcome)),
+                  ),
+              })),
+          }),
+        })),
+    }
+    expect(await failedChecks(stepBackendConformance(dropsRefused))).toEqual(["kleisli-outside-in"])
+  })
+
   test("careless StepBackend that commits concurrent tools in completion order instead of calls[] order fails parallel-pair-order alone", async () => {
     const outOfOrderSubject: StepBackendSubject = {
       open: (script) =>
@@ -443,6 +507,86 @@ describe("stepBackendConformance across all 4 Tier 3 Adapters & careless stubs",
         })),
     }
     expect(await failedChecks(stepBackendConformance(outOfOrderSubject))).toEqual(["parallel-pair-order"])
+  })
+
+  test("careless StepBackend that drops UI view records from runningTurn.append fails view-orthogonality alone", async () => {
+    const dropsViews: StepBackendSubject = {
+      open: (script) =>
+        Effect.map(nativeSubject.open(script), (opened) => ({
+          ...opened,
+          backend: StepBackend.of({
+            openTurn: (init) =>
+              Effect.map(opened.backend.openTurn(init), (turn) => ({
+                ...turn,
+                runningTurn: {
+                  ...turn.runningTurn,
+                  append: (draft) =>
+                    draft.name === "plugin.render.view"
+                      ? Effect.map(Effect.orDie(turn.records), (evs) => evs[0]!)
+                      : turn.runningTurn.append(draft),
+                },
+              })),
+          }),
+        })),
+    }
+    expect(await failedChecks(stepBackendConformance(dropsViews))).toEqual(["view-orthogonality"])
+  })
+
+  test("careless StepBackend that strips loadPromptPart and tailNotes fails progressive-prompts alone", async () => {
+    const stripsPromptParts: StepBackendSubject = {
+      open: (script) =>
+        Effect.map(nativeSubject.open(script), (opened) => ({
+          ...opened,
+          backend: StepBackend.of({
+            openTurn: (init) =>
+              Effect.map(opened.backend.openTurn(init), (turn) => ({
+                ...turn,
+                inferStep: (inReq) =>
+                  inReq.prompt.offeredToolNames.includes(LOAD_PROMPT_PART)
+                    ? turn.inferStep({
+                      ...inReq,
+                      prompt: {
+                        ...inReq.prompt,
+                        offeredToolNames: inReq.prompt.offeredToolNames.filter((n) => n !== LOAD_PROMPT_PART),
+                        tailNotes: [],
+                      },
+                    })
+                    : turn.inferStep(inReq),
+              })),
+          }),
+        })),
+    }
+    expect(await failedChecks(stepBackendConformance(stripsPromptParts))).toEqual(["progressive-prompts"])
+  })
+
+  test("careless StepBackend that ignores toolChoice none fails step-cap-courtesy alone", async () => {
+    const ignoresToolChoiceNone: StepBackendSubject = {
+      open: (script) =>
+        Effect.map(nativeSubject.open(script), (opened) => ({
+          ...opened,
+          backend: StepBackend.of({
+            openTurn: (init) =>
+              Effect.map(opened.backend.openTurn(init), (turn) => ({
+                ...turn,
+                inferStep: (inReq) => turn.inferStep({ ...inReq, toolChoice: "auto" }),
+              })),
+          }),
+        })),
+    }
+    expect(await failedChecks(stepBackendConformance(ignoresToolChoiceNone))).toEqual(["step-cap-courtesy"])
+  })
+
+  test("careless StepBackend that opens a fresh session ignoring init.session fails multi-turn alone", async () => {
+    const statelessSessions: StepBackendSubject = {
+      open: (script) =>
+        Effect.map(nativeSubject.open(script), (opened) => ({
+          ...opened,
+          backend: StepBackend.of({
+            openTurn: (init) => opened.backend.openTurn({ ...init, session: Option.none() }),
+          }),
+        })),
+    }
+    expect(await failedChecks(stepBackendConformance(statelessSessions))).toEqual(["multi-turn"])
   })
 
   test("freerToolkit, mixed { tools, toolkit }, and plannedStepBackend compose cleanly on nativeStepBackend", async () => {
@@ -942,5 +1086,355 @@ describe("3-Tier Domain Archetypes, Durable Crash-Replay, Counterfactual Simulat
 
     expect(snap.settled).toBeCloseTo(0.012, 5)
     expect(snap.reserved).toBe(0) // Zero leaked reservation!
+  })
+
+  test("fiber interruption during foreignStepBackend or promiseForeignStepBackend releases ModelSpend hold and aborts in-flight PromiseBridgedTool", async () => {
+    let toolAborted = false
+    const started = await Effect.runPromise(Deferred.make<void>())
+    const slowTool = defineTool("slowFetch", {
+      description: "Wait until interrupted.",
+      success: Schema.String,
+      execute: function* (_params, ctx) {
+        return yield* ctx.effect(
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                toolAborted = true
+              })),
+          ),
+        )
+      },
+    })
+
+    const spec = agent("interruptible-foreign")
+      .init({ tools: [slowTool], prompts: { system: "Run slow tool." } })
+      .loop(reactLoop({ maxSteps: 2 }))
+
+    const foreignLayer = promiseForeignStepBackend(async (req) => {
+      const tool = req.tools.find((t) => t.name === "slowFetch")!
+      // Intentionally omit `{ signal: req.signal }` to verify default AbortSignal propagation!
+      await tool.execute({})
+      return { text: "never reached" }
+    })
+
+    const totals = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(interpretAgent(spec, { message: "Start slow call." }))
+        yield* Deferred.await(started)
+        yield* Effect.yieldNow
+        yield* Fiber.interrupt(fiber)
+        const ledger = yield* ModelSpend
+        return yield* ledger.totals
+      }).pipe(Effect.provide(Layer.merge(withSpendCap(0.25)(modelSpendMemory), foreignLayer))),
+    )
+
+    expect(totals).toEqual({ settled: 0, reserved: 0 })
+    expect(toolAborted).toBe(true)
+  })
+
+  test("Kleisli pre-next() overrides propagate across aroundPrompt, aroundInfer (including short-circuit journal commits), and aroundTool (skipping invalid schemas and keeping SentWhole on refuse)", async () => {
+    const wholeNote = defineTool("wholeNote", {
+      description: "Read a note sent whole.",
+      parameters: Schema.Struct({ key: Schema.String }),
+      success: Schema.String,
+      failure: Schema.String,
+      sentWhole: true,
+      execute: function* ({ key }, ctx) {
+        return yield* ctx.port(LookupPort, (p) => p.read(key))
+      },
+    })
+
+    const hiddenTool = defineTool("hiddenTool", {
+      description: "Filtered out by aroundPrompt.",
+      success: Schema.String,
+      execute: function* () {
+        return "hidden"
+      },
+    })
+
+    const seenByInnerTool: Array<string> = []
+    const seenByInnerPrompt: Array<ReadonlyArray<string>> = []
+    const seenByInnerInfer: Array<string> = []
+
+    const spec = agent("kleisli-transform")
+      .init({
+        tools: [wholeNote, hiddenTool],
+        prompts: { system: "Base." },
+      })
+      .aroundPrompt(function* (ticket, next) {
+        seenByInnerPrompt.push(ticket.offeredToolNames)
+        return yield* next()
+      })
+      .aroundPrompt(function* (ticket, next) {
+        return yield* next({
+          ...ticket,
+          offeredToolNames: ticket.offeredToolNames.filter((n) => n !== "hiddenTool"),
+        })
+      })
+      .aroundInfer(function* (req, next) {
+        seenByInnerInfer.push(Option.getOrElse(req.prompt.system, () => ""))
+        if (req.prompt.step === 4) {
+          // Short-circuit without calling next() -> must still commit assistantMessage to journal!
+          return {
+            text: "Short-circuited answer.",
+            calls: [],
+            usage: Option.none(),
+            spendRefused: Option.none(),
+          }
+        }
+        return yield* next()
+      })
+      .aroundInfer(function* (req, next) {
+        return yield* next({
+          ...req,
+          prompt: { ...req.prompt, system: Option.some("Overridden system.") },
+        })
+      })
+      .aroundTool("wholeNote", function* (call, next, ctx) {
+        // Must NEVER be called when schema decoding fails (e.g. `{}` missing `key`)!
+        seenByInnerTool.push(call.params.key.trim())
+        if (call.params.key === "blocked") {
+          return ctx.refuse("Blocked whole note.")
+        }
+        return yield* next()
+      })
+      .aroundTool("wholeNote", function* (call, next) {
+        return yield* next({
+          ...call,
+          params: { key: call.params.key.toLowerCase() },
+        })
+      })
+      .loop(reactLoop({ maxSteps: 5 }))
+
+    const portLayer = Layer.succeed(
+      LookupPort,
+      LookupPort.of({
+        read: (key) => (key === "boom" ? Effect.fail(new Error("port failed cleanly")) : Effect.succeed(`val:${key}`)),
+      }),
+    )
+
+    let seenForeignTools: ReadonlyArray<string> = []
+    let stepIdx = 0
+    const driver = foreignStepBackend({
+      generateStep: (req) =>
+        Effect.sync(() => {
+          stepIdx += 1
+          seenForeignTools = req.tools.map((t) => t.name)
+          if (stepIdx === 1) {
+            // 1) Invalid params `{}` (missing `key`), 2) `"BLOCKED"` (lower-cased by outer -> refused with SentWhole!), 3) `"BOOM"` (port failure with explicit `failure: Schema.String`)
+            return {
+              text: "",
+              toolCalls: [
+                { id: "c1", name: "wholeNote", params: {} },
+                { id: "c2", name: "wholeNote", params: { key: "BLOCKED" } },
+                { id: "c3", name: "wholeNote", params: { key: "BOOM" } },
+              ],
+            }
+          }
+          if (stepIdx === 2) {
+            return {
+              text: "",
+              toolCalls: [{ id: "c4", name: "wholeNote", params: { key: "HELLO" } }],
+            }
+          }
+          if (stepIdx === 3) {
+            // Force a 4th step where `.aroundInfer` short-circuits without calling `next()`!
+            return {
+              text: "",
+              toolCalls: [{ id: "c5", name: "wholeNote", params: { key: "FINAL" } }],
+            }
+          }
+          return { text: "Driver step 4 should be short-circuited!" }
+        }),
+    })
+
+    const res = await Effect.runPromise(
+      interpretAgent(spec, { message: "Test transforms." }).pipe(Effect.provide(Layer.merge(driver, portLayer))),
+    )
+
+    expect(res.text).toBe("Short-circuited answer.")
+    expect(seenByInnerPrompt[0]).toEqual(["wholeNote"])
+    expect(seenForeignTools).toEqual(["wholeNote"])
+    expect(seenByInnerInfer[0]).toBe("Overridden system.")
+    // Invalid `{}` call `c1` never entered `.aroundTool`, while `BLOCKED`, `BOOM`, `HELLO`, `FINAL` arrived lowercased:
+    expect(seenByInnerTool).toEqual(["blocked", "boom", "hello", "final"])
+    // `c2` refused via `ctx.refuse(...)` preserved `SentWhole` (`whole: true`), and `c3` encoded port error cleanly:
+    const toolMsgs = res.records.flatMap((r) => (r.message?._tag === "ToolResult" ? [r.message] : []))
+    const refusedMsg = toolMsgs.find((m) => m.id === "c2")
+    const failedPortMsg = toolMsgs.find((m) => m.id === "c3")
+    expect(refusedMsg?.whole).toBe(true)
+    expect(failedPortMsg?.isFailure).toBe(true)
+    expect(String(failedPortMsg?.result)).toContain("port failed cleanly")
+    // Short-circuited step 4 appended `Assistant("Short-circuited answer.")` to the journal:
+    expect(res.records.some((r) => r.message?._tag === "Assistant" && r.message.text === "Short-circuited answer.")).toBe(true)
+  })
+
+  test("step.loadPromptPart persistence journal pairs cleanly in flatMemory, step.subturn branch works on Turn 1, durableReplayStepBackend replays nested subturns and detects content divergence, and customLoop enforces maxSteps/maxSubturns", async () => {
+    const parts = promptParts(
+      definePromptPart({
+        id: "audit-checklist",
+        summary: "Security checklist.",
+        instructions: "CHECKLIST_BODY: verify auth tokens.",
+      }),
+      definePromptPart({
+        id: "tail-rubric",
+        summary: "Tail rubric.",
+        instructions: "TAIL_RUBRIC_BODY: cite line numbers.",
+      }),
+    )
+
+    const branchChild = agent("branch-child")
+      .init({ prompts: { system: "Inspect branched history." } })
+      .loop(reactLoop({ maxSteps: 2 }))
+
+    let seenLoadedParts: ReadonlyArray<string> = []
+    const parentSpec = agent("parent-orchestrator")
+      .init({
+        prompts: { system: "Coordinate audit.", parts },
+      })
+      .loop(
+        customLoop({ maxSteps: 2, maxSubturns: 1 }, function* (step) {
+          yield* step.loadPromptPart(PromptPartId.make("audit-checklist"), "journal")
+          yield* step.loadPromptPart(PromptPartId.make("tail-rubric"), "turn-tail")
+          const snap = yield* step.readState()
+          seenLoadedParts = snap.loadedPromptParts
+          const firstPrompt = yield* step.assemblePrompt()
+          const first = yield* step.infer(firstPrompt)
+          const branched = yield* step.subturn({
+            mode: "branch",
+            spec: branchChild,
+            message: "Verify branch sees parent turn 1.",
+          })
+          const second = yield* step.infer(
+            yield* step.assemblePrompt({ extraTailNote: `branch:${branched.text}` }),
+          )
+          return yield* step.finish("completed", second.text)
+        }),
+      )
+
+    // 1. Run on nativeStepBackend + durableReplayStepBackend on Turn 1 (testing branch on Turn 1 + journal promptPart pairing + nested subturn durable replay!)
+    const observedPrompts: Array<string> = []
+    let crashSecondStepOnce = true
+    const checkpointsLayer = inMemoryStepCheckpoints()
+
+    const out = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const checkpoints = Context.get(yield* Layer.build(checkpointsLayer), StepCheckpointStore)
+          const firstObs = yield* Ref.make<ReadonlyArray<StepBackendObservedStep>>([])
+          const buildStack = (script: ReadonlyArray<StepBackendScriptStep>) => {
+            const base = nativeStepBackend.pipe(
+              Layer.provideMerge(flatMemory),
+              Layer.provideMerge(sessions()),
+              Layer.provideMerge(inProcessJournal()),
+              Layer.provideMerge(kernel()),
+              Layer.provideMerge(
+                makeRecordingLanguageModel(script, firstObs, (callNum) => {
+                  if (callNum === 3 && crashSecondStepOnce) {
+                    crashSecondStepOnce = false
+                    return true
+                  }
+                  return false
+                }),
+              ),
+            )
+            return durableReplayStepBackend({ runId: DurableRunId.make("run-nested-subturn") }).pipe(
+              Layer.provide(Layer.merge(base, Layer.succeed(StepCheckpointStore, checkpoints))),
+            )
+          }
+
+          // Attempt 1: parent step 1 succeeds, branch subturn succeeds on Turn 1, parent step 2 crashes!
+          const firstAttempt = yield* Effect.result(
+            interpretAgent(parentSpec, { message: "Audit Turn 1 root question." }).pipe(
+              Effect.provide(
+                buildStack([
+                  { pieces: ["Parent step 1 ok."] },
+                  { pieces: ["Branch reply ok."] },
+                  { pieces: ["Unreached."] },
+                ]),
+              ),
+            ),
+          )
+          observedPrompts.push(...(yield* Ref.get(firstObs)).map((s) => s.promptText))
+          expect(firstAttempt._tag).toBe("Failure")
+
+          // Attempt 2: replays parent step 1 AND branch subturn from StepCheckpointStore (0 model calls for steps 1 & subturn!), runs only parent step 2!
+          const replayObs = yield* Ref.make<ReadonlyArray<StepBackendObservedStep>>([])
+          const replayBase = nativeStepBackend.pipe(
+            Layer.provideMerge(flatMemory),
+            Layer.provideMerge(sessions()),
+            Layer.provideMerge(inProcessJournal()),
+            Layer.provideMerge(kernel()),
+            Layer.provideMerge(
+              makeRecordingLanguageModel([{ pieces: ["Recovered parent step 2!"] }], replayObs),
+            ),
+          )
+          const replayStack = durableReplayStepBackend({ runId: DurableRunId.make("run-nested-subturn") }).pipe(
+            Layer.provide(Layer.merge(replayBase, Layer.succeed(StepCheckpointStore, checkpoints))),
+          )
+          const recovered = yield* interpretAgent(parentSpec, { message: "Audit Turn 1 root question." }).pipe(
+            Effect.provide(replayStack),
+          )
+          const replayCalls = yield* Ref.get(replayObs)
+          expect(replayCalls.length).toBe(1)
+
+          // Attempt 3 with altered message of SAME message count -> must fail with ReplayDiverged!
+          const diverged = yield* Effect.flip(
+            interpretAgent(parentSpec, { message: "Different root question!!" }).pipe(
+              Effect.provide(replayStack),
+            ),
+          )
+          expect(diverged.reason).toBe("ReplayDiverged")
+
+          return recovered
+        }),
+      ),
+    )
+
+    expect(out.text).toBe("Recovered parent step 2!")
+    expect(seenLoadedParts).toEqual(["audit-checklist", "tail-rubric"])
+    // Journal-persisted promptPart instructions were paired (NOT dropped as compacted!) AND branch subturn saw Turn 1 root message:
+    expect(observedPrompts[0]).toContain("CHECKLIST_BODY: verify auth tokens.")
+    expect(observedPrompts[0]).not.toContain("no longer in this conversation")
+    expect(observedPrompts[1]).toContain("Audit Turn 1 root question.")
+
+    // 2. Verify customLoop runtime safety envelope enforces maxSteps and maxSubturns
+    const runawaySteps = agent("runaway-steps")
+      .init()
+      .loop(
+        customLoop({ maxSteps: 1 }, function* (step) {
+          yield* step.infer(yield* step.assemblePrompt())
+          yield* step.infer(yield* step.assemblePrompt())
+          return yield* step.finish("completed", "unreachable")
+        }),
+      )
+    const maxStepsErr = await Effect.runPromise(
+      Effect.flip(
+        interpretAgent(runawaySteps, { message: "Loop." }).pipe(
+          Effect.provide(simulatorStepBackend([{ _tag: "Answer", text: "1" }, { _tag: "Answer", text: "2" }])),
+        ),
+      ),
+    )
+    expect(maxStepsErr.reason).toBe("ExecutionFailed")
+    expect(maxStepsErr.message).toContain("maxSteps (1)")
+
+    const runawaySubturns = agent("runaway-subturns")
+      .init()
+      .loop(
+        customLoop({ maxSteps: 1, maxSubturns: 0 }, function* (step) {
+          yield* step.subturn({ mode: "child", spec: branchChild, message: "Forbidden subturn." })
+          return yield* step.finish("completed", "unreachable")
+        }),
+      )
+    const maxSubturnsErr = await Effect.runPromise(
+      Effect.flip(
+        interpretAgent(runawaySubturns, { message: "Subturn." }).pipe(
+          Effect.provide(simulatorStepBackend([{ _tag: "Answer", text: "1" }])),
+        ),
+      ),
+    )
+    expect(maxSubturnsErr.reason).toBe("ExecutionFailed")
+    expect(maxSubturnsErr.message).toContain("maxSubturns (0)")
   })
 })

@@ -7,6 +7,7 @@ import { AgentEngineError } from "../../contracts/engine/engine.entity.js"
 import { interpretAgent } from "../../contracts/engine/interpret-agent.usecase.js"
 import type {
   AgentSpec,
+  InferInterceptorEntry,
   PromptTicket,
   StepToolOutcome,
   ToolInterceptorEntry,
@@ -126,9 +127,10 @@ const makeSimulatorLayerWithCapture = (
                   return next
                 })))
 
-          const firstDraft = Option.isSome(init.initialDraft ?? Option.none())
-            ? Option.getOrThrow(init.initialDraft ?? Option.none())
-            : userMessage(init.message)
+          const firstDraft =
+            init.initialDraft !== undefined
+              ? Option.getOrElse(init.initialDraft, () => userMessage(init.message))
+              : userMessage(init.message)
           const storedUser = yield* sync(buf.append(firstDraft))
           if (init.attachments.length > 0) {
             yield* sync(buf.append(attachMedia(init.attachments, { forSeq: storedUser.seq })))
@@ -276,9 +278,9 @@ const withCounterfactualFailureInjection = <Tools extends Record<string, Tool.An
   instantiate: (setupIn) =>
     Effect.map(spec.instantiate(setupIn), (inst) => {
       let observedStep = 0
-      const stepTracker = {
+      const stepTracker: InferInterceptorEntry<unknown, never> = {
         label: Option.some("sim-step-counter"),
-        run: function* (_req: Parameters<typeof inst.inferInterceptors[number]["run"]>[0], next: () => any) {
+        run: function* (_req, next) {
           observedStep += 1
           return yield* next()
         },

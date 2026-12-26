@@ -45,7 +45,7 @@ src/
 ├── ports/     Gate (a value contract) + Implementor/RunSink (Context.Service)
 ├── pipeline/  runPipeline · renderFeedback · forge · lessons — pure use cases
 ├── gates/     the gates over ONE shared ts.Program (typecheck, idiom, boundaries,
-│              registration, judge), withBaseline, rules/; TsProject.port.ts is
+│              registration, private-text, judge), withBaseline, rules/; TsProject.port.ts is
 │              the one port outside ports/
 ├── adapters/  fs/subprocess adapters (scripted + claude implementors, run sink)
 ├── cli/       check · demo · report — presentation

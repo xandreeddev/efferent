@@ -22,4 +22,5 @@ export type CurationJob = typeof CurationJob.Type
  */
 export class CurationFailed extends Schema.TaggedError<CurationFailed>()("CurationFailed", {
   message: Schema.String,
+  cause: Schema.optionalKey(Schema.Defect()),
 }) {}

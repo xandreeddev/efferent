@@ -405,13 +405,12 @@ export type StateGraphNode<Q extends string = string> =
   }
 
 /**
- * Staged Hybrid Loop Topology AST (`Exploration C`): supports 1-line closed static topologies (`reactLoop`,
- * `parallelReadsSequentialWrites`, `stateGraphLoop`) and full imperative `customLoop(function* (step))` generators that
- * lower homomorphically into the exact same `StepProgramPacket` stream.
+ * Closed static loop topology AST (`reactLoop`, `parallelReadsSequentialWrites`, `stateGraphLoop`), independent of
+ * turn-local `State` and statically inspectable via `inspectAgent`.
  *
  * @public
  */
-export type LoopTopology<State = void, Req = never> =
+export type StaticLoopTopology =
   | {
     readonly _tag: "ReactTopology"
     readonly maxSteps: number
@@ -433,6 +432,16 @@ export type LoopTopology<State = void, Req = never> =
     readonly maxTransitions: number
     readonly states: Readonly<Record<string, StateGraphNode<string>>>
   }
+
+/**
+ * Staged Hybrid Loop Topology AST (`Exploration C`): supports 1-line closed static topologies (`reactLoop`,
+ * `parallelReadsSequentialWrites`, `stateGraphLoop`) and full imperative `customLoop(function* (step))` generators that
+ * lower homomorphically into the exact same `StepProgramPacket` stream.
+ *
+ * @public
+ */
+export type LoopTopology<State = void, Req = never> =
+  | StaticLoopTopology
   | {
     readonly _tag: "CustomLoopTopology"
     readonly maxSteps: number
@@ -582,7 +591,7 @@ export interface PromptInterceptorEntry<State, out Req = never> {
   readonly label: Option.Option<string>
   readonly run: (
     prompt: PromptTicket,
-    next: () => FreerOp<RunEffectPacket<never>, PromptTicket>,
+    next: (prompt?: PromptTicket) => FreerOp<RunEffectPacket<never>, PromptTicket>,
     ctx: PromptMiddlewareContext<State>,
   ) => Generator<MiddlewarePacket<State, Req>, PromptTicket, unknown>
 }
@@ -592,7 +601,7 @@ export interface InferInterceptorEntry<State, out Req = never> {
   readonly label: Option.Option<string>
   readonly run: (
     request: StepInferRequest,
-    next: () => FreerOp<RunEffectPacket<never>, StepInferReply>,
+    next: (request?: StepInferRequest) => FreerOp<RunEffectPacket<never>, StepInferReply>,
     ctx: InferMiddlewareContext<State>,
   ) => Generator<MiddlewarePacket<State, Req>, StepInferReply, unknown>
 }
@@ -603,7 +612,7 @@ export interface ToolInterceptorEntry<State, out Req = never> {
   readonly targetNames: Option.Option<ReadonlyArray<string>>
   readonly run: (
     call: { readonly id: string; readonly name: string; readonly params: unknown },
-    next: () => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
+    next: (call?: { readonly id: string; readonly name: string; readonly params: unknown }) => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
     ctx: ToolMiddlewareContext<State>,
   ) => Generator<MiddlewarePacket<State, Req>, StepToolOutcome, unknown>
 }
@@ -749,7 +758,7 @@ export interface InitializedAgentBuilder<
   readonly aroundPrompt: <Yielded = never>(
     fn: (
       prompt: PromptTicket,
-      next: () => FreerOp<RunEffectPacket<never>, PromptTicket>,
+      next: (prompt?: PromptTicket) => FreerOp<RunEffectPacket<never>, PromptTicket>,
       ctx: PromptMiddlewareContext<State>,
     ) => Generator<Yielded, PromptTicket, unknown>,
     options?: { readonly label?: string },
@@ -759,7 +768,7 @@ export interface InitializedAgentBuilder<
   readonly aroundInfer: <Yielded = never>(
     fn: (
       request: StepInferRequest,
-      next: () => FreerOp<RunEffectPacket<never>, StepInferReply>,
+      next: (request?: StepInferRequest) => FreerOp<RunEffectPacket<never>, StepInferReply>,
       ctx: InferMiddlewareContext<State>,
     ) => Generator<Yielded, StepInferReply, unknown>,
     options?: { readonly label?: string },
@@ -770,7 +779,7 @@ export interface InitializedAgentBuilder<
     <Yielded = never>(
       fn: (
         call: InterceptedToolCall<Tools, keyof Tools & string>,
-        next: () => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
+        next: (call?: InterceptedToolCall<Tools, keyof Tools & string>) => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
         ctx: ToolMiddlewareContext<State>,
       ) => Generator<Yielded, StepToolOutcome, unknown>,
       options?: { readonly label?: string },
@@ -780,7 +789,7 @@ export interface InitializedAgentBuilder<
       target: Target | ReadonlyArray<Target>,
       fn: (
         call: InterceptedToolCall<Tools, Target>,
-        next: () => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
+        next: (call?: InterceptedToolCall<Tools, Target>) => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
         ctx: ToolMiddlewareContext<State>,
       ) => Generator<Yielded, StepToolOutcome, unknown>,
       options?: { readonly label?: string },

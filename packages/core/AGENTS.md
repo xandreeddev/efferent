@@ -12,7 +12,7 @@ package's `src` (ADR 0036). Its one entry is the root, `src/index.ts`:
 
 | Entry | Holds | Semver | Who imports it (boundaries) |
 |---|---|---|---|
-| `@xandreed/core` (`src/index.ts`) | Ids, `Message` (`UserMessage`, `AssistantMessage` with its `ToolCall`s, `ToolResult`), the event envelope with its `tags` and `turn` (`Tag`, `taggedWith`), core's own events (`core.session.turn.started`, `core.session.turn.ended`, `core.listener.failed`), the conversation's records (`conversation.user.message`, `conversation.assistant.message`, `conversation.tool.result`, `userMessage`, `assistantMessage`, `toolResult`, `toolResultEvent`, `ToolResultData`, `CONVERSATION_VOCABULARY`) and the helpers a plugin defines its own with (`storedEvent`, `liveEvent`), reading a journal (`readJournal`, `vocabularyOf`, `KERNEL_VOCABULARY`), the session's phase and its fold, `inspectionOf`, `SessionRefusedReason` (`sessionRefusalReasonOf`, `isSessionBusy`), the `JournalStorage` and `Sessions` contracts with their kits (`JournalStorage.now`, the store's clock; a host's `Admit` of a turn and a `SessionClaim` that expires, ADRs 0043 to 0045), `Core` (publish, on, events) with `kernel`, the layer that provides it, and the spend ledger `ModelSpend` with `modelSpendMemory`, scoped sub-budgets (`makeScopedModelSpend`, `scopedModelSpend`, `withSpendCap`) and its kit (ADR 0020) | a name removed or changed in `api/core.api.txt` comes with a CHANGELOG line saying what a plugin must change | the sdk's kernel, and the eval packages for the spend ledger (`core-kernel`) |
+| `@xandreed/core` (`src/index.ts`) | Ids, `Message` (`UserMessage`, `AssistantMessage` with its `ToolCall`s, `ToolResult`), the event envelope with its `tags` and `turn` (`Tag`, `taggedWith`), core's own events (`core.session.turn.started`, `core.session.turn.ended`, `core.listener.failed`), the conversation's records (`conversation.user.message`, `conversation.assistant.message`, `conversation.tool.result`, `userMessage`, `assistantMessage`, `toolResult`, `toolResultEvent`, `ToolResultData`, `CONVERSATION_VOCABULARY`) and the helpers a plugin defines its own with (`storedEvent`, `liveEvent`), reading a journal (`readJournal`, `vocabularyOf`, `KERNEL_VOCABULARY`), the session's phase and its fold (`resumeSessionState`), `inspectionOf`, `SessionRefusedReason` (`sessionRefusalReasonOf`, `isSessionBusy`), the `JournalStorage` and `Sessions` contracts with their kits (`JournalStorage.now`, the store's clock; a host's `Admit` of a turn and a `SessionClaim` that expires, ADRs 0043 to 0045), `Core` (publish, on, events) with `kernel` and `waitingDelivery`, and the spend ledger `ModelSpend` with `modelSpendMemory`, `makeModelSpendMemory`, scoped sub-budgets (`makeScopedModelSpend`, `scopedModelSpend`, `withSpendCap`) and its kit (ADR 0020) | a name removed or changed in `api/core.api.txt` comes with a CHANGELOG line saying what a plugin must change | the sdk's kernel, and the eval packages for the spend ledger (`core-kernel`) |
 
 `quality/exports-have-consumers` runs on the entry (`CURATED_ENTRIES` in
 `foundry.config.ts`): each export is imported, by one of the entry's
@@ -26,8 +26,7 @@ CHANGELOG.
 The boundaries gate (`foundry.config.ts`) holds the package in one layer,
 `core-kernel` (`src/**`), with its tests in `core-kernel-tests`: it
 imports nothing of the workspace and `effect` alone, so no model type and
-no runtime module enters it. A package that imports `@xandreed/core` or
-`@xandreed/core` names `core-kernel` in its `canImport`. The
+no runtime module enters it. A package that imports `@xandreed/core` names `core-kernel` in its `canImport`. The
 kernel's rules:
 
 - Core owns what every agent has, whatever its workflow: sessions and
@@ -348,18 +347,23 @@ kernel's rules:
   valid. `OpenSession.journal.readFrom` belongs to that journal view only.
 - The spend ledger (ADR 0020) is the one contract here that no turn needs:
   `ModelSpend` (`model-spend.port.ts`), its data and pure transitions
-  (`model-spend.entity.ts` and its functions), the ledger in memory
-  (`modelSpendMemory`, `model-spend.adapter.ts`) and its kit
+  (`model-spend.entity.ts` and its functions), the ledger in memory and scoped
+  child sub-budgets (`modelSpendMemory`, `makeModelSpendMemory`,
+  `makeScopedModelSpend`, `scopedModelSpend`, `withSpendCap`,
+  `model-spend.adapter.ts`) and its kit
   (`modelSpendConformance`, with its careless ledgers in its test). It sits
   here because the eval packages take it and nothing else of the framework,
   and must not depend on the sdk. It holds no conversation and calls no
-  model: whoever sends a model call reserves. It has the total cap alone; a
-  per-turn cap comes with the provider that names a turn and forgets it.
+  model: whoever sends a model call reserves. The root ledger holds the total
+  cap, and child accounts (`makeScopedModelSpend`, `scopedModelSpend`,
+  `withSpendCap`) bound per-turn, per-subturn or per-stage allowances while
+  settling into their parent ledger.
   Reject negative or nonfinite amounts, caps and totals. An invalid bill
   for an open hold leaves it open.
-- Service keys are `@xandreed/core/<Name>`. The kits use the
-  kernel's own helpers (`conformance.entity.ts` and its functions, which
-  are not exported), not core's `src/conformance.functions.ts`. A check
+- Service keys are `@xandreed/core/<Name>`. The kits export
+  `ConformanceFailure` and `ConformanceCheck` (`conformance.entity.ts`) and use
+  core's internal helpers (`conformance.entity.functions.ts`, which are not
+  exported). A check
   has an `id`, the one its kit's doc comment lists, and a failure names
   the check it came from. `journalStorageConformance` has its self-test
   here; `sessionsConformance` runs, with its careless plugins, where the

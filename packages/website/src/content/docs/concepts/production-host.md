@@ -140,7 +140,7 @@ export const runCappedTurn = <Req>(
 ## 3. Live steering, cancellation, and SSE browser feeds
 
 - **Steering & queueing (`enqueue`, `takeSteers`, `takeNext`):** While a turn is
-  running, another request can call `enqueue(sessionId, { text, delivery: "steer" })`
+  running, another request can call `enqueue(sessionId, queueId, { text, delivery: "steer" })`
   (stored via `Sessions.note` beside the active turn, [ADR 0042](/docs/decisions/)).
   Between tool steps, your loop calls `takeSteers(openSession)` to fold steering
   messages into the active turn, and `takeNext` after closing a turn to drain
@@ -190,20 +190,24 @@ instead of crashing the conversation.
 ## 5. Post-turn curation (`modelCurator`), passages, and GDPR erasure
 
 - **Screened background curation:** After a turn closes, fork background
-  curation using `turnSource(turnRecords)` and `curate(ownerId, source, { screen })`
+  curation using `turnSource(turnsOf(events), turnNumber)` and
+  `curate(yield* ownedKnowledgeSession(ownerId), source, { screen })`
   over `modelCurator()` (the stock `Curator` layer over any cheaper or dedicated
-  `LanguageModel`) capped with `withSpendCap({ total: 0.01 })`. Recall on the
-  next turn with `withOwnedKnowledgeByMeaning(ownerId)`.
+  `LanguageModel`) capped with `withSpendCap(0.01)` (or
+  `scopedModelSpend({ total: 0.01 })`). Recall on the next turn with
+  `withOwnedKnowledgeByMeaning({ speaker, stopWords })` (which derives the owner
+  from the conversation's root session header so recall can never be pointed at
+  another tenant's knowledge).
 - **Document passages (`PassageStore`):** Index per-owner reference documents
   with `indexPassages(ownerId, source, text)` and retrieve hybrid BM25 + cosine
   excerpts via `findPassages(ownerId, query)` ([ADR 0047](/docs/decisions/)).
 - **Idempotent GDPR erasure ([ADRs 0046, 0048](/docs/decisions/)):**
-  - Erase one conversation: `eraseOwnedConversation(ownerId, conversationKey)` +
+  - Erase one conversation: `eraseOwnedConversation(ownerId, sessionId)` +
     `JournalErasure.erase(sessionId)`.
   - Erase specific sources: `eraseOwnedSources(ownerId, sourceIds)`. Retrying a
     completed source or conversation erasure is a safe no-op that will not
     re-drop newly indexed vectors, and `resetSourcesOf(journal)` lists sources
     ready to re-curate after an index reset.
   - Erase an entire tenant/user: `eraseOwnedKnowledge(ownerId)` +
-    `PassageStore.eraseOwner(ownerId)` + paging `SessionIndex.owned(ownerId)`
+    `PassageStore.erase(ownerId)` + paging `SessionIndex.owned(ownerId)`
     into `JournalErasure.erase`.

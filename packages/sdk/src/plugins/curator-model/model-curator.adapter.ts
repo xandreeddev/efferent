@@ -30,11 +30,11 @@ export const modelCurator = (): Layer.Layer<Curator, never, LanguageModel.Langua
       const raw = yield* model.streamText({ prompt: [{ role: "user", content: prompt }] }).pipe(
         Stream.runFoldEffect((): string => "", (acc, part) => Match.value(part).pipe(
           Match.discriminator("type")("text-delta", ({ delta }) => Effect.succeed(acc + delta)),
-          Match.discriminator("type")("error", ({ error }) => Effect.fail(new CurationFailed({ message: failureMessageOf(error) }))),
+          Match.discriminator("type")("error", ({ error }) => Effect.fail(new CurationFailed({ message: failureMessageOf(error), cause: error }))),
           Match.orElse(() => Effect.succeed(acc)),
         )),
-        Effect.mapError((error) => Predicate.isTagged(error, "CurationFailed") ? error : new CurationFailed({ message: failureMessageOf(error) })),
-        Effect.catchDefect((defect) => Effect.fail(new CurationFailed({ message: failureMessageOf(defect) }))),
+        Effect.mapError((error) => Predicate.isTagged(error, "CurationFailed") ? error : new CurationFailed({ message: failureMessageOf(error), cause: error })),
+        Effect.catchDefect((defect) => Effect.fail(new CurationFailed({ message: failureMessageOf(defect), cause: defect }))),
       )
       const text = raw.trim()
       if (text.length === 0) {

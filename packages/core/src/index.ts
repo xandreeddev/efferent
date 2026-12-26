@@ -2,10 +2,11 @@
 // ids and the message vocabulary, the event envelope, the definitions of
 // core's own events and the helpers a plugin defines its own with, reading
 // a journal, the conversation's records (`conversation.`, tagged
-// `conversation`), sessions and journal storage with their kits, and `Core`:
-// publish, on, events, built by `kernel`. No loop, memory, prompt or request
-// to a model: those are plugins' contracts (`@xandreed/sdk`). It
-// imports nothing of the rest of core, no model type and no runtime module.
+// `conversation`), sessions and journal storage with their kits, `Core`
+// (publish, on, events, built by `kernel`), and `ModelSpend` (`modelSpendMemory`,
+// `makeScopedModelSpend`, `scopedModelSpend`, `withSpendCap`, and its kit).
+// No loop, memory, prompt or request to a model: those are plugins' contracts
+// (`@xandreed/sdk`). It imports nothing of the rest of core, no model type and no runtime module.
 export { EventName, Owner, PluginName, Seq, SessionId, ToolCallId, TurnNumber } from "./ids.entity.js"
 export { AssistantMessage, Message, ToolCall, ToolResult, UserMessage } from "./message.entity.js"
 export { AnnouncedEvent, KernelEvent, ListenerFailed, LiveEvent, StoredDraft, StoredEvent, Tag } from "./event.entity.js"

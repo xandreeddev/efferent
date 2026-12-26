@@ -259,8 +259,13 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     ["tools", "const tools = 42", BAD_RENDER_TOOLS_LIST],
     [
       "skills",
-      "const baseLive = 1, units = 1, haiku = 2, unitsLive = 3, skillSet = 4",
-      "skills.ts did not run: skillSet is not a skill set. It should be skills(base.toolkit, units, haiku).",
+      "const units = 1, haiku = 2, skillSet = 4",
+      "skills.ts did not run: skillSet is not a skill set. It should be freerSkills(tools, units, haiku).",
+    ],
+    [
+      "skills",
+      'const units = defineFreerSkill({ id: "Units", summary: "Convert.", instructions: "Convert." })\nconst skillSet = freerSkills(tools, units)',
+      'skills.ts did not run: a skill\'s id is lower-case words joined by hyphens, at most 64 characters, such as "unit-converter": "Units" is none',
     ],
     [
       "definition",

@@ -8,6 +8,44 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Added
+
+- `@xandreed/sdk`: `StaticLoopTopology` type export (`reactLoop`,
+  `parallelReadsSequentialWrites`, `stateGraphLoop`), optional input-override
+  arguments on `.aroundPrompt` / `.aroundInfer` / `.aroundTool` `next(override?)`
+  Kleisli continuations, branded `PromptPartId` on `InspectedPromptPartInfo.id`,
+  optional `cause` field on `CurationFailed`, and isolated careless-stub
+  self-tests for every check in `stepBackendConformance` and
+  `stepCheckpointStoreConformance`.
+
+### Fixed
+
+- `@xandreed/core`: roll back child `makeScopedModelSpend` holds and settlements
+  when the scoped body exits with a defect or interruption as well as a typed
+  error, and serialize `settle` and `release` under the account semaphore.
+- `@xandreed/sdk`: release `ModelSpend` holds via `Effect.acquireUseRelease` on
+  fiber interruption or timeout in `interpretAgent`; thread pre-`next()` input
+  transformations down multi-layer `.around*` chains and record short-circuit
+  `.aroundInfer` replies in the journal; skip `.aroundTool` for unoffered or
+  schema-invalid tool calls, pass decoded parameters, and preserve `SentWhole`
+  on `ctx.refuse(...)`; pair `"journal"` `loadPromptPart` entries and inline
+  `BridgedTool` calls in the journal; enforce `customLoop({ maxSteps, maxSubturns })`
+  bounds at runtime; support Turn-1 `step.subturn({ mode: "branch" })` across
+  `nativeStepBackend` and `foreignStepBackend` and nested subturns in
+  `durableReplayStepBackend`; propagate `AbortSignal` into
+  `PromiseBridgedTool.execute`; and serialize `memoryTurn.running.transact`.
+- `@xandreed/review`, `@xandreed/agents`, `@xandreed/evals`, and
+  `@xandreed/foundry`: protect spend-account `claim` / `keepBack` / `settle` /
+  `release` transitions against interruption; provide `hostTools` outside the
+  turn's private `Sessions` stack in `kernelTurns`; supervise HTTP request
+  fibers with `FiberSet` and pure `Ref` state in `@xandreed/agents`; and add
+  child-process `SIGKILL` finalizers on timeout or interruption in
+  `bwrap-shell.adapter.ts` and `privateTextGate.ts`.
+- `@xandreed/website` and docs: align ADRs, skills, `AGENTS.md` guides, concept
+  pages, the landing workbench, review host-tool examples, and `/learn` Lesson
+  21 onto `0.30.0` zero-layer `defineFreerSkill`, `freerSkills`, `freer*Tools`,
+  and `freerHostTools`.
+
 ## 0.30.0 — 2026-12-25
 
 ### Added

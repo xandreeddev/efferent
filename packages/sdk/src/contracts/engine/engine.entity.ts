@@ -6,6 +6,7 @@ import type { SkillId } from "../skill/skill.entity.js"
 import type { ToolCallStart, ToolParamsPiece } from "../turn/model-answer.entity.js"
 import type { ModelToolCall, OwnTools, ToolExecution, ToolNeeds } from "../turn/tool-call.entity.functions.js"
 import type { BoundErasedTool, FreerReqCarrier } from "./freer.entity.js"
+import type { PromptPartId } from "./prompt-part.entity.js"
 
 /**
  * Default maximum number of model steps a loop topology takes per turn when `maxSteps` is omitted.
@@ -161,7 +162,7 @@ export interface DriverStepReply {
  * @public
  */
 export interface InspectedPromptPartInfo {
-  readonly id: string
+  readonly id: PromptPartId
   readonly summary: string
   readonly autoMatch: boolean
 }

@@ -78,9 +78,12 @@ export class Thing extends Context.Service<Thing, {
 
 - A plugin is a layer in a `.adapter.ts` file, in a folder of its own: a
   browser-safe one under `plugins/<name>/` (`scriptedShell`), one that needs
-  a runtime's modules under `node/<name>/` (`processShell`, ADR 0024). A new
-  folder gets its boundaries layer in `foundry.config.ts`, its name in the
-  entry's `canImport` and in `SDK_KERNEL_TESTS`.
+  a runtime's modules under `node/<name>/` (`processShell`, ADR 0024). In
+  `foundry.config.ts`, register a browser contract or plugin via `sdkFolder`
+  in `SDK_BROWSER` (after the contracts it imports, which automatically feeds
+  `sdk-kernel` and `SDK_KERNEL_TESTS`), and register a `@xandreed/sdk/node`
+  folder as `sdk-kernel-node-<name>` in both `sdk-kernel-node`'s `canImport`
+  and `SDK_KERNEL_TESTS`.
 - Foreign promises only through `Effect.tryPromise`. Map foreign error codes
   to the port's errors in ONE function. No foreign class, provider type or
   `unknown` leaves the adapter.

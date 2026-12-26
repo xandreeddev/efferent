@@ -1,4 +1,4 @@
-import { Array as Arr, Duration, Effect, Match, Option, Order } from "effect"
+import { Array as Arr, Duration, Effect, Match, Option, Order, Predicate } from "effect"
 import { GateName, RuleId } from "../domain/Brands.js"
 import { describeError } from "../domain/Errors.js"
 import { Finding } from "../domain/Finding.js"
@@ -67,6 +67,13 @@ const crashVerdict = (
     ],
   })
 
+const describeDefect = (defect: unknown): string =>
+  Predicate.isString(defect)
+    ? defect
+    : Predicate.hasProperty(defect, "message") && Predicate.isString(defect.message)
+      ? describeError({ message: defect.message, ...(Predicate.hasProperty(defect, "cause") ? { cause: defect.cause } : {}) })
+      : String(defect)
+
 const runGate = <R>(gate: Gate<R>, workspace: Workspace): Effect.Effect<GateVerdict, never, R> =>
   Effect.suspend(() => gate.run(workspace)).pipe(
     Effect.timed,
@@ -74,7 +81,7 @@ const runGate = <R>(gate: Gate<R>, workspace: Workspace): Effect.Effect<GateVerd
       toVerdict(gate.name, Duration.toMillis(elapsed), findings),
     ),
     Effect.catch((crash) => Effect.succeed(crashVerdict(gate.name, gate.kind, describeError(crash)))),
-    Effect.catchDefect((defect) => Effect.succeed(crashVerdict(gate.name, gate.kind, String(defect)))),
+    Effect.catchDefect((defect) => Effect.succeed(crashVerdict(gate.name, gate.kind, describeDefect(defect)))),
     Effect.withSpan("foundry.gate", {
       attributes: { "gate.name": gate.name, "gate.kind": gate.kind },
     }),

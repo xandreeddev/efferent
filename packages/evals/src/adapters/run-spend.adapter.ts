@@ -34,8 +34,8 @@ export const runSpendLedger = Effect.fnUntraced(function* (
           Effect.andThen(Ref.update(stop, Option.orElse(() => Option.some(error.message)))),
         )),
       )),
-      settle: (hold, cost) => ledger.settle(hold, cost).pipe(Effect.andThen(Ref.update(state, (current) => settled(current, hold.id, cost)))),
-      release: (hold) => ledger.release(hold).pipe(Effect.andThen(Ref.update(state, (current) => released(current, hold.id)))),
+      settle: (hold, cost) => Effect.uninterruptible(ledger.settle(hold, cost).pipe(Effect.andThen(Ref.update(state, (current) => settled(current, hold.id, cost))))),
+      release: (hold) => Effect.uninterruptible(ledger.release(hold).pipe(Effect.andThen(Ref.update(state, (current) => released(current, hold.id))))),
       totals: ledger.totals,
     })
     return {

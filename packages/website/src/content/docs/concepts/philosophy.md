@@ -43,7 +43,7 @@ both the package level and the compiler boundary:
 | --- | --- | --- | --- |
 | **Core kernel** | `@xandreed/core` | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions`, `Core`, `ModelSpend`, and their conformance kits | `effect` alone (zero runtime or model imports) |
 | **Workflow contracts** | `@xandreed/sdk` (`contracts/*`) | Domain schemas, tagged errors, pure folds (`turnsOf`, `viewsOf`, `loadedOf`, `grantsOf`, `knowledgeOf`), `modelAnswer`, `callTool`, and port conformance kits | `@xandreed/core`, `effect`, `effect/ai`, sibling contracts — **never** a plugin |
-| **Stock plugins** | `@xandreed/sdk` (`plugins/*`) | Browser-safe Effect `Layer`s (`sessions`, `flatMemory`, `summaryMemory`, `withFacts`, `withKnowledge`, `skills`, `autoApprove`, `feed`, `tasks`, `inProcessJournal`, `webStorageJournal`) | `@xandreed/core` and contracts — **never** another plugin |
+| **Stock plugins** | `@xandreed/sdk` (`plugins/*`) | Browser-safe Effect `Layer`s and Freer bundles (`sessions`, `flatMemory`, `summaryMemory`, `withFacts`, `withKnowledge`, `skills` / `defineFreerSkill` / `freerSkills`, `freer*Tools`, `nativeStepBackend`, `durableReplayStepBackend`, `promiseForeignStepBackend`, `autoApprove`, `feed`, `tasks`, `inProcessJournal`, `webStorageJournal`) | `@xandreed/core` and contracts — **never** another plugin |
 | **Runtime edges** | `@xandreed/sdk/node` | Node 24 & Bun IO layers (`directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, `postgresJournal` / `erasablePostgresJournal` / `postgresSessionIndex` / `postgresJournalErasure`, `postgresVectors`, `postgresPassages`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, `otlpTelemetry`) | `@xandreed/core`, `@xandreed/sdk`, runtime modules, SQL/HTTP clients |
 
 Inside every package, [Foundry](/docs/concepts/foundry/) enforces file roles as
@@ -116,14 +116,18 @@ export const withUtcClock = <E, R>(inner: Layer.Layer<Memory, E, R>): Layer.Laye
 
 Notice why `withUtcClock` appends its `[Host note: ...]` **after** `memory.context(session)` and **never stores** it ([ADR 0005](/docs/decisions/)): every model provider caches prompts by exact prefix. Keeping transient per-request context at the tail means turns 1..N stay byte-identical in the prefix cache, verified by `memoryWrapperConformance`.
 
-## Compile-time tool safety (`OwnTools` and `ToolNeeds`)
+## Compile-time tool safety (`defineTool` `Req`, `OwnTools`, and `ToolNeeds`)
 
-Tools are plain `effect/ai` `Tool` and `Toolkit` definitions — code, never stored
-in the journal ([ADR 0004](/docs/decisions/)). When a tool handler declares Effect
-services (`dependencies: [Approval, CurrentTurn]` or `[Files]`), `callTool`
-computes `ToolNeeds<Tools>` across the entire toolkit, provides `CurrentTurn`
-itself, and leaves every remaining service in the returned `Effect`'s `R` type
-parameter.
+Tools are code, never stored in the journal ([ADR 0004](/docs/decisions/)). In the
+3-tier Free-Algebra engine ([ADR 0053](/docs/decisions/)), `defineTool` infers the
+union of Effect services `Req` yielded across every `yield* ctx.port(...)` and
+`yield* ctx.approve(...)` call (bundled directly by `defineFreerSkill` /
+`freerSkills` and the zero-layer `freer*Tools` stock helpers), so
+`interpretAgent` surfaces every missing service in its returned `Effect` type
+without separate handler `Layer`s. When a raw `effect/ai` `Tool` / `Toolkit`
+declares Effect services (`dependencies: [Approval, CurrentTurn]` or `[Files]`),
+`callTool` computes `ToolNeeds<Tools>` across the entire toolkit, provides
+`CurrentTurn` itself, and leaves every remaining service in `R`.
 
 If a host forgets to provide `Files` or `Approval`, **the turn fails to
 compile**. And if a caller accidentally widens a toolkit to `Tool.Any` (which

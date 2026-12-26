@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Layer, Match, Option, Order, Predicate, Result, Schema, Stream } from "effect"
+import { Array as Arr, Effect, Layer, Match, Option, Order, Predicate, Ref, Result, Schema, Stream } from "effect"
 import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import type { Response } from "effect/ai"
 import { JournalStorage, kernel, messageOf, ModelSpend, Sessions, toolResult, userMessage } from "@xandreed/core"
@@ -70,7 +70,8 @@ export interface HostTools<Tools extends Record<string, Tool.Any>, R = never> {
 /**
  * Lift portable `defineTool(...)` Freer tools into `HostTools` for `kernelTurns({ model, hostTools: freerHostTools(...) })`.
  * Automatically provides `CurrentReviewed` for each turn's `Reviewed` context while lifting any extra Effect services
- * yielded by the tools into `kernelTurns`'s `R` channel and refusing collisions with the review's six stock tools.
+ * yielded by the tools into `kernelTurns`'s `R` channel (and checked against the review's six stock tools by `kernelTurns`
+ * via `NoStockNames`).
  */
 export function freerHostTools<
   const List extends ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>,
@@ -78,11 +79,12 @@ export function freerHostTools<
   ...tools: List
 ): HostTools<FreerToolsMap<List>, Exclude<FreerToolsReq<List>, Checkout | Findings | CurrentReviewed>>
 export function freerHostTools(
-  ...tools: ReadonlyArray<DefinedFreerTool<string, Schema.Codec<unknown>, Schema.Codec<unknown>, Schema.Codec<unknown>, any>>
-): HostTools<Record<string, BoundErasedTool>, never> {
-  const bundle = freerToolkit(
-    ...(tools as ReadonlyArray<DefinedFreerTool<string, Schema.Codec<unknown>, Schema.Codec<unknown>, Schema.Codec<unknown>, never>>),
-  )
+  ...tools: ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>
+): {
+  readonly toolkit: any
+  readonly handlers: (reviewed: Reviewed) => Layer.Layer<any, never, any>
+} {
+  const bundle = freerToolkit(...tools)
   return {
     toolkit: bundle.toolkit,
     handlers: (reviewed) => bundle.handlers.pipe(Layer.provide(Layer.succeed(CurrentReviewed, reviewed))),
@@ -200,14 +202,20 @@ const runTurn = <Tools extends Record<string, Tool.Any>, R = never>(parts: Requi
   let made: Option.Option<SessionId> = Option.none()
   let signalled = false
   /** The hold kept back for the closing call, while it is held. */
-  let reserved: Option.Option<SpendHold> = Option.none()
-  const releaseReserve = Effect.suspend(() => Option.match(reserved, {
-    onNone: () => Effect.void,
-    onSome: (hold) => {
-      reserved = Option.none()
-      return input.spend.release(hold).pipe(Effect.tapError((error) => Effect.logWarning("a review turn's reserve could not be released", error)), Effect.ignore)
-    },
-  }))
+  const reserved = yield* Ref.make<Option.Option<SpendHold>>(Option.none())
+  const releaseReserve = Effect.flatten(
+    Ref.modify(reserved, (current): readonly [Effect.Effect<void>, Option.Option<SpendHold>] => [
+      Option.match(current, {
+        onNone: () => Effect.void,
+        onSome: (hold) =>
+          input.spend.release(hold).pipe(
+            Effect.tapError((error) => Effect.logWarning("a review turn's reserve could not be released", error)),
+            Effect.ignore,
+          ),
+      }),
+      Option.none(),
+    ]),
+  )
   const signal = (answered: boolean) => Effect.suspend(() => {
     if (signalled || input.onFirstAnswer === undefined) return Effect.void
     signalled = true
@@ -226,7 +234,11 @@ const runTurn = <Tools extends Record<string, Tool.Any>, R = never>(parts: Requi
     const session = yield* kept(conversations.open(id))
     yield* kept(session.append(userMessage(input.prompt.tail)))
     // What the closing call will need, held back from the stage now; a stage with no room for it goes on without.
-    if (input.options.reserve > 0) reserved = yield* input.spend.keepBack(input.options.reserve)
+    if (input.options.reserve > 0) {
+      yield* Effect.uninterruptible(
+        Effect.flatMap(input.spend.keepBack(input.options.reserve), (held) => Ref.set(reserved, held)),
+      )
+    }
 
     // Each answer's thinking, by its first call's id, for the later requests of this turn (`replayThinking`).
     const thoughts = new Map<string, ReadonlyArray<Thought>>()
@@ -312,7 +324,7 @@ const runTurn = <Tools extends Record<string, Tool.Any>, R = never>(parts: Requi
       const asked = yield* ask(step)
       if (Result.isFailure(asked)) {
         // A spend refusal after the first call: the closing call may still report on the reserve kept for it.
-        if (asked.failure._tag === "SpendRefused" && step > 1 && Option.isSome(reserved)) {
+        if (asked.failure._tag === "SpendRefused" && step > 1 && Option.isSome(yield* Ref.get(reserved))) {
           const closed = yield* closing(step + 1)
           if (yield* judged) return { _tag: "Judged" } satisfies TurnEnded
           if (closed.why.length > 0) return { _tag: "SpendRefused", message: `${asked.failure.message}; its closing call failed: ${closed.why}` } satisfies TurnEnded
@@ -359,11 +371,12 @@ const runTurn = <Tools extends Record<string, Tool.Any>, R = never>(parts: Requi
   }).pipe(Effect.ensuring(releaseReserve)))
 
   const model = (checking ? parts.verifyModel : parts.model).pipe(Layer.provide(Layer.succeed(ModelSpend, own)))
-  const stack = Layer.mergeAll(parts.memory, parts.tools(input.reviewed), parts.hostTools.handlers(input.reviewed), model).pipe(
+  const turnStack = Layer.mergeAll(parts.memory, parts.tools(input.reviewed), model).pipe(
     Layer.provideMerge(sessions()),
     Layer.provideMerge(parts.journal(input.journalAt)),
     Layer.provideMerge(kernel()),
   )
+  const stack = Layer.merge(turnStack, parts.hostTools.handlers(input.reviewed))
   const ended = yield* loop.pipe(
     Effect.provide(stack),
     Effect.catchTag("TurnJournalFailed", (failed) => Effect.logWarning("a review turn's journal failed", failed).pipe(

@@ -2,8 +2,8 @@
 // stepBackendConformance; its agent.ts derived from the base program, which
 // still holds each piece replaced; zero-IO inspectAgent verification on
 // definition.ts; durable crash-replay verification; and type-level checks that
-// omitting `backendLive`, `unitsLive` or `chatOn(pane)` from `main` is rejected
-// by TypeScript.
+// omitting `backendLive`, `flatMemory` or `chatOn(pane)` from `main` is rejected
+// by TypeScript while `freerSkills` needs zero extra tool-handler layers.
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -34,11 +34,11 @@ import { BASE_AGENT, IMPORTS as BASE_IMPORTS } from "../base/agent.source.ts"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_MEMORY, memoryModuleOf } from "../tools/memory.source.ts"
 import { DEFAULT_TOOLS, toolsModuleOf } from "../render/tools.source.ts"
-import { DEFAULT_SKILLS, skillsModuleOf } from "../skills/skills.source.ts"
 import { DEFAULT_AGENT, IMPORTS, moduleOf, REPLACED, REPLACED_IMPORTS } from "./agent.source.ts"
 import { brokenBackend, durableBackend, promiseBackend } from "./config-edit.ts"
 import { DEFAULT_DEFINITION, definitionModuleOf } from "./definition.source.ts"
 import { DEFAULT_ENGINE, engineModuleOf } from "./engine.source.ts"
+import { DEFAULT_SKILLS, skillsModuleOf } from "./skills.source.ts"
 
 const dir = new URL("./generated-program-check/", import.meta.url)
 const tsconfig = new URL("./tsconfig.json", dir)
@@ -168,7 +168,7 @@ describe("lesson 21's displayed program", () => {
     expect(profile.usesSkills).toBe(true)
     expect(profile.baseTools).toEqual(["calculator", "remember", "recall", "show", "loadSkill"])
     expect(profile.interceptors.tool).toEqual(["status-banner"])
-    expect(profile.promptParts.map((p) => [p.id, p.autoMatch])).toEqual([
+    expect(profile.promptParts.map((p) => [String(p.id), p.autoMatch])).toEqual([
       ["table-layout", true],
       ["concise-bullets", false],
     ])
@@ -268,7 +268,7 @@ describe("lesson 21's displayed program", () => {
     expect(checked.exitCode).toBe(0)
   }, 120_000)
 
-  test("type-level: dropping backendLive, unitsLive or chatOn(pane) from main is rejected by tsc naming the missing service", () => {
+  test("type-level: dropping backendLive, flatMemory or chatOn(pane) from main is rejected by tsc naming the missing service", () => {
     write("missing-backend", {
       agent: DEFAULT_AGENT.replace(
         "  Effect.provide(backendLive), // Tier 3 step backend: swap engine.ts without changing definition.ts\n",
@@ -279,15 +279,15 @@ describe("lesson 21's displayed program", () => {
     expect(noBackend.exitCode).not.toBe(0)
     expect(`${noBackend.stdout.toString()}${noBackend.stderr.toString()}`).toContain("StepBackend")
 
-    write("missing-units", {
-      agent: DEFAULT_AGENT.replace(
-        "  Effect.provide(unitsLive), // what the units skill's tool does, loaded or not\n",
-        "",
-      ),
-    })
-    const noUnits = runTsc(["./missing-units/*.ts"])
-    expect(noUnits.exitCode).not.toBe(0)
-    expect(`${noUnits.stdout.toString()}${noUnits.stderr.toString()}`).toContain("convert")
+    const withoutMemory = DEFAULT_AGENT.replace(
+      "  Effect.provide(flatMemory), // what of the journal the model sees\n",
+      "",
+    )
+    expect(withoutMemory).not.toBe(DEFAULT_AGENT)
+    write("missing-memory", { agent: withoutMemory })
+    const noMemory = runTsc(["./missing-memory/*.ts"])
+    expect(noMemory.exitCode).not.toBe(0)
+    expect(`${noMemory.stdout.toString()}${noMemory.stderr.toString()}`).toContain("Memory")
 
     write("missing-chat", {
       agent: DEFAULT_AGENT.replace(

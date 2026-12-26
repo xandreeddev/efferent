@@ -286,6 +286,7 @@ export type {
   StateGraphGuard,
   StateGraphNode,
   StateGraphTransition,
+  StaticLoopTopology,
   StepDsl,
   StepInferReply,
   StepInferRequest,

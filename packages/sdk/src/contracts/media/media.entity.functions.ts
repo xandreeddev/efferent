@@ -109,8 +109,6 @@ export const isBound = (maxBytes: number): boolean => Number.isInteger(maxBytes)
 /** Whether two byte arrays hold the same bytes. */
 export const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, index) => byte === b[index])
 
-const decodeAttached = Schema.decodeUnknownEffect(MediaAttachedData)
-
 /**
  * Build a `plugin.media.attached` draft linking `attachments` to `forSeq` (or to the next `conversation.user.message`
  * stored in the same turn when `forSeq` is omitted). Invalid attachment shapes fail where `attachMedia` is called.
@@ -128,7 +126,6 @@ export const attachMedia = (
     }),
     (error) => new Error(`invalid media attachment record: ${error.message}`),
   )
-  void decodeAttached
   return stored(mediaAttachedEvent, checked)
 }
 

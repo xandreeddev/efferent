@@ -87,8 +87,8 @@ the build, the link check) and `bun test packages/website/src/learn`.
     (`sessionIdOf`). A
     lesson whose tool declares a service has a `type-level:` test that the
     program without it does not compile, naming the service (lesson 4's
-    `Helper`). A loop written over any toolkit asks for the toolkit's own
-    type, as `callTool` does (`Toolkit.WithHandler<Tools> & OwnTools<Tools>`,
+    `Helper`). A reusable turn runner over `interpretAgent` keeps the
+    specification's type parameters (`AgentSpec<Tools, State, Req>`,
     lesson 4's `loop.ts`).
   - `lesson.test.ts`: the lesson on the page's runtime with Echo: every claim
     the mdx makes, and every experiment.
@@ -113,9 +113,12 @@ the build, the link check) and `bun test packages/website/src/learn`.
     prompts, journal records and replies.
   - Tools are defined with `defineTool(name, { ..., execute: function* (params, ctx) })`,
     reaching ports, approvals and UI views via `ctx.port`, `ctx.approve`,
-    `ctx.emitView` and `ctx.publishProgress` (`freerToolkit` lifts `defineTool`
-    definitions into `{ toolkit, handlers }` for `skills(...)`, and
-    `.init({ tools, toolkit })` mixes `defineTool` arrays with stock kernel
+    `ctx.emitView` and `ctx.publishProgress` (`defineFreerSkill` and
+    `freerSkills` bundle `defineTool` skills with zero handler layers, as in
+    lesson 21, while `freerToolkit` lifts `defineTool` definitions into
+    `{ toolkit, handlers }` for `skills(...)`, as in lesson 10, and
+    `.init({ tools, toolkit })` mixes `defineTool` arrays — including the
+    SDK's `readResultTool` and `freer*Tools` helpers — with stock kernel
     `Toolkit`s).
   - `lesson.ts` gives each file exactly the names its imports list
     (`agentNames`, `toolsNames`, …): a name added to shown imports is added
@@ -128,8 +131,10 @@ the build, the link check) and `bun test packages/website/src/learn`.
   prompt and its usage, a `Trace`), memory (`watchMemory`, each context) and
   a summarizer (`watchSummarizer`, so its model calls are counted apart).
   A prompt's session and turn are read from `CurrentTurn` as the model's
-  stream runs; only a program that calls the model by hand, which provides
-  none (lessons 1 and 2), is placed by the last memory call.
+  stream runs (`nativeStepBackend` provides it for every `interpretAgent`
+  call); a backend that calls the model outside `modelAnswer` without
+  providing `CurrentTurn` (such as lesson 21's `promiseForeignStepBackend`
+  experiment) is placed by the last memory call.
   - A definition that is refused as the learner's file runs refuses
     the build (lesson 8: `pointed` given numbers it refuses, a statement
     of memory.ts above the layer): `start` returns `Refused` with the
@@ -415,10 +420,10 @@ the build, the link check) and `bun test packages/website/src/learn`.
     page's files (`workspace(files)`), a file of statements. `evaluate`
     calls it once before agent.ts runs, so one that is no function, throws
     or gives no layer refuses the build in words that name workspace.ts.
-    agent.ts merges the file tools into its toolkit
-    (`Toolkit.merge(tools, fileTools)`) and provides `fileHandlers` and
-    `workspace(files)`; its typed module takes `files` and `approvalOn` as
-    parameters of `run`. The starter provides no `Approval`.
+    agent.ts passes `.init({ tools, toolkit: fileTools, prompts: { system } })`
+    and provides `fileHandlers` and `workspace(files)`; its typed module takes
+    `files` and `approvalOn` as parameters of `run`. The starter provides no
+    `Approval`.
   - The Files tab (`data-file="files"`, beside Context, only for such a
     lesson; a step's `focus="files"` opens it) draws `WorkspacePane`
     (`workspace-pane.ts`, no DOM, the tests' too) through `panes/files.ts`.
@@ -612,11 +617,13 @@ the build, the link check) and `bun test packages/website/src/learn`.
     only when the request cancelled is the one generating; the CPU worker
     interrupts by the request's id; Echo has a flag per answer. The page's
     Stop (`LoadedModel.interrupt`) still stops every request.
-  - helper.ts is the work of one task: lesson 4's helper agent as a small
-    loop over tools.ts's tools (`modelAnswer`, `callTool`, three steps at
-    most) in the task's own session, after its wait. main provides the
-    task lines before `toolsLive`, so the helper's calls find the
-    handlers: a module can use only the ones given after it.
+  - helper.ts is the work of one task: lesson 4's helper agent as an
+    `agent("helper")` specification over tools.ts's tools on `reactLoop`
+    (three steps at most), run via `interpretAgent(helperAgent, { message:
+    task, openSession: session })` in the task's own session after its wait.
+    main provides `nativeStepBackend` after `taskHandlers` and `tasks(helper)`,
+    so the helper's steps run on the same backend: a module can use only the
+    ones given after it.
   - Tests hold a helper on a signal, never on time: a page test edits
     helper.ts's wait (`WAIT`) into a wait on a function the test gives,
     and program.test.ts compiles a helper whose wait comes from a file it
@@ -774,6 +781,16 @@ the build, the link check) and `bun test packages/website/src/learn`.
     DOM, holding rows to its own `Row` schema), drawn by
     `panes/graders.ts`. It is run with `runtime.runAlone`, as lesson 13's
     evals, and needs no model.
+- **Lesson 21's portable agents** (`lessons/portable-agents/`, ADR 0053):
+  splits the program into Tier 1 (`definition.ts`: `agent("assistant")`,
+  `defineFreerSkill` / `freerSkills` from `skills.ts`, progressive
+  `promptParts`, `.aroundTool`, `reactLoop`, and zero-IO `inspectAgent`),
+  Tier 2 (`agent.ts`: `interpretAgent` providing `backendLive` alone with
+  zero tool-handler layers), and Tier 3 (`engine.ts`: `makeBackend()` /
+  `backendLive`, swapped across `nativeStepBackend`,
+  `promiseForeignStepBackend`, `durableReplayStepBackend` +
+  `inMemoryStepCheckpoints`, and a broken out-of-order backend caught by
+  the seven-check `stepBackendConformance` kit under `Lesson.kits.backend`).
 - **A hosted model through the Vercel AI Gateway**, with the learner's
   own key (`models/gateway.ts`, the last card of the model list).
   - The wire is pure and holds no key (`gateway-wire.ts`: `wireMessages`,
@@ -1017,6 +1034,11 @@ the build, the link check) and `bun test packages/website/src/learn`.
     fails without the rule. `loadEcho(…, …, "words")` is an Echo that
     calls no tool, even one it is offered, and answers every message as
     `echoReply` does.
+  - Lesson 21's rule, in `echoStep`, alongside lesson 10's skill-load rule:
+    "load prompt part <id>" (or "load the prompt part <id>") calls
+    `loadPromptPart` with `<id>` where `loadPromptPart` is offered (and keeps
+    lesson 10's `namedToLoad` from mistaking `"prompt"` for a skill name),
+    answering `"Loaded prompt part <id>."` when no further call remains.
   - A turn that failed leaves its message in the journal with no answer:
     Echo treats it as waiting, and the next turn answers it with the new
     one (two calls where one was expected).

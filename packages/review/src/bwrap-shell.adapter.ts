@@ -67,8 +67,11 @@ const etcOf = (path: string) => Effect.tryPromise(() => realpath(path)).pipe(
 
 /** Run `bwrap` once with `args`, its environment empty, and answer its exit code and stderr. */
 const bwrapOnce = (bwrap: string, args: ReadonlyArray<string>) => Effect.callback<{ readonly code: number; readonly stdout: string; readonly stderr: string }>((resume) => {
-  execFile(bwrap, [...args], { env: {}, timeout: 10_000 }, (error, stdout, stderr) => {
+  const child = execFile(bwrap, [...args], { env: {}, timeout: 10_000 }, (error, stdout, stderr) => {
     resume(Effect.succeed({ code: error === null ? 0 : typeof error.code === "number" ? error.code : 1, stdout: String(stdout), stderr: String(stderr).trim() }))
+  })
+  return Effect.sync(() => {
+    child.kill("SIGKILL")
   })
 })
 
