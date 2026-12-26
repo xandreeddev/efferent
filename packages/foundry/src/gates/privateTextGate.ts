@@ -22,7 +22,7 @@ const crash = (message: string, wrapped: { readonly cause?: unknown } = {}): Gat
 /** `git <args>` in `cwd`: its exit code and standard output. */
 const git = (cwd: string, args: ReadonlyArray<string>): Effect.Effect<{ readonly code: number; readonly stdout: string }, GateCrash> =>
   Effect.callback((resume) => {
-    execFile("git", [...args], { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }, (error, stdout) => {
+    const child = execFile("git", [...args], { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 30_000 }, (error, stdout) => {
       resume(
         error === null
           ? Effect.succeed({ code: 0, stdout })
@@ -30,6 +30,9 @@ const git = (cwd: string, args: ReadonlyArray<string>): Effect.Effect<{ readonly
             ? Effect.succeed({ code: error.code, stdout })
             : Effect.fail(crash("cannot run git", { cause: error })),
       )
+    })
+    return Effect.sync(() => {
+      child.kill("SIGKILL")
     })
   })
 

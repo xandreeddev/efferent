@@ -1,6 +1,6 @@
 ---
 name: add-lesson
-description: Checklist for adding or changing a lesson of the website's learn track (/learn) — the kernel cut first, the shown sources as strings with typed modules for tsc, deriving agent.ts from the base program by named pieces, the kernel's modelAnswer and callTool for the loop, starter texts Format leaves alone, Echo rules with failing-without tests, page tests for every claim the mdx makes, budgets probed on Echo and a real model, and a WebGPU browser pass that presses every button the mdx names. Read before creating src/learn/lessons/<slug>/ or src/content/learn/NN-<slug>.mdx.
+description: Checklist for adding or changing a lesson of the website's learn track (/learn) — the kernel cut first, the shown sources as strings with typed modules for tsc, deriving agent.ts from the base program by named pieces, agent/defineTool/reactLoop and interpretAgent over nativeStepBackend, starter texts Format leaves alone, Echo rules with failing-without tests, page tests for every claim the mdx makes, budgets probed on Echo and a real model, and a WebGPU browser pass that presses every button the mdx names. Read before creating src/learn/lessons/<slug>/ or src/content/learn/NN-<slug>.mdx.
 ---
 
 # Add a lesson
@@ -46,8 +46,12 @@ checks.
   or a helper runner (lesson 4's `loop.ts`).
 - Learner tools are authored with `defineTool(name, { ..., execute: function* (params, ctx) })`,
   reaching services, approvals and views via `ctx.port`, `ctx.approve`,
-  `ctx.emitView` and `ctx.publishProgress` (or composed alongside stock kernel
-  `Toolkit`s with `.init({ tools, toolkit })` / `freerToolkit`).
+  `ctx.emitView` and `ctx.publishProgress`. Prefer zero-layer Freer stock tools
+  (`freerFileTools`, `freerShellTools`, `freerSearchTools`, `freerFactTools`,
+  `freerTaskTools`, `readResultTool`) in `.init({ tools: [...] })` and zero-layer
+  progressive skills (`defineFreerSkill`, `freerSkills`) in `.init({ skills })`;
+  use `.init({ tools, toolkit })` or `freerToolkit` only when mixing raw Effect AI
+  `Toolkit`s.
 - `lesson.ts` gives each file the names its shown imports list, no more and
   no fewer.
 - Every starter text is tidy: the page's Format button changes none
@@ -69,8 +73,10 @@ checks.
   and no import names (`pane`, `model`, lesson 9's `approvalOn`) is a
   parameter of `run`.
 - No cast around a tool, a toolkit, a call or a layer, in the shown files,
-  the typed modules or the page's code. A loop written over any toolkit
-  takes `Toolkit.WithHandler<Tools> & OwnTools<Tools>`, as `callTool` does.
+  the typed modules or the page's code. A reusable runner written over any
+  `agent(...)` takes `AgentSpec<Tools, State, Req>` (as lesson 4's `loop.ts`
+  does over `interpretAgent`), while a raw `callTool` loop takes
+  `Toolkit.WithHandler<Tools> & OwnTools<Tools>`.
   `lesson.ts` reads the untyped values a file made with `named`
   (`evaluate.ts`) and guards (`Layer.isLayer`, `typeof`), and hands `main`
   over with `programOf`, the one place the page says an untyped program

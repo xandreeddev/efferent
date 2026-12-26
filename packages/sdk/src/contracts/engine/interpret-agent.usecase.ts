@@ -1,6 +1,7 @@
-import { Clock, Context, Effect, Match, Option, Predicate, Ref, Result } from "effect"
+import { Clock, Context, Effect, Exit, Match, Option, Predicate, Ref, Result, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import {
+  assistantMessage,
   makeScopedModelSpend,
   messageOf,
   ModelSpend,
@@ -9,7 +10,8 @@ import {
 } from "@xandreed/core"
 import type { StoredDraft, TurnStop, Usage } from "@xandreed/core"
 import { grantsOf } from "../approval/approval.entity.functions.js"
-import { estimateContext, estimateTokens, hostNote, messageText } from "../memory/memory.entity.functions.js"
+import { MediaAttachedData } from "../media/media.entity.js"
+import { estimateContext, estimateTokens, messageText } from "../memory/memory.entity.functions.js"
 import { QueueId } from "../queue/queue.entity.js"
 import { steerable } from "../queue/queue.entity.functions.js"
 import { progressEvent } from "../render/render.entity.js"
@@ -19,8 +21,8 @@ import { SentWhole } from "../turn/sent-whole.port.js"
 import { spendRefusalOf } from "../turn/spend-refusal.entity.functions.js"
 import { refusedArguments, runCheckedTool } from "../turn/tool-call.entity.functions.js"
 import type { ModelToolCall, ToolExecution } from "../turn/tool-call.entity.functions.js"
-import { composeSystemPrompt, mergeUsage } from "./engine.entity.functions.js"
-import { AgentEngineError } from "./engine.entity.js"
+import { composeSystemPrompt, mergeUsage, stepCapNoteText } from "./engine.entity.functions.js"
+import { AgentEngineError, AgentEngineErrorReason } from "./engine.entity.js"
 import type { AgentOutcome, BridgedTool } from "./engine.entity.js"
 import { applyStatePacket, freerPortOps, liftEffectOp, makeFreerStateOps } from "./freer.entity.functions.js"
 import type { BoundErasedTool, RunEffectPacket, StateOpPacket } from "./freer.entity.js"
@@ -98,6 +100,38 @@ const isRunEffectPacket = (value: unknown): value is RunEffectPacket<never> =>
 const isStepOpPacket = <State>(value: unknown): value is StepOpPacket<State, never> =>
   Predicate.isTagged(value, "StepOp") && Predicate.hasProperty(value, "execute")
 
+const isAgentEngineErrorReason = Schema.is(AgentEngineErrorReason)
+
+const asAgentEngineError = (value: unknown): Option.Option<AgentEngineError> => {
+  if (
+    Predicate.isTagged(value, "AgentEngineError") &&
+    Predicate.hasProperty(value, "reason") &&
+    isAgentEngineErrorReason(value.reason) &&
+    Predicate.hasProperty(value, "message") &&
+    Predicate.isString(value.message)
+  ) {
+    return Option.some(
+      new AgentEngineError({
+        reason: value.reason,
+        message: value.message,
+        ...(Predicate.hasProperty(value, "cause") && value.cause !== undefined ? { cause: value.cause } : {}),
+      }),
+    )
+  }
+  return Option.none()
+}
+
+const mapRunPacketError = (scope: "interceptor" | "loop", label: string) => (cause: unknown): AgentEngineError =>
+  Option.getOrElse(
+    asAgentEngineError(cause),
+    () =>
+      new AgentEngineError({
+        reason: "ExecutionFailed",
+        message: `${scope} operation ${label} failed`,
+        cause,
+      }),
+  )
+
 const runMiddlewareGenerator = Effect.fnUntraced(function* <State, Out>(
   generator: Generator<MiddlewarePacket<State, never>, Out, unknown>,
   stateRef: Ref.Ref<State>,
@@ -112,19 +146,10 @@ const runMiddlewareGenerator = Effect.fnUntraced(function* <State, Out>(
     if (isStatePacket<State>(packet)) {
       yield* applyStatePacket(stateRef, packet)
     } else if (isRunEffectPacket(packet)) {
-      const res = yield* Effect.result(packet.run(Option.some(turn.runningTurn)))
-      if (Result.isFailure(res)) {
-        if (Predicate.isTagged(res.failure, "AgentEngineError")) {
-          return yield* Effect.fail(res.failure as AgentEngineError)
-        }
-        return yield* Effect.fail(
-          new AgentEngineError({
-            reason: "ExecutionFailed",
-            message: `interceptor operation ${packet.label} failed`,
-            cause: res.failure,
-          }),
-        )
-      }
+      yield* raceTurnClosed(
+        turn,
+        Effect.mapError(packet.run(Option.some(turn.runningTurn)), mapRunPacketError("interceptor", packet.label)),
+      )
     }
   }
 })
@@ -141,16 +166,18 @@ const composePromptChain = <State>(
   }
   return Effect.flatMap(base, (seed) => {
     if (interceptors.length === 0) return Effect.succeed(seed)
-    let current: Effect.Effect<PromptTicket, AgentEngineError> = Effect.succeed(seed)
+    let current = (incoming: PromptTicket): Effect.Effect<PromptTicket, AgentEngineError> =>
+      Effect.succeed(incoming)
     for (const entry of interceptors) {
-      const nextEffect = current
-      current = runMiddlewareGenerator(
-        entry.run(seed, () => liftEffectOp("aroundPrompt.next", nextEffect), ctx),
-        stateRef,
-        turn,
-      )
+      const nextStep = current
+      current = (incoming) =>
+        runMiddlewareGenerator(
+          entry.run(incoming, (override) => liftEffectOp("aroundPrompt.next", nextStep(override ?? incoming)), ctx),
+          stateRef,
+          turn,
+        )
     }
-    return current
+    return current(seed)
   })
 }
 
@@ -166,22 +193,23 @@ const composeInferChain = <State>(
     ...freerPortOps,
     state: makeFreerStateOps<State>(),
   }
-  let current: Effect.Effect<StepInferReply, AgentEngineError> = base(req)
+  let current: (effective: StepInferRequest) => Effect.Effect<StepInferReply, AgentEngineError> = base
   for (const entry of interceptors) {
-    const nextEffect = current
-    current = runMiddlewareGenerator(
-      entry.run(req, () => liftEffectOp("aroundInfer.next", nextEffect), ctx),
-      stateRef,
-      turn,
-    )
+    const nextStep = current
+    current = (incoming) =>
+      runMiddlewareGenerator(
+        entry.run(incoming, (override) => liftEffectOp("aroundInfer.next", nextStep(override ?? incoming)), ctx),
+        stateRef,
+        turn,
+      )
   }
-  return current
+  return current(req)
 }
 
 const composeToolChain = <State>(
   interceptors: ReadonlyArray<ToolInterceptorEntry<State, never>>,
   call: { readonly id: string; readonly name: string; readonly params: unknown },
-  base: Effect.Effect<StepToolOutcome, AgentEngineError>,
+  base: (effectiveCall: { readonly id: string; readonly name: string; readonly params: unknown }) => Effect.Effect<StepToolOutcome, AgentEngineError>,
   stateRef: Ref.Ref<State>,
   turn: StepBackendTurn,
 ): Effect.Effect<StepToolOutcome, AgentEngineError> => {
@@ -190,19 +218,20 @@ const composeToolChain = <State>(
       onNone: () => true,
       onSome: (names) => names.includes(call.name),
     }))
-  if (matching.length === 0) return base
+  if (matching.length === 0) return base(call)
 
   const ctx = makeToolMiddlewareContext<State>(call.id, call.name)
   let current = base
   for (const entry of matching) {
-    const nextEffect = current
-    current = runMiddlewareGenerator(
-      entry.run(call, () => liftEffectOp("aroundTool.next", nextEffect), ctx),
-      stateRef,
-      turn,
-    )
+    const nextStep = current
+    current = (incoming) =>
+      runMiddlewareGenerator(
+        entry.run(incoming, (override) => liftEffectOp("aroundTool.next", nextStep(override ?? incoming)), ctx),
+        stateRef,
+        turn,
+      )
   }
-  return current
+  return current(call)
 }
 
 const raceTurnClosed = <A>(
@@ -235,45 +264,45 @@ const withExternalLedgerCharge = (
   return Effect.flatMap(Effect.serviceOption(ModelSpend), (ledgerOpt) =>
     Option.match(ledgerOpt, {
       onNone: () => runInfer,
-      onSome: (ledger): Effect.Effect<BackendInferOutput, AgentEngineError> =>
-        Effect.gen(function* () {
-          const sysTokens = Option.match(prompt.system, { onNone: () => 0, onSome: estimateTokens })
-          const msgTokens = estimateContext(prompt.messages)
-          const tailTokens = prompt.tailNotes.reduce((sum, n) => sum + estimateTokens(n), 0)
-          const estimatedInput = Math.max(1, sysTokens + msgTokens + tailTokens)
-          const worstCaseUsd = Math.max(0.001, ((estimatedInput + 512) / 1000) * FOREIGN_STEP_USD_PER_1K_TOKENS)
+      onSome: (ledger): Effect.Effect<BackendInferOutput, AgentEngineError> => {
+        const sysTokens = Option.match(prompt.system, { onNone: () => 0, onSome: estimateTokens })
+        const msgTokens = estimateContext(prompt.messages)
+        const tailTokens = prompt.tailNotes.reduce((sum, n) => sum + estimateTokens(n), 0)
+        const estimatedInput = Math.max(1, sysTokens + msgTokens + tailTokens)
+        const worstCaseUsd = Math.max(0.001, ((estimatedInput + 512) / 1000) * FOREIGN_STEP_USD_PER_1K_TOKENS)
 
-          const holdRes = yield* Effect.result(ledger.reserve({ amount: worstCaseUsd, caps: {} }))
-          if (Result.isFailure(holdRes)) {
-            return yield* Effect.fail(
+        return Effect.acquireUseRelease(
+          Effect.mapError(
+            ledger.reserve({ amount: worstCaseUsd, caps: {} }),
+            (err) =>
               new AgentEngineError({
                 reason: "ModelFailed",
-                message: holdRes.failure.message,
-                cause: holdRes.failure,
+                message: err.message,
+                cause: err,
               }),
-            )
-          }
-          const hold = holdRes.success
-          const outExit = yield* Effect.result(runInfer)
-          if (Result.isFailure(outExit)) {
-            yield* ledger.release(hold).pipe(
-              Effect.ignore({ log: "Warn", message: "failed to release foreign step spend hold" }),
-            )
-            return yield* Effect.fail(outExit.failure)
-          }
-          const reply = outExit.success
-          const settledUsd = Option.match(reply.usage, {
-            onNone: () => Math.min(worstCaseUsd, (estimatedInput / 1000) * FOREIGN_STEP_USD_PER_1K_TOKENS),
-            onSome: (u) => {
-              const totalTok = u.inputTokens + u.outputTokens
-              return Math.max(0.0001, (totalTok / 1000) * FOREIGN_STEP_USD_PER_1K_TOKENS)
-            },
-          })
-          yield* ledger.settle(hold, settledUsd).pipe(
-            Effect.ignore({ log: "Warn", message: "failed to settle foreign step spend hold" }),
-          )
-          return reply
-        }),
+          ),
+          () => runInfer,
+          (hold, exit) =>
+            Exit.match(exit, {
+              onFailure: () =>
+                ledger.release(hold).pipe(
+                  Effect.ignore({ log: "Warn", message: "failed to release foreign step spend hold" }),
+                ),
+              onSuccess: (reply) => {
+                const settledUsd = Option.match(reply.usage, {
+                  onNone: () => Math.min(worstCaseUsd, (estimatedInput / 1000) * FOREIGN_STEP_USD_PER_1K_TOKENS),
+                  onSome: (u) => {
+                    const totalTok = u.inputTokens + u.outputTokens
+                    return Math.max(0.0001, (totalTok / 1000) * FOREIGN_STEP_USD_PER_1K_TOKENS)
+                  },
+                })
+                return ledger.settle(hold, settledUsd).pipe(
+                  Effect.ignore({ log: "Warn", message: "failed to settle foreign step spend hold" }),
+                )
+              },
+            }),
+        )
+      },
     }))
 }
 
@@ -320,6 +349,18 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
       }),
     )
   }
+  if (attachments.length > 0) {
+    yield* Schema.decodeUnknownEffect(MediaAttachedData)({ attachments }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AgentEngineError({
+            reason: "InvalidDefinition",
+            message: `invalid media attachments: ${cause.message}`,
+            cause,
+          }),
+      ),
+    )
+  }
   const primaryMessage =
     input.message ??
     (input.draft !== undefined ? Option.match(messageOf(input.draft), { onNone: () => "", onSome: messageText }) : "")
@@ -335,6 +376,13 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
         initialDraft: Option.fromNullishOr(input.draft),
         attachments,
       })
+
+      if (Option.isSome(turn.sessionId)) {
+        yield* Effect.annotateCurrentSpan({
+          "efferent.session.id": turn.sessionId.value,
+          "gen_ai.conversation.id": turn.sessionId.value,
+        })
+      }
 
       const initialRecords = yield* turn.records
       const instance = yield* Effect.provide(
@@ -353,8 +401,10 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
       const transientNotesRef = yield* Ref.make<ReadonlyArray<string>>([])
 
       let stepCounter = 0
+      let subturnCounter = 0
       let toolCallsCounter = 0
       let accumulatedUsage = Option.none<Usage>()
+      const inlineExecutedIds = new Set<string>()
 
       const emitLifecycle = <K extends AgentLifecycleEventName>(
         event: K,
@@ -363,7 +413,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
         Effect.forEach(
           spec.observers.filter((obs) => obs.event === event),
           (obs) =>
-            Effect.provide(obs.handle(event, payload), ambient).pipe(
+            Effect.provide(Effect.suspend(() => obs.handle(event, payload)), ambient).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("agent.observer.failed", cause)),
             ),
@@ -487,29 +537,112 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
             return { outcome, draft: execution.draft }
           }
 
-          const baseExec: Effect.Effect<StepToolOutcome, AgentEngineError> = Effect.map(
-            runCheckedTool(kit, call, turn.runningTurn),
-            (execution): StepToolOutcome =>
-              execution.isFailure
+          const whole = isToolSentWhole(kit.tools, call.name)
+
+          if (!Object.hasOwn(kit.tools, call.name)) {
+            const execution = yield* runCheckedTool(kit, call, turn.runningTurn)
+            const outcome: StepToolOutcome = execution.isFailure
+              ? {
+                _tag: "Failed",
+                callId: call.id,
+                name: call.name,
+                error: execution.result,
+                whole: execution.whole,
+              }
+              : {
+                _tag: "Executed",
+                callId: call.id,
+                name: call.name,
+                output: execution.result,
+                whole: execution.whole,
+              }
+            const endedMs = yield* Clock.currentTimeMillis
+            yield* emitLifecycle("ToolFinished", {
+              step: currentStep,
+              callId: call.id,
+              toolName: call.name,
+              outcome: outcome._tag,
+              durationMs: Math.max(0, endedMs - startedMs),
+            })
+            return { outcome, draft: execution.draft }
+          }
+
+          const knownTool = kit.tools[call.name]!
+          const decodedParamsRes = yield* Effect.result(
+            Effect.provide(Schema.decodeUnknownEffect(knownTool.parametersSchema)(call.params), ambient),
+          )
+          if (Result.isFailure(decodedParamsRes)) {
+            const execution = yield* runCheckedTool(kit, call, turn.runningTurn)
+            const outcome: StepToolOutcome = execution.isFailure
+              ? {
+                _tag: "Failed",
+                callId: call.id,
+                name: call.name,
+                error: execution.result,
+                whole: execution.whole,
+              }
+              : {
+                _tag: "Executed",
+                callId: call.id,
+                name: call.name,
+                output: execution.result,
+                whole: execution.whole,
+              }
+            const endedMs = yield* Clock.currentTimeMillis
+            yield* emitLifecycle("ToolFinished", {
+              step: currentStep,
+              callId: call.id,
+              toolName: call.name,
+              outcome: outcome._tag,
+              durationMs: Math.max(0, endedMs - startedMs),
+            })
+            return { outcome, draft: execution.draft }
+          }
+
+          const decodedParams = decodedParamsRes.success
+          const baseExec = (effectiveCall: {
+            readonly id: string
+            readonly name: string
+            readonly params: unknown
+          }): Effect.Effect<StepToolOutcome, AgentEngineError> =>
+            Effect.gen(function* () {
+              const wireParams =
+                effectiveCall.params === decodedParams
+                  ? call.params
+                  : Result.getOrElse(
+                    yield* Effect.result(
+                      Effect.provide(
+                        Schema.encodeUnknownEffect(knownTool.parametersSchema)(effectiveCall.params),
+                        ambient,
+                      ),
+                    ),
+                    () => effectiveCall.params,
+                  )
+              const execution = yield* runCheckedTool(
+                kit,
+                { id: effectiveCall.id, name: effectiveCall.name, params: wireParams },
+                turn.runningTurn,
+              )
+              return execution.isFailure
                 ? {
                   _tag: "Failed",
-                  callId: call.id,
-                  name: call.name,
+                  callId: effectiveCall.id,
+                  name: effectiveCall.name,
                   error: execution.result,
                   whole: execution.whole,
                 }
                 : {
                   _tag: "Executed",
-                  callId: call.id,
-                  name: call.name,
+                  callId: effectiveCall.id,
+                  name: effectiveCall.name,
                   output: execution.result,
                   whole: execution.whole,
-                },
-          )
+                }
+            })
 
           const outcome = yield* composeToolChain(
             instance.toolInterceptors,
-            { id: call.id, name: call.name, params: call.params },
+            { id: call.id, name: call.name, params: decodedParams },
             baseExec,
             stateRef,
             turn,
@@ -518,7 +651,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
           const draft: StoredDraft = Match.valueTags(outcome, {
             Executed: (o) => toolResult({ id: call.id, name: call.name }, o.output, false, { whole: o.whole }),
             Failed: (o) => toolResult({ id: call.id, name: call.name }, o.error, true, { whole: o.whole }),
-            Refused: (o) => toolResult({ id: call.id, name: call.name }, o.message, true, { whole: false }),
+            Refused: (o) => toolResult({ id: call.id, name: call.name }, o.message, true, { whole }),
           })
 
           const endedMs = yield* Clock.currentTimeMillis
@@ -593,7 +726,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
             tailNotes.push(note)
           }
           if (assembleIn.extraTailNote !== undefined && assembleIn.extraTailNote.trim().length > 0) {
-            tailNotes.push(hostNote(assembleIn.extraTailNote.trim()))
+            tailNotes.push(stepCapNoteText(assembleIn.extraTailNote.trim()))
           }
 
           const seed: PromptTicket = {
@@ -623,51 +756,78 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
         }),
 
         infer: Effect.fnUntraced(function* (inferReq) {
+          if (spec.topology._tag === "CustomLoopTopology" && stepCounter >= spec.topology.maxSteps) {
+            return yield* Effect.fail(
+              new AgentEngineError({
+                reason: "ExecutionFailed",
+                message: `customLoop exceeded declared maxSteps (${spec.topology.maxSteps})`,
+              }),
+            )
+          }
           stepCounter += 1
           const thisStep = stepCounter
+          let backendCommitted = false
 
           const runRawInfer = (effective: StepInferRequest): Effect.Effect<StepInferReply, AgentEngineError> =>
             Effect.gen(function* () {
               const records = yield* turn.records
               const offered = yield* instance.offeredTools(records)
               const toolChoice = effective.toolChoice ?? "auto"
-              const schemaToolkit: Toolkit.WithHandler<Record<string, BoundErasedTool>> =
+              const allowedTools = new Set(effective.prompt.offeredToolNames)
+              const filteredTools: Record<string, BoundErasedTool> = {}
+              for (const [toolName, toolDef] of Object.entries(offered.toolkit.tools)) {
+                if (allowedTools.size === 0 && offered.names.length === 0 ? false : allowedTools.has(toolName)) {
+                  filteredTools[toolName] = toolDef
+                }
+              }
+              if (
                 Option.isSome(promptLoaderTool) &&
                 promptLoaderTool.value.tool !== undefined &&
-                !Object.hasOwn(offered.toolkit.tools, LOAD_PROMPT_PART)
-                  ? {
-                    ...offered.toolkit,
-                    tools: {
-                      ...offered.toolkit.tools,
-                      [LOAD_PROMPT_PART]: promptLoaderTool.value.tool as BoundErasedTool,
-                    },
-                  }
-                  : offered.toolkit
+                allowedTools.has(LOAD_PROMPT_PART) &&
+                !Object.hasOwn(filteredTools, LOAD_PROMPT_PART)
+              ) {
+                filteredTools[LOAD_PROMPT_PART] = promptLoaderTool.value.tool as BoundErasedTool
+              }
+              const schemaToolkit: Toolkit.WithHandler<Record<string, BoundErasedTool>> = {
+                ...offered.toolkit,
+                tools: filteredTools,
+              }
 
               const bridgedTools = toolChoice === "none"
                 ? []
-                : buildBridgedTools(offered.toolkit, (call) =>
-                  Effect.orDie(
-                    Effect.flatMap(executeSingleCall(offered.toolkit, thisStep, call), ({ outcome, draft }) =>
-                      Effect.map(turn.append(draft), () => ({
-                        call,
-                        result: Match.valueTags(outcome, {
-                          Executed: (o) => o.output,
-                          Failed: (o) => o.error,
-                          Refused: (o) => o.message,
-                        }),
-                        isFailure: outcome._tag !== "Executed",
-                        whole: outcome._tag === "Refused" ? false : outcome.whole,
-                        draft,
-                      }))),
-                  ))
+                : buildBridgedTools(
+                  { ...offered.toolkit, tools: filteredTools },
+                  (call) =>
+                    Effect.orDie(
+                      Effect.flatMap(executeSingleCall(offered.toolkit, thisStep, call), ({ outcome, draft }) =>
+                        Effect.gen(function* () {
+                          inlineExecutedIds.add(call.id)
+                          toolCallsCounter += 1
+                          yield* turn.append(assistantMessage("", { toolCalls: [call] }))
+                          yield* turn.append(draft)
+                          return {
+                            call,
+                            result: Match.valueTags(outcome, {
+                              Executed: (o) => o.output,
+                              Failed: (o) => o.error,
+                              Refused: (o) => o.message,
+                            }),
+                            isFailure: outcome._tag !== "Executed",
+                            whole: outcome._tag === "Refused" ? isToolSentWhole(offered.toolkit.tools, call.name) : outcome.whole,
+                            draft,
+                          }
+                        })),
+                    ),
+                ).filter((t) => allowedTools.has(t.name))
 
               const opFingerprint = fingerprintOf([
                 `infer:${thisStep}`,
                 Option.getOrElse(effective.prompt.system, () => ""),
                 effective.prompt.offeredToolNames.join(","),
                 toolChoice,
-                String(effective.prompt.messages.length),
+                ...effective.prompt.messages.map(
+                  (m) => `${m.role}:${typeof m.content === "string" ? m.content : JSON.stringify(m.content) ?? ""}`,
+                ),
                 effective.prompt.tailNotes.join("\n---\n"),
               ])
 
@@ -719,33 +879,46 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
                 return yield* Effect.fail(res.failure)
               }
 
+              backendCommitted = true
               const reply = res.success
+              const remainingCalls = reply.calls.filter((c) => !inlineExecutedIds.has(c.id))
               accumulatedUsage = mergeUsage(accumulatedUsage, reply.usage)
               return {
                 text: reply.text,
-                calls: reply.calls,
+                calls: remainingCalls,
                 usage: reply.usage,
                 spendRefused: Option.none(),
               } satisfies StepInferReply
             })
 
-          return yield* composeInferChain(
+          const finalReply = yield* composeInferChain(
             instance.inferInterceptors,
             inferReq,
             runRawInfer,
             stateRef,
             turn,
           )
+          if (!backendCommitted && Option.isNone(finalReply.spendRefused)) {
+            yield* turn.append(
+              assistantMessage(finalReply.text, {
+                toolCalls: finalReply.calls,
+                ...(Option.isSome(finalReply.usage) ? { usage: finalReply.usage.value } : {}),
+              }),
+            )
+            accumulatedUsage = mergeUsage(accumulatedUsage, finalReply.usage)
+          }
+          return finalReply
         }),
 
         executeTools: Effect.fnUntraced(function* (calls, options) {
-          if (calls.length === 0) return []
+          const pendingCalls = calls.filter((c) => !inlineExecutedIds.has(c.id))
+          if (pendingCalls.length === 0) return []
           const concurrency = Math.max(1, options.concurrency ?? 1)
           const records = yield* turn.records
           const offered = yield* instance.offeredTools(records)
           const opFingerprint = fingerprintOf([
             `tools:${stepCounter}`,
-            ...calls.map((c) => `${c.id}:${c.name}:${JSON.stringify(c.params) ?? ""}`),
+            ...pendingCalls.map((c) => `${c.id}:${c.name}:${JSON.stringify(c.params) ?? ""}`),
           ])
 
           const outcomes = yield* raceTurnClosed(
@@ -753,12 +926,12 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
             turn.executeToolsStep({
               stepSeq: stepCounter,
               opFingerprint,
-              calls,
+              calls: pendingCalls,
               concurrency,
               executeOne: (call) => executeSingleCall(offered.toolkit, stepCounter, call),
             }),
           )
-          toolCallsCounter += calls.length
+          toolCallsCounter += pendingCalls.length
           return outcomes
         }),
 
@@ -809,11 +982,17 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
         loadPromptPart: Effect.fnUntraced(function* ({ part, persistence = "turn-tail" }) {
           if (Option.isNone(spec.promptParts)) return false
           const found = spec.promptParts.value.parts.find((p) => p.id === part)
+          const callId = `load-part-${stepCounter}-${ticketCounter}-${part}`
           if (found === undefined) {
             if (persistence === "journal") {
               yield* turn.append(
+                assistantMessage("", {
+                  toolCalls: [{ id: callId, name: LOAD_PROMPT_PART, params: { part } }],
+                }),
+              )
+              yield* turn.append(
                 toolResult(
-                  { id: `load-part-${part}`, name: LOAD_PROMPT_PART },
+                  { id: callId, name: LOAD_PROMPT_PART },
                   noPromptPartNamed(part, spec.promptParts.value.parts),
                   true,
                   { whole: true },
@@ -827,8 +1006,13 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
             return true
           }
           yield* turn.append(
+            assistantMessage("", {
+              toolCalls: [{ id: callId, name: LOAD_PROMPT_PART, params: { part: found.id } }],
+            }),
+          )
+          yield* turn.append(
             toolResult(
-              { id: `load-part-${found.id}`, name: LOAD_PROMPT_PART },
+              { id: callId, name: LOAD_PROMPT_PART },
               { part: found.id, instructions: found.instructions },
               false,
               { whole: true },
@@ -843,6 +1027,16 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
           readonly message: string
           readonly budgetUsd?: number
         }): Effect.fn.Return<SubturnOutcome, AgentEngineError, SubReq> {
+          if (spec.topology._tag === "CustomLoopTopology" && subturnCounter >= spec.topology.maxSubturns) {
+            return yield* Effect.fail(
+              new AgentEngineError({
+                reason: "ExecutionFailed",
+                message: `customLoop exceeded declared maxSubturns (${spec.topology.maxSubturns})`,
+              }),
+            )
+          }
+          subturnCounter += 1
+
           const subSessionOpt = yield* turn.prepareSubturnSession({
             mode: subReq.mode,
             owner,
@@ -863,7 +1057,22 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
             }
           }
 
-          const subRes = yield* Effect.result(budgetedEffect)
+          const subRes = yield* Effect.result(
+            Option.match(turn.closed, {
+              onNone: () => budgetedEffect,
+              onSome: (closed) =>
+                Effect.raceFirst(
+                  budgetedEffect,
+                  Effect.flatMap(closed, (stop) =>
+                    Effect.fail(
+                      new AgentEngineError({
+                        reason: "SessionFailed",
+                        message: STOP_WORDS[stop],
+                      }),
+                    )),
+                ),
+            }),
+          )
           if (Result.isFailure(subRes)) {
             if (Option.isSome(spendRefusalOf(subRes.failure))) {
               return {
@@ -895,6 +1104,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
         readState: Effect.fnUntraced(function* (): Effect.fn.Return<TurnStateSnapshot<unknown>, AgentEngineError> {
           const currentState = yield* Ref.get(stateRef)
           const records = yield* turn.records
+          const tailParts = yield* Ref.get(tailLoadedPartsRef)
           const offered = yield* instance.offeredTools(records)
           const ledgerOpt = yield* Effect.serviceOption(ModelSpend)
           const settledUsd: Option.Option<number> = yield* Option.match(ledgerOpt, {
@@ -912,7 +1122,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
             toolCallCount: toolCallsCounter,
             activeTools: offered.names,
             loadedSkills: loadedOf(records),
-            loadedPromptParts: loadedPromptPartsOf(records),
+            loadedPromptParts: Array.from(new Set([...loadedPromptPartsOf(records), ...tailParts])),
             grants: Array.from(grantsOf(records)),
             settledUsd,
           }
@@ -920,7 +1130,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
 
         recordNote: (packet) =>
           packet.kind === "host-note"
-            ? Ref.update(transientNotesRef, (notes) => [...notes, hostNote(packet.text)])
+            ? Ref.update(transientNotesRef, (notes) => [...notes, stepCapNoteText(packet.text)])
             : turn.append(packet.draft).pipe(Effect.asVoid),
 
         finish: (outcome, text) =>
@@ -945,19 +1155,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
           yield* applyStatePacket(stateRef, packet)
         } else if (isRunEffectPacket(packet)) {
           const provided = Effect.provide(packet.run(Option.some(turn.runningTurn)), ambient)
-          const ran = yield* Effect.result(provided)
-          if (Result.isFailure(ran)) {
-            if (Predicate.isTagged(ran.failure, "AgentEngineError")) {
-              return yield* Effect.fail(ran.failure as AgentEngineError)
-            }
-            return yield* Effect.fail(
-              new AgentEngineError({
-                reason: "ExecutionFailed",
-                message: `loop operation ${packet.label} failed`,
-                cause: ran.failure,
-              }),
-            )
-          }
+          yield* raceTurnClosed(turn, Effect.mapError(provided, mapRunPacketError("loop", packet.label)))
         } else if (isStepOpPacket<unknown>(packet)) {
           yield* packet.execute(stepInterpreter)
         }
@@ -966,6 +1164,8 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
       const finalRecords = yield* turn.records
       const finalState = yield* Ref.get(stateRef)
       const finalOutcome: AgentOutcome = exitValue.outcome
+
+      yield* Effect.annotateCurrentSpan({ "efferent.outcome": finalOutcome })
 
       yield* emitLifecycle("TurnEnded", {
         sessionId: turn.sessionId,

@@ -352,6 +352,7 @@ export function defineTool<
 ): DefinedFreerTool<Name, Params, Success, Failure, Exclude<ReqOfPacket<Yielded>, CurrentTurn>> {
   const parametersSchema = (options.parameters ?? Schema.Struct({})) as Params
   const failureSchema = (options.failure ?? Schema.String) as Failure
+  const isFailureValue = Schema.is(failureSchema)
   const rawTool = Tool.make(name, {
     description: options.description,
     parameters: parametersSchema,
@@ -382,8 +383,14 @@ export function defineTool<
         >
         const ran = yield* Effect.result(eff)
         if (Result.isFailure(ran)) {
-          const fallbackMsg: unknown = options.failure === undefined ? wordsOfUnknown(ran.failure) : ran.failure
-          return yield* Effect.fail(fallbackMsg as Failure["Type"])
+          if (isFailureValue(ran.failure)) {
+            return yield* Effect.fail(ran.failure)
+          }
+          const asWords: unknown = wordsOfUnknown(ran.failure)
+          if (isFailureValue(asWords)) {
+            return yield* Effect.fail(asWords)
+          }
+          return yield* Effect.die(ran.failure)
         }
       }
     }

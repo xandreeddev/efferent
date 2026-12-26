@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import type { IncomingMessage, ServerResponse } from "node:http"
-import { Effect, Exit, Layer, Option, Schema, ScopedCache } from "effect"
+import { Effect, Fiber, FiberSet, Layer, Option, Predicate, Ref, Schema, ScopedCache } from "effect"
 import { kernel, Sessions } from "@xandreed/core"
 import { erasableInProcessJournal, JournalErasure, sessions } from "@xandreed/sdk"
 import { currentPage, inspect, startPage } from "./agents.usecase.js"
@@ -66,52 +66,69 @@ const send = (res: ServerResponse, status: number, body: unknown) => {
 // POST never initializes a session, so it cannot replay a previous command.
 const SESSION_CAPACITY = 32
 
-interface ActiveTurnState {
-  count: number
-  retired: boolean
+interface ActiveTurnEntry {
+  readonly count: number
+  readonly retired: boolean
 }
 
 const browserSessions = Effect.fnUntraced(function* () {
   const all = yield* Sessions
   const erase = yield* JournalErasure
-  const active = new Map<import("@xandreed/core").SessionId, ActiveTurnState>()
+  const active = yield* Ref.make<ReadonlyMap<import("@xandreed/core").SessionId, ActiveTurnEntry>>(new Map())
   const retire = (id: import("@xandreed/core").SessionId) =>
     erase.erase(id).pipe(Effect.ignore({ log: "Warn", message: "Could not retire a browser session" }))
   const cache = yield* ScopedCache.make({
     capacity: SESSION_CAPACITY, timeToLive: "4 hours",
     lookup: (_token: string) => Effect.gen(function* () {
       const id = yield* Effect.acquireRelease(all.create({ owner: "browser-review" }), (id) =>
-        Effect.suspend(() => {
-          const running = active.get(id)
-          if (running !== undefined && running.count > 0) {
-            running.retired = true
-            return Effect.void
-          }
-          active.delete(id)
-          return retire(id)
-        }))
+        Effect.flatten(
+          Ref.modify(active, (current): readonly [Effect.Effect<void>, ReadonlyMap<import("@xandreed/core").SessionId, ActiveTurnEntry>] => {
+            const running = current.get(id)
+            if (running !== undefined && running.count > 0) {
+              const next = new Map(current)
+              next.set(id, { count: running.count, retired: true })
+              return [Effect.void, next]
+            }
+            const next = new Map(current)
+            next.delete(id)
+            return [retire(id), next]
+          }),
+        ))
       yield* startPage(id)
       return id
     }),
   })
   const withActiveTurn = <A, E, R>(id: import("@xandreed/core").SessionId, effect: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(
-      Effect.sync(() => {
-        const entry = active.get(id)
-        if (entry === undefined) active.set(id, { count: 1, retired: false })
-        else entry.count += 1
+      Ref.update(active, (current) => {
+        const next = new Map(current)
+        const existing = current.get(id)
+        next.set(
+          id,
+          existing === undefined
+            ? { count: 1, retired: false }
+            : { count: existing.count + 1, retired: existing.retired },
+        )
+        return next
       }),
       () => effect,
-      () => Effect.suspend(() => {
-        const entry = active.get(id)
-        if (entry === undefined) return Effect.void
-        entry.count -= 1
-        if (entry.count > 0) return Effect.void
-        active.delete(id)
-        return entry.retired ? retire(id) : Effect.void
-      }),
+      () =>
+        Effect.flatten(
+          Ref.modify(active, (current): readonly [Effect.Effect<void>, ReadonlyMap<import("@xandreed/core").SessionId, ActiveTurnEntry>] => {
+            const entry = current.get(id)
+            if (entry === undefined) return [Effect.void, current]
+            const next = new Map(current)
+            if (entry.count > 1) {
+              next.set(id, { count: entry.count - 1, retired: entry.retired })
+              return [Effect.void, next]
+            }
+            next.delete(id)
+            return [entry.retired ? retire(id) : Effect.void, next]
+          }),
+        ),
     )
-  return { cache, activeCount: () => active.size, withActiveTurn }
+  const activeCount = Effect.map(Ref.get(active), (current) => current.size)
+  return { cache, activeCount, withActiveTurn }
 })
 
 const route = (sessions: Effect.Success<ReturnType<typeof browserSessions>>, req: IncomingMessage, res: ServerResponse) => {
@@ -166,7 +183,7 @@ const route = (sessions: Effect.Success<ReturnType<typeof browserSessions>>, req
     const id = yield* Option.match(cached, {
       onSome: Effect.succeed,
       onNone: () => Effect.gen(function* () {
-        if (activeCount() >= SESSION_CAPACITY) return yield* Effect.fail(unavailable)
+        if ((yield* activeCount) >= SESSION_CAPACITY) return yield* Effect.fail(unavailable)
         const token = randomUUID()
         const created = yield* ScopedCache.get(cache, token)
         res.setHeader("set-cookie", name + token + "; Path=" + path + "; HttpOnly; SameSite=Strict; Max-Age=14400")
@@ -178,6 +195,7 @@ const route = (sessions: Effect.Success<ReturnType<typeof browserSessions>>, req
   }).pipe(
     Effect.catchTag("RequestRefused", deny),
     Effect.catchTag("SessionRefused", () => deny(new RequestRefused({ status: 409, message: "Another turn is running. Please reload." }))),
+    Effect.tapError((error) => Effect.logWarning("unexpected failure in review desk route", error)),
     Effect.catch(() => deny(unavailable)),
   )
 
@@ -186,18 +204,34 @@ const route = (sessions: Effect.Success<ReturnType<typeof browserSessions>>, req
 /** Only a local browser can reach this host. */
 export const serve = Effect.fn("agents.serve")(function* (port: number) {
   const sessions = yield* browserSessions()
-  const run = Effect.runCallbackWith(yield* Effect.context<Sessions | Reviewer>())
+  const spawn = yield* FiberSet.makeRuntime<Sessions | Reviewer>()
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
     res.setHeader("cache-control", "no-store")
     res.setHeader("x-content-type-options", "nosniff")
     res.setHeader("referrer-policy", "no-referrer")
     res.setHeader("content-security-policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
-    const interrupt = run(route(sessions, req, res), {
-      onExit: (exit) => {
-        if (Exit.isFailure(exit)) send(res, 500, { error: res.getHeader("content-language") === "sv" ? "Begäran kunde inte slutföras." : "The request could not be completed." })
-      },
+    const fiber = spawn(
+      route(sessions, req, res).pipe(
+        Effect.catchDefect((defect) =>
+          Effect.logWarning("defect in review desk request", Predicate.isObject(defect) ? defect : String(defect)).pipe(
+            Effect.andThen(
+              Effect.sync(() =>
+                send(res, 500, {
+                  error:
+                    res.getHeader("content-language") === "sv"
+                      ? "Begäran kunde inte slutföras."
+                      : "The request could not be completed.",
+                }),
+              ),
+            ),
+          )),
+      ),
+    )
+    res.once("close", () => {
+      if (!res.writableEnded) {
+        spawn(Fiber.interrupt(fiber))
+      }
     })
-    res.once("close", () => { if (!res.writableEnded) interrupt() })
   })
   const ignoreRuntimeError = () => undefined
   return yield* Effect.acquireRelease(

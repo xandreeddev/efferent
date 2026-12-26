@@ -1,4 +1,4 @@
-import { Effect, Layer, Option, Ref, Result } from "effect"
+import { Effect, Exit, Layer, Option, Ref, Result, Semaphore } from "effect"
 import type { ModelSpendExceeded, ModelSpendUnavailable, SpendAmount, SpendCaps, SpendHold, SpendHoldId, SpendLedger } from "./model-spend.entity.js"
 import { cappedSpendRequest, emptySpendLedger, releaseSpend, reserveSpend, settleSpend, spendTotalsOf } from "./model-spend.entity.functions.js"
 import { ModelSpend } from "./model-spend.port.js"
@@ -46,98 +46,102 @@ const emptyScopedState: ScopedLedgerState = { ledger: emptySpendLedger, upstream
  *
  * @public
  */
-export const makeScopedModelSpend = (
+export const makeScopedModelSpend = Effect.fnUntraced(function* (
   parent: ModelSpend["Service"],
   caps: SpendCaps = {},
-): Effect.Effect<ModelSpend["Service"]> =>
-  Effect.map(Ref.make<ScopedLedgerState>(emptyScopedState), (stateRef) => ModelSpend.of({
-    reserve: (request) => Effect.uninterruptible(Effect.gen(function* () {
-      const childRequest = yield* Effect.fromResult(cappedSpendRequest(request, caps))
-      const childHold = yield* Effect.flatten(Ref.modify(stateRef, (state): readonly [Effect.Effect<SpendHold, ModelSpendExceeded | ModelSpendUnavailable>, ScopedLedgerState] =>
-        Result.match(reserveSpend(state.ledger, childRequest), {
-          onSuccess: ([hold, ledger]) => [Effect.succeed(hold), { ...state, ledger }],
-          onFailure: (refused) => [Effect.fail(refused), state],
-        })))
-      const parentAttempt = yield* Effect.result(parent.reserve(request))
-      if (Result.isFailure(parentAttempt)) {
-        yield* Ref.update(stateRef, (state) => ({ ...state, ledger: releaseSpend(state.ledger, childHold.id) }))
-        return yield* Effect.fail(parentAttempt.failure)
-      }
-      yield* Ref.update(stateRef, (state) => {
-        const upstream = new Map(state.upstream)
-        upstream.set(childHold.id, parentAttempt.success)
-        return { ...state, upstream }
-      })
-      return { ...childHold }
-    })),
-    settle: (hold, cost) => Effect.uninterruptible(Effect.gen(function* () {
-      const claimed = yield* Ref.modify(stateRef, (state): readonly [
-        Result.Result<Option.Option<{ readonly parentHold: SpendHold; readonly previousHold: SpendHold }>, ModelSpendUnavailable>,
-        ScopedLedgerState,
-      ] => {
-        const existing = state.ledger.holds.find((open) => open.id === hold.id)
-        const parentHold = state.upstream.get(hold.id)
-        if (existing === undefined || parentHold === undefined) {
-          return [Result.succeed(Option.none()), state]
+): Effect.fn.Return<ModelSpend["Service"]> {
+  const stateRef = yield* Ref.make<ScopedLedgerState>(emptyScopedState)
+  const closing = yield* Semaphore.make(1)
+
+  return ModelSpend.of({
+      reserve: (request) => Effect.uninterruptible(Effect.gen(function* () {
+        const childRequest = yield* Effect.fromResult(cappedSpendRequest(request, caps))
+        const childHold = yield* Effect.flatten(Ref.modify(stateRef, (state): readonly [Effect.Effect<SpendHold, ModelSpendExceeded | ModelSpendUnavailable>, ScopedLedgerState] =>
+          Result.match(reserveSpend(state.ledger, childRequest), {
+            onSuccess: ([hold, ledger]) => [Effect.succeed(hold), { ...state, ledger }],
+            onFailure: (refused) => [Effect.fail(refused), state],
+          })))
+        const parentExit = yield* Effect.exit(parent.reserve(request))
+        if (Exit.isFailure(parentExit)) {
+          yield* Ref.update(stateRef, (state) => ({ ...state, ledger: releaseSpend(state.ledger, childHold.id) }))
+          return yield* Effect.failCause(parentExit.cause)
         }
-        return Result.match(settleSpend(state.ledger, hold.id, cost), {
-          onFailure: (failure) => [Result.fail(failure), state],
-          onSuccess: (ledger) => {
-            const upstream = new Map(state.upstream)
-            upstream.delete(hold.id)
-            return [Result.succeed(Option.some({ parentHold, previousHold: existing })), { ledger, upstream }]
-          },
-        })
-      })
-      const active = yield* Effect.fromResult(claimed)
-      if (Option.isNone(active)) return
-      const settledParent = yield* Effect.result(parent.settle(active.value.parentHold, cost))
-      if (Result.isFailure(settledParent)) {
         yield* Ref.update(stateRef, (state) => {
           const upstream = new Map(state.upstream)
-          upstream.set(hold.id, active.value.parentHold)
-          return {
-            ledger: {
-              ...state.ledger,
-              holds: [...state.ledger.holds, active.value.previousHold],
-              settled: Math.max(0, state.ledger.settled - cost),
+          upstream.set(childHold.id, parentExit.value)
+          return { ...state, upstream }
+        })
+        return { ...childHold }
+      })),
+      settle: (hold, cost) => closing.withPermits(1)(Effect.uninterruptible(Effect.gen(function* () {
+        const claimed = yield* Ref.modify(stateRef, (state): readonly [
+          Result.Result<Option.Option<{ readonly parentHold: SpendHold; readonly previousHold: SpendHold }>, ModelSpendUnavailable>,
+          ScopedLedgerState,
+        ] => {
+          const existing = state.ledger.holds.find((open) => open.id === hold.id)
+          const parentHold = state.upstream.get(hold.id)
+          if (existing === undefined || parentHold === undefined) {
+            return [Result.succeed(Option.none()), state]
+          }
+          return Result.match(settleSpend(state.ledger, hold.id, cost), {
+            onFailure: (failure) => [Result.fail(failure), state],
+            onSuccess: (ledger) => {
+              const upstream = new Map(state.upstream)
+              upstream.delete(hold.id)
+              return [Result.succeed(Option.some({ parentHold, previousHold: existing })), { ledger, upstream }]
             },
-            upstream,
-          }
+          })
         })
-        return yield* Effect.fail(settledParent.failure)
-      }
-    })),
-    release: (hold) => Effect.uninterruptible(Effect.gen(function* () {
-      const claimed = yield* Ref.modify(stateRef, (state): readonly [
-        Option.Option<{ readonly parentHold: SpendHold; readonly previousHold: SpendHold }>,
-        ScopedLedgerState,
-      ] => {
-        const existing = state.ledger.holds.find((open) => open.id === hold.id)
-        const parentHold = state.upstream.get(hold.id)
-        if (existing === undefined || parentHold === undefined) {
-          return [Option.none(), state]
+        const active = yield* Effect.fromResult(claimed)
+        if (Option.isNone(active)) return
+        const settledParent = yield* Effect.exit(parent.settle(active.value.parentHold, cost))
+        if (Exit.isFailure(settledParent)) {
+          yield* Ref.update(stateRef, (state) => {
+            const upstream = new Map(state.upstream)
+            upstream.set(hold.id, active.value.parentHold)
+            return {
+              ledger: {
+                ...state.ledger,
+                holds: [...state.ledger.holds, active.value.previousHold],
+                settled: Math.max(0, state.ledger.settled - cost),
+              },
+              upstream,
+            }
+          })
+          return yield* Effect.failCause(settledParent.cause)
         }
-        const upstream = new Map(state.upstream)
-        upstream.delete(hold.id)
-        return [Option.some({ parentHold, previousHold: existing }), { ledger: releaseSpend(state.ledger, hold.id), upstream }]
-      })
-      if (Option.isNone(claimed)) return
-      const releasedParent = yield* Effect.result(parent.release(claimed.value.parentHold))
-      if (Result.isFailure(releasedParent)) {
-        yield* Ref.update(stateRef, (state) => {
-          const upstream = new Map(state.upstream)
-          upstream.set(hold.id, claimed.value.parentHold)
-          return {
-            ledger: { ...state.ledger, holds: [...state.ledger.holds, claimed.value.previousHold] },
-            upstream,
+      }))),
+      release: (hold) => closing.withPermits(1)(Effect.uninterruptible(Effect.gen(function* () {
+        const claimed = yield* Ref.modify(stateRef, (state): readonly [
+          Option.Option<{ readonly parentHold: SpendHold; readonly previousHold: SpendHold }>,
+          ScopedLedgerState,
+        ] => {
+          const existing = state.ledger.holds.find((open) => open.id === hold.id)
+          const parentHold = state.upstream.get(hold.id)
+          if (existing === undefined || parentHold === undefined) {
+            return [Option.none(), state]
           }
+          const upstream = new Map(state.upstream)
+          upstream.delete(hold.id)
+          return [Option.some({ parentHold, previousHold: existing }), { ledger: releaseSpend(state.ledger, hold.id), upstream }]
         })
-        return yield* Effect.fail(releasedParent.failure)
-      }
-    })),
-    totals: Effect.map(Ref.get(stateRef), (state) => spendTotalsOf(state.ledger)),
-  }))
+        if (Option.isNone(claimed)) return
+        const releasedParent = yield* Effect.exit(parent.release(claimed.value.parentHold))
+        if (Exit.isFailure(releasedParent)) {
+          yield* Ref.update(stateRef, (state) => {
+            const upstream = new Map(state.upstream)
+            upstream.set(hold.id, claimed.value.parentHold)
+            return {
+              ledger: { ...state.ledger, holds: [...state.ledger.holds, claimed.value.previousHold] },
+              upstream,
+            }
+          })
+          return yield* Effect.failCause(releasedParent.cause)
+        }
+      }))),
+      totals: Effect.map(Ref.get(stateRef), (state) => spendTotalsOf(state.ledger)),
+    })
+  })
 
 /**
  * A `Layer` that opens a fresh child `ModelSpend` account over the enclosing `ModelSpend`, optionally bounded by

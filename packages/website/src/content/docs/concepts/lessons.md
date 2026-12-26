@@ -40,7 +40,7 @@ reducing prompt-cache reuse to zero.
 - **What replaced it ([ADRs 0008, 0011, 0037](/docs/decisions/)):** Efferent
   retired `windowMemory`. Use `flatMemory` or `flatMemoryWith({ pointers })`
   (stateless render-time clipping of oversized tool results via `pointed`, paged
-  on demand with `ReadResult`), and `summaryMemory` when a hard token ceiling
+  on demand with `readResultTool` / `ReadResult`), and `summaryMemory` when a hard token ceiling
   matters: it folds older turns in one batch so the cached prefix holds across
   every turn between folds.
 - **Try it live:** [5. Compaction](/learn/compaction) ·
@@ -56,7 +56,7 @@ agent *thinks* happened from what the journal recorded.
   - **UI surfaces (`showView` / `viewsOf`):** Stored as records tagged `ui`
     bearing no conversation message — clients fold them identically live and on
     reload, and the model never re-reads old UI payloads in its prompt.
-  - **Skills (`defineSkill`, `skills`, `loadedOf`):** Loaded by a `loadSkill`
+  - **Skills (`defineFreerSkill` / `freerSkills`, `defineSkill` / `skills`, `loadedOf`):** Loaded by a `loadSkill`
     tool call whose `SentWhole` result *is* the instructions; `offered(journal)`
     folds active tools directly from the journal with zero side registries.
   - **Approvals (`approve`, `grantsOf`) & Queues (`enqueue`, `takeSteers`, `takeNext`):**
@@ -96,7 +96,7 @@ permanent memory ([ADR 0019](/docs/decisions/), superseded by
 [ADR 0022](/docs/decisions/)).
 
 - **What replaced it ([ADRs 0014, 0021–0025, 0046–0051](/docs/decisions/)):**
-  - Lightweight cross-session preferences can use `factTools` + `withFacts`.
+  - Lightweight cross-session preferences can use `freerFactTools` (or `factTools`) + `withFacts`.
   - Rich long-term memory runs **post-turn** through `curate(session, source)`
     with a `Curator`. Every extracted memory must cite a verbatim quote from the
     **user, a tool, or the host — never the assistant** (`KNOWLEDGE_CHECKS`
@@ -159,8 +159,8 @@ Mixing filesystem reads into prompt-building state blurs what the model saw
 when, and baking permission prompts inside file tools couples tools to one UI.
 
 - **What replaced it ([ADRs 0017, 0028](/docs/decisions/)):** `Files`, `Shell`,
-  and `Search` are world ports reached only by tools (`fileTools`, `shellTools`,
-  `searchTools`). Permission belongs to the application: wrap `Files` to confine
+  and `Search` are world ports reached only by tools (`freerFileTools` / `fileTools`,
+  `freerShellTools` / `shellTools`, `freerSearchTools` / `searchTools`). Permission belongs to the application: wrap `Files` to confine
   paths, call `approveIn` in your loop, or compose `autoApprove` over `Approval`.
   `processShell` passes only explicit `env` maps (never ambient `process.env`)
   and sends `SIGKILL` to the entire process group on timeout, interrupt, or

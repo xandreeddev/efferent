@@ -1,21 +1,21 @@
 // Comparing two Tier 3 `StepBackend` layers (`nativeStepBackend` vs `promiseForeignStepBackend`) as `@xandreed/evals`
 // candidates running the exact same disconnected Tier 1 `AgentSpec` (`agent(...)`), hybrid progressive `promptParts`,
-// progressive `skills`, `.aroundTool` instrumentation, workspace `Files`, and `Approval` policy (ADR 0053).
+// zero-layer `freerSkills` (`defineFreerSkill` + `freerFileTools`), `.aroundTool` instrumentation + `ctx.approve`
+// policy (`Approval`), and workspace `Files` (ADR 0053).
 import { expect, test } from "bun:test"
 import { Context, Effect, Layer, Option, Predicate, Schema } from "effect"
-import { Toolkit } from "effect/ai"
 import { kernel } from "@xandreed/core"
 import {
   agent,
   Approval,
   autoApprove,
+  defineFreerSkill,
   definePromptPart,
-  defineSkill,
-  fileHandlers,
   FilePath,
   Files,
-  fileTools,
   flatMemory,
+  freerFileTools,
+  freerSkills,
   inMemoryFiles,
   inProcessJournal,
   interpretAgent,
@@ -25,7 +25,6 @@ import {
   reactLoop,
   scriptedModel,
   sessions,
-  skills,
   StepBackend,
 } from "@xandreed/sdk"
 import {
@@ -38,28 +37,35 @@ import {
   EvidenceProjector,
   GraderAssessment,
   gradingContext,
+  positiveAmount,
+  positiveInt,
   runEvaluation,
   runnableExecutionPort,
   TrialRecorder,
   unknownEvaluationUsage,
 } from "../index.js"
-import type { EvaluationApp, ScriptedStep } from "./engine-comparison.types.testing.js"
+import type { EvaluationApp } from "../index.js"
+
+interface ScriptedStep {
+  readonly pieces?: ReadonlyArray<string>
+  readonly calls?: ReadonlyArray<{ readonly name: string; readonly params: Schema.Json }>
+}
 
 const NotesRunnable = runnableExecutionPort<
   string,
   string,
-  { readonly toolCalls: number; readonly tailSeen: boolean },
+  { readonly toolCalls: number; readonly tailSeen: boolean; readonly interceptedWrites: number },
   Files["Service"]
 >("notes-agent")
 const NotesEnvironment = evaluationEnvironmentPort<string, Files["Service"]>("notes-workspace")
 
-const notesSkill = defineSkill({
+const notesSkill = defineFreerSkill({
   id: "release-notes",
   summary: "Draft release summaries in the workspace.",
   instructions: "Write the summary markdown to notes/release.md using writeFile.",
-  tools: fileTools,
+  tools: freerFileTools,
 })
-const notesSkillSet = skills(Toolkit.empty, notesSkill)
+const notesSkillSet = freerSkills([], notesSkill)
 
 const releasePrompts = promptParts(
   definePromptPart({
@@ -83,6 +89,20 @@ const portableReleaseSpec = agent("release-notes-agent")
       system: "Prepare workspace release notes accurately.",
       parts: releasePrompts,
     },
+    setup: function* () {
+      return { writesApproved: 0 }
+    },
+  })
+  .aroundTool("writeFile", function* (call, next, ctx) {
+    const decision = yield* ctx.approve({
+      action: "writeFile",
+      detail: call.params.path,
+    })
+    if (decision._tag === "Refused") {
+      return ctx.refuse(decision.message)
+    }
+    yield* ctx.state.update((s) => ({ writesApproved: s.writesApproved + 1 }))
+    return yield* next()
   })
   .loop(reactLoop({ maxSteps: 4 }))
 
@@ -155,8 +175,8 @@ const nativeKernelCandidateBackend = (onTail: (tail: string) => void): Layer.Lay
     }),
   )
 
-test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on one Tier 1 AgentSpec with progressive promptParts", async () => {
-  const approvalPolicy = autoApprove(() => true)(
+test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on one Tier 1 AgentSpec with freerSkills, aroundTool approval, and promptParts", async () => {
+  const approvalPolicy = autoApprove((req) => req.action === "writeFile" && req.detail.startsWith("notes/"))(
     Layer.succeed(Approval, Approval.of({ ask: () => Effect.succeed({ _tag: "Refused" as const }) })),
   )
 
@@ -189,14 +209,19 @@ test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on 
           Effect.orDie(recorder.record("tool.called", { tool: toolName })),
         )
 
-        const toolStack = Layer.mergeAll(fileHandlers, notesSkillSet.handlers, approvalPolicy).pipe(
-          Layer.provideMerge(Layer.succeed(Files, files)),
-        )
+        const portsLayer = Layer.merge(approvalPolicy, Layer.succeed(Files, files))
         const result = yield* interpretAgent(observedSpec, { message: input }).pipe(
-          Effect.provide(Layer.merge(backendLayer, toolStack)),
+          Effect.provide(Layer.merge(backendLayer, portsLayer)),
           Effect.mapError((cause) => new EvaluationError({ code: "execution", message: cause.message, cause })),
         )
-        return { output: result.text, evidence: { toolCalls: result.toolCalls, tailSeen } }
+        return {
+          output: result.text,
+          evidence: {
+            toolCalls: result.toolCalls,
+            tailSeen,
+            interceptedWrites: result.state.writesApproved,
+          },
+        }
       }),
   })
 
@@ -252,7 +277,11 @@ test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on 
         definition: { id: EvalId.make("notes-agent"), version: "1", description: "portable agent", fingerprints: {} },
         input: Schema.String,
         output: Schema.String,
-        evidence: Schema.Struct({ toolCalls: Schema.Number, tailSeen: Schema.Boolean }),
+        evidence: Schema.Struct({
+          toolCalls: Schema.Number,
+          tailSeen: Schema.Boolean,
+          interceptedWrites: Schema.Number,
+        }),
         runnable: NotesRunnable,
         environment: NotesEnvironment,
         layer: runnableLayer,
@@ -289,7 +318,7 @@ test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on 
           assess: (context) => {
             const projected = context.input as {
               readonly output?: unknown
-              readonly evidence?: { readonly tailSeen?: boolean }
+              readonly evidence?: { readonly tailSeen?: boolean; readonly interceptedWrites?: number }
               readonly outcome?: { readonly summary?: string }
               readonly tools?: ReadonlyArray<string | undefined>
             }
@@ -297,12 +326,13 @@ test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on 
               projected.output === "Wrote notes/release.md." &&
               projected.outcome?.summary === "# Release\nVerified portable harness." &&
               (projected.tools ?? []).join(",") === "loadSkill,writeFile" &&
-              projected.evidence?.tailSeen === true
+              projected.evidence?.tailSeen === true &&
+              projected.evidence?.interceptedWrites === 1
             return Effect.succeed({
               status: "scored",
               metrics: [{ kind: "boolean", name: "accurate", value: passed }],
               reason: passed
-                ? "both StepBackend candidates auto-loaded the matching partial prompt and wrote identical files"
+                ? "both StepBackend candidates auto-loaded the matching partial prompt, enforced aroundTool approval, and wrote identical files"
                 : "mismatch",
               usage: unknownEvaluationUsage,
               metadata: {},
@@ -331,4 +361,17 @@ test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on 
   ])
   expect(report.trials.every((t) => t.grades[0]?.metrics[0]?.value === true)).toBe(true)
   expect(report.gates.every((g) => g.passed)).toBe(true)
+})
+
+test("positiveInt and positiveAmount reject malformed --flag=value arguments when called directly", async () => {
+  const badInt = await Effect.runPromise(Effect.flip(positiveInt("--repetitions", 1, ["--repetitions=bad"])))
+  expect(badInt.code).toBe("invalid")
+  expect(badInt.message).toContain("--repetitions needs a positive integer")
+
+  const okInt = await Effect.runPromise(positiveInt("--repetitions", 1, ["--repetitions=3"]))
+  expect(okInt).toBe(3)
+
+  const badAmount = await Effect.runPromise(Effect.flip(positiveAmount("--budget-usd", ["--budget-usd=0"])))
+  expect(badAmount.code).toBe("invalid")
+  expect(badAmount.message).toContain("--budget-usd needs a positive number")
 })

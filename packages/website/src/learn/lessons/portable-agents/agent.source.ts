@@ -19,7 +19,7 @@ export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
   ],
   [
     'import { tools } from "./tools.ts"',
-    'import { assistant } from "./definition.ts"\nimport { backendLive } from "./engine.ts"\nimport { baseLive, skillSet, unitsLive } from "./skills.ts"',
+    'import { assistant } from "./definition.ts"\nimport { backendLive } from "./engine.ts"',
   ],
 ]
 
@@ -49,11 +49,8 @@ const PORTABLE_RETURN_LINE = "    return result.text"
 const BACKEND_LINE =
   "  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n"
 
-const PORTABLE_LAYERS = `  Effect.provide(backendLive), // Tier 3 step backend: swap engine.ts without changing definition.ts
-  Effect.provide(baseLive), // what each tool of tools.ts does when it is called
-  Effect.provide(unitsLive), // what the units skill's tool does, loaded or not
-  Effect.provide(skillSet.handlers), // what loadSkill does: it answers a skill's instructions
-`
+const PORTABLE_LAYERS =
+  "  Effect.provide(backendLive), // Tier 3 step backend: swap engine.ts without changing definition.ts\n"
 
 /** What this lesson replaces in the base's program, as `[from, to]`. */
 export const REPLACED: ReadonlyArray<readonly [string, string]> = [

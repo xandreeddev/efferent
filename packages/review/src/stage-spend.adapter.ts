@@ -68,34 +68,35 @@ export const stageSpend = Effect.fn("review.stage_spend")(function* (parent: Led
 
   const refused = (committed: number, requested: number, why: string) => new ModelSpendExceeded({ reason: "total", cap: limit, committed, requested, message: `the stage's model spend cap of ${limit} ${why}` })
 
-  const claim = (request: SpendRequest, deadline: Option.Option<number>): Effect.Effect<SpendHold, ModelSpendExceeded | ModelSpendUnavailable> => Effect.gen(function* () {
-    if (!validCap || !validRequest(request)) return yield* invalid()
-    const [step, closed, committed] = yield* Ref.modify(state, (current) => {
-      const decided = Number.isFinite(current.settled + heldOf(current) + request.amount)
-        ? stageStep({ settled: current.settled, reserved: heldOf(current), open: current.open }, request.amount, cap)
-        : undefined
-      const claimed = decided?._tag === "Claim" ? { ...current, calls: current.calls + request.amount, open: current.open + 1 } : current
-      return [[decided, current.closed, current.settled + heldOf(current)] as const, claimed]
-    })
-    if (step === undefined) return yield* invalid()
-    return yield* Match.valueTags(step, {
-      Refuse: () => Effect.fail(refused(committed, request.amount, `would be passed: ${committed} is settled or held, ${request.amount} more was asked for`)),
-      // Nothing is held while it waits, so the wait may be interrupted even inside the caller's uninterruptible reserve.
-      Wait: () => Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis
-        const until = Option.getOrElse(deadline, () => now + waitMs)
-        const woken = yield* Effect.interruptible(Deferred.await(closed)).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, until - now))))
-        return yield* Option.match(woken, {
-          onNone: () => Effect.fail(refused(committed, request.amount, `was full for ${waitMs} ms of waiting: ${committed} is settled or held, ${request.amount} more was asked for`)),
-          onSome: () => claim(request, Option.some(until)),
-        })
-      }),
-      Claim: () => parent.reserve(request).pipe(
-        Effect.onError(() => unclaim(request.amount)),
-        Effect.tap((hold) => Ref.update(state, (current) => ({ ...current, holds: new Map([...current.holds, [hold.id, { amount: request.amount, kept: false }]]) }))),
-      ),
-    })
-  })
+  const claim = (request: SpendRequest, deadline: Option.Option<number>): Effect.Effect<SpendHold, ModelSpendExceeded | ModelSpendUnavailable> =>
+    Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
+      if (!validCap || !validRequest(request)) return yield* invalid()
+      const [step, closed, committed] = yield* Ref.modify(state, (current) => {
+        const decided = Number.isFinite(current.settled + heldOf(current) + request.amount)
+          ? stageStep({ settled: current.settled, reserved: heldOf(current), open: current.open }, request.amount, cap)
+          : undefined
+        const claimed = decided?._tag === "Claim" ? { ...current, calls: current.calls + request.amount, open: current.open + 1 } : current
+        return [[decided, current.closed, current.settled + heldOf(current)] as const, claimed]
+      })
+      if (step === undefined) return yield* invalid()
+      return yield* Match.valueTags(step, {
+        Refuse: () => Effect.fail(refused(committed, request.amount, `would be passed: ${committed} is settled or held, ${request.amount} more was asked for`)),
+        // Nothing is held while it waits, so the wait may be interrupted via restore(...).
+        Wait: () => Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const until = Option.getOrElse(deadline, () => now + waitMs)
+          const woken = yield* restore(Deferred.await(closed).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, until - now)))))
+          return yield* Option.match(woken, {
+            onNone: () => Effect.fail(refused(committed, request.amount, `was full for ${waitMs} ms of waiting: ${committed} is settled or held, ${request.amount} more was asked for`)),
+            onSome: () => claim(request, Option.some(until)),
+          })
+        }),
+        Claim: () => restore(parent.reserve(request)).pipe(
+          Effect.onError(() => unclaim(request.amount)),
+          Effect.tap((hold) => Ref.update(state, (current) => ({ ...current, holds: new Map([...current.holds, [hold.id, { amount: request.amount, kept: false }]]) }))),
+        ),
+      })
+    }))
 
   /** Close a hold in the stage: what it held freed, `cost` settled; a hold the stage does not hold changes nothing. */
   const close = (hold: SpendHold, cost: number) => closeWith((current) => {
@@ -112,22 +113,23 @@ export const stageSpend = Effect.fn("review.stage_spend")(function* (parent: Led
   const parentKeeps = (amount: number): Effect.Effect<Option.Option<SpendHold>> =>
     isStage(parent) ? parent.keepBack(amount) : Effect.map(Effect.result(parent.reserve({ amount, caps: {} })), Result.getSuccess)
 
-  const keepBack = (amount: number): Effect.Effect<Option.Option<SpendHold>> => Effect.gen(function* () {
-    if (!validCap || !validAmount(amount)) return Option.none()
-    const fits = yield* Ref.modify(state, (current) => {
-      const after = current.settled + heldOf(current) + amount
-      const room = Number.isFinite(after) && Option.match(cap, { onNone: () => true, onSome: (most) => after <= most })
-      return [room, room ? { ...current, kept: current.kept + amount, keeping: current.keeping + 1 } : current]
-    })
-    if (!fits) return Option.none()
-    const undo = closeWith((current) => ({ ...current, kept: current.kept - amount, keeping: current.keeping - 1 }))
-    const held = yield* parentKeeps(amount).pipe(Effect.onError(() => undo))
-    yield* Option.match(held, {
-      onNone: () => undo,
-      onSome: (hold) => Ref.update(state, (current) => ({ ...current, keeping: current.keeping - 1, holds: new Map([...current.holds, [hold.id, { amount, kept: true }]]) })),
-    })
-    return held
-  })
+  const keepBack = (amount: number): Effect.Effect<Option.Option<SpendHold>> =>
+    Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
+      if (!validCap || !validAmount(amount)) return Option.none()
+      const fits = yield* Ref.modify(state, (current) => {
+        const after = current.settled + heldOf(current) + amount
+        const room = Number.isFinite(after) && Option.match(cap, { onNone: () => true, onSome: (most) => after <= most })
+        return [room, room ? { ...current, kept: current.kept + amount, keeping: current.keeping + 1 } : current]
+      })
+      if (!fits) return Option.none()
+      const undo = closeWith((current) => ({ ...current, kept: current.kept - amount, keeping: current.keeping - 1 }))
+      const held = yield* restore(parentKeeps(amount)).pipe(Effect.onError(() => undo))
+      yield* Option.match(held, {
+        onNone: () => undo,
+        onSome: (hold) => Ref.update(state, (current) => ({ ...current, keeping: current.keeping - 1, holds: new Map([...current.holds, [hold.id, { amount, kept: true }]]) })),
+      })
+      return held
+    }))
 
   // Serialize close attempts, including the parent's write. Concurrent settle and release must agree on which won.
   const finish = (hold: SpendHold, cost: number, write: Effect.Effect<void, ModelSpendUnavailable>) =>

@@ -866,6 +866,7 @@ type SpaceName
 type StartedTask
 type StateGraphGuard
 type StateGraphNode
+type StaticLoopTopology
 type StepOpTag
 type StepProgramPacket
 type StepToolOutcome

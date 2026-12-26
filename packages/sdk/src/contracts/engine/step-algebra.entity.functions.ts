@@ -41,6 +41,7 @@ import type {
   PromptTicket,
   StateGraphGuard,
   StateGraphNode,
+  StaticLoopTopology,
   StepDsl,
   StepInferReply,
   StepInferRequest,
@@ -156,11 +157,11 @@ export const makeStepDsl = <State>(): StepDsl<State> => {
  *
  * @public
  */
-export const reactLoop = <State = any>(options: {
+export const reactLoop = (options: {
   readonly maxSteps?: number
   readonly drainSteers?: boolean
   readonly stepCapNote?: string
-} = {}): LoopTopology<State, never> => ({
+} = {}): StaticLoopTopology => ({
   _tag: "ReactTopology",
   maxSteps: positiveInt(options.maxSteps, DEFAULT_MAX_STEPS, "reactLoop.maxSteps"),
   drainSteers: options.drainSteers ?? true,
@@ -174,14 +175,14 @@ export const reactLoop = <State = any>(options: {
  *
  * @public
  */
-export const parallelReadsSequentialWrites = <State = any>(options: {
+export const parallelReadsSequentialWrites = (options: {
   readonly readTools?: ReadonlyArray<string>
   readonly readConcurrency?: number
   readonly maxSteps?: number
   readonly drainSteers?: boolean
   readonly stepCapNote?: string
   readonly writeView?: { readonly id: ViewPacket["id"]; readonly title: string }
-} = {}): LoopTopology<State, never> => ({
+} = {}): StaticLoopTopology => ({
   _tag: "ReadWriteTopology",
   readTools: options.readTools ?? [],
   readConcurrency: positiveInt(options.readConcurrency, 4, "parallelReadsSequentialWrites.readConcurrency"),
@@ -200,11 +201,11 @@ export const parallelReadSequentialWriteLoop = parallelReadsSequentialWrites
  *
  * @public
  */
-export const stateGraphLoop = <Q extends string, State = any>(config: {
+export const stateGraphLoop = <Q extends string>(config: {
   readonly initialState: Q
   readonly maxTransitions?: number
   readonly states: Readonly<Record<Q, StateGraphNode<Q>>>
-}): LoopTopology<State, never> => {
+}): StaticLoopTopology => {
   if (!Object.hasOwn(config.states, config.initialState)) {
     return Result.getOrThrowWith(
       Result.fail(`stateGraphLoop initialState "${config.initialState}" does not exist in states`),
@@ -342,39 +343,46 @@ function* lowerStateGraphTopology<State>(
     if (node === undefined) {
       return yield* step.finish("step-cap", Option.match(lastReply, { onNone: () => "", onSome: (r) => r.text }))
     }
-    if (node._tag === "TerminalNode") {
-      return yield* step.finish(node.outcome, Option.match(lastReply, { onNone: () => "", onSome: (r) => r.text }))
+    const kind = Match.valueTags(node, {
+      TerminalNode: (n) => ({ op: "terminal" as const, outcome: n.outcome }),
+      InferStepNode: (n) => ({ op: "infer" as const, node: n }),
+      ExecuteToolsNode: (n) => ({ op: "tools" as const, node: n }),
+      DrainSteersNode: (n) => ({ op: "steers" as const, node: n }),
+    })
+
+    if (kind.op === "terminal") {
+      return yield* step.finish(kind.outcome, Option.match(lastReply, { onNone: () => "", onSome: (r) => r.text }))
     }
-    if (node._tag === "InferStepNode") {
+    if (kind.op === "infer") {
       inferStepCount += 1
       const prompt = yield* step.assemblePrompt(
-        node.extraTailNote === undefined ? {} : { extraTailNote: node.extraTailNote },
+        kind.node.extraTailNote === undefined ? {} : { extraTailNote: kind.node.extraTailNote },
       )
       const reply = yield* step.infer(
         prompt,
-        node.toolChoice === undefined ? {} : { toolChoice: node.toolChoice },
+        kind.node.toolChoice === undefined ? {} : { toolChoice: kind.node.toolChoice },
       )
       lastReply = Option.some(reply)
-      const matched = node.transitions.find((edge) =>
+      const matched = kind.node.transitions.find((edge) =>
         guardMatches(edge.when, { stepIndex: inferStepCount, lastReply, lastOutcomes, lastSteersCount }))
-      current = matched === undefined ? node.fallbackTo : matched.to
+      current = matched === undefined ? kind.node.fallbackTo : matched.to
       continue
     }
-    if (node._tag === "ExecuteToolsNode") {
+    if (kind.op === "tools") {
       const calls = Option.match(lastReply, { onNone: () => [], onSome: (r) => r.calls })
       lastOutcomes = calls.length > 0
-        ? yield* step.executeTools(calls, { concurrency: node.concurrency ?? 1 })
+        ? yield* step.executeTools(calls, { concurrency: kind.node.concurrency ?? 1 })
         : []
-      const matched = (node.transitions ?? []).find((edge) =>
+      const matched = (kind.node.transitions ?? []).find((edge) =>
         guardMatches(edge.when, { stepIndex: inferStepCount, lastReply, lastOutcomes, lastSteersCount }))
-      current = matched === undefined ? node.to : matched.to
+      current = matched === undefined ? kind.node.to : matched.to
       continue
     }
     const drained = yield* step.drainSteers()
     lastSteersCount = drained.length
-    const matched = (node.transitions ?? []).find((edge) =>
+    const matched = (kind.node.transitions ?? []).find((edge) =>
       guardMatches(edge.when, { stepIndex: inferStepCount, lastReply, lastOutcomes, lastSteersCount }))
-    current = matched === undefined ? node.to : matched.to
+    current = matched === undefined ? kind.node.to : matched.to
   }
   return yield* step.finish("step-cap", Option.match(lastReply, { onNone: () => "", onSome: (r) => r.text }))
 }
@@ -537,12 +545,12 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     const initialState = yield* runSetupGenerator(internal.setup, setupInput, ambient)
     const emptyResolved = eraseToolkitWithHandler(yield* Toolkit.empty)
 
-    const offeredTools = (records: ReadonlyArray<StoredEvent>) =>
+    const offeredTools: InstantiatedSpecSession<State>["offeredTools"] = (records: ReadonlyArray<StoredEvent>) =>
       Match.valueTags(internal.binding, {
         None: () =>
           Effect.succeed({
             toolkit: emptyResolved,
-            names: [] as ReadonlyArray<string>,
+            names: [],
           }),
         FreerTools: ({ resolve }) =>
           Effect.map(Effect.provide(resolve, ambient), (kit) => ({
@@ -664,14 +672,14 @@ const makeInitializedBuilder = <Tools extends Record<string, Tool.Any>, State, R
       | ReadonlyArray<string>
       | ((
         call: InterceptedToolCall<Tools, keyof Tools & string>,
-        next: () => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
+        next: (call?: InterceptedToolCall<Tools, keyof Tools & string>) => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
         ctx: ToolMiddlewareContext<State>,
       ) => Generator<MiddlewarePacket<State, never>, StepToolOutcome, unknown>),
     second?:
       | { readonly label?: string }
       | ((
         call: InterceptedToolCall<Tools, keyof Tools & string>,
-        next: () => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
+        next: (call?: InterceptedToolCall<Tools, keyof Tools & string>) => FreerOp<RunEffectPacket<never>, StepToolOutcome>,
         ctx: ToolMiddlewareContext<State>,
       ) => Generator<MiddlewarePacket<State, never>, StepToolOutcome, unknown>),
     third?: { readonly label?: string },

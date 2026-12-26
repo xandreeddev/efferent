@@ -61,7 +61,7 @@ Because `grantsOf`, `viewsOf`, `loadedOf`, and `knowledgeOf` are pure functions 
 
 - **Reloading is free.** Persist the journal (`webStorageJournal`, `sqliteJournal`, `postgresJournal`), reload the process, run the fold, and you have the exact same state.
 - **Branching is free.** Forking a conversation after Turn 3 copies records up to Turn 3's end. Folding the branch automatically includes grants and unlocked skills from Turns 1–3 and none from Turn 4.
-- **Prompt caching stays intact.** Because old records are never mutated in place — even compaction ([Lesson 5](/learn/compaction/)) appends a `plugin.memory.summary` record rather than deleting history — consecutive prompts share long, byte-identical prefixes.
+- **Prompt caching stays intact.** Because old records are never mutated in place — even compaction ([Lesson 5](/learn/compaction/)) appends a `plugin.summary.summarized` record rather than deleting history — consecutive prompts share long, byte-identical prefixes.
 
 ---
 
@@ -129,7 +129,7 @@ const listConversations = Effect.gen(function* () {
   const sessions = yield* Sessions       // asks the environment for the Sessions port
   return yield* sessions.list            // runs `list`, propagating its typed errors
 })
-// Inferred type: Effect.Effect<ReadonlyArray<SessionSummary>, JournalStorageError, Sessions>
+// Inferred type: Effect.Effect<ReadonlyArray<SessionHeader>, JournalStorageError, Sessions>
 ```
 
 ### Ports (`Context.Service`) and plugins (`Layer`)
@@ -143,13 +143,13 @@ To keep plugins from turning into a tangled web of hooks, plugins in Efferent co
 1. **Replace** a port's `Layer` (`flatMemory` ↔ `summaryMemory`; `nativeStepBackend` ↔ `promiseForeignStepBackend`).
 2. **Wrap** a port's `Layer` with a higher-order function (`withFacts(options)(flatMemory)`; `durableReplayStepBackend({ runId })`).
 3. **Observe** events on `Core.on` inside a layer's scope ([Lesson 3](/learn/your-own-plugin/)).
-4. **Record** a `storedEvent` in the journal forpure folds to read back.
+4. **Record** a `storedEvent` in the journal for pure folds to read back.
 
 ---
 
 ## 4. Free algebras & `function*` generators: separate the recipe from the chef
 
-This is the core idea behind Efferent `0.29.0` ([ADR 0053](/docs/decisions/), explored hands-on in [Lesson 21: Portable agents](/learn/portable-agents/)).
+This is the core idea behind Efferent's 3-Tier Free-Algebra architecture ([ADR 0053](/docs/decisions/), explored hands-on in [Lesson 21: Portable agents](/learn/portable-agents/)).
 
 ### What "algebra" and "free algebra" mean in plain English
 
@@ -215,7 +215,7 @@ Many frameworks give you a single bag of lifecycle hooks (`onBeforeTool`, `onAft
 
 Efferent splits interception and observation into two distinct tools with opposite guarantees:
 
-### `.aroundTool` (and `.aroundPrompt`, `.aroundInfer`, `.aroundSubturn`): onion middleware
+### `.aroundTool` (and `.aroundPrompt`, `.aroundInfer`): onion middleware
 
 *(Technical name: **Kleisli middleware** — composing effectful functions `Input → Effect<Output>` outside-in.)*
 
@@ -282,7 +282,7 @@ Whenever you spot one of these terms in `/architecture`, an ADR, or a docstring,
 | **Port (`Context.Service`)** | A typed interface identifier (`Memory`, `Files`, `StepBackend`) requested by code and supplied at the edge. |
 | **Layer (`Layer.Layer<Out, Err, In>`)** | An Effect blueprint that constructs one or more ports from their dependencies. |
 | **Higher-order layer / wrapper** | A function `(inner: Layer<Memory>) => Layer<Memory>` that enriches or guards a service while exposing the same interface (`withFacts`, `durableReplayStepBackend`). |
-| **Kleisli middleware (`.around*`)** | Outside-in onion wrapper `(call, next, ctx) => ...` around prompt assembly, inference, tools, or subturns that returns refusals as values (`ctx.refuse`). |
+| **Kleisli middleware (`.around*`)** | Outside-in onion wrapper `(call, next, ctx) => ...` around prompt assembly, inference, or tools that returns refusals as values (`ctx.refuse`). |
 | **Coalgebraic observer (`.on`)** | A read-only, fault-isolated event listener (`TextDelta`, `ToolFinished`, …) that cannot mutate the open turn or crash it on failure. |
 | **`opFingerprint`** | A deterministic hash of a step's index, opcode, and inputs used by `durableReplayStepBackend` to verify crash-replay steps match before reusing saved receipts. |
 | **Byte-stable prompt prefix** | Keeping `system` and earlier conversation messages unchanged from Turn 1 onward (attaching dynamic `promptParts` and `[Host note: ...]` items at the tail) so model providers reuse cached KV prefixes. |

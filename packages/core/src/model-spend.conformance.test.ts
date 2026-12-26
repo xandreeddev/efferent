@@ -237,4 +237,36 @@ describe("scoped child ledgers and withSpendCap", () => {
       expect((yield* Effect.result(wrapped.reserve({ amount: 0.5, caps: {} })))._tag).toBe("Failure")
     })))
   })
+
+  test("rolls back child holds and open state when a custom parent ModelSpend dies with a defect", async () => {
+    await Effect.runPromise(Effect.gen(function* () {
+      const rawParent = yield* makeModelSpendMemory
+      const failReserve = yield* Ref.make(true)
+      const failSettle = yield* Ref.make(true)
+      const dyingParent = ModelSpend.of({
+        ...rawParent,
+        reserve: (req) =>
+          Effect.flatMap(Ref.getAndSet(failReserve, false), (dieNow) =>
+            dieNow ? Effect.die(new Error("parent reserve boom")) : rawParent.reserve(req)),
+        settle: (hold, cost) =>
+          Effect.flatMap(Ref.getAndSet(failSettle, false), (dieNow) =>
+            dieNow ? Effect.die(new Error("parent settle boom")) : rawParent.settle(hold, cost)),
+      })
+
+      const child = yield* makeScopedModelSpend(dyingParent, { total: 2 })
+      const reserveExit = yield* Effect.exit(child.reserve({ amount: 1.5, caps: {} }))
+      expect(reserveExit._tag).toBe("Failure")
+      // Child hold was rolled back cleanly instead of permanently consuming 1.5 of the 2.0 cap:
+      expect(yield* child.totals).toEqual({ settled: 0, reserved: 0 })
+
+      const hold = yield* child.reserve({ amount: 1.5, caps: {} })
+      expect(yield* child.totals).toEqual({ settled: 0, reserved: 1.5 })
+      const settleExit = yield* Effect.exit(child.settle(hold, 1.0))
+      expect(settleExit._tag).toBe("Failure")
+      // Child settlement rolled back so hold remains open and retryable:
+      expect(yield* child.totals).toEqual({ settled: 0, reserved: 1.5 })
+      yield* child.settle(hold, 1.0)
+      expect(yield* child.totals).toEqual({ settled: 1.0, reserved: 0 })
+    }))
+  })
 })

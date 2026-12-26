@@ -55,16 +55,16 @@ is listed below.
 | Vocabulary | core | `SessionId`, `Owner`, `Seq`, `TurnNumber`, `Tag`; `Message`; `StoredEvent` and `KernelEvent` |
 | The conversation's records | core | `conversation.user.message`, `conversation.assistant.message` and `conversation.tool.result`; `userMessage(text, { from?, queued? })` (`from`: the session that sent it, when not the person, ADR 0018), `assistantMessage(text, meta?)` and `toolResult(call, result, isFailure, options?)`; `CONVERSATION_VOCABULARY` |
 | Event definitions | core for its own, and the folder of each contract or plugin for theirs | a name, what the event is for (its tags), the schema of the data, stored or live, and for a stored one whether it may be skipped |
-| Contracts | core | `JournalStorage`, `Sessions`, each with a kit; and `ModelSpend`, the spend ledger, with its kit and a ledger in memory (`modelSpendMemory`): no turn needs it, it is here for the providers and the eval packages (ADRs 0020, 0026) |
+| Contracts | core | `JournalStorage`, `Sessions`, each with a kit; and `ModelSpend`, the spend ledger, with its kit, a ledger in memory (`modelSpendMemory`, `makeModelSpendMemory`) and scoped child sub-budgets (`makeScopedModelSpend`, `scopedModelSpend`, `withSpendCap`): no turn needs it, it is here for the providers and the eval packages (ADRs 0020, 0026) |
 | Pure rules | core | a session's two transitions and the fold of a journal to its state, reading a journal |
 | `kernel({ capacity? })` | core | the layer that provides `Core`, memoized when `capacity` is omitted so one `Layer` build shares one bus (ADR 0050), and nothing of a workflow |
 | The memory contract | sdk, `contracts/memory` | `Memory` with its kits (`memoryConformance`, `memoryWrapperConformance`); `pointed`, `hostNote`, `framed`, `clipTo`, `paired`, `promptMessage`, `estimateTokens`, `estimateContext`, `Tokens` |
-| The turn helpers | sdk, `contracts/turn` | `CurrentTurn`, `SentWhole`, `modelAnswer`, `callTool`, `aroundTools` (`ToolWrapper`, `WrappedToolCall`), `turnsOf`, `planned` / `retryable` (live `plugin.model.attempt`), and span cost keys (`COST_ATTRIBUTE`, `COST_BASIS_ATTRIBUTE`, `CostBasis`) |
+| The turn helpers | sdk, `contracts/turn` | `CurrentTurn`, `SentWhole`, `modelAnswer`, `callTool`, `runTool`, `runningTurn`, `memoryTurn`, `aroundTools` (`ToolWrapper`, `WrappedToolCall`), `turnsOf`, `planned` / `retryable` (live `plugin.model.attempt`), `isSpendRefusal` / `spendRefusalOf`, and span cost keys (`COST_ATTRIBUTE`, `COST_BASIS_ATTRIBUTE`, `CostBasis`) |
 | The summarizer contract | sdk, `contracts/summary` | `Summarizer`, which the host provides for compaction, with `summarizerConformance` |
 | `flatMemory` | sdk, `plugins/memory-flat` | every message of the conversation, oldest first |
 | `flatMemoryWith({ pointers })` | sdk, `plugins/memory-flat` | the same, a long tool result sent as its start and a pointer |
 | `summaryMemory(options)` | sdk, `plugins/memory-summary` | folds the oldest closed turns in one batch through `Summarizer` and stores `plugin.summary.summarized` |
-| `ReadResult`, `readResult` | sdk, `plugins/tool-read-result` | reads on from a pointer to a long result |
+| `ReadResult`, `readResult`, `readResultTool` | sdk, `plugins/tool-read-result` | reads on from a pointer to a long result (`readResultTool` for zero-layer Freer agents, `ReadResult` / `readResultTools` / `readResultHandlers` for `Toolkit`) |
 | The render records | sdk, `contracts/render` | `View` (`Text`, `List`, `Table`, `Card`), `showView`, `viewsOf`; stored `plugin.render.view` and live `plugin.render.progress` |
 | The feed contract & `feed(options?)` | sdk, `contracts/feed`, `plugins/feed` | `Feed` (`feedConformance`), `serveSse`, `encodeSse`, `afterOf`, `ownedJournal`: owner-checked SSE catch-up and live frames |
 | The inbox contract & `inbox(turn)` | sdk, `contracts/inbox`, `plugins/inbox` | `Inbox`, its ticket, refusals and live `plugin.inbox.queued`; queues messages per session in memory and runs the host's `turn` |
@@ -75,14 +75,15 @@ is listed below.
 | The session index contract | sdk, `contracts/session-index` | `SessionIndex` (`owned`, `children`) with `sessionIndexConformance`; `ownedPageOf`, `childrenPageOf`, `codePointOrder` (ADRs 0049, 0051) |
 | The journal erasure contract | sdk, `contracts/erasure` | `JournalErasure` with `journalErasureConformance`; `OwnerId`, `ownerIdOf`, `redactedEvent` (ADRs 0046, 0048, 0050) |
 | The approval contract & `autoApprove(allows)` | sdk, `contracts/approval`, `plugins/approval-auto` | `Approval`, which the host provides; `approve`, `approveIn`, `grantsOf`; stored `plugin.approval.decided`; `autoApprove` policy wrapper |
-| The skill contract & `skills(base, ...skills)` | sdk, `contracts/skill`, `plugins/skills` | `defineSkill`, `catalogue`, `loadedOf`; the whole toolkit, `LoadSkill`'s handler, `offered(journal)` and `withReloadNote` |
-| The facts contract & `withFacts({ limit })` | sdk, `contracts/facts`, `plugins/facts` | `factsOf`, `relevant`; `factTools` and `factHandlers` writing `plugin.facts.learned` and `plugin.facts.forgotten` to the memory session, and `withFacts` reading them |
-| The knowledge contract & wrappers | sdk, `contracts/knowledge`, `plugins/knowledge` | `Curator` (`curatorConformance`), `curate`, `curateAgain`, `knowledgeOf`, `recallKnowledge`, standalone `recallKnowledgeByMeaning` & `recallOwnedKnowledgeByMeaning` (ADR 0051), `eraseOwned*`, and `withKnowledge` / `withKnowledgeByMeaning` / `withOwnedKnowledge` / `withOwnedKnowledgeByMeaning` |
-| The workspace contracts & tools | sdk, `contracts/files`, `contracts/shell`, `contracts/search` | `Files` (`filesConformance`, live `plugin.files.written`, `inMemoryFiles`, `fileTools`), `Shell` (`shellConformance`, `scriptedShell`, `shellTools`), `Search` (`searchConformance`, `filesSearch`, `searchTools`) |
+| The skill contract & `skills` / `freerSkills` | sdk, `contracts/skill`, `plugins/skills` | `defineSkill`, `skills(base, ...skills)`, `catalogue`, `loadedOf`, `LoadSkill`, `offered(journal)` and `withReloadNote`; plus zero-layer `defineFreerSkill` and `freerSkills(baseTools, ...skills)` |
+| The facts contract & `withFacts({ limit })` | sdk, `contracts/facts`, `plugins/facts` | `factsOf`, `relevant`; `factTools` / `factHandlers` and zero-layer `freerFactTools` (`rememberFactTool`, `forgetFactTool`) writing `plugin.facts.learned` and `plugin.facts.forgotten` to the memory session, and `withFacts` reading them |
+| The knowledge contract & wrappers | sdk, `contracts/knowledge`, `plugins/knowledge`, `plugins/curator-model` | `Curator` (`curatorConformance`, stock `modelCurator()`), `curate`, `curateAgain`, `knowledgeOf`, `recallKnowledge`, standalone `recallKnowledgeByMeaning` & `recallOwnedKnowledgeByMeaning` (ADR 0051), `eraseOwned*`, and `withKnowledge` / `withKnowledgeByMeaning` / `withOwnedKnowledge` / `withOwnedKnowledgeByMeaning` |
+| The workspace contracts & tools | sdk, `contracts/files`, `contracts/shell`, `contracts/search` | `Files` (`filesConformance`, live `plugin.files.written`, `inMemoryFiles`, `fileTools`, `freerFileTools`), `Shell` (`shellConformance`, `scriptedShell`, `shellTools`, `freerShellTools`), `Search` (`searchConformance`, `filesSearch`, `searchTools`, `freerSearchTools`) |
 | The embedder & vector contracts | sdk, `contracts/embedder`, `contracts/vector-store` | `Embedder` (`embedderConformance`, `recordedEmbedder`), `VectorStore` (`vectorStoreConformance`, `inMemoryVectors`), `VectorSpaces` (`vectorSpacesConformance`, `inMemoryVectorSpaces`) |
 | The passages contract | sdk, `contracts/passages`, `plugins/passages-in-memory` | `PassageStore` (`passageStoreConformance`), `passagesOf`, `indexPassages`, `findPassages`, `inMemoryPassages` (ADRs 0047, 0049) |
-| The media contract | sdk, `contracts/media`, `plugins/media-in-memory` | `MediaStore` (`mediaStoreConformance`), bytes for the model kept under their SHA-256 (`MediaHash`, `mediaHashOf`), `inMemoryMedia` |
-| The task contract & `tasks(run)` | sdk, `contracts/task`, `plugins/tasks` | `Tasks`, `TaskReports`, `TaskReport`, `taskReport`; background child-session helpers and `taskTools` / `taskHandlers` |
+| The media contract & `withMedia` | sdk, `contracts/media`, `plugins/media-in-memory`, `plugins/memory-media` | `MediaStore` (`mediaStoreConformance`), bytes kept under their SHA-256 (`MediaHash`, `mediaHashOf`), `inMemoryMedia`, `plugin.media.attached` (`attachMedia`, `appendUserMedia`), `withMedia` and `resolveMediaMessages` |
+| The task contract & `tasks(run)` | sdk, `contracts/task`, `plugins/tasks` | `Tasks`, `TaskReports`, `TaskReport`, `taskReport`; background child-session helpers, `taskTools` / `taskHandlers` and zero-layer `freerTaskTools` (`startTaskTool`, `cancelTaskTool`) |
+| The 3-tier Free-Algebra engine & `promptParts` | sdk, `contracts/engine`, `plugins/engine` | `agent`, `defineTool`, `freerToolkit`, `inspectAgent`, `reactLoop`, `parallelReadsSequentialWrites`, `stateGraphLoop`, `customLoop`, `definePromptPart` / `promptParts` (`LoadPromptPart`), `interpretAgent`, and `StepBackend` (`stepBackendConformance`, `nativeStepBackend`, `plannedStepBackend`, `streamStepBackend`, `durableReplayStepBackend` + `StepCheckpointStore`, `foreignStepBackend` / `promiseForeignStepBackend`, `simulatorStepBackend` / `simulateAgent`, ADR 0053) |
 | `scriptedModel(script)` | sdk, `plugins/model-scripted` | a model that follows a script and calls no provider, for tests and examples |
 | The Node entry | sdk, `@xandreed/sdk/node` | `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, `postgresJournal` / `erasablePostgresJournal` / `postgresSessionIndex` / `postgresJournalErasure`, `postgresVectors`, `postgresPassages`, `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, `otlpTelemetry` / `otlpTelemetryFromEnv` |
 
@@ -609,7 +610,11 @@ tools are still offered. `skillSet.withReloadNote(memory)` wraps the memory
 (ADR 0005): while a loaded skill's instructions are not in the context, it
 adds one note for the request, last, naming those skills and saying that
 `loadSkill` reads them again. The note holds no instructions, and nothing is
-stored. Loading a skill again answers its instructions again.
+stored. Loading a skill again answers its instructions again. When authoring an
+`agent(...)` specification with `defineTool`, `defineFreerSkill` and
+`freerSkills(baseTools, ...skills)` bundle base tools and progressive skills
+with zero handler `Layer`s, and `interpretAgent` emits `reloadNote`
+automatically whenever memory compaction drops an earlier `loadSkill` result.
 
 ## A plugin of your own
 
@@ -1665,8 +1670,8 @@ the turn (ADR 0022). A turn is answered first; then what was said is stored
 as a **source**, a **curator** reads it beside what is already stored, and
 what it proposes is checked and appended to a journal of its own, the
 knowledge session (`KNOWLEDGE_OWNER`). The curator is a contract the host
-provides, `Curator`, over the model it picked: no kernel plugin calls a
-model.
+provides, `Curator`, over the model it picked (`modelCurator()` is the stock
+`Layer<Curator, never, LanguageModel>` passing `curatorConformance`).
 
 The host's program calls the kernel's curation step after each turn's
 answer, `curate(session, source, options?)`, with the knowledge session
@@ -2743,8 +2748,14 @@ link, so a crash leaves it whole or absent; a get verifies what it reads;
 a put over a damaged blob keeps the damaged file in `damaged/` and
 repairs it. Two processes putting the same bytes converge, with no lock:
 a blob's name is its content. A host proves its own store with
-`mediaStoreConformance`. No record names media yet, and no model is sent
-an image from a store: that is the next media cut.
+`mediaStoreConformance`. In a conversation, `appendUserMedia` (over
+`attachMedia`) records only the 64-digit SHA-256 hash on the turn as
+`plugin.media.attached` (`mediaAttachedEvent`, skippable), `withMedia(memory)`
+(passing `memoryWrapperConformance`) resolves attached hashes from `MediaStore`
+into Effect AI file parts (substituting `missingMediaNote` when a blob is no
+longer in the store), and `resolveMediaMessages` gives `foreignStepBackend`,
+`promiseForeignStepBackend`, `simulatorStepBackend` and `simulateAgent` the same
+attachment resolution.
 
 ## Background tasks: work that goes on while the conversation does
 
@@ -3006,7 +3017,10 @@ part reads it to rebuild an agent. A part that charges it declares
 `ModelSpend` in its type, so a stack without a ledger does not compile; a host
 that wants no cap gives `modelSpendMemory` and names none. The kit,
 `modelSpendConformance`, holds any ledger to the contract: a shared one in a
-database passes the same checks as the one in memory.
+database passes the same checks as the one in memory. For per-turn, per-stage
+or sub-agent sub-budgets, `makeScopedModelSpend`, `scopedModelSpend({ total })`
+and `withSpendCap(total)` open a child `ModelSpend` account that enforces its
+own ceiling first and settles into the parent ledger.
 
 ### Model providers that charge it
 
@@ -3247,9 +3261,14 @@ separate **Tier 1 (what the agent specifies: `agent` + `defineTool` → `AgentSp
   defines a portable Freer tool that yields typed port calls (`ctx.port`,
   `ctx.portResult`, `ctx.approve`, `ctx.emitView`, `ctx.publishProgress`) and
   returns expected failures as data (`ctx.fail`, `ctx.fromResult`) with zero
-  `throw`, zero `try/catch`, and zero `async/await`; `freerToolkit(...tools)`
-  lifts `defineTool` definitions into `{ toolkit, handlers }` for `skills(...)`
-  and `defineSkill`.
+  `throw`, zero `try/catch`, and zero `async/await`. Stock tools ship zero-layer
+  Freer definitions (`freerFileTools`, `freerShellTools`, `freerSearchTools`,
+  `freerFactTools`, `freerTaskTools`, `readResultTool`) usable directly in
+  `.init({ tools: [...] })`, and `defineFreerSkill` +
+  `freerSkills(baseTools, ...skills)` compose progressive skills in
+  `.init({ skills })` without handler `Layer`s (`freerToolkit(...tools)` lifts
+  `defineTool` definitions into `{ toolkit, handlers }` when mixing raw Effect
+  AI `Toolkit`s).
 - `agent(name).init(...).on(...).aroundPrompt(...).aroundInfer(...).aroundTool(...).loop(...)`
   reifies tools/skills, progressive `promptParts(definePromptPart({ id, summary, instructions, match? }), …)`
   (auto-loading partial prompts matching `(history, request)` at the tail while
@@ -3265,7 +3284,9 @@ separate **Tier 1 (what the agent specifies: `agent` + `defineTool` → `AgentSp
   `ExecutionPlan` stream retries), `durableReplayStepBackend`
   (`StepCheckpointStore`, `inMemoryStepCheckpoints`), `foreignStepBackend` /
   `promiseForeignStepBackend`, or `simulatorStepBackend` / `simulateAgent`
-  (`forkAtStep`), all held to `stepBackendConformance`.
+  (`forkAtStep`), all held to `stepBackendConformance` (with automatic
+  compacted-skill `reloadNote` injection and `resolveMediaMessages` attachment
+  resolution across backends).
 - `runTool`, `runningTurn`, and `memoryTurn` execute `CurrentTurn`-dependent
   tools (`showView`, `approve`, `ReadResult`, `fileTools`, `factTools`) outside
   `Sessions.open` with identical argument validation, failure capture, and

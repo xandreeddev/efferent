@@ -9,12 +9,11 @@ import { FetchHttpClient } from "effect/http"
 import { kernel, ModelSpend, modelSpendMemory, Sessions, withSpendCap } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import {
-  agent, autoApprove, definePromptPart, defineSkill, defineTool, durableReplayStepBackend, DurableRunId,
-  factHandlers, factTools, feed, fileHandlers, fileTools, filesSearch, flatMemory, flatMemoryWith, inMemoryMedia,
-  inMemoryStepCheckpoints, inspectAgent, interpretAgent, modelCurator, nativeStepBackend, planned,
-  promiseForeignStepBackend, promptParts, reactLoop, ReadResult, readResult, recoverTurns, retryable, searchHandlers,
-  searchTools, sessions, shellHandlers, shellTools, simulateAgent, skills, summaryMemory, turnsOf, withFacts,
-  withMedia, withOwnedKnowledgeByMeaning,
+  agent, autoApprove, defineFreerSkill, definePromptPart, defineTool, durableReplayStepBackend, DurableRunId,
+  factHandlers, factTools, feed, filesSearch, flatMemory, flatMemoryWith, freerFileTools, freerSearchTools,
+  freerShellTools, freerSkills, inMemoryMedia, inMemoryStepCheckpoints, inspectAgent, interpretAgent, modelCurator,
+  nativeStepBackend, planned, promiseForeignStepBackend, promptParts, reactLoop, ReadResult, readResult, recoverTurns,
+  retryable, sessions, simulateAgent, summaryMemory, turnsOf, withFacts, withMedia, withOwnedKnowledgeByMeaning,
 } from "../index.js"
 import {
   anthropicModel, directoryJournal, diskFiles, erasablePostgresJournal, erasableSqliteJournal, openAiCompatibleEmbedder,
@@ -239,15 +238,15 @@ void [pointerMemory, memoryTools, memoryHandlers, boundedKnowledgeMemory]
   // --- end-recipe-3 ---
 
   // --- recipe-4 ---
-const shellSkill = defineSkill({
+const shellSkill = defineFreerSkill({
   id: "shell",
   summary: "Run project checks in a child process.",
   instructions: "Run short, bounded commands and inspect exit codes.",
-  tools: shellTools,
+  tools: freerShellTools,
 })
 
-// Base workspace tools are always offered; `shellTools` unlock only after the model calls `loadSkill({ skill: "shell" })`.
-const codingKit = skills(Toolkit.merge(fileTools, searchTools), shellSkill)
+// Base workspace tools are always offered; `freerShellTools` unlock only after the model calls `loadSkill({ skill: "shell" })` — zero handler Layers needed!
+const codingKit = freerSkills([...freerFileTools, ...freerSearchTools], shellSkill)
 const workspaceLive = filesSearch().pipe(
   Layer.provideMerge(diskFiles({ root: "./workspace" })),
   Layer.provideMerge(processShell({ cwd: "./workspace", env: { PATH: "/usr/bin:/bin" } })),
@@ -255,7 +254,7 @@ const workspaceLive = filesSearch().pipe(
 
 // Wrap your program with `otlpTelemetryFromEnv()` (`OTEL_EXPORTER_OTLP_ENDPOINT`); call spans carry settled `efferent.model.cost` / `efferent.cost.basis`, while prompts/params stay local unless `content: true`.
 const telemetryLive = otlpTelemetryFromEnv()
-void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
+void [codingKit, autoApprove, workspaceLive, telemetryLive]
   // --- end-recipe-4 ---
 
   // --- recipe-5 ---

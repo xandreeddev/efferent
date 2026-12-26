@@ -1,12 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import { Deferred, Effect, Layer, Match, Option, Predicate, Redacted, Schema, Stream } from "effect"
-import type { Context } from "effect"
+import { Context, Deferred, Effect, Layer, Match, Option, Predicate, Redacted, Schema, Stream } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
-import { JournalStorage, ModelSpend, modelSpendMemory, Sessions } from "@xandreed/core"
-import { defineTool, flatMemory, Memory } from "@xandreed/sdk"
+import { JournalStorage, kernel, ModelSpend, modelSpendMemory, Sessions } from "@xandreed/core"
+import { defineTool, flatMemory, inProcessJournal, Memory, sessions } from "@xandreed/sdk"
 import { anthropicModel } from "@xandreed/sdk/node"
 import { gitCheckout } from "./checkout-git.adapter.js"
 import { Checkout } from "./checkout.port.js"
@@ -340,6 +339,17 @@ describe("a host's own tools", () => {
     expect(JSON.stringify(ran.kept[1]?.messages)).toContain(`at ${head}.`)
 
     const model = testModel({})
+    const freerOffered = await Effect.runPromise(
+      Effect.map(ReviewTurns, (turns) => turns.hostTools).pipe(
+        Effect.provide(
+          kernelTurns({ model, hostTools: freerHostTools(freerFindDefinition) }).pipe(
+            Layer.provide(Layer.mergeAll(checkoutLayer, findingsInMemory)),
+          ),
+        ),
+      ),
+    )
+    expect(freerOffered.names).toEqual(["findDefinition"])
+    expect(freerOffered.declarationBytes).toBeGreaterThan(80)
     const clashingFreer = defineTool("readLines", {
       description: "Clashes with stock readLines.",
       success: Schema.String,
@@ -362,6 +372,31 @@ describe("a host's own tools", () => {
     // @ts-expect-error: extra service Sessions yielded inside defineTool is required by kernelTurns
     const missingExtra: Layer.Layer<ReviewTurns, never, Checkout | Findings> = turnsWithExtra
     expect([Layer.isLayer(clashLayer), Layer.isLayer(missingExtra)]).toEqual([true, true])
+
+    // Runtime execution check: host-provided Sessions is NOT shadowed by runTurn's internal per-turn Sessions
+    const hostSessionsLayer = Layer.unwrap(
+      Effect.orDie(
+        Effect.gen(function* () {
+          const base = sessions().pipe(Layer.provide(inProcessJournal()), Layer.provide(kernel()))
+          const ctx = yield* Layer.build(base)
+          const hostSessions = Context.get(ctx, Sessions)
+          yield* hostSessions.create({ owner: "host-a" })
+          yield* hostSessions.create({ owner: "host-b" })
+          return Layer.succeed(Sessions, hostSessions)
+        }),
+      ),
+    )
+    const extraRan = await turn(
+      [asks(["readSessionCount", {}]), says("Counted 2 host sessions."), says("none")],
+      {
+        turnsOf: (m) =>
+          kernelTurns({ model: m, hostTools: freerHostTools(needingSessions) }).pipe(
+            Layer.provide(hostSessionsLayer),
+          ),
+      },
+    )
+    expect(extraRan.result.ended).toEqual({ _tag: "Answered", summary: "Counted 2 host sessions." })
+    expect(JSON.stringify(extraRan.kept[1]?.messages)).toContain("2")
   })
 })
 

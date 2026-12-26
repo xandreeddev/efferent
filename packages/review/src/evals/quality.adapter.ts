@@ -4,8 +4,16 @@ import { argValue, defineEvaluationApp, EvaluationError } from "@xandreed/evals"
 import { Adjudication, QualityBatch } from "./quality.entity.js"
 import { blindReviews, scoreReviews } from "./quality.entity.functions.js"
 
+const splitFlags = (args: ReadonlyArray<string>): ReadonlyArray<string> =>
+  args.flatMap((arg) => {
+    if (!arg.startsWith("--")) return [arg]
+    const eq = arg.indexOf("=")
+    return eq < 0 ? [arg] : [arg.slice(0, eq), arg.slice(eq + 1)]
+  })
+
 /** Operator-provided evidence only. A decode error can contain private claims, so keep it in the cause. */
-const readEvidence = Effect.fnUntraced(function* <A>(args: ReadonlyArray<string>, flag: string, schema: Schema.Codec<A, unknown>) {
+const readEvidence = Effect.fnUntraced(function* <A>(rawArgs: ReadonlyArray<string>, flag: string, schema: Schema.Codec<A, unknown>) {
+  const args = splitFlags(rawArgs)
   const path = argValue(flag, args)
   if (Option.isNone(path) || path.value.length === 0 || path.value.startsWith("--") || args.filter((arg) => arg === flag).length !== 1)
     return yield* Effect.fail(new EvaluationError({ code: "invalid", message: `Provide ${flag} once with a JSON file` }))

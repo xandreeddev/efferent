@@ -5,7 +5,7 @@ import { href, GITHUB } from "../../lib/nav"
 
 const tierOverviewCode = `// TIER 1 · AUTHORING SURFACE (100% pure function* Freer Algebra — zero throw, zero async, zero lock-in!)
 const studioAgent = agent("studio-canvas")
-  .init({ tools: [inspectLayer, patchCanvasNode], skills: [shaderSkill], prompts: studioPrompts })
+  .init({ skills: freerSkills([inspectLayer, patchCanvasNode], shaderSkill), prompts: studioPrompts })
   .on("ToolFinished", ({ toolName, durationMs }) => recordMetric(toolName, durationMs)) // Co-algebraic sink
   .aroundTool("patchCanvasNode", withUndoCheckpoint)                                    // Value-based Kleisli middleware
   .loop(parallelReadsSequentialWrites({ readConcurrency: 4, maxSteps: 8 }))             // Or custom *loop(step)!
@@ -41,11 +41,11 @@ const encodingExplorations: ReadonlyArray<EncodingExploration> = [
     verdict: "Best of both worlds",
     title: "1-line static topologies for 90% of agents + full generator freedom over the same StepOp IR",
     summary:
-      "Pairs a 100% static capability/prompt/interceptor header with a closed TopologyAst (reactLoop, parallelReadSequentialWriteLoop, planVerifyLoop, stateGraphLoop) that compiles 1-to-1 to statecharts/LangGraph AND lowers homomorphically into the exact same StepPacket generator stream as customLoop(function* (step) { ... }).",
+      "Pairs a 100% static capability/prompt/interceptor header with a closed TopologyAst (reactLoop, parallelReadsSequentialWrites, stateGraphLoop) that compiles 1-to-1 to statecharts/LangGraph AND lowers homomorphically into the exact same StepPacket generator stream as customLoop(function* (step) { ... }).",
     fileName: "exploration-c-staged-hybrid.ts",
     code: `// 90% CASE: 1-line declarative topology — 100% static statechart + LangGraph compilable!
 export const standardCoder = agent("workspace-coder")
-  .init({ tools: [readFile, editFile], skills: [shellSkill], prompts: coderPrompts })
+  .init({ skills: freerSkills([readFileTool, editFileTool], shellSkill), prompts: coderPrompts })
   .aroundTool(["editFile"], requireCleanDiffGuard)
   .loop(reactLoop({ maxSteps: 6, drainSteers: true, stepCapNote: "Summarize progress." }))
 
@@ -413,8 +413,11 @@ Step 2: Infer          -> calls giveHint({ tier: 1, hint: "If p^2 is even, what 
 
 export const canvasStudio = agent("creative-canvas-studio")
   .init({
-    tools: [inspectLayer, samplePalette, measureLayout, patchCanvasNode],
-    skills: [shaderGraphSkill, motionTimelineSkill],
+    skills: freerSkills(
+      [inspectLayer, samplePalette, measureLayout, patchCanvasNode],
+      shaderGraphSkill,
+      motionTimelineSkill,
+    ),
     prompts: {
       system: "Batch read-only layer/palette inspections first, then apply non-destructive canvas patches.",
       parts: studioDesignSystemParts,
@@ -643,10 +646,10 @@ const backendAdapters: ReadonlyArray<BackendTab> = [
     summary:
       "Because Tier 1's loop is a pure generator yielding StepOp values, crashing on Step 4 requires zero special workflow DSL! A new worker re-runs the generator from Step 1, fast-forwarding committed (runId, stepSeq, opFingerprint) receipts in < 0.05ms with zero duplicate LLM calls or tool side effects.",
     fileName: "plugins/engine/durable-replay-backend.adapter.ts",
-    code: `export const durableReplayStepBackend = (runId: DurableRunId) =>
+    code: `export const durableReplayStepBackend = ({ runId }: { readonly runId: DurableRunId }) =>
   Layer.effect(StepBackend, Effect.gen(function* () {
     const checkpoints = yield* StepCheckpointStore
-    const liveBackend = yield* InnerLiveStepBackend
+    const liveBackend = yield* StepBackend
 
     return StepBackend.of({
       openTurn: Effect.fn("step_backend.durable.open")(function* (init) {
@@ -668,7 +671,13 @@ const backendAdapters: ReadonlyArray<BackendTab> = [
             }
             // CACHE MISS: execute live LLM step and atomically commit receipt before returning to generator!
             const reply = yield* inner.inferStep(input)
-            yield* checkpoints.commitInfer(runId, input.stepSeq, input.opFingerprint, reply)
+            yield* checkpoints.putInferReceipt(runId, {
+              stepSeq: input.stepSeq,
+              opFingerprint: input.opFingerprint,
+              text: reply.text,
+              calls: reply.calls,
+              usage: reply.usage,
+            })
             return reply
           }),
           executeToolsStep: (input) => replayOrCommitToolBatch(checkpoints, runId, receipts, inner, input),
@@ -826,7 +835,7 @@ const lawRows = [
   <main id="main" class="arch-page">
     <!-- HERO: THE 3-TIER ARCHITECTURE -->
     <section class="arch-hero">
-      <p class="arch-eyebrow">ARCHITECTURAL EXPLORATION PREVIEW / 3-TIER FREE ALGEBRA + EFFECT 4.0.7 MIDDLE RUNTIME</p>
+      <p class="arch-eyebrow">ADR 0053 ARCHITECTURE REFERENCE / 3-TIER FREE ALGEBRA + EFFECT 4.0.7 MIDDLE RUNTIME</p>
       <div class="hero-split">
         <h1>Disconnect the agent.<br /><em>Fold its algebra on Effect.</em></h1>
         <p class="hero-lead">

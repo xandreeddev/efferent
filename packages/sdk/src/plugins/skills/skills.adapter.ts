@@ -286,7 +286,7 @@ export function freerSkills<
 export function freerSkills(
   rawBaseTools: ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>,
   ...rawList: ReadonlyArray<FreerSkill<any>>
-): FreerSkillSet<any, never> {
+): FreerSkillSet<any, any> {
   if (!Array.isArray(rawBaseTools) || rawBaseTools.some((entry) => !Predicate.isTagged(entry, "DefinedFreerTool"))) {
     return Result.getOrThrowWith(
       Result.fail("freerSkills needs an array of defineTool(…) base tools first ([] when it has none)"),

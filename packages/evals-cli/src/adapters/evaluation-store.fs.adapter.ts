@@ -40,7 +40,7 @@ const writeAtomically = Effect.fnUntraced(function* (path: string, write: (appen
     (handle) => fileIo(() => handle.close()),
   ).pipe(
     Effect.andThen(fileIo(() => rename(temporary, path))),
-    Effect.onError(() => fileIo(() => rm(temporary, { force: true })).pipe(Effect.ignore({ log: true }))),
+    Effect.onError(() => fileIo(() => rm(temporary, { force: true })).pipe(Effect.ignore({ log: "Debug", message: "failed to remove temporary run artifact after write error" }))),
     Effect.uninterruptible,
   )
 })

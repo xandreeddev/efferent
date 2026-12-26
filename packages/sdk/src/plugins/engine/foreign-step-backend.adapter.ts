@@ -1,9 +1,8 @@
-import { Effect, Layer, Option, Predicate, Ref } from "effect"
-import type { Scope } from "effect"
+import { Effect, Layer, Option, Predicate, Ref, Schema, Scope } from "effect"
 import type { Prompt } from "effect/ai"
 import { assistantMessage, SessionId, Sessions, userMessage } from "@xandreed/core"
 import type { OpenSession, StoredDraft, StoredEvent } from "@xandreed/core"
-import { AgentEngineError } from "../../contracts/engine/engine.entity.js"
+import { AgentEngineError, AgentEngineErrorReason } from "../../contracts/engine/engine.entity.js"
 import type { DriverStepReply, DriverStepRequest } from "../../contracts/engine/engine.entity.js"
 import type { DrainedSteer, PromptTicket, StepToolOutcome } from "../../contracts/engine/step-algebra.entity.js"
 import type {
@@ -22,6 +21,7 @@ import { Memory } from "../../contracts/memory/memory.port.js"
 import { takeSteers } from "../../contracts/queue/queue.usecase.js"
 import { memoryTurn, runningTurn } from "../../contracts/turn/running-turn.entity.functions.js"
 import type { ToolExecution } from "../../contracts/turn/tool-call.entity.functions.js"
+import { branchSessionWithOpenTurn, unwrapEngineExit } from "./native-step-backend.adapter.js"
 
 /**
  * One JSON-Schema tool handed to a Promise-based foreign runtime (`promiseForeignStepBackend`), exposing an `async`
@@ -39,9 +39,19 @@ export interface PromiseBridgedTool {
   ) => Promise<ToolExecution>
 }
 
+const isAgentEngineErrorReason = Schema.is(AgentEngineErrorReason)
+
 const mapForeignStepError = (cause: unknown): AgentEngineError =>
-  Predicate.isTagged(cause, "AgentEngineError")
-    ? (cause as AgentEngineError)
+  Predicate.isTagged(cause, "AgentEngineError") &&
+  Predicate.hasProperty(cause, "reason") &&
+  isAgentEngineErrorReason(cause.reason) &&
+  Predicate.hasProperty(cause, "message") &&
+  Predicate.isString(cause.message)
+    ? new AgentEngineError({
+      reason: cause.reason,
+      message: cause.message,
+      ...(Predicate.hasProperty(cause, "cause") && cause.cause !== undefined ? { cause: cause.cause } : {}),
+    })
     : new AgentEngineError({
       reason: "ModelFailed",
       message:
@@ -161,13 +171,20 @@ export const foreignStepBackend = (
                 const id = Option.isSome(init.session)
                   ? init.session.value
                   : yield* Effect.mapError(allSessions.create({ owner: init.owner }), mapForeignSessionError)
-                return yield* Effect.mapError(allSessions.open(id), mapForeignSessionError)
+                const sessionScope = yield* Scope.make()
+                yield* Effect.addFinalizer((exit) => Scope.close(sessionScope, unwrapEngineExit(exit)))
+                return yield* Effect.provideService(
+                  Effect.mapError(allSessions.open(id), mapForeignSessionError),
+                  Scope.Scope,
+                  sessionScope,
+                )
               })
             const sessionId = open.id
 
-            const firstDraft = Option.isSome(init.initialDraft ?? Option.none())
-              ? Option.getOrThrow(init.initialDraft ?? Option.none())
-              : userMessage(init.message)
+            const firstDraft =
+              init.initialDraft !== undefined
+                ? Option.getOrElse(init.initialDraft, () => userMessage(init.message))
+                : userMessage(init.message)
             const storedUser = yield* Effect.mapError(open.append(firstDraft), mapForeignSessionError)
             if (init.attachments.length > 0) {
               yield* Effect.mapError(
@@ -261,7 +278,7 @@ export const foreignStepBackend = (
                 )
                 return Option.some(childId)
               }
-              const forkedId = yield* Effect.mapError(allSessions.fork(sessionId), mapForeignSessionError)
+              const forkedId = yield* branchSessionWithOpenTurn(allSessions, open, owner, mapForeignSessionError)
               return Option.some(forkedId)
             })
 
@@ -298,9 +315,10 @@ export const foreignStepBackend = (
                   return next
                 })))
 
-          const firstDraft = Option.isSome(init.initialDraft ?? Option.none())
-            ? Option.getOrThrow(init.initialDraft ?? Option.none())
-            : userMessage(init.message)
+          const firstDraft =
+            init.initialDraft !== undefined
+              ? Option.getOrElse(init.initialDraft, () => userMessage(init.message))
+              : userMessage(init.message)
           const storedUser = yield* syncRecords(buf.append(firstDraft))
           if (init.attachments.length > 0) {
             yield* syncRecords(buf.append(attachMedia(init.attachments, { forSeq: storedUser.seq })))
@@ -417,22 +435,21 @@ export const promiseForeignStepBackend = (
       const services = yield* Effect.context<never>()
       const runPromise = Effect.runPromiseWith(services)
 
-      const promiseTools: ReadonlyArray<PromiseBridgedTool> = req.tools.map(
-        (tool): PromiseBridgedTool => ({
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parametersJsonSchema,
-          execute: (params, options) =>
-            runPromise(
-              tool.execute(params, options?.toolCallId),
-              options?.signal === undefined ? undefined : { signal: options.signal },
-            ),
-        }),
-      )
-
       return yield* Effect.tryPromise({
-        try: (signal) =>
-          generateStep({
+        try: (signal) => {
+          const promiseTools: ReadonlyArray<PromiseBridgedTool> = req.tools.map(
+            (tool): PromiseBridgedTool => ({
+              name: tool.name,
+              description: tool.description,
+              parameters: tool.parametersJsonSchema,
+              execute: (params, options) =>
+                runPromise(tool.execute(params, options?.toolCallId), {
+                  signal: options?.signal === undefined ? signal : AbortSignal.any([signal, options.signal]),
+                }),
+            }),
+          )
+
+          return generateStep({
             system: Option.getOrUndefined(req.system),
             messages: req.prompt.messages,
             records: req.records,
@@ -440,9 +457,11 @@ export const promiseForeignStepBackend = (
             tools: promiseTools,
             toolsCallable: req.toolsCallable,
             signal,
-            onText: (delta) => runPromise(req.onText === undefined ? Effect.void : req.onText(delta)),
-            onReasoning: (delta) => runPromise(req.onReasoning === undefined ? Effect.void : req.onReasoning(delta)),
-          }),
+            onText: (delta) => runPromise(req.onText === undefined ? Effect.void : req.onText(delta), { signal }),
+            onReasoning: (delta) =>
+              runPromise(req.onReasoning === undefined ? Effect.void : req.onReasoning(delta), { signal }),
+          })
+        },
         catch: mapForeignStepError,
       })
     }),

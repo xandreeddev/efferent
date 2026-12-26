@@ -65,7 +65,8 @@ before using it; do not trust Effect 3 memory.
   literal only in the module that declares the error; elsewhere use a guard
   it exports (`effect/no-error-code-compare`).
 - A tagged error keeps the failure it wraps as a value, in a `cause` field
-  (`Schema.optional(Schema.Defect())`), and says what failed; not
+  (`Schema.optionalKey(Schema.Defect())`, or `Schema.optional(Schema.Defect())`
+  on existing schemas), and says what failed; not
   `message: String(e)` (`effect/no-stringified-cause`). No stack reaches a
   report or the model: `Cause.pretty` only inside a log call,
   `Effect.logError("what failed", cause)`, never in data: it carries stack
@@ -74,8 +75,9 @@ before using it; do not trust Effect 3 memory.
   for an expected miss), not a bare `Effect.ignore`,
   `Effect.catch(() => Effect.void)` or an `Effect.orElseSucceed` that no
   logging `Effect.tapError` precedes (`effect/no-silent-ignore`).
-- A tool's expected failure is data the model reads (`failureMode:
-  "return"`, a `failure` schema); skill `write-model-text`.
+- A tool's expected failure is data the model reads (`defineTool`'s `failure`
+  schema with `ctx.fail` / `ctx.fromResult`, `.aroundTool`'s `ctx.refuse`, or
+  raw `Tool.make` with `failureMode: "return"`); skill `write-model-text`.
 
 ## 5. Concurrency, scopes, time bounds
 
@@ -141,8 +143,8 @@ service method that only returns `Effect.gen(…)` is one of the two below.
 |---|---|
 | evals | `eval.run`, `eval.trial`, `eval.grade`, `eval.regrade`, `eval.calibrate`, `eval.calibration.execute`, `eval.calibration.project`, `eval.retrieval.assess`, `eval.semantic.run`, `eval.semantic.llm`, `eval.semantic.jev`, `eval.evaluator` |
 | evals exporters, evals-cli | `eval.export`, `eval.cli` |
-| foundry | `foundry.check`, `foundry.run`, `foundry.attempt`, `foundry.pipeline`, `foundry.gate` |
-| sdk kernel (ADR 0030) | `session.turn`, `session.begin`, `session.end`, `session.recover`, `session.fork`, `session.note`, `session.cancel`, `session.recover_turns`, `tool.call` (and the event `model.attempt`), `flat_memory.context`, `summary_memory.context`, `inbox.enqueue`, `tasks.start`, `approval.approve`, `approval.approve_in`, `read_result.read`, `knowledge.curate`, `knowledge.curate_again`, `knowledge.recall_by_meaning`, `knowledge.recall_owned_by_meaning`, `feed.owned_journal`, `feed.serve_sse`, `queue.enqueue`, `queue.take_steers`, `queue.take_next`, `scripted_model.make`, `scripted_shell.make`; the Node entry's `journal_directory.<op>`, `journal_sqlite.<op>`, `journal_postgres.<op>`, `disk_files.<op>`, `files_search.find`, `process_shell.run`, `openai_compatible_embedder.embed`, `in_memory_media.<op>`, `directory_media.<op>` |
+| foundry | `foundry.check`, `foundry.run`, `foundry.attempt`, `foundry.pipeline`, `foundry.gate`, `foundry.persist_run` |
+| sdk kernel (ADR 0030) | `session.turn`, `session.begin`, `session.end`, `session.recover`, `session.fork`, `session.note`, `session.cancel`, `session.recover_turns`, `tool.call` (and the event `model.attempt`), `agent.interpret`, `agent.simulate`, `agent.simulate.fork`, `step_backend.native.<op>`, `step_backend.durable.<op>`, `step_backend.foreign.<op>`, `step_backend.simulator.<op>`, `step_checkpoint.in_memory.<op>`, `flat_memory.context`, `summary_memory.context`, `media_memory.context`, `media.append_user`, `media.resolve_messages`, `in_memory_media.<op>`, `model_curator.curate`, `inbox.enqueue`, `tasks.start`, `tasks.cancel`, `approval.approve`, `approval.approve_in`, `read_result.read`, `files_search.find`, `facts.remember`, `facts.forget`, `passages.index`, `passages.find`, `passages_memory.hybrid`, `knowledge.curate`, `knowledge.curate_again`, `knowledge.recall_by_meaning`, `knowledge.recall_owned_by_meaning`, `knowledge.owned_session`, `knowledge.owned_journal`, `knowledge.conversation_owner`, `knowledge.finish_erasures`, `knowledge.erase_owner`, `knowledge.erase_sources`, `knowledge.erase_conversation`, `knowledge.erase_owned`, `knowledge.erase_owned_sources`, `knowledge.erase_owned_conversation`, `knowledge.finish_owned_erasures`, `feed.owned_journal`, `feed.serve_sse`, `queue.enqueue`, `queue.take_steers`, `queue.take_next`, `scripted_model.make`, `scripted_shell.make`; the Node entry's `journal_directory.<op>`, `journal_sqlite.<op>`, `journal_postgres.<op>`, `postgres_index.open`, `postgres_vectors.<op>`, `postgres_passages.<op>`, `disk_files.<op>`, `process_shell.run`, `openai_compatible_embedder.embed`, `directory_media.<op>` |
 
 ## 8. Branching
 

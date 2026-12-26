@@ -69,7 +69,7 @@ npm install effect @xandreed/core @xandreed/sdk
 | Entry | Runtime | What it provides |
 | --- | --- | --- |
 | `@xandreed/core` | Browser, Node 24, Bun | Ids, `Message`, `StoredEvent` / `LiveEvent`, `JournalStorage`, `Sessions` (`isSessionBusy`, `sessionRefusalReasonOf`), `Core` (`publish`, `on`, `events`), `ModelSpend` (`withSpendCap`, `scopedModelSpend`), and core conformance kits |
-| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, 3-Tier Free-Algebra DSL (`agent`, `defineTool`, `freerToolkit`, `inspectAgent`, `interpretAgent`, `reactLoop`, `parallelReadsSequentialWrites`, `stateGraphLoop`, `customLoop`), `StepBackend` (`nativeStepBackend`, `plannedStepBackend`, `streamStepBackend`, `durableReplayStepBackend`, `foreignStepBackend`, `promiseForeignStepBackend`, `simulatorStepBackend`, `simulateAgent`, `stepBackendConformance`), `promptParts` (`definePromptPart`, `LoadPromptPart`), `modelAnswer`, `callTool`, `runTool`, `memoryTurn` & `aroundTools`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `withMedia` / `appendUserMedia`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`modelCurator`, `recallOwnedKnowledgeByMeaning`, `resetSourcesOf`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `isSpendRefusal`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
+| `@xandreed/sdk` | Browser, Node 24, Bun | Workflow contracts, 3-Tier Free-Algebra DSL (`agent`, `defineTool`, `defineFreerSkill`, `freerSkills`, `freerToolkit`, `inspectAgent`, `interpretAgent`, `reactLoop`, `parallelReadsSequentialWrites`, `stateGraphLoop`, `customLoop`), zero-layer Freer stock tools (`freerFileTools`, `freerShellTools`, `freerSearchTools`, `freerFactTools`, `freerTaskTools`, `readResultTool`), `StepBackend` (`nativeStepBackend`, `plannedStepBackend`, `streamStepBackend`, `durableReplayStepBackend`, `foreignStepBackend`, `promiseForeignStepBackend`, `simulatorStepBackend`, `simulateAgent`, `stepBackendConformance`), `promptParts` (`definePromptPart`, `LoadPromptPart`), `modelAnswer`, `callTool`, `runTool`, `memoryTurn` & `aroundTools`, `flatMemory` / `flatMemoryWith` / `summaryMemory`, `withMedia` / `appendUserMedia` / `resolveMediaMessages`, `skills`, `approve` / `autoApprove`, `factTools` / `withFacts`, curated `knowledge` (`modelCurator`, `recallOwnedKnowledgeByMeaning`, `resetSourcesOf`) & `PassageStore`, `JournalErasure`, `SessionIndex` (`owned`, `children`), `Feed` / `serveSse`, `fileTools` / `shellTools` / `searchTools`, `tasks`, `enqueue` / `takeSteers`, `isSpendRefusal`, `inProcessJournal`, `webStorageJournal`, `scriptedModel`, and port kits |
 | `@xandreed/sdk/node` | Node ≥ 24, Bun ≥ 1.3 | `directoryJournal` / `erasableDirectoryJournal`, `sqliteJournal` / `erasableSqliteJournal`, multi-writer `postgresJournal`, `erasablePostgresJournal`, `postgresSessionIndex` & `postgresJournalErasure`, `postgresVectors` & `postgresPassages` (`pgvector`), `openAiCompatibleModel`, `anthropicModel`, `openAiCompatibleEmbedder`, `diskFiles`, `processShell`, `directoryMedia`, `sseNodePeer`, and `otlpTelemetry` / `otlpTelemetryFromEnv` |
 
 `effect` (`4.0.7` or later `4.x`) and `@xandreed/core` are peer dependencies so
@@ -299,29 +299,30 @@ void [pointerMemory, memoryTools, memoryHandlers, boundedKnowledgeMemory]
 ### 4. Workspace, human approvals, progressive skills & telemetry
 
 Confine disk files and child processes on `@xandreed/sdk/node`, load skills on
-demand with `skills(base, ...skills)` (folded from the journal via `offered`),
+demand with zero-layer `defineFreerSkill` and `freerSkills(baseTools, ...skills)`
+(or `defineSkill` and `skills(base, ...skills)` for raw Effect AI `Toolkit`s,
+folded from the journal via `offered`),
 and export traces and metrics over OTLP (including settled `efferent.model.cost`
 and `efferent.cost.basis` attributes on model and embedder call spans) with
 content kept private by default:
 
 ```ts
 import { Layer } from "effect"
-import { Toolkit } from "effect/ai"
 import {
-  autoApprove, defineSkill, fileHandlers, fileTools, filesSearch,
-  searchHandlers, searchTools, shellHandlers, shellTools, skills,
+  autoApprove, defineFreerSkill, filesSearch, freerFileTools,
+  freerSearchTools, freerShellTools, freerSkills,
 } from "@xandreed/sdk"
 import { diskFiles, otlpTelemetryFromEnv, processShell } from "@xandreed/sdk/node"
 
-const shellSkill = defineSkill({
+const shellSkill = defineFreerSkill({
   id: "shell",
   summary: "Run project checks in a child process.",
   instructions: "Run short, bounded commands and inspect exit codes.",
-  tools: shellTools,
+  tools: freerShellTools,
 })
 
-// Base workspace tools are always offered; `shellTools` unlock only after the model calls `loadSkill({ skill: "shell" })`.
-const codingKit = skills(Toolkit.merge(fileTools, searchTools), shellSkill)
+// Base workspace tools are always offered; `freerShellTools` unlock only after the model calls `loadSkill({ skill: "shell" })` — zero handler Layers needed!
+const codingKit = freerSkills([...freerFileTools, ...freerSearchTools], shellSkill)
 const workspaceLive = filesSearch().pipe(
   Layer.provideMerge(diskFiles({ root: "./workspace" })),
   Layer.provideMerge(processShell({ cwd: "./workspace", env: { PATH: "/usr/bin:/bin" } })),
@@ -329,7 +330,7 @@ const workspaceLive = filesSearch().pipe(
 
 // Wrap your program with `otlpTelemetryFromEnv()` (`OTEL_EXPORTER_OTLP_ENDPOINT`); call spans carry settled `efferent.model.cost` / `efferent.cost.basis`, while prompts/params stay local unless `content: true`.
 const telemetryLive = otlpTelemetryFromEnv()
-void [codingKit, fileHandlers, searchHandlers, shellHandlers, autoApprove, workspaceLive, telemetryLive]
+void [codingKit, autoApprove, workspaceLive, telemetryLive]
 ```
 
 ### 5. 3-Tier Free-Algebra `AgentSpec`, `.aroundTool` value guards, progressive `promptParts`, swappable `StepBackend` & sub-budgets

@@ -1,20 +1,29 @@
 import { Effect, Option, Schema } from "effect"
 import { EvaluationError } from "./domain/identity.entity.js"
 
+const normalizeArgv = (argv: ReadonlyArray<string>): ReadonlyArray<string> =>
+  argv.flatMap((token) => {
+    if (!token.startsWith("--")) return [token]
+    const eq = token.indexOf("=")
+    return eq < 0 ? [token] : [token.slice(0, eq), token.slice(eq + 1)]
+  })
+
 /**
  * Flag parsing shared by eval command lines; `argv` defaults to the process arguments.
  *
  * @public
  */
 export const argValue = (name: string, argv: ReadonlyArray<string> = process.argv): Option.Option<string> => {
-  const at = argv.indexOf(name)
-  return Option.fromNullishOr(at < 0 ? undefined : argv[at + 1]).pipe(
+  const tokens = normalizeArgv(argv)
+  const at = tokens.indexOf(name)
+  return Option.fromNullishOr(at < 0 ? undefined : tokens[at + 1]).pipe(
     Option.filter((value) => !value.startsWith("--")),
   )
 }
 
 /** @public */
-export const hasFlag = (name: string, argv: ReadonlyArray<string> = process.argv): boolean => argv.includes(name)
+export const hasFlag = (name: string, argv: ReadonlyArray<string> = process.argv): boolean =>
+  normalizeArgv(argv).includes(name)
 
 /** @public */
 export const csv = (name: string, fallback: ReadonlyArray<string>, argv: ReadonlyArray<string> = process.argv): ReadonlyArray<string> =>

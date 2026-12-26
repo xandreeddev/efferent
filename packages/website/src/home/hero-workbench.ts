@@ -1,9 +1,10 @@
 // Pure, DOM-free controller for the landing page's live browser agent workbench.
 // Runs real `@xandreed/core` and `@xandreed/sdk` layers (`kernel`,
-// `inProcessJournal`, `sessions`, `agent`, `defineTool`, `freerToolkit`,
-// `skills`, `fileTools`, `factTools`, `ctx.emitView`, `Approval`/`autoApprove`,
-// `withFacts`, `flatMemoryWith`, and swappable `nativeStepBackend` vs
-// `promiseForeignStepBackend` async Promise driver) on deterministic Echo rules.
+// `inProcessJournal`, `sessions`, `agent`, `defineTool`, `defineFreerSkill`,
+// `freerSkills`, `freerFileTools`, `freerFactTools`, `readResultTool`,
+// `ctx.emitView`, `Approval`/`autoApprove`, `withFacts`, `flatMemoryWith`, and
+// swappable `nativeStepBackend` vs `promiseForeignStepBackend` async Promise
+// driver) on deterministic Echo rules.
 import { Context, Deferred, Effect, Exit, Layer, Option, Predicate, Scope, Schema, Stream } from "effect"
 import { LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import {
@@ -18,19 +19,17 @@ import {
   agent,
   Approval,
   autoApprove,
+  defineFreerSkill,
   definePromptPart,
-  defineSkill,
   defineTool,
   estimateTokens,
-  factHandlers,
-  factTools,
-  fileHandlers,
   Files,
   FilesRefused,
-  fileTools,
   flatMemory,
   flatMemoryWith,
-  freerToolkit,
+  freerFactTools,
+  freerFileTools,
+  freerSkills,
   inMemoryFiles,
   inProcessJournal,
   interpretAgent,
@@ -39,10 +38,8 @@ import {
   promiseForeignStepBackend,
   promptParts,
   reactLoop,
-  ReadResult,
-  readResult,
+  readResultTool,
   sessions,
-  skills,
   ViewData,
   ViewId,
   viewsOf,
@@ -175,29 +172,25 @@ const convert = defineTool("convert", {
   },
 })
 
-const freerBase = freerToolkit(calculator, lookup, show)
-const freerUnits = freerToolkit(convert)
-
-const unitsSkill = defineSkill({
+const unitsSkill = defineFreerSkill({
   id: "units",
   summary: "Convert a length between kilometres and miles.",
   instructions: "Convert lengths with convert using km or mi, and report to one decimal.",
-  tools: freerUnits.toolkit,
+  tools: [convert],
 })
 
-const workspaceSkill = defineSkill({
+const workspaceSkill = defineFreerSkill({
   id: "workspace",
   summary: "List, read, write and edit files in the workspace notes folder.",
   instructions: "Use listFiles, readFile, writeFile and editFile on workspace paths.",
-  tools: fileTools,
+  tools: freerFileTools,
 })
 
-const baseToolkit = Toolkit.merge(
-  Toolkit.merge(freerBase.toolkit, Toolkit.make(ReadResult)),
-  factTools,
+const heroSkills = freerSkills(
+  [calculator, lookup, show, readResultTool, ...freerFactTools],
+  unitsSkill,
+  workspaceSkill,
 )
-
-const heroSkills = skills(baseToolkit, unitsSkill, workspaceSkill)
 
 export const heroPromptParts = promptParts(
   definePromptPart({
@@ -230,8 +223,6 @@ export const heroAgent = agent("workbench-agent")
       stepCapNote: "Summarize what ran so far in one short sentence.",
     }),
   )
-
-const readResultLayer = Toolkit.make(ReadResult).toLayer({ readResult })
 
 const SEED_FILES: Readonly<Record<string, string>> = {
   "notes/roadmap.md": "# Efferent Kernel\n- Sessions + append-only journal\n- 4-way Effect Layer plugins\n- 3-Tier Free-Algebra AgentSpec & StepBackend",
@@ -597,17 +588,7 @@ export const createHeroWorkbench = async (options: {
       }),
     ).pipe(Layer.provide(approvalLayer))
 
-    const worldLayer = Layer.merge(baseLayer, guardedFilesLayer)
-
-    const toolStack = Layer.mergeAll(
-      freerBase.handlers,
-      freerUnits.handlers,
-      readResultLayer,
-      heroSkills.handlers,
-      factHandlers,
-      fileHandlers,
-      approvalLayer,
-    ).pipe(Layer.provideMerge(worldLayer))
+    const worldLayer = Layer.mergeAll(baseLayer, guardedFilesLayer, approvalLayer)
 
     const meteredAgent = heroAgent.on("ToolStarted", () =>
       Effect.sync(() => {
@@ -625,7 +606,7 @@ export const createHeroWorkbench = async (options: {
               streamingText += piece
               notify()
             }),
-        }).pipe(Effect.provide(Layer.merge(stepBackendLayer, toolStack))),
+        }).pipe(Effect.provide(Layer.merge(stepBackendLayer, worldLayer))),
       )
     } finally {
       busy = false

@@ -211,7 +211,7 @@ export const reviewPullRequest = Effect.fn("review.review")(function* (repo: Rep
     // Whatever becomes of the first turn, the review learns whether it answered; the others start only if it did.
     const first = yield* Effect.forkChild(find(0, whole(0), turnOptions, { onFirstAnswer: (answered) => Deferred.succeed(firstAnswered, answered).pipe(Effect.asVoid) }).pipe(Effect.ensuring(Deferred.succeed(firstAnswered, false))))
     const answered = yield* Deferred.await(firstAnswered)
-    const others = answered ? yield* Effect.forEach(Arr.range(1, options.turns - 1).filter((index) => index < options.turns), (index) => find(index, whole(index), turnOptions), { concurrency: "unbounded" }) : []
+    const others = answered ? yield* Effect.forEach(Arr.range(1, options.turns - 1).filter((index) => index < options.turns), (index) => find(index, whole(index), turnOptions), { concurrency: Math.max(1, options.turns - 1) }) : []
     found.push(yield* Fiber.join(first), ...others)
   }
 

@@ -1,4 +1,4 @@
-import { Clock, Effect, Option, Ref } from "effect"
+import { Clock, Effect, Option, Ref, Semaphore } from "effect"
 import { isStoredDraft, live, Seq, SessionId, TurnNumber } from "@xandreed/core"
 import type { Decide, LiveEvent, OpenSession, StoredDraft, StoredEvent } from "@xandreed/core"
 import type { RunningTurn } from "./current-turn.port.js"
@@ -69,6 +69,7 @@ export const memoryTurn = Effect.fnUntraced(function* (options: MemoryTurnOption
   const id = options.id ?? SessionId.make("memory-turn")
   const turn = options.turn ?? TurnNumber.make(1)
   const store = yield* Ref.make<ReadonlyArray<StoredEvent>>(options.initial ?? [])
+  const writeLock = yield* Semaphore.make(1)
   const append = (draft: StoredDraft): Effect.Effect<StoredEvent> => {
     if (!isStoredDraft(draft)) {
       return Effect.die(new Error("this value is not a record `stored(definition, data)` made from a definition `storedEvent` made"))
@@ -89,14 +90,43 @@ export const memoryTurn = Effect.fnUntraced(function* (options: MemoryTurnOption
     turn,
     journal: Ref.get(store),
     append,
-    transact: Effect.fnUntraced(function* (decide) {
-      const current = yield* Ref.get(store)
-      const decided = yield* decide(current)
-      return yield* Option.match(decided.draft, {
-        onNone: () => Effect.succeed({ result: decided.result, stored: Option.none<StoredEvent>() }),
-        onSome: (draft) => Effect.map(append(draft), (event) => ({ result: decided.result, stored: Option.some(event) })),
-      })
-    }),
+    transact: (decide) =>
+      writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          for (;;) {
+            const current = yield* Ref.get(store)
+            const decided = yield* decide(current)
+            if (Option.isNone(decided.draft)) {
+              return { result: decided.result, stored: Option.none<StoredEvent>() }
+            }
+            const draft = decided.draft.value
+            if (!isStoredDraft(draft)) {
+              return yield* Effect.die(
+                new Error("this value is not a record `stored(definition, data)` made from a definition `storedEvent` made"),
+              )
+            }
+            const at = yield* Clock.currentTimeMillis
+            const committed = yield* Ref.modify(
+              store,
+              (events): readonly [Option.Option<StoredEvent>, ReadonlyArray<StoredEvent>] => {
+                if (events.length !== current.length) {
+                  return [Option.none(), events]
+                }
+                const event: StoredEvent = {
+                  seq: Seq.make(events.length + 1),
+                  at,
+                  turn,
+                  ...draft,
+                }
+                return [Option.some(event), [...events, event]]
+              },
+            )
+            if (Option.isSome(committed)) {
+              return { result: decided.result, stored: committed }
+            }
+          }
+        }),
+      ),
     publish: (definition, data) => options.onLive === undefined ? Effect.void : options.onLive(live(definition, { id, turn }, data)),
     closed: Effect.never,
   }

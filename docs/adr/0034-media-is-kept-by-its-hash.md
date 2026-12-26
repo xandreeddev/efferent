@@ -3,7 +3,9 @@
 - **Status:** accepted, 19 November 2026
 - **Applies to:** `@xandreed/sdk` (new: `MediaStore`, `MediaHash`, `MediaRefused`, `MediaRefusedBecause`,
   `MediaUnavailable`, `MediaDamaged`, `MEDIA_LIMIT`, `mediaHashOf`, `checkedBytes`, `mediaStoreConformance`,
-  `MediaStoreSubject`, `inMemoryMedia`, `InMemoryMediaOptions`), `@xandreed/sdk/node` (new: `directoryMedia`,
+  `MediaStoreSubject`, `inMemoryMedia`, `InMemoryMediaOptions`; 0.28.0–0.30.0: `MediaAttachment`, `MediaAttachedData`,
+  `mediaAttachedEvent`, `MISSING_MEDIA_NAME_SHOWN`, `attachMedia`, `mediaByUserSeq`, `missingMediaNote`,
+  `appendUserMedia`, `withMedia`, `resolveMediaMessages`), `@xandreed/sdk/node` (new: `directoryMedia`,
   `DirectoryMediaOptions`)
 - **Amends:** ADR 0028 (the media it left "in its own cut": the store comes first, alone)
 - **Skill:** `kernel-architecture` loads this record before an architectural change
@@ -84,6 +86,14 @@ So this store adds no journal record and changes no stored format.
 
 *Amended 2026-11-26 (ADR 0026, amended).* `openAiCompatibleModel` now sends a user's image and a PDF's bytes in a
 prompt a host builds; the record that names a key and the memory that resolves it are still to come.
+
+*Amended 24–25 December 2026 (0.28.0, 0.30.0).* `contracts/media` and `plugins/memory-media` now record attachments in
+the journal via `plugin.media.attached` (`mediaAttachedEvent`, skippable, `MediaAttachment`, `attachMedia`,
+`appendUserMedia`, folded by `mediaByUserSeq`) so the journal stores only 64-hex SHA-256 hashes, never raw bytes;
+`withMedia(memory)` (passing `memoryWrapperConformance`) resolves attached hashes from `MediaStore` into Effect AI
+prompt file parts (substituting `missingMediaNote` when a blob is no longer in `MediaStore`), and
+`resolveMediaMessages` gives `foreignStepBackend`, `promiseForeignStepBackend`, `simulatorStepBackend`, and
+`simulateAgent` the exact same attachment resolution when `MediaStore` is present.
 
 ## Consequences
 

@@ -12,13 +12,14 @@ cached prefixes. Treat a wording change like an API change.
 
 | Text | Defined | Reaches the model as |
 |---|---|---|
-| Tool `description`, parameter `.annotate({ description })` | `Tool.make` in the plugin's `*.adapter.ts` (`plugins/tool-files/file-tools.adapter.ts`) | the tool schema, on every step the tool is offered |
-| The system text | the host's program | the first message of every prompt, never stored |
-| Skill `summary` | `defineSkill` | one line of `catalogue(skills)`, which the host puts in its system text |
-| Skill `instructions` | `defineSkill` | the stored result of a `loadSkill` call |
-| A failed tool result | a handler's failure with `failureMode: "return"`, the contract's fixed words (`NOT_A_FACT`, `notInWorkspace`, `APPROVAL_REFUSED`) | the tool result, stored by `callTool` |
-| Pointers, notes, summaries | the memory contract (`pointerText`), `factsNote`, `knowledgeNote`, `reloadNote`, the summary memory's `summaryNote` | messages a memory adds to a context |
-| Prompts for a host's helper model | `curationPrompt`, `reviewPrompt` (`contracts/knowledge/knowledge-prompt.entity.functions.ts`) | the host's `Curator`, which sends them to a model |
+| Tool `description`, parameter `.annotate({ description })` | `defineTool` (or `Tool.make` in the plugin's `*.adapter.ts`, such as `plugins/tool-files/file-tools.adapter.ts`) | the tool schema, on every step the tool is offered |
+| The system text | the host's program (`prompts.system`) | the first message of every prompt, never stored |
+| Skill `summary` | `defineFreerSkill` or `defineSkill` | one line of `catalogue(skills)` (appended to `system` by `freerSkills` / `interpretAgent` or by the host) |
+| Skill `instructions` | `defineFreerSkill` or `defineSkill` | the stored `SentWhole` result of a `loadSkill` call (with `reloadNote` when compacted) |
+| Prompt part `summary` and `instructions` | `definePromptPart` (`promptParts`) | `promptPartCatalogue` on `system`; transient tail `activePromptPartsNote` when `match({ history, request })` holds, or stored `SentWhole` result of `LoadPromptPart` (`noPromptPartNamed` on unknown names, `promptPartsReloadNote` when compacted) |
+| A failed tool result | `ctx.fail` / `ctx.fromResult` in `defineTool`, `ctx.refuse` in `.aroundTool`, pre-handler `IncompleteArguments` / `ArgumentsNotAnObject` in `runTool` / `callTool`, or a handler's `failureMode: "return"` (`NOT_A_FACT`, `notInWorkspace`, `APPROVAL_REFUSED`) | the tool result, stored by `runTool` / `callTool` / `interpretAgent` |
+| Pointers, notes, summaries | the memory contract (`pointerText`), `factsNote`, `knowledgeNote`, `reloadNote`, `missingMediaNote`, `activePromptPartsNote`, `promptPartsReloadNote`, `stepCapNoteText`, the summary memory's `summaryNote` | messages or tail `[Host note: …]` notes added to a context |
+| Prompts for a host's helper model | `curationPrompt`, `reviewPrompt` (`contracts/knowledge/knowledge-prompt.entity.functions.ts`) | the host's `Curator` (`modelCurator()`), which sends them to a model |
 
 All of it lives in `packages/sdk/src`: core's kernel writes no text a
 model reads.
