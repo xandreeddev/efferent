@@ -39,7 +39,7 @@ export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
   ['import { tools } from "./tools.ts"', 'import { tools } from "./tools.ts"\nimport { workspace } from "./workspace.ts"'],
 ]
 
-const INIT_LINE = "  .init({ tools, prompts: { system } })\n"
+const INIT_LINE = "  .system(system)\n  .tools(tools)\n"
 
 /** The agent's tools: tools.ts's three, and the kernel's four, each keeping its own type. */
 export const MERGED = `  // The tools: tools.ts's three, and the kernel's four that reach the workspace.

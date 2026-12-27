@@ -3349,6 +3349,116 @@ const onForeign = yield* interpretAgent(tutor, { message: "Double 21." }).pipe(
 )
 ```
 
+## Building an enterprise Agent SDK: shareable capabilities, staged flows, and governed catalogs
+
+When teams across an organization share compliance guardrails, progressive
+prompt libraries, staged execution topologies, and Studio or database-stored
+playbooks, three roles compose cleanly without collapsing Effect's `Layer`
+system into a wrapper registry
+([ADR 0054](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0054-an-enterprise-agent-sdk-builder-and-staged-flow-algebra.md)):
+
+- **Capability authors** package cache-stable `system` rules, progressive
+  `promptParts`, `defineTool(..., { risk })` tools (`ToolRisk`:
+  `"read" | "write" | "critical"`), isolated turn-local `CapState` (`setup`),
+  Kleisli `.around*` interceptors (`ctx.toolRisk`, `ctx.toolAnnotation`), and
+  fault-isolated `.on` observers into schema-validated `defineCapability`
+  facets (`CapabilityDef` / `Capability`, held to `capabilityConformance`).
+  Agents compose them orthogonally via `.with(...)` or Effect's `.pipe(withCap(...))`
+  with compile-time `DisjointTools` duplicate-name checks and `facetOf(spec, def)`
+  reflection — carrying **zero** `Vocab` type parameters into `.d.ts` files.
+- **Flow authors** model multi-stage turn statecharts with `flow(id)` and
+  `flow.loop(id, options, build)`, matching `FlowStepEvent` (`tools.requested`,
+  `tools.completed`, `answer.ready`, `spend.refused`, `stage.cap`) and
+  `defineOp` / `flowSlot` action stages (`opConformance`, `flowConformance`)
+  through dual-carrier `P.*` structural guards (`PatternGuard`: callable
+  `Effect.Match` predicates carrying `PatternAst` metadata for `inspectFlow`
+  Mermaid diagrams and compile-time `.exhaustive()` sub-union subtraction),
+  non-leaking candidate staging (`stageCandidate` / `deliverStaged` /
+  `deliverOnce`), wire-invariant `runTools(calls, { only })` KV-cache
+  preservation, and fiber-free durable suspension (`ctx.release(...)` recording
+  `flowSuspendedEvent`, folded by `suspendedCursorOf`).
+- **Platform and backend authors** mint an organization SDK with
+  `createAgentSdk({ namespace, capabilities, tools, ops, flows, defaults, requiredFacets, enforced })`:
+  overridable `defaults` clear cleanly under `.replaceDefaults()`, whereas the
+  non-bypassable `enforced` floor (`SealedFloor`) wraps outermost
+  (`enforced(app(defaults(handler)))`), enforces `RequireFacets` at compile
+  time, pairs with `withEnforcedStepBackend` at the `Layer` edge for per-turn
+  `ModelSpend` USD caps and hashed OTLP tenant tags, and hot-binds canonical
+  `AgentIr` / `FlowIr` blueprints (`projectStatechart`, `sdk.verifyIr`,
+  `sdk.bindIr`) with static `CatalogUpperBoundReq` Effect `R` safety.
+
+```ts
+import { Schema } from "effect"
+import { createAgentSdk, defineCapability, definePromptPart, defineTool, flow, promptParts, withCap } from "@xandreed/sdk"
+
+const refundTool = defineTool("issueRefund", {
+  description: "Refund a customer charge in cents using a tokenized charge id.",
+  parameters: Schema.Struct({ chargeToken: Schema.String, cents: Schema.Int }),
+  success: Schema.String,
+  risk: "critical",
+  execute: function* ({ chargeToken, cents }) {
+    return `refunded:${chargeToken}:${cents}`
+  },
+})
+
+const pciAudit = defineCapability({
+  id: "acme.pci-audit",
+  description: "Refuses raw card numbers in tool calls and records an audit trail.",
+  schema: Schema.Struct({ blockRawPan: Schema.Boolean }),
+  build: (config) => ({
+    meta: config,
+    promptParts: promptParts(
+      definePromptPart({
+        id: "pci-tokens",
+        summary: "Tokenized charge rules for billing workflows.",
+        instructions: "Always pass ch_tok_* tokens to billing tools; never raw card digits.",
+        match: ({ request }) => /refund|charge/i.test(request),
+      }),
+    ),
+    aroundTool: function* (call, next, ctx) {
+      if (config.blockRawPan && /\b\d{16}\b/.test(JSON.stringify(call.params) ?? "")) {
+        return ctx.refuse("Use a ch_tok_* payment token instead of a 16-digit card number.")
+      }
+      return yield* next()
+    },
+  }),
+})
+
+const triageFlow = flow.loop("billing-triage", { maxSteps: 4 }, (stage) =>
+  stage
+    .when({ type: "tools.requested" }, (ev, ctx) => ctx.runTools(ev.calls, { concurrency: 1 }))
+    .when({ type: "tools.completed", anyFailed: true }, (ev, ctx) =>
+      ctx.continue({ note: `Fix ${ev.failedCount} refused call(s) and retry with a ch_tok_* token.` }))
+    .when({ type: "tools.completed", anyFailed: false }, (_ev, ctx) => ctx.continue())
+    .when({ type: "answer.ready" }, (ev, ctx) => ctx.deliverOnce(ev.text))
+    .when({ type: "spend.refused" }, (ev, ctx) => ctx.deliverOnce(ev.message))
+    .when({ type: "stage.cap" }, (ev, ctx) => ctx.finishStepCap(ev.lastText))
+    .exhaustive(),
+)
+
+const acmeSdk = createAgentSdk({
+  namespace: "@acme/agent-sdk",
+  capabilities: { pciAudit },
+  tools: { refundTool },
+  flows: { triageFlow },
+  requiredFacets: ["acme.pci-audit"],
+  enforced: {
+    policyId: "acme-soc2-floor",
+    hardMaxSteps: 6,
+    maxTurnSpendUsd: 1.5,
+    criticalToolApproval: true,
+    system: "Never expose internal merchant credentials.",
+  },
+})
+
+const billingAgent = acmeSdk
+  .agent("billing-support")
+  .system("Help customers resolve duplicate charges.")
+  .tools([acmeSdk.tools.refundTool])
+  .pipe(withCap(acmeSdk.cap.pciAudit({ blockRawPan: true })))
+  .use(acmeSdk.flows.triageFlow)
+```
+
 ## Replacing a part
 
 A part is replaced by giving the program a different layer for it: the
@@ -3424,6 +3534,9 @@ fail on a careless plugin written for it.
 | `ModelSpend` | `modelSpendConformance` (`scopedModelSpend` and `withSpendCap` layer child sub-budgets over any parent ledger) | |
 | `StepBackend` | `stepBackendConformance`, seven checks (`direct-answer`, `kleisli-outside-in`, `parallel-pair-order`, `view-orthogonality`, `progressive-prompts`, `step-cap-courtesy`, `multi-turn`) passed by `nativeStepBackend`, `plannedStepBackend`, `streamStepBackend`, `durableReplayStepBackend`, `promiseForeignStepBackend`, and `simulatorStepBackend`; `promptParts(...).withMemory` passes `memoryWrapperConformance` | |
 | `StepCheckpointStore` | `stepCheckpointStoreConformance`, four checks (`empty-run`, `roundtrip-receipts`, `run-isolation`, `clear-run`) passed by `inMemoryStepCheckpoints` | |
+| `Capability` (`defineCapability`) | `capabilityConformance`, four checks (`static-inspection-purity`, `cache-prefix-stability`, `kleisli-outside-in-order`, `value-refusal-no-throw`) verifying pure static registration, byte-identical Zone-0 `system` prefixes, isolated per-turn `CapState`, and non-throwing `ctx.refuse` outcomes (ADR 0054) | |
+| `FlowOp` (`defineOp`) | `opConformance`, three checks (`schema-input-rejection`, `valid-execution-and-output-schema`, `deterministic-repeatability`) verifying Effect `Schema` boundaries and non-mutating repeatability (ADR 0054) | |
+| `FlowSpec` (`flow` / `flow.loop`) | `flowConformance`, three checks (`static-graph-inspection`, `bounded-termination`, `tool-call-result-pairing`) verifying zero unbound slots, Mermaid projection, bounded `maxTotalModelSteps` termination, and 1-to-1 ordered `ToolCall`/`ToolResult` journal pairing (ADR 0054) | |
 | `Tasks` | none | one plugin, `tasks(run)`, held by its own tests; a kit comes with a second |
 | `TaskReports` | none | the host's sink, one call that puts a report in its queue: the tests hold the plugin's side (a delivery that waits keeps its task's slot) |
 | planned calls | none | nothing a host implements: a plan is Effect's, and `planned` a function over a stream. The scripted model fails as its script says |

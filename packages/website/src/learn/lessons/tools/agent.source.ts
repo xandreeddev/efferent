@@ -28,11 +28,12 @@ const MAX_STEPS = 5
 
 // The agent: its tools, its prompt, a hook for each tool call, and the loop of one turn.
 const assistant = agent("assistant")
-  .init({ tools, prompts: { system } })
+  .system(system)
+  .tools(tools)
   .on("ToolStarted", ({ step, toolName }) =>
     Effect.flatMap(Chat, (chat) => chat.status(\`step \${step}: \${toolName}\`)),
   )
-  .loop(
+  .use(
     // One turn as a loop over steps: build the prompt, call the model, run any calls, take any steers.
     customLoop({ maxSteps: MAX_STEPS }, function* (step) {
       for (let n = 1; n <= MAX_STEPS; n++) {
@@ -114,9 +115,12 @@ export const documentOf = (agent: string): string => `${HEADER}${agent}\n`
 export const moduleOf = (agent: string): string => `${IMPORTS.replace('import { Chat, chatOn } from "./chat.ts"', 'import { Chat, chatOn } from "./chat.ts"\nimport type { ChatPane } from "./chat.ts"')}
 import type { Layer } from "effect"
 import type { LanguageModel } from "effect/ai"
+import type { StepDsl } from "@xandreed/sdk"
 
 export const run = (pane: ChatPane, model: Layer.Layer<LanguageModel.LanguageModel>): Effect.Effect<unknown, unknown> => {
-${agent.replace("const turn = (message) =>", "const turn = (message: string) =>")}
+${agent
+  .replace("function* (step) {", "function* (step: StepDsl<void>) {")
+  .replace("const turn = (message) =>", "const turn = (message: string) =>")}
   return main
 }
 `

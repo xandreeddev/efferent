@@ -34,11 +34,12 @@ const MAX_STEPS = 5
 
 // The helper's definition: its own tools and prompt, and a status line marked as the helper's.
 const helperAgent = agent("helper")
-  .init({ tools: helperTools, prompts: { system: helperSystem } })
+  .system(helperSystem)
+  .tools(helperTools)
   .on("ToolStarted", ({ step, toolName }) =>
     Effect.flatMap(Chat, (chat) => chat.status(\`helper: step \${step}: \${toolName}\`)),
   )
-  .loop(reactLoop({ maxSteps: 3 }))
+  .use(reactLoop({ maxSteps: 3 }))
 
 // The helper: an agent of its own, in a session of its own whose parent is the session that asked.
 // Here that is the chat's: delegate runs in the chat's turn.
@@ -63,11 +64,12 @@ const helperLive = Layer.effect(
 
 // The chat's agent: all tools (delegate included), its prompt, and a status line for each tool call.
 const assistant = agent("assistant")
-  .init({ tools, prompts: { system } })
+  .system(system)
+  .tools(tools)
   .on("ToolStarted", ({ step, toolName }) =>
     Effect.flatMap(Chat, (chat) => chat.status(\`step \${step}: \${toolName}\`)),
   )
-  .loop(reactLoop({ maxSteps: MAX_STEPS }))
+  .use(reactLoop({ maxSteps: MAX_STEPS }))
 
 // The program: each message you send is one turn of the chat's agent, in the chat's session.
 const program = Effect.scoped(

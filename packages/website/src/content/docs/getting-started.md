@@ -47,13 +47,11 @@ const add = defineTool("add", {
   },
 })
 
-// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + generator topology, independent of storage or engine.
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + composable facets, independent of storage or engine.
 const calculator = agent("first-program")
-  .init({
-    tools: [add],
-    prompts: { system: "Use a tool when it helps." },
-  })
-  .loop(reactLoop({ maxSteps: 4 }))
+  .system("Use a tool when it helps.")
+  .tools([add])
+  .use(reactLoop({ maxSteps: 4 }))
 
 // The provider reserves each call's estimated maximum before sending it.
 // A sent call with no usable bill or token counts settles at that reservation.
@@ -136,6 +134,11 @@ provider, and reads what it did back with `turnsOf`.
 
 ## Where to go next
 
+- **[Tutorial: Build an enterprise Agent SDK](/docs/concepts/sdk-tutorial/)**: progressive
+  4-rung guide to `defineCapability`, staged `flow()` statecharts, `P.*` structural
+  patterns, `flowSlot`, `createAgentSdk` governance floors, and canonical `AgentIr`.
+- **[Core interfaces reference](/docs/concepts/sdk-interfaces/)**: anatomical
+  reference to every core interface, type parameter, variance channel, and kit.
 - **[Functional design, from scratch](/docs/concepts/functional-design/)**: plain-TypeScript
   walkthrough of pure journal folds, values over `throw`, Effect layers, generator
   free algebras, and `.around*` / `.on` composition.
@@ -145,8 +148,8 @@ provider, and reads what it did back with `turnsOf`.
 - **[Philosophy & extensibility](/docs/concepts/philosophy/)**: why Efferent
   follows a modal-editor kernel design and the four ways plugins compose.
 - **[Lessons learned](/docs/concepts/lessons/)**: ten engineering takeaways
-  from ADRs 0001–0053, paired with interactive lessons.
-- **[The learn track](/learn/)**: 21 hands-on browser lessons across 7 arcs,
+  from ADRs 0001–0054, paired with interactive lessons.
+- **[The learn track](/learn/)**: 22 hands-on browser lessons across 7 arcs,
   runnable on Echo, local WebGPU/CPU models, or AI Gateway.
 - **[The guide](/docs/guide/)**: how a host writes its turn, every contract
   and stock plugin, and why each is shaped as it is. Its examples are tests

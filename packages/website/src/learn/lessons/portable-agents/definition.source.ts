@@ -1,7 +1,7 @@
 // Lesson 21's definition.ts: Tier 1 Free-Algebra agent specification (`agent`,
-// `.init`, `.aroundTool`, `.loop`) with progressive `skills`, progressive
-// `promptParts` (auto-matched on "table" and pulled on demand via
-// `loadPromptPart`), and zero-IO static inspection (`inspectAgent`, ADR 0053).
+// `.system`, `.promptParts`, `.skills`, `.aroundTool`, `.use`) with progressive
+// `skills`, progressive `promptParts` (auto-matched on "table" and pulled on
+// demand via `loadPromptPart`), and zero-IO static inspection (`inspectAgent`, ADR 0053).
 
 /** Read-only: what the definition imports. */
 export const DEFINITION_IMPORTS = `import { agent, definePromptPart, inspectAgent, promptParts, reactLoop } from "@xandreed/sdk"
@@ -35,10 +35,9 @@ export const MAX_STEPS = 5
 
 // Tier 1: pure Free-Algebra agent specification — zero coupling to storage, LLM client or backend.
 export const assistant = agent("assistant")
-  .init({
-    skills: skillSet,
-    prompts: { system, parts: styleParts },
-  })
+  .system(system)
+  .promptParts(styleParts)
+  .skills(skillSet)
   .aroundTool(
     function* (call, next, ctx) {
       yield* ctx.port(Chat, (chat) => chat.status(\`tool: \${call.name}\`))
@@ -46,7 +45,7 @@ export const assistant = agent("assistant")
     },
     { label: "status-banner" },
   )
-  .loop(
+  .use(
     reactLoop({
       maxSteps: MAX_STEPS,
       stepCapNote: "Summarize what ran so far in one short sentence.",

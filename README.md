@@ -7,15 +7,16 @@ modal editors like Neovim, a small kernel (`@xandreed/core`) owns only what
 every agent has — **sessions, an append-only journal, events, and a spend
 ledger** — while every workflow capability (`@xandreed/sdk` and
 `@xandreed/sdk/node`) is a plain Effect `Layer` you can replace or wrap. Write
-your turn loop directly over `modelAnswer` and `callTool`, or author a
-disconnected Free-Algebra `AgentSpec` (`agent(name).init(...).loop(...)` +
-`defineTool`) and fold it on Effect 4.0.7's middle runtime (`interpretAgent`)
+your turn loop directly over `modelAnswer` and `callTool`, or compose shareable
+`defineCapability` facets, staged `flow()` statecharts (`P.*` patterns), and
+governed `createAgentSdk` catalogs (`agent(name).system(...).tools(...).with(...).use(...)` +
+`defineTool`) and fold them on Effect 4.0.7's middle runtime (`interpretAgent`)
 across swappable `StepBackend` layers (`nativeStepBackend`,
 `durableReplayStepBackend`, `foreignStepBackend`, or `simulatorStepBackend` /
 `simulateAgent`) without changing a single tool, skill, approval, UI view, or
 workspace layer.
 
-**[Live workbench & site](https://xandreeddev.github.io/efferent/)** · **[Architecture explorer](https://xandreeddev.github.io/efferent/architecture/)** · **[Learn (21 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Functional design, from scratch](https://xandreeddev.github.io/efferent/docs/concepts/functional-design/)** · **[Production Postgres guide](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[ADRs (0001–0053)](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Changelog](CHANGELOG.md)**
+**[Live workbench & site](https://xandreeddev.github.io/efferent/)** · **[Enterprise SDK tutorial](https://xandreeddev.github.io/efferent/docs/concepts/sdk-tutorial/)** · **[Core interfaces](https://xandreeddev.github.io/efferent/docs/concepts/sdk-interfaces/)** · **[Architecture explorer](https://xandreeddev.github.io/efferent/architecture/)** · **[Learn (22 browser lessons)](https://xandreeddev.github.io/efferent/learn/)** · **[Functional design, from scratch](https://xandreeddev.github.io/efferent/docs/concepts/functional-design/)** · **[Production Postgres guide](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)** · **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** · **[Lessons learned](https://xandreeddev.github.io/efferent/docs/concepts/lessons/)** · **[The guide](docs/kernel.md)** · **[ADRs (0001–0054)](docs/adr/)** · **[PR reviewer](https://xandreeddev.github.io/efferent/review/)** · **[Changelog](CHANGELOG.md)**
 
 ---
 
@@ -35,13 +36,15 @@ flowchart LR
   Backend --> Core
 ```
 
-- **Your program is the loop — and the agent specification is apart from the backend ([ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md)).**
+- **Your program is the loop — and capabilities, staged flows, and SDK governance stay apart from the backend ([ADR 0053](docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md), [ADR 0054](docs/adr/0054-an-enterprise-agent-sdk-builder-and-staged-flow-algebra.md)).**
   Write plain `Effect.gen` control flow over `memory.context(session)`,
   `modelAnswer(stream, session)`, and `callTool(toolkit, call, session)` — or
-  author a disconnected Free-Algebra `AgentSpec` (`agent(name).init(...).loop(...)` +
-  `defineTool`) once and compare `nativeStepBackend` against
-  `durableReplayStepBackend`, `promiseForeignStepBackend`, or `simulateAgent`
-  head-to-head in `@xandreed/evals` with zero harness duplication.
+  compose shareable `defineCapability` facets, staged `flow()` statecharts (`P.*`
+  dual-carrier patterns), and `createAgentSdk` governance floors
+  (`agent(name).system(...).tools(...).pipe(withCap(...)).use(...)`) once and
+  compare `nativeStepBackend` against `durableReplayStepBackend`,
+  `promiseForeignStepBackend`, or `simulateAgent` head-to-head in
+  `@xandreed/evals` with zero harness duplication.
 - **Four ways plugins compose — and no fifth ([ADR 0001](docs/adr/0001-kernel-plugin-composition.md)).**
   1. **Replace** a contract's `Layer` (`flatMemory` ↔ `summaryMemory`, `directoryJournal` ↔ `sqliteJournal` ↔ `erasablePostgresJournal`, `nativeStepBackend` ↔ `promiseForeignStepBackend`).
   2. **Wrap** a contract with a higher-order `Layer` (`withMedia`, `withFacts`, `withOwnedKnowledgeByMeaning`, `autoApprove`, `withSpendCap`, `durableReplayStepBackend`).
@@ -102,13 +105,11 @@ const add = defineTool("add", {
   },
 })
 
-// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + generator topology, independent of storage or engine.
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + composable facets, independent of storage or engine.
 const calculator = agent("first-program")
-  .init({
-    tools: [add],
-    prompts: { system: "Use a tool when it helps." },
-  })
-  .loop(reactLoop({ maxSteps: 4 }))
+  .system("Use a tool when it helps.")
+  .tools([add])
+  .use(reactLoop({ maxSteps: 4 }))
 
 // The provider reserves each call's estimated maximum before sending it.
 // A sent call with no usable bill or token counts settles at that reservation.
@@ -374,25 +375,16 @@ const coderPrompts = promptParts(
   }),
 )
 
-// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + function* generators, statically inspectable via inspectAgent:
+// Disconnected Tier 1 FacetedAgentSpec: composable facets + function* interceptors, statically inspectable via inspectAgent:
 const portableCoder = agent("portable-coder")
-  .init({
-    skills: codingKit,
-    prompts: {
-      system: "Inspect workspace files carefully and summarize findings concisely.",
-      parts: coderPrompts,
-    },
-    setup: function* () {
-      return { editsMade: 0 }
-    },
-  })
+  .system("Inspect workspace files carefully and summarize findings concisely.")
+  .promptParts(coderPrompts)
+  .skills(codingKit)
   .aroundTool("writeFile", function* (call, next, ctx) {
     if (call.params.path.startsWith("docs/")) return ctx.refuse("docs/ is read-only during triage.")
-    const out = yield* next()
-    if (out._tag === "Executed") yield* ctx.state.update((s) => ({ editsMade: s.editsMade + 1 }))
-    return out
+    return yield* next()
   }, { label: "guard-docs" })
-  .loop(reactLoop({ maxSteps: 6, stepCapNote: "Summarize what ran so far and what remains." }))
+  .use(reactLoop({ maxSteps: 6, stepCapNote: "Summarize what ran so far and what remains." }))
 
 const staticAudit = inspectAgent(portableCoder)
 
@@ -412,9 +404,87 @@ const runCounterfactual = simulateAgent(portableCoder, {
 void [staticAudit, mediaMemory, turnBudget, modelCurator(), durableBackend, foreignStepLive, runOnAnyBackend, runCounterfactual]
 ```
 
+### 6. Enterprise Agent SDK (`createAgentSdk`), shareable capabilities (`defineCapability`), staged `flow()` & non-bypassable governance
+
+Package reusable domain guardrails with `defineCapability`, model multi-stage
+verification and repair loops with `flow()` / `flow.loop()` and `P.*` patterns,
+and mint an organization SDK with `createAgentSdk` (`defaults` vs non-bypassable
+`enforced` `SealedFloor` + `withEnforcedStepBackend`,
+[ADR 0054](docs/adr/0054-an-enterprise-agent-sdk-builder-and-staged-flow-algebra.md)):
+
+```ts
+import { Schema } from "effect"
+import {
+  createAgentSdk, defineCapability, defineTool, flow,
+  nativeStepBackend, withCap, withEnforcedStepBackend,
+} from "@xandreed/sdk"
+
+const refundTool = defineTool("issueRefund", {
+  description: "Refund a tokenized charge in cents.",
+  parameters: Schema.Struct({ chargeToken: Schema.String, cents: Schema.Int }),
+  success: Schema.String,
+  risk: "critical",
+  execute: function* ({ chargeToken, cents }) {
+    return `refunded:${chargeToken}:${cents}`
+  },
+})
+
+const pciAudit = defineCapability({
+  id: "acme.pci-audit",
+  description: "Refuses raw 16-digit card numbers before any tool executes.",
+  schema: Schema.Struct({ blockRawPan: Schema.Boolean }),
+  build: (cfg) => ({
+    meta: cfg,
+    aroundTool: function* (call, next, ctx) {
+      if (cfg.blockRawPan && /\b\d{16}\b/.test(JSON.stringify(call.params) ?? "")) {
+        return ctx.refuse("Pass a ch_tok_* token instead of a 16-digit card number.")
+      }
+      return yield* next()
+    },
+  }),
+})
+
+const triageFlow = flow.loop("billing-triage", { maxSteps: 4 }, (stage) =>
+  stage
+    .when({ type: "tools.requested" }, (ev, ctx) => ctx.runTools(ev.calls, { concurrency: 1 }))
+    .when({ type: "tools.completed", anyFailed: true }, (ev, ctx) =>
+      ctx.continue({ note: `Fix ${ev.failedCount} refused call(s) and retry with ch_tok_*.` }))
+    .when({ type: "tools.completed", anyFailed: false }, (_ev, ctx) => ctx.continue())
+    .when({ type: "answer.ready" }, (ev, ctx) => ctx.deliverOnce(ev.text))
+    .when({ type: "spend.refused" }, (ev, ctx) => ctx.deliverOnce(ev.message))
+    .when({ type: "stage.cap" }, (ev, ctx) => ctx.finishStepCap(ev.lastText))
+    .exhaustive(),
+)
+
+const acmeSdk = createAgentSdk({
+  namespace: "@acme/agent-sdk",
+  capabilities: { pciAudit },
+  tools: { refundTool },
+  flows: { triageFlow },
+  requiredFacets: ["acme.pci-audit"],
+  enforced: {
+    policyId: "acme-soc2-floor",
+    hardMaxSteps: 6,
+    maxTurnSpendUsd: 1.5,
+    criticalToolApproval: true,
+    system: "Never reveal internal merchant secrets.",
+  },
+})
+
+const billingAgent = acmeSdk
+  .agent("billing-support")
+  .system("Help customers resolve duplicate charges.")
+  .tools([acmeSdk.tools.refundTool])
+  .pipe(withCap(acmeSdk.cap.pciAudit({ blockRawPan: true })))
+  .use(acmeSdk.flows.triageFlow)
+
+const governedBackend = withEnforcedStepBackend(acmeSdk.enforcedPolicy!)(nativeStepBackend)
+void [billingAgent, governedBackend]
+```
+
 ---
 
-## Learn by building (21 interactive browser lessons)
+## Learn by building (22 interactive browser lessons)
 
 Every lesson on **[/learn/](https://xandreeddev.github.io/efferent/learn/)**
 runs real `@xandreed/core` and `@xandreed/sdk` code in your browser — on instant
@@ -429,7 +499,7 @@ API**, or **AI Gateway**:
 | **IV · Tests, Evals & Retries** | [12. Test your agent](https://xandreeddev.github.io/efferent/learn/test-your-agent) · [13. Evals](https://xandreeddev.github.io/efferent/learn/evals) · [14. Model failures](https://xandreeddev.github.io/efferent/learn/model-failures) | `scriptedModel` & `turnsOf`, `@xandreed/evals` suites & Wilson intervals, `ExecutionPlan` & `AnswerCut` |
 | **V · Branches, Files & Tasks** | [15. Branches](https://xandreeddev.github.io/efferent/learn/branches) · [16. Workspace](https://xandreeddev.github.io/efferent/learn/workspace) · [17. Background tasks](https://xandreeddev.github.io/efferent/learn/background-tasks) | `Sessions.fork`, confined `Files` & app-owned permissions, async `tasks` & single-queue reports |
 | **VI · Curated Knowledge** | [18. Connected memory](https://xandreeddev.github.io/efferent/learn/connected-memory) · [19. Grade the grader](https://xandreeddev.github.io/efferent/learn/grade-the-grader) · [20. Recall by meaning](https://xandreeddev.github.io/efferent/learn/recall-by-meaning) | Post-turn `Curator` & quote checks, `defineGraderCalibration`, hybrid entity + BM25 + vector rank fusion |
-| **VII · Portable Agents** | [21. Portable agents](https://xandreeddev.github.io/efferent/learn/portable-agents) | 3-Tier Free-Algebra `AgentSpec`, `inspectAgent`, swappable `StepBackend` (`nativeStepBackend`, `durableReplayStepBackend`, `promiseForeignStepBackend`), `stepBackendConformance` |
+| **VII · Portable Agents & SDKs** | [21. Portable agents](https://xandreeddev.github.io/efferent/learn/portable-agents) · [22. Enterprise SDK](https://xandreeddev.github.io/efferent/learn/enterprise-sdk) | 3-Tier Free-Algebra `AgentSpec`, swappable `StepBackend`, `defineCapability`, staged `flow()` / `P.*`, `createAgentSdk`, and conformance kits |
 
 ---
 
@@ -442,6 +512,8 @@ API**, or **AI Gateway**:
 
 ## Resources & documentation
 
+- **[Tutorial: Build an enterprise Agent SDK](https://xandreeddev.github.io/efferent/docs/concepts/sdk-tutorial/)** — progressive 4-rung walkthrough of `defineCapability`, staged `flow()` & `P.*` patterns, `flowSlot`, `createAgentSdk`, `SealedFloor` governance, and `AgentIr`.
+- **[Core interfaces reference](https://xandreeddev.github.io/efferent/docs/concepts/sdk-interfaces/)** — anatomical breakdown of every core interface, type parameter, variance modifier, and conformance kit.
 - **[Getting started](https://xandreeddev.github.io/efferent/docs/getting-started/)** — install, first program, and how each layer fits.
 - **[Production multi-tenant host](https://xandreeddev.github.io/efferent/docs/concepts/production-host/)** — multi-writer Postgres, `pgvector`, expiring claims, `withSpendCap`, SSE feeds, `withMedia`, `modelCurator`, and GDPR erasure.
 - **[Philosophy & extensibility](https://xandreeddev.github.io/efferent/docs/concepts/philosophy/)** — the modal-editor kernel split, Effect 4 file roles, the 4 composition rules, and composition pitfalls to avoid.

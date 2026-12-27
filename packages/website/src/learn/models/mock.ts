@@ -226,6 +226,57 @@ interface ResultPart {
 
 /** What Echo says when `forget` was refused (lesson 9): the person did not approve it, so nothing was deleted. */
 const NOT_APPROVED = "I did not delete anything: you did not approve it."
+/** What Echo says when `issueRefund` was refused (lesson 22): the person did not approve it, so no refund ran. */
+const REFUND_NOT_APPROVED = "I did not issue the refund: you did not approve it."
+
+/** A charge returned by lesson 22's `lookupCharge`. */
+interface ChargeRead {
+  readonly token: string
+  readonly customer: string
+  readonly amountUsd: number
+  readonly status: string
+}
+
+const chargeReadOf = (part: ResultPart): ChargeRead | undefined =>
+  part.name === "lookupCharge" && !part.isFailure && typeof part.result === "object" && part.result !== null
+    && "token" in part.result && typeof part.result.token === "string"
+    && "customer" in part.result && typeof part.result.customer === "string"
+    && "amountUsd" in part.result && typeof part.result.amountUsd === "number"
+    && "status" in part.result && typeof part.result.status === "string"
+    ? { token: part.result.token, customer: part.result.customer, amountUsd: part.result.amountUsd, status: part.result.status }
+    : undefined
+
+const pciRefusalOf = (part: ResultPart): boolean =>
+  part.isFailure && typeof part.result === "string" && part.result.startsWith("PCI guard:")
+
+const customerNamedIn = (asked: string): string | undefined => {
+  const match = /\bfor\s+([A-Za-z]+)\b/i.exec(asked) ?? /\b([A-Za-z]+)'s\s+charge\b/i.exec(asked)
+  return match?.[1] ?? match?.[2]
+}
+
+/** Lesson 22's billing calls (`lookupCharge`, `issueRefund`), asleep unless one of those tools is offered. */
+const billingCallFor = (asked: string, offered: ReadonlyArray<string>): EchoCall | undefined => {
+  if (!offered.includes("lookupCharge") && !offered.includes("issueRefund")) return undefined
+  if (/\brefund\b/i.test(asked)) {
+    const digits = /\b(\d{13,19})\b/.exec(asked)?.[1]
+    if (digits !== undefined) {
+      return offered.includes("lookupCharge")
+        ? { name: "lookupCharge", params: { query: digits } }
+        : { name: "issueRefund", params: { token: digits, amountUsd: 49 } }
+    }
+    const token = /\b(ch_tok_[a-z0-9_]+)\b/i.exec(asked)?.[1]
+    const customer = customerNamedIn(asked)
+    const query = token ?? customer
+    if (query !== undefined && offered.includes("lookupCharge")) {
+      return { name: "lookupCharge", params: { query } }
+    }
+  }
+  const lookup = /\b(?:look\s+up|check)\s+(?:charge\s+)?(?:(ch_tok_[a-z0-9_]+)|([A-Za-z]+)(?:'s)?\s+charge)\b/i.exec(asked)
+  if (lookup !== null && offered.includes("lookupCharge")) {
+    return { name: "lookupCharge", params: { query: lookup[1] ?? lookup[2] ?? "" } }
+  }
+  return undefined
+}
 
 /** The first line of the kernel's catalogue of skills (lesson 10), word for word: a system text that holds it lists skills under it. */
 const CATALOGUE_HEAD = catalogue([])
@@ -369,7 +420,11 @@ const rememberedBy = (part: ResultPart): string | undefined =>
  */
 const readingOf = (part: ResultPart, paramsOf: (part: object) => unknown): string | undefined => {
   if (part.name === "forget" && part.isFailure && part.result === APPROVAL_REFUSED) return NOT_APPROVED
+  if (part.name === "issueRefund" && part.isFailure && part.result === APPROVAL_REFUSED) return REFUND_NOT_APPROVED
   if (part.isFailure) return undefined
+  const charge = chargeReadOf(part)
+  if (charge !== undefined) return `Charge ${charge.token} for ${charge.customer} is $${charge.amountUsd} (${charge.status}).`
+  if (part.name === "issueRefund" && typeof part.result === "string") return part.result
   const started = taskStartedBy(part)
   if (started !== undefined) return `Started task ${started}: its answer comes as a message of its own.`
   if (part.name === CANCEL_TASK && typeof part.result === "string") return part.result
@@ -696,6 +751,9 @@ export const echoStep = (sent: Prompt.Prompt, offered: ReadonlyArray<string>): {
     // notes/ is no question about notes, a number in a text is no sum, and "remember" in a text is no note.
     const file = fileCallFor(asked, offered)
     if (file !== undefined) return [file]
+    // Lesson 22's billing tools (`lookupCharge`, `issueRefund`), asleep unless offered, ahead of sum/lookup/remember rules.
+    const billing = billingCallFor(asked, offered)
+    if (billing !== undefined) return [billing]
     // "Show a table of squares to 8", "show the times table of 7": a table, shown under an id named for what it holds.
     // The size is the number after "to" ("to 8", "up to 8"): a number anywhere else in the message is not it.
     const table = /\btable of (squares|cubes)(?:\s+(?:up\s+)?to\s+(\d+))?/i.exec(asked) ?? /\btimes table of (\d+)/i.exec(asked)
@@ -731,6 +789,35 @@ export const echoStep = (sent: Prompt.Prompt, offered: ReadonlyArray<string>): {
     let first = end
     while (first > 0 && prompt.content[first - 1]?.role === "tool") first--
     const results = prompt.content.slice(first).flatMap((message) => (message.role === "tool" ? message.content : [])).flatMap((part) => (part.type === "tool-result" ? [part] : []))
+    if (results.some(pciRefusalOf) && offered.includes("lookupCharge")) {
+      const answered = prompt.content.findLastIndex((message) => message.role === "assistant" && !message.content.some((part) => part.type === "tool-call"))
+      const turn = prompt.content.slice(answered + 1)
+      const asking = turn.flatMap((message) => (message.role === "user" ? [message.content.map((part) => (part.type === "text" ? part.text : "")).join("")] : []))
+      const made = new Set(turn.flatMap((message) => (message.role === "assistant" ? message.content : [])).flatMap((part) => (part.type === "tool-call" ? [`${part.name} ${JSON.stringify(part.params)}`] : [])))
+      const customer = asking.map(customerNamedIn).find((name) => name !== undefined)
+      if (customer !== undefined) {
+        const repair: EchoCall = { name: "lookupCharge", params: { query: customer } }
+        if (!made.has(`${repair.name} ${JSON.stringify(repair.params)}`)) return working([repair])
+      }
+    }
+    const paidCharges = offered.includes("issueRefund")
+      ? results.flatMap((part) => {
+          const charge = chargeReadOf(part)
+          return charge !== undefined && charge.status === "paid" ? [charge] : []
+        })
+      : []
+    if (paidCharges.length > 0) {
+      const answered = prompt.content.findLastIndex((message) => message.role === "assistant" && !message.content.some((part) => part.type === "tool-call"))
+      const turn = prompt.content.slice(answered + 1)
+      const asking = turn.flatMap((message) => (message.role === "user" ? [message.content.map((part) => (part.type === "text" ? part.text : "")).join("")] : []))
+      if (asking.some((text) => /\brefund\b/i.test(text))) {
+        const made = new Set(turn.flatMap((message) => (message.role === "assistant" ? message.content : [])).flatMap((part) => (part.type === "tool-call" ? [`${part.name} ${JSON.stringify(part.params)}`] : [])))
+        const refunds = paidCharges
+          .map((charge): EchoCall => ({ name: "issueRefund", params: { token: charge.token, amountUsd: charge.amountUsd } }))
+          .filter((call) => !made.has(`${call.name} ${JSON.stringify(call.params)}`))
+        if (refunds.length > 0) return working(refunds)
+      }
+    }
     if (results.some((part) => loadedBy(part) !== undefined)) {
       // The turn so far: everything after Echo's last answer, an answer being a message of its own with no call.
       const answered = prompt.content.findLastIndex((message) => message.role === "assistant" && !message.content.some((part) => part.type === "tool-call"))

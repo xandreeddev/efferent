@@ -1891,3 +1891,80 @@ describe("Echo as the curator, and Echo reading the note of memories (lesson 18)
     })
   })
 })
+
+describe("Echo's billing and guardrail repair rules (lesson 22)", () => {
+  const offered = ["lookupCharge", "issueRefund", "loadPromptPart"]
+  const call = (id: string, name: string, params: Record<string, unknown>) =>
+    ({ role: "assistant", content: [{ type: "tool-call", id, name, params }] }) as const
+  const result = (id: string, name: string, value: unknown, isFailure = false) =>
+    ({ role: "tool", content: [{ type: "tool-result", id, name, isFailure, result: value }] }) as const
+
+  test("asleep when neither lookupCharge nor issueRefund is offered; calls lookupCharge on customer or token lookups", () => {
+    const askAna = Prompt.make([{ role: "user", content: "Look up Ana's charge." }])
+    expect(echoStep(askAna, ["calculator", "lookup"]).calls).toEqual([])
+    expect(echoStep(askAna, offered).calls).toEqual([{ name: "lookupCharge", params: { query: "Ana" } }])
+    expect(echoStep(Prompt.make([{ role: "user", content: "Look up ch_tok_4242." }]), offered).calls).toEqual([
+      { name: "lookupCharge", params: { query: "ch_tok_4242" } },
+    ])
+  })
+
+  test("sits ahead of the sum rule when calculator is also offered", () => {
+    // Without placing billingCallFor before SUM, "49 - 10" would wake the calculator instead of lookupCharge.
+    const mixed = Prompt.make([{ role: "user", content: "Refund 49 - 10 on ch_tok_4242 for Ana." }])
+    expect(echoStep(mixed, ["calculator", ...offered]).calls).toEqual([
+      { name: "lookupCharge", params: { query: "ch_tok_4242" } },
+    ])
+  })
+
+  test("raw 16-digit card refund tries digits first, repairs to customer lookup after PCI guard refusal, then calls issueRefund and handles Approved or APPROVAL_REFUSED", () => {
+    const userMsg = { role: "user", content: "Refund card 4111222233334242 for Ana." } as const
+    // Step 1: tries raw digits first so pciGuard refuses it.
+    expect(echoStep(Prompt.make([userMsg]), offered).calls).toEqual([
+      { name: "lookupCharge", params: { query: "4111222233334242" } },
+    ])
+
+    // Step 2: after PCI guard refusal + flow repair host note, repairs to customer name "Ana".
+    const afterPciRefusal = Prompt.make([
+      userMsg,
+      call("c1", "lookupCharge", { query: "4111222233334242" }),
+      result("c1", "lookupCharge", "PCI guard: raw card digits are blocked. Look up the customer by name and use a ch_tok_ token.", true),
+      { role: "user", content: "[Host note: A tool call was refused.]" },
+    ])
+    expect(echoStep(afterPciRefusal, offered).calls).toEqual([
+      { name: "lookupCharge", params: { query: "Ana" } },
+    ])
+
+    // Step 3: after lookupCharge returns a paid ch_tok_ charge on a refund turn, calls issueRefund.
+    const afterLookup = Prompt.make([
+      ...afterPciRefusal.content,
+      call("c2", "lookupCharge", { query: "Ana" }),
+      result("c2", "lookupCharge", { token: "ch_tok_4242", customer: "Ana", amountUsd: 49, status: "paid" }),
+    ])
+    expect(echoStep(afterLookup, offered).calls).toEqual([
+      { name: "issueRefund", params: { token: "ch_tok_4242", amountUsd: 49 } },
+    ])
+
+    // Step 4a: approved refund answers with the refund text.
+    const afterApproved = Prompt.make([
+      ...afterLookup.content,
+      call("c3", "issueRefund", { token: "ch_tok_4242", amountUsd: 49 }),
+      result("c3", "issueRefund", "Refunded $49 on ch_tok_4242 for Ana."),
+    ])
+    expect(echoStep(afterApproved, offered)).toEqual({
+      text: "Refunded $49 on ch_tok_4242 for Ana.",
+      calls: [],
+    })
+
+    // Step 4b: refused approval stops without retrying and explains that the user did not approve it.
+    const afterDenied = Prompt.make([
+      ...afterLookup.content,
+      call("c3", "issueRefund", { token: "ch_tok_4242", amountUsd: 49 }),
+      result("c3", "issueRefund", APPROVAL_REFUSED, true),
+      { role: "user", content: "[Host note: A tool call was refused.]" },
+    ])
+    expect(echoStep(afterDenied, offered)).toEqual({
+      text: "I did not issue the refund: you did not approve it.",
+      calls: [],
+    })
+  })
+})

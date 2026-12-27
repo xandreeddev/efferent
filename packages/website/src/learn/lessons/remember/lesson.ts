@@ -1,14 +1,14 @@
 // Lesson 11, "Remember across sessions": what an agent knows between
 // conversations is a journal of its own. The base program over lesson 2's
 // calculator (`defineTool`) and the kernel's two tools that remember
-// (`factTools`: `rememberFact` writes a fact to the memory session,
+// (`freerFactTools`: `rememberFact` writes a fact to the memory session,
 // `forgetFact` says one no longer stands), and the kernel's flat memory
 // wrapped with `withFacts`, which adds the facts that stand to each request.
 // The page's Clear context is the next conversation: the store, and the memory
 // session in it, stay.
 import { Effect, Layer, Result, Schema, Stream } from "effect"
 import { Core, Sessions, turnStartedEvent } from "@xandreed/core"
-import { agent, defineTool, factHandlers, factsNote, factTools, flatMemory, interpretAgent, Memory, nativeStepBackend, questionOf, reactLoop, relevant, rememberedFacts, withFacts } from "@xandreed/sdk"
+import { agent, defineTool, factsNote, flatMemory, freerFactTools, interpretAgent, Memory, nativeStepBackend, questionOf, reactLoop, relevant, rememberedFacts, withFacts } from "@xandreed/sdk"
 import { programOf, runStatements } from "../../evaluate.ts"
 import type { Lesson, PageParts, Sources } from "../../lesson.ts"
 import { Chat } from "../../page-chat.ts"
@@ -30,7 +30,7 @@ const toolsNames = { Effect, Schema, defineTool, rememberedFacts }
 const agentNames = (parts: PageParts, memory: unknown, tools: unknown) => ({
   Effect, Stream,
   Core, turnStartedEvent,
-  agent, factHandlers, factTools, interpretAgent, nativeStepBackend, reactLoop,
+  agent, freerFactTools, interpretAgent, nativeStepBackend, reactLoop,
   Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
   memory, tools, pane: parts.pane, model: parts.model,

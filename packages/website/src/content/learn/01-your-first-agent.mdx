@@ -55,7 +55,7 @@ In the code, a `function*` (a JavaScript generator function) pauses at each `yie
 
 **`turn`** takes every message that waited behind yours (`chat.drain`), and calls `interpretAgent(tutor, …)` with your message, the waiting messages, and `chat.session`. So messages sent while a turn runs are answered together by the next one. A failed turn is shown in the chat, and the program goes on.
 
-**`tutor`** is your agent's definition: `.init({ prompts: { system } })` sets its system instructions, and `.loop(customLoop({ maxSteps: 1 }, function* (step) { … }))` describes one turn in three step operations: `step.assemblePrompt()`, `step.infer(prompt)`, and `step.finish("completed", reply.text)`.
+**`tutor`** is your agent's definition: `.system(system)` sets its system instructions, and `.use(customLoop({ maxSteps: 1 }, function* (step) { … }))` describes one turn in three step operations: `step.assemblePrompt()`, `step.infer(prompt)`, and `step.finish("completed", reply.text)`.
 
 **chat.ts** (read-only) is where messages come from: Send puts yours on a **queue**, a line where they wait their turn, and `chat.messages` hands them over.
 

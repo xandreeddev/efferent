@@ -94,7 +94,7 @@ export const evaluateLesson = (sources: Sources, parts: PageParts): Result.Resul
         }
         return Result.flatMap(runStatements("definition.ts did not run: ", definitionBodyOf(sources.definition ?? ""), "assistant", definitionNames(skillSet)), (assistant) => {
           if (!isAgentSpec(assistant)) {
-            return Result.fail('definition.ts did not run: assistant is not an agent specification. It should be agent("assistant").init(…).loop(…).')
+            return Result.fail('definition.ts did not run: assistant is not an agent specification. It should be agent("assistant").system(…).use(…).')
           }
           return Result.flatMap(evaluateEngine(sources), ({ backendLive }) => {
             const agentNames = {

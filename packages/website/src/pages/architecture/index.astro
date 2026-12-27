@@ -3,19 +3,20 @@ import { Code } from "astro:components"
 import BaseLayout from "../../layouts/BaseLayout.astro"
 import { href, GITHUB } from "../../lib/nav"
 
-const tierOverviewCode = `// TIER 1 · AUTHORING SURFACE (100% pure function* Freer Algebra — zero throw, zero async, zero lock-in!)
-const studioAgent = agent("studio-canvas")
-  .init({ skills: freerSkills([inspectLayer, patchCanvasNode], shaderSkill), prompts: studioPrompts })
+const tierOverviewCode = `// TIER 1 · AUTHORING SURFACE (Pure Freer Capabilities & Staged Flows — zero throw, zero async, zero lock-in!)
+const studioAgent = studioSdk.agent("studio-canvas")
+  .system("Batch read-only inspections first, then apply non-destructive canvas patches.")
+  .skills(freerSkills([inspectLayer, patchCanvasNode], shaderSkill))
+  .pipe(withCap(studioSdk.cap.undoGuard({ autoRollback: true })))                       // Shareable capability facet
   .on("ToolFinished", ({ toolName, durationMs }) => recordMetric(toolName, durationMs)) // Co-algebraic sink
-  .aroundTool("patchCanvasNode", withUndoCheckpoint)                                    // Value-based Kleisli middleware
-  .loop(parallelReadsSequentialWrites({ readConcurrency: 4, maxSteps: 8 }))             // Or custom *loop(step)!
+  .use(studioSdk.flows.stagedVerifyFlow)                                                // Staged flow() or customLoop!
 
 // TIER 2 · EFFECT 4.0.7 MIDDLE RUNTIME (Natural transformation η : StepOp | PortOp ~> Effect)
-// Owns fibers, Scope, AbortSignal, .on() pubsub, .around*() chains, ModelSpend holds & OTLP spans:
+// Owns fibers, Scope, AbortSignal, .on() pubsub, 3-ring SealedFloor Kleisli stack, ModelSpend holds & OTLP spans:
 const turnEffect = interpretAgent(studioAgent, { message: "Align hero cards to 8px grid", attachments })
 
 // TIER 3 · PLUGGABLE UNDER-THE-HOOD BACKEND ADAPTERS (Swap Layer<StepBackend>, NOT Tier 1 or Tier 2!)
-const onNativeKernel  = turnEffect.pipe(Effect.provide(NativePostgresKernelBackendLive))
+const onNativeKernel  = turnEffect.pipe(Effect.provide(withEnforcedStepBackend(policy)(NativePostgresKernelBackendLive)))
 const onDurableReplay = turnEffect.pipe(Effect.provide(CheckpointedWorkflowBackendLive))
 const onLangGraph     = turnEffect.pipe(Effect.provide(LangGraphForeignBackendLive))
 const onTimeTravelSim = turnEffect.pipe(Effect.provide(ZeroIoSimulatorBackendLive))`
@@ -43,17 +44,35 @@ const encodingExplorations: ReadonlyArray<EncodingExploration> = [
     summary:
       "Pairs a 100% static capability/prompt/interceptor header with a closed TopologyAst (reactLoop, parallelReadsSequentialWrites, stateGraphLoop) that compiles 1-to-1 to statecharts/LangGraph AND lowers homomorphically into the exact same StepPacket generator stream as customLoop(function* (step) { ... }).",
     fileName: "exploration-c-staged-hybrid.ts",
-    code: `// 90% CASE: 1-line declarative topology — 100% static statechart + LangGraph compilable!
-export const standardCoder = agent("workspace-coder")
-  .init({ skills: freerSkills([readFileTool, editFileTool], shellSkill), prompts: coderPrompts })
-  .aroundTool(["editFile"], requireCleanDiffGuard)
-  .loop(reactLoop({ maxSteps: 6, drainSteers: true, stepCapNote: "Summarize progress." }))
+    code: `// 90% CASE: Exhaustive staged statechart with dual-carrier P.* guards — 100% static Mermaid + FlowIr compilable!
+export const triageFlow = flow.loop("workspace-triage", { maxSteps: 6 }, (stage) =>
+  stage
+    .when({ type: "tools.requested" }, (ev, ctx) => ctx.runTools(ev.calls, { concurrency: 2 }))
+    .when({ type: "tools.completed", anyFailed: true }, (ev, ctx) =>
+      ctx.continue({ note: \`Fix \${ev.failedCount} failed call(s) before retrying.\` }))
+    .when({ type: "tools.completed", anyFailed: false }, (_ev, ctx) => ctx.continue())
+    .when({ type: "answer.ready", text: P.startsWith("HOLD:") }, (ev, ctx) =>
+      ctx.release({ ticketId: "signoff", reason: ev.text }))
+    .when({ type: "answer.ready" }, (ev, ctx) => ctx.deliverOnce(ev.text))
+    .when({ type: "spend.refused" }, (ev, ctx) => ctx.deliverOnce(ev.message))
+    .when({ type: "stage.cap" }, (ev, ctx) => ctx.finishStepCap(ev.lastText))
+    .exhaustive(),
+)
 
-// 10% CASE: Dependent custom loop yielding the EXACT SAME StepOp algebra (zero Effect imports!):
+export const standardCoder = agent("workspace-coder")
+  .system("Inspect workspace files carefully and fix defects surgically.")
+  .promptParts(coderPrompts)
+  .skills(freerSkills([readFileTool, editFileTool], shellSkill))
+  .pipe(withCap(cleanDiffCapability({ strict: true })))
+  .use(triageFlow)
+
+// 10% CASE: Dependent custom loop yielding the EXACT SAME StepOp algebra (zero Effect runtime lock-in!):
 export const customStudio = agent("canvas-director")
-  .init({ tools: [inspectLayer, samplePalette, patchNode], prompts: studioPrompts })
+  .system("Batch read-only inspections before applying canvas mutations.")
+  .promptParts(studioPrompts)
+  .tools([inspectLayer, samplePalette, patchNode])
   .aroundTool(["patchNode"], saveUndoCheckpoint)
-  .loop(customLoop({ maxSteps: 8, maxSubturns: 0 }, function* (step) {
+  .use(customLoop({ maxSteps: 8, maxSubturns: 0 }, function* (step) {
     for (let i = 1; i <= 8; i += 1) {
       const prompt = yield* step.assemblePrompt()
       const reply  = yield* step.infer(prompt)
@@ -259,7 +278,9 @@ const runCheck = defineTool("runCheck", {
 })
 
 export const fixerSpec = agent("pr-fixer")
-  .init({ tools: [runCheck], prompts: { system: "Fix bugs surgically.", parts: fixerPlaybooks } })
+  .system("Fix bugs surgically.")
+  .promptParts(fixerPlaybooks)
+  .tools([runCheck])
 
   // CO-ALGEBRAIC OBSERVERS (.on): Return void, FORBIDDEN from accessing CurrentTurn at compile time!
   // Errors are isolated to core.listener.failed — a dead SSE socket can NEVER crash the turn.
@@ -280,7 +301,7 @@ export const fixerSpec = agent("pr-fixer")
     const decision = yield* ctx.approve({ action: "workspace.check", detail: \`Test \${call.params.path}\` })
     return decision._tag === "Refused" ? ctx.refuse(decision.message) : yield* next()
   }, { label: "gate-run-check" })
-  .loop(reactLoop({ maxSteps: 8 }))`
+  .use(reactLoop({ maxSteps: 8 }))`
 
 interface ArchetypeTab {
   readonly id: string
@@ -862,11 +883,12 @@ const lawRows = [
             <span class="tier-meta">ZERO RUNTIME / VENDOR COUPLING</span>
           </div>
           <div class="tier-pills">
-            <span><code>defineTool</code> (<code>function*</code> + <code>ctx.port</code>)</span>
-            <span><code>.init({"{"} tools, skills, prompts, setup {"}"})</code></span>
-            <span><code>.on(event, sink)</code> (co-algebraic observer)</span>
-            <span><code>.aroundPrompt / .aroundInfer / .aroundTool</code> (<code>ctx.refuse</code> values)</span>
-            <span><code>.loop(topology | function* (step))</code></span>
+            <span><code>defineTool(..., {"{"} risk {"}"})</code></span>
+            <span><code>defineCapability</code> + <code>withCap</code></span>
+            <span><code>flow()</code> + <code>P.*</code> + <code>flowSlot</code></span>
+            <span><code>createAgentSdk</code> (<code>SealedFloor</code> + <code>AgentIr</code>)</span>
+            <span><code>.on(event, sink)</code> &amp; <code>.around*()</code></span>
+            <span><code>.use(flow | topology)</code></span>
           </div>
         </div>
 
@@ -1392,8 +1414,9 @@ const lawRows = [
 
       <div class="cta-row">
         <a class="btn-primary" href={href("/")}>Try the live browser agent &nearr;</a>
-        <a class="btn-secondary" href={href("/learn/portable-agents")}>Lesson 21: Portable agents &rarr;</a>
-        <a class="btn-secondary" href={href("/docs/concepts/production-host")}>Production Postgres guide &rarr;</a>
+        <a class="btn-secondary" href={href("/docs/concepts/sdk-tutorial")}>Enterprise SDK tutorial &rarr;</a>
+        <a class="btn-secondary" href={href("/docs/concepts/sdk-interfaces")}>Core interfaces &rarr;</a>
+        <a class="btn-secondary" href={href("/learn/enterprise-sdk")}>Lesson 22: Enterprise SDK &rarr;</a>
         <a class="btn-secondary" href={GITHUB}>Read source on GitHub &nearr;</a>
       </div>
     </section>

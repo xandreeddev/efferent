@@ -270,16 +270,16 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
     [
       "definition",
       "const assistant = 42",
-      'definition.ts did not run: assistant is not an agent specification. It should be agent("assistant").init(…).loop(…).',
+      'definition.ts did not run: assistant is not an agent specification. It should be agent("assistant").system(…).use(…).',
     ],
     [
       "definition",
-      'const assistant = agent("   ").init().loop(reactLoop())',
+      'const assistant = agent("   ").use(reactLoop())',
       "definition.ts did not run: agent(name) requires a non-empty agent name",
     ],
     [
       "definition",
-      'const assistant = agent("assistant").init().loop(reactLoop({ maxSteps: 0 }))',
+      'const assistant = agent("assistant").use(reactLoop({ maxSteps: 0 }))',
       "definition.ts did not run: reactLoop.maxSteps must be a positive integer (>= 1); received 0",
     ],
     [
@@ -291,6 +291,50 @@ const WRONG: Record<string, ReadonlyArray<readonly [string, string, string]>> = 
       "engine",
       "const backendLive = nativeStepBackend\nconst makeBackend = 42",
       "engine.ts did not run: makeBackend is not a function. It should be () => nativeStepBackend.",
+    ],
+    ["agent", "const main = 42", NO_PROGRAM],
+  ],
+  "enterprise-sdk": [
+    ["memory", "42", NO_MEMORY],
+    [
+      "tools",
+      "const lookupCharge = 1, issueRefund = 2",
+      "tools.ts did not run: lookupCharge and issueRefund must both be tools made with defineTool.",
+    ],
+    [
+      "capability",
+      "const pciGuard = 42",
+      'capability.ts did not run: pciGuard is not a capability definition. It should be defineCapability({ id: "billing.pci-guard", … }).',
+    ],
+    [
+      "capability",
+      'const pciGuard = defineCapability({ id: "BillingGuard", description: "Bad id.", schema: Schema.Struct({ blockCardDigits: Schema.Boolean }), build: (c) => ({ meta: c }) })',
+      'capability.ts did not run: defineCapability id must match /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/ (<= 80 chars); received "BillingGuard"',
+    ],
+    [
+      "flow",
+      "const triageFlow = 42",
+      'flow.ts did not run: triageFlow is not a flow specification. It should be flow.loop("billing-triage", …).',
+    ],
+    [
+      "flow",
+      'const triageFlow = flow.loop("BillingFlow", { maxSteps: 5 }, (s) => s.otherwise((_e, ctx) => ctx.deliverOnce("ok")).exhaustive())',
+      'flow.ts did not run: flow id must match /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/ (<= 80 chars); received "BillingFlow"',
+    ],
+    [
+      "flow",
+      'const triageFlow = flow.loop("billing-triage", { maxSteps: 0 }, (s) => s.otherwise((_e, ctx) => ctx.deliverOnce("ok")).exhaustive())',
+      'flow.ts did not run: stage("main").maxSteps must be a positive integer (>= 1); received 0',
+    ],
+    [
+      "sdk",
+      "const billingSdk = 42",
+      'sdk.ts did not run: billingSdk is not an agent SDK. It should be createAgentSdk({ namespace: "billing-sdk", … }).',
+    ],
+    [
+      "sdk",
+      'const billingSdk = createAgentSdk({ namespace: "   " })',
+      "sdk.ts did not run: createAgentSdk namespace must be a non-empty string (<= 120 chars)",
     ],
     ["agent", "const main = 42", NO_PROGRAM],
   ],

@@ -1,0 +1,19 @@
+---
+// Controls bound to MAX_STEPS in flow.ts and system in agent.ts in lesson 22 (`data-control`).
+---
+
+<div class="learn-controls">
+  <label>
+    <span>Flow max steps</span>
+    <input type="number" min="1" max="20" step="1" data-control="maxSteps" />
+    <small>The <code>MAX_STEPS</code> line of flow.ts: raise it past <code>6</code> and <code>sdk.ts</code>&rsquo;s <code>hardMaxSteps: 6</code> floor still clamps the agent at 6 steps.</small>
+  </label>
+  <label class="wide">
+    <span>App system prompt</span>
+    <textarea data-control="system" rows="2"></textarea>
+    <small>The <code>system</code> line of agent.ts: changing it rewrites your app&rsquo;s instructions, while <code>sdk.ts</code>&rsquo;s enforced floor sentence always stays attached after it.</small>
+  </label>
+</div>
+<p class="learn-note" data-controls-note hidden>
+  A control is greyed out when its line is missing from your code. Press Reset in the Code pane to bring it back.
+</p>

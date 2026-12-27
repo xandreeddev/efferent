@@ -24,8 +24,8 @@ const system = "You are a friendly tutor. Keep answers short."
 
 // The agent's definition: its prompt and the steps of one turn, apart from how each step is run.
 const tutor = agent("tutor")
-  .init({ prompts: { system } })
-  .loop(
+  .system(system)
+  .use(
     customLoop({ maxSteps: 1 }, function* (step) {
       // Ask for the prompt: the system text first, then the context memory built from the journal.
       const prompt = yield* step.assemblePrompt()
@@ -106,9 +106,12 @@ export const documentOf = (agent: string): string => `${HEADER}${agent}\n`
 export const moduleOf = (agent: string): string => `${IMPORTS.replace('import { Chat, chatOn } from "./chat.ts"', 'import { Chat, chatOn } from "./chat.ts"\nimport type { ChatPane } from "./chat.ts"')}
 import type { Layer } from "effect"
 import type { LanguageModel } from "effect/ai"
+import type { StepDsl } from "@xandreed/sdk"
 
 export const run = (pane: ChatPane, model: Layer.Layer<LanguageModel.LanguageModel>): Effect.Effect<unknown, unknown> => {
-${agent.replace("const turn = (message) =>", "const turn = (message: string) =>")}
+${agent
+  .replace("function* (step) {", "function* (step: StepDsl<void>) {")
+  .replace("const turn = (message) =>", "const turn = (message: string) =>")}
   return main
 }
 `

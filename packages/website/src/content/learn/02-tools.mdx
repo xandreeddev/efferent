@@ -41,7 +41,7 @@ DeepSeek V4.1 Flash, through the gateway, called the calculator tool (step 3 sho
 
 Inside `execute`, a tool never uses JavaScript's `throw` for an expected failure: `return yield* ctx.fail("cannot divide by zero")` hands the failure back as a plain value so the model reads it as the tool's answer.
 
-`export const tools = [calculator, remember, recall]` lists them for `.init({ tools, … })`. Like the system text, the tools are **code**. They are offered to the model in every call, given with it as tools it may ask for, and never stored.
+`export const tools = [calculator, remember, recall]` lists them for `.tools(tools)`. Like the system text, the tools are **code**. They are offered to the model in every call, given with it as tools it may ask for, and never stored.
 
 The notes live in the file, in `notes`, not in the journal. Rebuild runs the file again, and they are gone. That is a tool's own state: the journal holds the conversation, and what the tools keep is theirs.
 

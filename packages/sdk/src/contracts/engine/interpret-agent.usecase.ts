@@ -212,6 +212,7 @@ const composeToolChain = <State>(
   base: (effectiveCall: { readonly id: string; readonly name: string; readonly params: unknown }) => Effect.Effect<StepToolOutcome, AgentEngineError>,
   stateRef: Ref.Ref<State>,
   turn: StepBackendTurn,
+  toolAnnotations?: Context.Context<never>,
 ): Effect.Effect<StepToolOutcome, AgentEngineError> => {
   const matching = interceptors.filter((entry) =>
     Option.match(entry.targetNames, {
@@ -220,7 +221,7 @@ const composeToolChain = <State>(
     }))
   if (matching.length === 0) return base(call)
 
-  const ctx = makeToolMiddlewareContext<State>(call.id, call.name)
+  const ctx = makeToolMiddlewareContext<State>(call.id, call.name, toolAnnotations)
   let current = base
   for (const entry of matching) {
     const nextStep = current
@@ -646,6 +647,7 @@ const interpretAnySpec = Effect.fnUntraced(function* <Req>(
             baseExec,
             stateRef,
             turn,
+            knownTool.annotations,
           )
 
           const draft: StoredDraft = Match.valueTags(outcome, {

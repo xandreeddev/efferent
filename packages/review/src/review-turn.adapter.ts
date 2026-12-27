@@ -1,32 +1,67 @@
-import { Array as Arr, Effect, Layer, Match, Option, Order, Predicate, Ref, Result, Schema, Stream } from "effect"
+import { Array as Arr, Cause, Effect, Exit, Layer, Match, Option, Order, Predicate, Ref, Result, Scope, Stream } from "effect"
 import { AiError, LanguageModel, Prompt, Tool, Toolkit } from "effect/ai"
 import type { Response } from "effect/ai"
-import { JournalStorage, kernel, messageOf, ModelSpend, Sessions, toolResult, userMessage } from "@xandreed/core"
-import type { SessionId, SpendHold } from "@xandreed/core"
-import { callTool, clipTo, flatMemory, freerToolkit, Memory, modelAnswer, recoverTurns, retryable, sessions } from "@xandreed/sdk"
-import type { BoundErasedTool, DefinedFreerTool, FreerToolsMap, FreerToolsReq, OwnTools, ToolNeeds } from "@xandreed/sdk"
+import { JournalStorage, kernel, ModelSpend, ModelSpendExceeded, Sessions, userMessage } from "@xandreed/core"
+import type { OpenSession, SessionId, SpendHold } from "@xandreed/core"
+import {
+  AgentEngineError,
+  clipTo,
+  defineTool,
+  flatMemory,
+  freerToolkit,
+  interpretAgent,
+  Memory,
+  modelAnswer,
+  recoverTurns,
+  retryable,
+  runningTurn,
+  sessions,
+  spendRefusalOf,
+  StepBackend,
+  withCap,
+} from "@xandreed/sdk"
+import type {
+  BackendExecuteToolsInput,
+  BackendInferInput,
+  BackendInferOutput,
+  DefinedFreerTool,
+  FreerToolsMap,
+  FreerToolsReq,
+  OwnTools,
+  StepBackendTurn,
+  StepBackendTurnInit,
+  ToolNeeds,
+} from "@xandreed/sdk"
 import { directoryJournal, isSpendRefusal } from "@xandreed/sdk/node"
 import type { Checkout } from "./checkout.port.js"
 import { CurrentReviewed } from "./current-reviewed.port.js"
 import { Findings } from "./findings.port.js"
-import { CHARS_PER_TOKEN, CLOSING_ASKS, CONTEXT_FULL, SUMMARY_KEPT, TurnJournalFailed } from "./review-turn.entity.js"
+import { makeFinderFlow, makeVerifierFlow, reviewSdk, reviewTurnGuards } from "./review-sdk.adapter.js"
+import {
+  freerReviewTools,
+  ListFiles,
+  ReadDiff,
+  ReadLines,
+  ReportFinding,
+  reviewToolHandlers,
+  reviewTools,
+  SearchCode,
+  Verdict,
+} from "./review-tools.adapter.js"
+import { LIST_FILES, READ_DIFF, READ_LINES, REPORT_FINDING, SEARCH_CODE, VERDICT } from "./review-tools.entity.js"
+import type { Reviewed } from "./review-tools.entity.js"
+import { ReviewTurnControl } from "./review-turn-control.port.js"
+import type { ReviewClosingState, ReviewStepMeta } from "./review-turn-control.port.js"
+import { TurnEnded, TurnJournalFailed } from "./review-turn.entity.js"
+import type { CallUsage, TurnLimits, TurnResult } from "./review-turn.entity.js"
 import { thoughtsOf, withThoughts } from "./review-turn.entity.functions.js"
 import type { Thought } from "./review-turn.entity.functions.js"
-import type { CallUsage, TurnEnded, TurnLimits, TurnResult } from "./review-turn.entity.js"
 import { ReviewTurns } from "./review-turn.port.js"
 import type { HostToolsOffered, TurnInput } from "./review-turn.port.js"
-import { harvestNote, stepCapNote } from "./review-prompt.entity.functions.js"
-import { reviewToolHandlers, reviewTools } from "./review-tools.adapter.js"
-import { READ_DIFF, READ_LINES, REPORT_FINDING, VERDICT } from "./review-tools.entity.js"
-import { withEvidence } from "./review-tools.entity.functions.js"
-import type { Reviewed } from "./review-tools.entity.js"
 import { stageSpend } from "./stage-spend.adapter.js"
 
 /** The owner a turn's session is created under in its journal. */
 export const TURN_OWNER = "efferent-review"
-
-/** The path a `readLines` or `readDiff` call names, when its parameters hold one. */
-const OpenedPath = Schema.Struct({ path: Schema.String })
 
 /** What a failure says, in its own words when it has them. */
 const wordsOf = (error: unknown, otherwise: string): string =>
@@ -35,6 +70,59 @@ const wordsOf = (error: unknown, otherwise: string): string =>
 /** A failure of the turn's journal (opening, recovering, reading or writing it) as the turn's own failure. */
 const kept = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, TurnJournalFailed, R> =>
   Effect.mapError(effect, (cause) => new TurnJournalFailed({ message: wordsOf(cause, "the journal failed"), cause }))
+
+const asSessionEngineError = (failed: TurnJournalFailed): AgentEngineError =>
+  new AgentEngineError({
+    reason: "SessionFailed",
+    message: failed.message,
+    cause: failed,
+  })
+
+const keptInBackend = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, AgentEngineError, R> =>
+  Effect.mapError(kept(effect), asSessionEngineError)
+
+const unwrapEngineExit = <A>(exit: Exit.Exit<A, unknown>): Exit.Exit<A, unknown> => {
+  if (Exit.isSuccess(exit)) return exit
+  const errOpt = Cause.findErrorOption(exit.cause)
+  if (
+    Option.isSome(errOpt) &&
+    Predicate.isTagged(errOpt.value, "AgentEngineError") &&
+    Predicate.hasProperty(errOpt.value, "cause") &&
+    errOpt.value.cause !== undefined
+  ) {
+    return Exit.fail(errOpt.value.cause)
+  }
+  return exit
+}
+
+const findTurnJournalFailed = (error: unknown): Option.Option<TurnJournalFailed> => {
+  if (Predicate.isTagged(error, "TurnJournalFailed") && Predicate.hasProperty(error, "message") && Predicate.isString(error.message)) {
+    return Option.some(
+      new TurnJournalFailed({
+        message: error.message,
+        ...(Predicate.hasProperty(error, "cause") && error.cause !== undefined ? { cause: error.cause } : {}),
+      }),
+    )
+  }
+  if (Predicate.isTagged(error, "AgentEngineError")) {
+    const nested = Predicate.hasProperty(error, "cause") ? findTurnJournalFailed(error.cause) : Option.none()
+    if (Option.isSome(nested)) return nested
+    if (
+      Predicate.hasProperty(error, "reason") &&
+      (error.reason === "SessionFailed" || error.reason === "MemoryFailed") &&
+      Predicate.hasProperty(error, "message") &&
+      Predicate.isString(error.message)
+    ) {
+      return Option.some(
+        new TurnJournalFailed({
+          message: error.message,
+          ...(Predicate.hasProperty(error, "cause") && error.cause !== undefined ? { cause: error.cause } : {}),
+        }),
+      )
+    }
+  }
+  return Option.none()
+}
 
 /** Whether a failed answer is the model's (a refused, cut or failed call), not the journal's. */
 const isModels = (error: unknown): boolean => AiError.isAiError(error) || Predicate.isTagged(error, "ModelAnswerFailed")
@@ -49,7 +137,7 @@ const badParams = (error: unknown): boolean => AiError.isAiError(error) && Predi
 /**
  * Whether an answer failed because a tool call's parameters were not JSON, also as a stream's error part's cause: the
  * Anthropic provider fails the whole answer then, before any of its calls is known, so no failed result can tell the
- * model. Measured on the review eval: one finder turn's harvest call was lost so (#463, draw 2).
+ * model.
  */
 const malformedCall = (error: unknown): boolean =>
   badParams(error) || (Predicate.isTagged(error, "ModelAnswerFailed") && Predicate.hasProperty(error, "cause") && badParams(error.cause))
@@ -63,7 +151,7 @@ const malformedCall = (error: unknown): boolean =>
  * reads, and none of its tools may take a name of the six (`NoStockNames`).
  */
 export interface HostTools<Tools extends Record<string, Tool.Any>, R = never> {
-  readonly toolkit: Toolkit.Toolkit<Tools> & Effect.Effect<Toolkit.WithHandler<Tools> & OwnTools<Tools>, never, Tool.HandlersFor<Tools>>
+  readonly toolkit: Toolkit.Toolkit<Tools> & OwnTools<Tools> & Effect.Effect<Toolkit.WithHandler<Tools> & OwnTools<Tools>, never, Tool.HandlersFor<Tools>>
   readonly handlers: (reviewed: Reviewed) => Layer.Layer<Tool.HandlersFor<Tools>, never, Checkout | Findings | R>
 }
 
@@ -99,18 +187,13 @@ export type NoStockNames<Tools> = [Extract<keyof typeof reviewTools.tools, keyof
   ? unknown
   : "a host's tool cannot take the name of one of the review's six tools"
 
-/** The toolkit every request offers: the review's six in their order, then the host's tools in theirs. */
-const offeredWith = <Tools extends Record<string, Tool.Any>, R = never>(host: HostTools<Tools, R>) => Toolkit.merge(reviewTools, host.toolkit)
-
-type Offered<Tools extends Record<string, Tool.Any>> = Toolkit.Tools<ReturnType<typeof offeredWith<Tools>>>
-
 /**
  * What a host's tools need of the program beyond their handlers: what they declare (`ToolNeeds`) and what the offered
  * tools' parameters need to be sent. `never` for tools of plain schemas that declare nothing, as the six are.
  */
 export type HostToolNeeds<Tools extends Record<string, Tool.Any>> =
   | ToolNeeds<Tools>
-  | Tool.ParametersEncodingServices<Offered<Tools>[keyof Offered<Tools>]>
+  | Tool.ParametersEncodingServices<Tools[keyof Tools]>
 
 /**
  * What a host's tools add to every request (`HostToolsOffered`): their names in order, and their declarations' bytes
@@ -167,31 +250,323 @@ const folderJournal = (at: string): Layer.Layer<JournalStorage, TurnJournalFaile
     Layer.catchTag("JournalOpenFailed", (cause) => Layer.effect(JournalStorage, Effect.fail(new TurnJournalFailed({ message: wordsOf(cause, "the journal could not be opened"), cause })))),
   )
 
+const runCustomHandler = <Name extends keyof typeof reviewTools.tools>(
+  name: Name,
+  params: Tool.ParametersEncoded<(typeof reviewTools.tools)[Name]>,
+  toolCallId: string,
+) =>
+  Effect.gen(function* () {
+    const kit = yield* reviewTools
+    const stream = yield* kit.handle(name, params, toolCallId)
+    const last = yield* Stream.runLast(stream)
+    return yield* Option.match(last, {
+      onNone: () => Effect.succeed(""),
+      onSome: (part) => (part.isFailure ? Effect.fail(String(part.result)) : Effect.succeed(String(part.result))),
+    })
+  })
+
+/** Adapt a custom `KernelTurnsOptions.tools` layer into the six `DefinedFreerTool`s so it composes with any generic `HostTools`. */
+const customFreerReviewTools = [
+  defineTool(READ_LINES, {
+    description: Tool.getDescription(ReadLines) ?? "",
+    parameters: ReadLines.parametersSchema,
+    success: ReadLines.successSchema,
+    failure: ReadLines.failureSchema,
+    risk: "read",
+    execute: function* (params, ctx) {
+      return yield* ctx.effect(runCustomHandler(READ_LINES, params, ctx.toolCallId), "review_tools.custom.read_lines")
+    },
+  }),
+  defineTool(SEARCH_CODE, {
+    description: Tool.getDescription(SearchCode) ?? "",
+    parameters: SearchCode.parametersSchema,
+    success: SearchCode.successSchema,
+    failure: SearchCode.failureSchema,
+    risk: "read",
+    execute: function* (params, ctx) {
+      return yield* ctx.effect(runCustomHandler(SEARCH_CODE, params, ctx.toolCallId), "review_tools.custom.search_code")
+    },
+  }),
+  defineTool(LIST_FILES, {
+    description: Tool.getDescription(ListFiles) ?? "",
+    parameters: ListFiles.parametersSchema,
+    success: ListFiles.successSchema,
+    failure: ListFiles.failureSchema,
+    risk: "read",
+    execute: function* (params, ctx) {
+      return yield* ctx.effect(runCustomHandler(LIST_FILES, params, ctx.toolCallId), "review_tools.custom.list_files")
+    },
+  }),
+  defineTool(READ_DIFF, {
+    description: Tool.getDescription(ReadDiff) ?? "",
+    parameters: ReadDiff.parametersSchema,
+    success: ReadDiff.successSchema,
+    failure: ReadDiff.failureSchema,
+    risk: "read",
+    execute: function* (params, ctx) {
+      return yield* ctx.effect(runCustomHandler(READ_DIFF, params, ctx.toolCallId), "review_tools.custom.read_diff")
+    },
+  }),
+  defineTool(REPORT_FINDING, {
+    description: Tool.getDescription(ReportFinding) ?? "",
+    parameters: ReportFinding.parametersSchema,
+    success: ReportFinding.successSchema,
+    failure: ReportFinding.failureSchema,
+    risk: "write",
+    execute: function* (params, ctx) {
+      return yield* ctx.effect(runCustomHandler(REPORT_FINDING, params, ctx.toolCallId), "review_tools.custom.report_finding")
+    },
+  }),
+  defineTool(VERDICT, {
+    description: Tool.getDescription(Verdict) ?? "",
+    parameters: Verdict.parametersSchema,
+    success: Verdict.successSchema,
+    failure: Verdict.failureSchema,
+    risk: "write",
+    execute: function* (params, ctx) {
+      return yield* ctx.effect(runCustomHandler(VERDICT, params, ctx.toolCallId), "review_tools.custom.verdict")
+    },
+  }),
+] as const
+
+/** Options for constructing a per-turn `reviewStepBackend` `StepBackend` layer. */
+export interface ReviewStepBackendOptions {
+  readonly turnInput: TurnInput
+  readonly replayThinking: boolean
+  readonly settled: Effect.Effect<number>
+  readonly calls: Array<CallUsage>
+  readonly sessionRef: Ref.Ref<Option.Option<SessionId>>
+  readonly openSessionRef: Ref.Ref<Option.Option<OpenSession>>
+  readonly reservedRef: Ref.Ref<Option.Option<SpendHold>>
+  readonly stepMetaRef: Ref.Ref<ReviewStepMeta>
+  readonly signalFirstAnswer: (answered: boolean) => Effect.Effect<void>
+}
+
 /**
- * One turn, a finder's or a check's, over the kernel: a session in the journal at `journalAt` (its turns recovered
- * first), the memory, the review's tools and the host's after them, the model over a ledger of the turn's own inside its
- * stage's (`stageSpend`, so each call's cost is what that ledger settled while it ran, whatever runs beside it), and the
- * host's loop with `modelAnswer` and `callTool`. Each step sends the prompt's prefix, then what the memory gives (the
- * tail message, the calls and their results); a call of a host's tool runs as a call of the six does, through the
- * host's toolkit. It ends when the model answers without a call (a finder turn is first asked once more for
- * what it weighed and did not report, `harvestNote`, and only that answer's `reportFinding` calls run); for a check,
- * once its verdict is recorded; when the ledger refuses a call, when a call fails, when an answer is cut at the output
- * cap (its finish says `length`; the calls it asked for run first, so a finding it reported is kept), or when the
- * journal fails: each with the findings recorded so far. From its start it holds back `options.reserve` from its stage
- * for its closing call; at its step cap, or when the ledger refuses a later call while that reserve is held, it releases
- * the reserve, stores the host's note (`stepCapNote`) and asks once more, offering the same tools so the provider's
- * cache holds, and runs only the calls that report (`reportFinding` in a finder turn, `verdict` in a check), asking once
- * more when the tool refused one of them (`CLOSING_ASKS`); a closing call that fails is said in `StepCap`'s `why`.
- * `onFirstAnswer` is given, once, whether its first call answered (`false` when it ended before one returned); when it
- * is given, the other turns wait on that call, so a failure of it worth another try (`retryable`: a rate limit, a
- * provider's error, a lost connection) is asked once more first; so is it with `retryFirstCall` (a focused group's turn).
+ * Dedicated Tier 3 `StepBackend` for `@xandreed/review`'s wire: recovers open journal turns, holds `options.reserve`
+ * from the stage ledger, prepends the byte-stable multi-message `prompt.prefix` (and replays signed thinking when
+ * `replayThinking` is on), retries transient first-call failures and malformed tool-parameter streams once, and records
+ * per-call token and settled-cost metrics.
+ */
+export const reviewStepBackend = (
+  options: ReviewStepBackendOptions,
+): Layer.Layer<StepBackend, never, Sessions | Memory | LanguageModel.LanguageModel> =>
+  Layer.effect(
+    StepBackend,
+    Effect.gen(function* () {
+      const env = yield* Effect.context<Sessions | Memory | LanguageModel.LanguageModel>()
+      const { turnInput, replayThinking, settled, calls, sessionRef, openSessionRef, reservedRef, stepMetaRef, signalFirstAnswer } = options
+      const spentSince = (before: number) =>
+        Effect.map(settled, (now) => Math.max(0, Math.round((now - before) * 1e12) / 1e12))
+
+      return StepBackend.of({
+        openTurn: Effect.fn("step_backend.review.open")(function* (
+          init: StepBackendTurnInit,
+        ): Effect.fn.Return<StepBackendTurn, AgentEngineError, Scope.Scope> {
+          const { allSessions, memory } = yield* Effect.gen(function* () {
+            yield* keptInBackend(recoverTurns)
+            return {
+              allSessions: yield* Sessions,
+              memory: yield* Memory,
+            }
+          }).pipe(Effect.provide(env))
+
+          const id = Option.isSome(init.session)
+            ? init.session.value
+            : yield* keptInBackend(allSessions.create({ owner: init.owner }))
+          yield* Ref.set(sessionRef, Option.some(id))
+
+          const sessionScope = yield* Scope.make()
+          yield* Effect.addFinalizer((exit) => Scope.close(sessionScope, unwrapEngineExit(exit)))
+          const session = yield* Effect.provideService(
+            keptInBackend(allSessions.open(id)),
+            Scope.Scope,
+            sessionScope,
+          )
+          yield* Ref.set(openSessionRef, Option.some(session))
+
+          const firstDraft =
+            init.initialDraft !== undefined
+              ? Option.getOrElse(init.initialDraft, () => userMessage(init.message))
+              : userMessage(init.message)
+          yield* keptInBackend(session.append(firstDraft))
+          for (const extra of init.extraMessages ?? []) {
+            yield* keptInBackend(session.append(userMessage(extra)))
+          }
+
+          if (turnInput.options.reserve > 0) {
+            yield* Effect.uninterruptible(
+              Effect.flatMap(turnInput.spend.keepBack(turnInput.options.reserve), (held) => Ref.set(reservedRef, held)),
+            )
+          }
+
+          const thoughts = new Map<string, ReadonlyArray<Thought>>()
+
+          const contextMessages = Effect.gen(function* () {
+            const context = yield* keptInBackend(memory.context(session))
+            return replayThinking ? withThoughts(context, thoughts) : context
+          })
+
+          const inferStep = Effect.fn("step_backend.review.infer")(function* (
+            inferInput: BackendInferInput,
+          ): Effect.fn.Return<BackendInferOutput, AgentEngineError> {
+            const step = inferInput.stepSeq
+            const prompt = Prompt.make([...turnInput.prompt.prefix, ...inferInput.prompt.messages])
+            let finish = ""
+            let seen: Array<Response.AnyPart> = []
+            const stream = Stream.provideContext(
+              Stream.suspend(() => {
+                finish = ""
+                seen = []
+                return LanguageModel.streamText({
+                  prompt,
+                  toolkit: inferInput.toolkit,
+                  disableToolCallResolution: true,
+                  toolCallValidation: "deferred",
+                })
+              }).pipe(
+                Stream.tap((part) =>
+                  Effect.sync(() => {
+                    if (part.type === "finish") finish = part.reason
+                    if (part.type === "reasoning-start" || part.type === "reasoning-delta") seen.push(part)
+                  }),
+                ),
+              ),
+              env,
+            )
+
+            const runAttempt = modelAnswer(stream, session, {
+              onText: inferInput.onText,
+              onReasoning: inferInput.onReasoning,
+              onToolStart: inferInput.onToolStart,
+              onToolParams: inferInput.onToolParams,
+            })
+
+            const before = yield* settled
+            const tried = yield* Effect.result(runAttempt)
+            const blip =
+              Result.isFailure(tried) &&
+              step === 1 &&
+              (turnInput.onFirstAnswer !== undefined || turnInput.retryFirstCall === true) &&
+              worthAnotherTry(tried.failure)
+            const malformed = Result.isFailure(tried) && malformedCall(tried.failure)
+            const again = blip || malformed
+            if (Result.isFailure(tried) && again) {
+              calls.push({ step, tokens: Option.none(), cost: yield* spentSince(before) })
+              yield* Effect.logWarning(
+                malformed
+                  ? "a review turn's call answered with a tool call that was not JSON and is asked once more"
+                  : "a review turn's first call failed and is asked once more",
+                wordsOf(tried.failure, "the model call failed"),
+              )
+            }
+            const retriedAt = yield* settled
+            const answered = again ? yield* Effect.result(runAttempt) : tried
+            const cost = yield* spentSince(again ? retriedAt : before)
+            yield* signalFirstAnswer(Result.isSuccess(answered))
+
+            if (Result.isFailure(answered)) {
+              calls.push({ step, tokens: Option.none(), cost })
+              const error = answered.failure
+              if (!isModels(error)) {
+                return yield* Effect.fail(
+                  asSessionEngineError(new TurnJournalFailed({ message: wordsOf(error, "the journal failed"), cause: error })),
+                )
+              }
+              const spendRefusal = spendRefusalOf(error)
+              if (Option.isSome(spendRefusal)) {
+                const message = wordsOf(error, "the spend cap refused the call")
+                return yield* Effect.fail(
+                  new AgentEngineError({
+                    reason: "ModelFailed",
+                    message,
+                    cause: new ModelSpendExceeded({ ...spendRefusal.value, message }),
+                  }),
+                )
+              }
+              return yield* Effect.fail(
+                new AgentEngineError({
+                  reason: "ModelFailed",
+                  message: wordsOf(error, "the model call failed"),
+                  cause: error,
+                }),
+              )
+            }
+
+            const answer = answered.success
+            const first = answer.toolCalls[0]
+            const thought = thoughtsOf(seen)
+            if (replayThinking && first !== undefined && thought.length > 0) {
+              thoughts.set(first.id, thought)
+            }
+            yield* Ref.set(stepMetaRef, { step, cut: finish === "length" })
+            calls.push({
+              step,
+              tokens: Option.map(answer.usage, (usage) => ({
+                input: usage.inputTokens,
+                cached: usage.cachedInputTokens ?? 0,
+                output: usage.outputTokens,
+              })),
+              cost,
+            })
+            return {
+              text: answer.text,
+              calls: answer.toolCalls,
+              usage: answer.usage,
+            }
+          })
+
+          const executeToolsStep = Effect.fn("step_backend.review.execute_tools")(function* ({
+            calls: pendingCalls,
+            concurrency,
+            executeOne,
+          }: BackendExecuteToolsInput): Effect.fn.Return<ReadonlyArray<import("@xandreed/sdk").StepToolOutcome>, AgentEngineError> {
+            if (concurrency <= 1) {
+              return yield* Effect.forEach(
+                pendingCalls,
+                (call) =>
+                  Effect.flatMap(executeOne(call), ({ outcome, draft }) =>
+                    Effect.as(keptInBackend(session.append(draft)), outcome),
+                  ),
+                { concurrency: 1 },
+              )
+            }
+            const executed = yield* Effect.forEach(pendingCalls, executeOne, { concurrency })
+            yield* Effect.forEach(
+              executed,
+              ({ draft }) => keptInBackend(session.append(draft)),
+              { concurrency: 1, discard: true },
+            )
+            return executed.map((item) => item.outcome)
+          })
+
+          return {
+            sessionId: Option.some(id),
+            runningTurn: runningTurn(session),
+            closed: Option.some(session.closed),
+            providerChargesSpend: true,
+            records: keptInBackend(session.journal),
+            append: (draft) => keptInBackend(session.append(draft)),
+            contextMessages,
+            inferStep,
+            executeToolsStep,
+            drainSteersStep: () => Effect.succeed([]),
+            prepareSubturnSession: () => Effect.succeed(Option.none()),
+          }
+        }),
+      })
+    }),
+  )
+
+/**
+ * One turn, a finder's or a check's, folded over `@xandreed/sdk`'s `reviewSdk`, `reviewTurnGuards`, staged `flow()`
+ * statecharts (`makeFinderFlow` / `makeVerifierFlow`), `interpretAgent`, and `reviewStepBackend`.
  */
 const runTurn = <Tools extends Record<string, Tool.Any>, R = never>(parts: Required<KernelTurnsOptions<Tools, R>>) => Effect.fn("review.turn")(function* (input: TurnInput) {
   const own = yield* stageSpend(input.spend, Option.none())
   const settled = Effect.map(Effect.orDie(own.totals), (totals) => totals.settled)
   const findings = yield* Findings
   const stage = input.reviewed.stage
-  const reports = Match.valueTags(stage, { Find: () => REPORT_FINDING, Verify: () => VERDICT })
   const checking = Match.valueTags(stage, { Find: () => false, Verify: () => true })
   const judged = Match.valueTags(stage, {
     Find: () => Effect.succeed(false),
@@ -199,10 +574,14 @@ const runTurn = <Tools extends Record<string, Tool.Any>, R = never>(parts: Requi
   })
   const calls: Array<CallUsage> = []
   const opened = new Set<string>()
-  let made: Option.Option<SessionId> = Option.none()
-  let signalled = false
-  /** The hold kept back for the closing call, while it is held. */
+  const sessionRef = yield* Ref.make<Option.Option<SessionId>>(Option.none())
+  const openSessionRef = yield* Ref.make<Option.Option<OpenSession>>(Option.none())
   const reserved = yield* Ref.make<Option.Option<SpendHold>>(Option.none())
+  const stepMetaRef = yield* Ref.make<ReviewStepMeta>({ step: 0, cut: false })
+  const closingSummaryRef = yield* Ref.make("")
+  const closingStateRef = yield* Ref.make<Option.Option<ReviewClosingState>>(Option.none())
+  let signalled = false
+
   const releaseReserve = Effect.flatten(
     Ref.modify(reserved, (current): readonly [Effect.Effect<void>, Option.Option<SpendHold>] => [
       Option.match(current, {
@@ -216,176 +595,153 @@ const runTurn = <Tools extends Record<string, Tool.Any>, R = never>(parts: Requi
       Option.none(),
     ]),
   )
+
   const signal = (answered: boolean) => Effect.suspend(() => {
     if (signalled || input.onFirstAnswer === undefined) return Effect.void
     signalled = true
     return input.onFirstAnswer(answered)
   })
 
-  const loop = Effect.scoped(Effect.gen(function* () {
-    yield* kept(recoverTurns)
-    const memory = yield* Memory
-    const toolkit = yield* reviewTools
-    const hostToolkit = yield* parts.hostTools.toolkit
-    const offered = offeredWith(parts.hostTools)
-    const conversations = yield* Sessions
-    const id = yield* kept(conversations.create({ owner: TURN_OWNER }))
-    made = Option.some(id)
-    const session = yield* kept(conversations.open(id))
-    yield* kept(session.append(userMessage(input.prompt.tail)))
-    // What the closing call will need, held back from the stage now; a stage with no room for it goes on without.
-    if (input.options.reserve > 0) {
-      yield* Effect.uninterruptible(
-        Effect.flatMap(input.spend.keepBack(input.options.reserve), (held) => Ref.set(reserved, held)),
-      )
-    }
-
-    // Each answer's thinking, by its first call's id, for the later requests of this turn (`replayThinking`).
-    const thoughts = new Map<string, ReadonlyArray<Thought>>()
-
-    /** One model call: its answer and whether it was cut at the output cap, or how the turn ends when it failed. */
-    const ask = (step: number) => Effect.gen(function* () {
-      const context = yield* kept(memory.context(session))
-      const prompt = Prompt.make([...input.prompt.prefix, ...(parts.replayThinking ? withThoughts(context, thoughts) : context)])
-      let finish = ""
-      // The parts of the attempt being read: a try asked again starts them anew.
-      let seen: Array<Response.AnyPart> = []
-      const stream = Stream.suspend(() => {
-        seen = []
-        return LanguageModel.streamText({ prompt, toolkit: offered, disableToolCallResolution: true, toolCallValidation: "deferred" })
-      }).pipe(
-        Stream.tap((part) => Effect.sync(() => {
-          if (part.type === "finish") finish = part.reason
-          if (part.type === "reasoning-start" || part.type === "reasoning-delta") seen.push(part)
-        })),
-      )
-      /** What the turn's own ledger settled since `before`, rounded past the float noise of a difference. */
-      const spentSince = (before: number) => Effect.map(settled, (now) => Math.max(0, Math.round((now - before) * 1e12) / 1e12))
-      const before = yield* settled
-      const tried = yield* Effect.result(modelAnswer(stream, session))
-      // The call the other turns wait on is asked once more after a failure worth another try (a rate limit, a
-      // provider's error, a lost connection): one blip would otherwise end the whole find stage. So is any call whose
-      // answer failed on a tool call's parameters that were not JSON (`malformedCall`): its calls are lost whole, a
-      // closing call's reports with them. A failed answer stores nothing, so the second try is the same request; the
-      // failed one is a call of its own in the record. Once, either way.
-      const blip = Result.isFailure(tried) && step === 1 && (input.onFirstAnswer !== undefined || input.retryFirstCall === true) && worthAnotherTry(tried.failure)
-      const malformed = Result.isFailure(tried) && malformedCall(tried.failure)
-      const again = blip || malformed
-      if (Result.isFailure(tried) && again) {
-        calls.push({ step, tokens: Option.none(), cost: yield* spentSince(before) })
-        yield* Effect.logWarning(malformed ? "a review turn's call answered with a tool call that was not JSON and is asked once more" : "a review turn's first call failed and is asked once more", wordsOf(tried.failure, "the model call failed"))
+  const control = ReviewTurnControl.of({
+    stepMeta: Ref.get(stepMetaRef),
+    closingSummary: Ref.get(closingSummaryRef),
+    setClosingSummary: (summary) => Ref.set(closingSummaryRef, summary),
+    closingState: Ref.get(closingStateRef),
+    recordOpened: (path) => Effect.sync(() => {
+      opened.add(path)
+    }),
+    beginClosing: Effect.fnUntraced(function* (next, note) {
+      if (next._tag === "SpendRefused" && Option.isNone(yield* Ref.get(reserved))) {
+        return false
       }
-      const retriedAt = yield* settled
-      const answered = again ? yield* Effect.result(modelAnswer(stream, session)) : tried
-      const cost = yield* spentSince(again ? retriedAt : before)
-      yield* signal(Result.isSuccess(answered))
-      if (Result.isFailure(answered)) {
-        calls.push({ step, tokens: Option.none(), cost })
-        const error = answered.failure
-        if (!isModels(error)) return yield* Effect.fail(new TurnJournalFailed({ message: wordsOf(error, "the journal failed"), cause: error }))
-        return Result.fail<TurnEnded>(isSpendRefusal(error)
-          ? { _tag: "SpendRefused", message: wordsOf(error, "the spend cap refused the call") }
-          : { _tag: "ModelFailed", message: wordsOf(error, "the model call failed") })
-      }
-      const answer = answered.success
-      const first = answer.toolCalls[0]
-      const thought = thoughtsOf(seen)
-      if (parts.replayThinking && first !== undefined && thought.length > 0) thoughts.set(first.id, thought)
-      calls.push({ step, tokens: Option.map(answer.usage, (usage) => ({ input: usage.inputTokens, cached: usage.cachedInputTokens ?? 0, output: usage.outputTokens })), cost })
-      return Result.succeed({ answer, cut: finish === "length" })
-    })
-
-    /**
-     * The closing call, at the step cap, after a spend refusal, for a check after an answer with no verdict, or for a
-     * finder turn after its answer in words (`harvestNote`): the reserve released, the host's note, then one more call
-     * whose reporting calls alone run. Its words, or why it failed.
-     */
-    const closing = (step: number, note: string = stepCapNote(stage)) => Effect.gen(function* () {
       yield* releaseReserve
-      yield* kept(session.append(userMessage(note)))
-      let summary = ""
-      // A reporting call the tool refused (a path it does not change, lines out of order) is lost unless asked again:
-      // the refusal says what to give, so the model is asked once more, at most `CLOSING_ASKS` calls in all.
-      for (let asked = 0; asked < CLOSING_ASKS; asked++) {
-        const last = yield* ask(step + asked)
-        if (Result.isFailure(last)) return { summary, why: "message" in last.failure ? last.failure.message : last.failure._tag }
-        let refused = false
-        for (const call of last.success.answer.toolCalls.filter((call) => call.name === reports).map(withEvidence)) {
-          const stored = yield* kept(callTool(toolkit, call, session))
-          if (Option.exists(messageOf(stored), (message) => Predicate.isTagged(message, "ToolResult") && message.isFailure)) refused = true
-        }
-        summary = clipTo(last.success.answer.text.trim(), SUMMARY_KEPT)
-        if (!refused) break
+      const openOpt = yield* Ref.get(openSessionRef)
+      if (Option.isSome(openOpt)) {
+        yield* kept(openOpt.value.append(userMessage(note)))
       }
-      return { summary, why: "" }
+      yield* Ref.set(closingSummaryRef, "")
+      yield* Ref.set(closingStateRef, Option.some(next))
+      return true
+    }),
+  })
+
+  const resolveEngineFailure = (error: AgentEngineError): Effect.Effect<TurnEnded, TurnJournalFailed> =>
+    Effect.gen(function* () {
+      const journalFailure = findTurnJournalFailed(error)
+      if (Option.isSome(journalFailure)) {
+        return yield* Effect.fail(journalFailure.value)
+      }
+      const closingOpt = yield* Ref.get(closingStateRef)
+      if (Option.isSome(closingOpt)) {
+        if (yield* judged) {
+          return { _tag: "Judged" } satisfies TurnEnded
+        }
+        const savedSummary = yield* Ref.get(closingSummaryRef)
+        return yield* Match.valueTags(closingOpt.value, {
+          Harvest: ({ summary }) =>
+            Effect.as(
+              Effect.logWarning("a review turn's harvest call failed", error.message),
+              { _tag: "Answered", summary } satisfies TurnEnded,
+            ),
+          VerifyWords: ({ summary }) =>
+            Effect.succeed<TurnEnded>({ _tag: "Answered", summary }),
+          StepCap: ({ steps }) =>
+            Effect.succeed<TurnEnded>({ _tag: "StepCap", steps, summary: savedSummary, why: error.message }),
+          SpendRefused: ({ refusalMessage }) =>
+            Effect.succeed<TurnEnded>({
+              _tag: "SpendRefused",
+              message: `${refusalMessage}; its closing call failed: ${error.message}`,
+            }),
+        })
+      }
+      return isSpendRefusal(error)
+        ? ({ _tag: "SpendRefused", message: error.message } satisfies TurnEnded)
+        : ({ _tag: "ModelFailed", message: error.message } satisfies TurnEnded)
     })
 
-    for (let step = 1; step <= input.options.maxSteps; step++) {
-      const asked = yield* ask(step)
-      if (Result.isFailure(asked)) {
-        // A spend refusal after the first call: the closing call may still report on the reserve kept for it.
-        if (asked.failure._tag === "SpendRefused" && step > 1 && Option.isSome(yield* Ref.get(reserved))) {
-          const closed = yield* closing(step + 1)
-          if (yield* judged) return { _tag: "Judged" } satisfies TurnEnded
-          if (closed.why.length > 0) return { _tag: "SpendRefused", message: `${asked.failure.message}; its closing call failed: ${closed.why}` } satisfies TurnEnded
-        }
-        return asked.failure
-      }
-      const { answer, cut } = asked.success
-      if (!cut && answer.toolCalls.length === 0) {
-        const answered: TurnEnded = { _tag: "Answered", summary: clipTo(answer.text.trim(), SUMMARY_KEPT) }
-        // A finder turn that answers in words is asked once more to report what it weighed and kept to itself
-        // (`harvestNote`): the checks settle every report. Its summary stays the first answer's; a failed harvest is logged.
-        if (!checking) {
-          const harvested = yield* closing(step + 1, harvestNote())
-          if (harvested.why.length > 0) yield* Effect.logWarning("a review turn's harvest call failed", harvested.why)
-          return answered
-        }
-        // A check that answers in words gave no verdict (a verdict in text has no quote to check): it is asked once
-        // more, with the host's note, for the verdict call.
-        yield* closing(step + 1)
-        return (yield* judged) ? { _tag: "Judged" } satisfies TurnEnded : answered
-      }
-      // Every call the answer asked for runs, also when the answer was cut: a call that did not decode is a failed result.
-      // Past the model's read limit (`readTokens`), a call that does not report is answered in fixed words instead.
-      const requested = Option.match(answer.usage, { onNone: () => 0, onSome: (usage) => usage.inputTokens + usage.outputTokens })
-      let added = 0
-      for (const call of answer.toolCalls.map(withEvidence)) {
-        if (call.name !== reports && requested + added / CHARS_PER_TOKEN >= parts.readTokens) {
-          yield* kept(session.append(toolResult(call, CONTEXT_FULL[stage._tag], true)))
-          continue
-        }
-        const path = call.name === READ_LINES || call.name === READ_DIFF ? Schema.decodeUnknownOption(OpenedPath)(call.params) : Option.none()
-        // A host's tool runs through the host's toolkit; any other name, one no toolkit has included, through the six's.
-        const stored = yield* kept(Object.hasOwn(hostToolkit.tools, call.name) ? callTool(hostToolkit, call, session) : callTool(toolkit, call, session))
-        const result = messageOf(stored)
-        if (Option.isSome(path) && Option.exists(result, (message) => Predicate.isTagged(message, "ToolResult") && !message.isFailure)) opened.add(path.value.path)
-        added += Option.match(result, { onNone: () => 0, onSome: (message) => JSON.stringify(message).length })
-      }
-      if (yield* judged) return { _tag: "Judged" } satisfies TurnEnded
-      if (cut) return { _tag: "OutputCut" } satisfies TurnEnded
+  const guards = reviewTurnGuards({
+    stageTag: stage._tag,
+    ...(Number.isFinite(parts.readTokens) ? { readTokens: parts.readTokens } : {}),
+  })
+  const turnFlow = Match.valueTags(stage, {
+    Find: () => makeFinderFlow({ maxSteps: input.options.maxSteps }),
+    Verify: () => makeVerifierFlow({ maxSteps: input.options.maxSteps }),
+  })
+  const agentName = Match.valueTags(stage, {
+    Find: () => "review-finder",
+    Verify: () => "review-verifier",
+  })
+
+  const useStockTools = parts.tools === reviewToolHandlers
+  const baseTools = useStockTools ? freerReviewTools : customFreerReviewTools
+  const spec = reviewSdk
+    .agent(agentName)
+    .init({ tools: baseTools, toolkit: parts.hostTools.toolkit })
+    .replaceDefaults()
+    .output(TurnEnded)
+    .pipe(withCap(guards))
+    .use(turnFlow)
+
+  const turnProgram = Effect.gen(function* () {
+    const interpreted = yield* Effect.result(
+      interpretAgent(spec, { message: input.prompt.tail, owner: TURN_OWNER }),
+    )
+    if (Result.isFailure(interpreted)) {
+      return yield* resolveEngineFailure(interpreted.failure)
     }
-    const closed = yield* closing(input.options.maxSteps + 1)
-    if (yield* judged) return { _tag: "Judged" } satisfies TurnEnded
-    return { _tag: "StepCap", steps: input.options.maxSteps, ...closed } satisfies TurnEnded
-  }).pipe(Effect.ensuring(releaseReserve)))
+    return yield* Effect.mapError(
+      spec.decodeOutput(interpreted.success.text),
+      (cause) => new TurnJournalFailed({ message: wordsOf(cause, "the turn output did not decode"), cause }),
+    )
+  }).pipe(Effect.ensuring(releaseReserve))
 
   const model = (checking ? parts.verifyModel : parts.model).pipe(Layer.provide(Layer.succeed(ModelSpend, own)))
-  const turnStack = Layer.mergeAll(parts.memory, parts.tools(input.reviewed), model).pipe(
+  const backendDeps = Layer.mergeAll(parts.memory, model).pipe(
     Layer.provideMerge(sessions()),
     Layer.provideMerge(parts.journal(input.journalAt)),
     Layer.provideMerge(kernel()),
   )
-  const stack = Layer.merge(turnStack, parts.hostTools.handlers(input.reviewed))
-  const ended = yield* loop.pipe(
-    Effect.provide(stack),
-    Effect.catchTag("TurnJournalFailed", (failed) => Effect.logWarning("a review turn's journal failed", failed).pipe(
-      Effect.as<TurnEnded>({ _tag: "JournalFailed", message: clipTo(failed.message, 300) }),
-    )),
+  const backendLayer = reviewStepBackend({
+    turnInput: input,
+    replayThinking: parts.replayThinking,
+    settled,
+    calls,
+    sessionRef,
+    openSessionRef,
+    reservedRef: reserved,
+    stepMetaRef,
+    signalFirstAnswer: signal,
+  }).pipe(Layer.provide(backendDeps))
+
+  const customStockHandlersLayer = useStockTools
+    ? reviewToolHandlers(input.reviewed)
+    : parts.tools(input.reviewed)
+
+  const turnEnv = Layer.mergeAll(
+    backendLayer,
+    customStockHandlersLayer,
+    parts.hostTools.handlers(input.reviewed),
+    Layer.succeed(CurrentReviewed, input.reviewed),
+    Layer.succeed(ReviewTurnControl, control),
   )
-  // A turn that ended before its first call returned says so: no answer.
+
+  const ended = yield* turnProgram.pipe(
+    Effect.provide(turnEnv),
+    Effect.catchTag("TurnJournalFailed", (failed) =>
+      Effect.logWarning("a review turn's journal failed", failed).pipe(
+        Effect.as<TurnEnded>({ _tag: "JournalFailed", message: clipTo(failed.message, 300) }),
+      ),
+    ),
+  )
   yield* signal(false)
-  const result: TurnResult = { stage, session: made, ended, calls, opened: Arr.sort(Array.from(opened), Order.String) }
+  const session = yield* Ref.get(sessionRef)
+  const result: TurnResult = {
+    stage,
+    session,
+    ended,
+    calls,
+    opened: Arr.sort(Array.from(opened), Order.String),
+  }
   return result
 })
 

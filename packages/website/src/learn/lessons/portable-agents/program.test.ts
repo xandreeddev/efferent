@@ -204,7 +204,7 @@ describe("lesson 21's displayed program", () => {
         return `ok:${target}#${toolRuns}`
       },
     })
-    const spec = agent("deployer").init({ tools: [deploy], prompts: { system: "Deploy." } }).loop(reactLoop({ maxSteps: 4 }))
+    const spec = agent("deployer").system("Deploy.").tools([deploy]).use(reactLoop({ maxSteps: 4 }))
     const builtCp = await Effect.runPromise(Effect.scoped(Layer.build(inMemoryStepCheckpoints())))
     const sharedCheckpoints = Layer.succeed(StepCheckpointStore, Context.get(builtCp, StepCheckpointStore))
     const runId = DurableRunId.make("lesson21-crash-run")

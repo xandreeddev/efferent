@@ -20,8 +20,8 @@ export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
   ],
 ]
 
-/** The base's `.init` line over `tools`. */
-const BASE_INIT = "  .init({ tools, prompts: { system } })\n"
+/** The base's prompt and tools lines. */
+const BASE_INIT = "  .system(system)\n  .tools(tools)\n"
 
 /** This lesson's `.init` line over `skillSet`. */
 export const INIT_SKILLS = `  // skills: skillSet adds skillSet.catalogue to system, and offers each skill's tools once loaded.

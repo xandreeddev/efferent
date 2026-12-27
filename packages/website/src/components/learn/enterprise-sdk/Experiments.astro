@@ -1,0 +1,38 @@
+---
+const experiments = [
+  {
+    id: "auto-approve-floor",
+    title: "Answer the enforced floor with a host policy (autoApprove)",
+    button: "Wrap approvalOn(pane) with autoApprove(() => true)",
+    text: "agent.ts now wraps approvalOn(pane) with autoApprove(() => true), as lesson 9 did, without changing tools.ts or sdk.ts. Press Clear context, then Refund card 4111222233334242 for Ana.: pciGuard still refuses the 16-digit card number and triageFlow repairs it to ch_tok_4242, while the enforced floor records Allowed by policy on issueRefund without pausing for a button press.",
+  },
+  {
+    id: "bypass-pci-guard",
+    title: "Break a capability rule (value-refusal-no-throw)",
+    button: "Skip pciGuard's card-digit refusal in capability.ts",
+    text: "capability.ts now lets tool calls pass straight to next() without checking for 13-to-19-digit card numbers. Ask \"Refund card 4111222233334242 for Ana.\": the raw card digits reach lookupCharge instead of being refused by pciGuard. Press Run kit: value-refusal-no-throw fails at once because pciGuard no longer stores a refused tool result.",
+  },
+  {
+    id: "reverse-flow-calls",
+    title: "Break a flow rule (tool-call-result-pairing)",
+    button: "Run requested tool calls in reverse order in flow.ts",
+    text: "flow.ts now passes [...ev.calls].reverse() to ctx.runTools. One-tool turns still answer, but a batch of calls stores its results in the wrong order against the assistant's call list. Press Run kit: tool-call-result-pairing fails at once.",
+  },
+]
+---
+
+<ol class="learn-exp">
+  {
+    experiments.map((exp) => (
+      <li>
+        <strong>{exp.title}</strong>
+        <p>{exp.text}</p>
+        <button class="btn" type="button" data-exp={exp.id}>{exp.button}</button>
+      </li>
+    ))
+  }
+</ol>
+<p class="learn-try">
+  <button class="btn btn-primary" type="button" data-kit="sdk">Run kit</button>
+</p>
+<ul class="learn-kit" data-kit-results="sdk" hidden></ul>

@@ -15,25 +15,29 @@ const headings = [
   { depth: 2, slug: "cache", text: "A cache-friendly history" },
   { depth: 2, slug: "spend", text: "Spend: held, then settled" },
 ]
-const loop = excerpt("review-turn.adapter.ts", "for (let step = 1; step <= input.options.maxSteps; step++) {", "return { _tag: \"StepCap\"")
-const request = excerpt("review-turn.adapter.ts", "const context = yield* kept(memory.context(session))", "const stream = Stream.suspend(")
+const loop = excerpt("review-turn.adapter.ts", "const guards = reviewTurnGuards({", "}).pipe(Effect.ensuring(releaseReserve))")
+const request = excerpt("review-turn.adapter.ts", "const contextMessages = Effect.gen(function* () {", "toolCallValidation: \"deferred\",")
 const ledger = excerpt("stage-spend.port.ts", "export interface StageLedger", "}")
 ---
 
 <ReviewLayout
   title="The loop inside a turn"
-  description="A turn is the host's own loop on the kernel: steps of one model call each, the tool calls their answers ask for, a closing call that may only report, and a ledger that charges every call before it is sent."
+  description="A turn runs on reviewSdk over the kernel: staged statecharts for investigating, harvesting and closing, a capability facet that tracks opened files and enforces read limits, and a StepBackend that charges every call before it is sent."
   current="loop"
   headings={headings}
 >
   <h2 id="steps">Steps and tool calls</h2>
   <p>
-    The kernel has no loop of its own: the host's program is the loop (the guide's
-    <a href={href("/docs/guide")}>"the program is the loop"</a>). The reviewer's turn is such a loop, written with two
-    of the kernel's functions: <code>modelAnswer</code> reads the model's answer and stores it, and
-    <code>callTool</code> runs one tool call and stores its result. A <strong>step</strong> is one model call and the
-    tool calls its answer asks for. A finder turn and a check are the same loop; what differs is the tail they are
-    given, the tool that reports (<code>reportFinding</code> or <code>verdict</code>) and the step cap.
+    The kernel has no loop of its own: an agent spec folded by <code>interpretAgent</code> over a
+    <code>StepBackend</code> runs the turn (the guide's
+    <a href={href("/docs/guide")}>"the program is the loop"</a>). The reviewer mints <code>reviewSdk</code> with
+    <code>createAgentSdk</code>, attaches the <code>reviewTurnGuards</code> capability facet, and seals each turn with a
+    staged <code>flow()</code> statechart: <code>makeFinderFlow</code> (<code>investigate</code> &rarr;
+    <code>harvest</code> or <code>closing</code>) for a finder turn, and <code>makeVerifierFlow</code>
+    (<code>verify</code> &rarr; <code>closing</code>) for a check. Under them, <code>reviewStepBackend</code> streams
+    each step through <code>modelAnswer</code> and stores each tool outcome in order. A <strong>step</strong> is one
+    model call and the tool calls its answer asks for. What differs between a finder turn and a check is the tail they
+    are given, the stage flow and reporting tool (<code>reportFinding</code> or <code>verdict</code>), and the step cap.
   </p>
   <TurnLoopDiagram />
   <table>
@@ -45,17 +49,20 @@ const ledger = excerpt("stage-spend.port.ts", "export interface StageLedger", "}
     </tbody>
   </table>
   <p>
-    The cap is a guard against a turn that never ends; the stage's spend ledger is the real limit. The harvest and the
-    closing call come after it.
+    The cap bounds the main <code>investigate</code> or <code>verify</code> stage against a turn that never ends; the
+    stage's spend ledger is the real limit. The <code>harvest</code> and <code>closing</code> stages come after it.
   </p>
 
   <h2 id="the-code">The loop, as written</h2>
   <p>
-    This is the loop of <code>kernelTurns</code>, cut from the package's source when this site is built. Each step
-    calls <code>ask</code>, which builds the request and calls the model once:
+    This is how <code>kernelTurns</code> composes a turn from the package's source when this site is built.
+    <code>reviewStepBackend</code> projects the session's context (replaying signed thinking when asked) behind the
+    fixed prefix and calls the model once per step, while <code>runTurn</code> attaches <code>reviewTurnGuards</code>
+    and the stage's <code>flow()</code> statechart to <code>reviewSdk.agent(...)</code> and folds it with
+    <code>interpretAgent</code>:
   </p>
-  <SourceFile file="review-turn.adapter.ts: one request" code={request} />
-  <SourceFile file="review-turn.adapter.ts: the steps" code={loop} />
+  <SourceFile file="review-turn.adapter.ts: one request in reviewStepBackend" code={request} />
+  <SourceFile file="review-turn.adapter.ts: reviewSdk, reviewTurnGuards and interpretAgent" code={loop} />
 
   <h2 id="endings">How a turn ends</h2>
   <p>A turn never fails the review: how it ended is part of its result, with the findings it recorded so far.</p>
@@ -75,20 +82,24 @@ const ledger = excerpt("stage-spend.port.ts", "export interface StageLedger", "}
 
   <h2 id="closing">The closing call</h2>
   <p>
-    A turn that is stopped has usually seen something it has not reported yet. So at its step cap, or when the ledger
-    refuses a later call while its reserve is held, the turn:
+    A turn that is stopped has usually seen something it has not reported yet. So when the main stage hits
+    <code>stage.cap</code>, or when it receives <code>spend.refused</code> after step 1 while its reserve is held, the
+    flow transitions into its <code>closing</code> stage:
   </p>
   <ol>
     <li>releases the reserve it kept back from its stage when it started;</li>
-    <li>stores the host's note, which says the review allows no more reading and asks it to report now;</li>
-    <li>asks the model once more, with the same tools offered and the tool choice left as it was;</li>
+    <li>stores the host's note in the session journal, saying the review allows no more reading and asking it to report now;</li>
+    <li>asks the model once more, with the same tools offered and the tool choice left <code>auto</code>;</li>
     <li>runs only that answer's reporting calls (<code>reportFinding</code>, or <code>verdict</code> in a check) and keeps its words;</li>
     <li>asks once more if the tool refused one of them (a path the pull request does not change, lines out of order), since the refusal says what to give: at most two calls in all.</li>
   </ol>
   <p>
-    The same closing call, with another note, is the <strong>harvest</strong> of a finder turn that answered in words:
-    it asks for each possible defect the turn weighed and did not report. A check that answered in words gets one too,
-    asking for its verdict, since a verdict written as text has no quote to check and is never counted.
+    When a finder turn answers in words during <code>investigate</code>, it stages its first summary with
+    <code>ctx.stageCandidate</code> and transitions to the <strong>harvest</strong> stage instead: the harvest note
+    asks for each possible defect the turn weighed and did not report, runs only <code>reportFinding</code>, and commits
+    the staged first summary with <code>ctx.deliverStaged</code>. A check that answered in words transitions to
+    <code>closing</code> asking for its verdict, since a verdict written as text has no quote to check and is never
+    counted.
   </p>
 
   <h2 id="cache">A cache-friendly history</h2>
@@ -105,15 +116,17 @@ const ledger = excerpt("stage-spend.port.ts", "export interface StageLedger", "}
     which removed old turns as the conversation grew and so changed the start of every request.
   </p>
   <p>
-    A model that thinks before it answers, and signs that thinking, gets it back: the turn keeps each answer's signed
-    thinking and puts it back at the start of that answer in every later request of the turn
+    A model that thinks before it answers, and signs that thinking, gets it back: <code>reviewStepBackend</code> keeps
+    each answer's signed thinking and puts it back at the start of that answer in every later request of the turn
     (<code>replayThinking</code>), so a step goes on from what the model already worked out instead of thinking it all
     again. The journal does not keep it; it lives as long as the turn. A model may also name a read limit
-    (<code>readTokens</code>): once the next request would pass it, the turn's further calls but the one that reports
-    are answered in fixed words without running, so the turn reads no more; its answers still add to each later
-    request, and nothing stops them, since a turn often reports what it found in the answers after that point. An
-    answer the provider refuses whole because one of its tool calls is not valid JSON is asked once more, in any
-    step: its calls cannot be answered one by one, and a closing call's reports would be lost with it.
+    (<code>readTokens</code>), enforced in <code>reviewTurnGuards</code>'s <code>aroundTool</code> interceptor: once the
+    estimated next request passes it, every further call but the reporting one is refused in fixed words without
+    running, while successful <code>readLines</code> and <code>readDiff</code> calls are recorded in isolated capability
+    state. Its answers still add to each later request, and nothing stops them, since a turn often reports what it found
+    in the answers after that point. An answer the provider refuses whole because one of its tool calls is not valid
+    JSON is asked once more, in any step: its calls cannot be answered one by one, and a closing call's reports would be
+    lost with it.
   </p>
 
   <h2 id="spend">Spend: held, then settled</h2>

@@ -24,8 +24,8 @@ const swap = (from: string, to: string) => (source: string): Option.Option<strin
 
 /** A reminder sent after the context in every prompt, never stored. */
 export const withReminder = swap(
-  `  .init({ prompts: { system } })`,
-  `  .init({ prompts: { system } })
+  `  .system(system)`,
+  `  .system(system)
   .aroundPrompt(function* (_prompt, next) {
     const built = yield* next()
     // A reminder after the context: sent every time, stored never.

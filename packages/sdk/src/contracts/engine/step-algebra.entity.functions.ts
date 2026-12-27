@@ -1,11 +1,29 @@
-import { Context, Effect, Match, Option, Predicate, Result } from "effect"
+import { Context, Effect, Match, Option, Pipeable, Predicate, Result, Schema } from "effect"
 import { Toolkit } from "effect/ai"
 import type { Tool } from "effect/ai"
 import type { ModelSpend, StoredEvent } from "@xandreed/core"
 import { showView } from "../render/render.entity.functions.js"
 import type { SkillId } from "../skill/skill.entity.js"
+import type { ToolRiskLevel } from "../turn/tool-risk.entity.js"
+import { ToolRisk } from "../turn/tool-risk.port.js"
+import type {
+  AnyCapability,
+  DisjointTools,
+  FacetsOfTuple,
+  ReqOfTuple,
+  RequireFacets,
+  SimplifyRecord,
+  SimplifyTools,
+  ToolsOfTuple,
+} from "./capability.entity.js"
 import { AgentEngineError, DEFAULT_MAX_STEPS } from "./engine.entity.js"
-import type { AgentFreerSkillSource, AgentOutcome, AgentSkillSource } from "./engine.entity.js"
+import type {
+  AgentFreerSkillSource,
+  AgentOutcome,
+  AgentSkillSource,
+  InspectedCapabilityInfo,
+  InspectedEnforcedFloor,
+} from "./engine.entity.js"
 import {
   eraseToolkitWithHandler,
   freerApproveOp,
@@ -15,7 +33,17 @@ import {
   materializeFreerToolkit,
 } from "./freer.entity.functions.js"
 import type { RunningTurn } from "../turn/current-turn.port.js"
-import type { BoundErasedTool, DefinedFreerTool, FreerOp, ReqOfPacket, RunEffectPacket } from "./freer.entity.js"
+import type {
+  BoundErasedTool,
+  DefinedFreerTool,
+  FreerOp,
+  FreerToolsMap,
+  FreerToolsReq,
+  ReqOfPacket,
+  RunEffectPacket,
+} from "./freer.entity.js"
+import { mergePromptPartSources } from "./prompt-part.entity.functions.js"
+import type { PromptPartSource } from "./prompt-part.entity.js"
 import type {
   AgentInspection,
   AgentLifecycleEventName,
@@ -29,6 +57,8 @@ import type {
   AssemblePromptInput,
   DrainedSteer,
   ExecuteToolsOptions,
+  FacetedAgentSpec,
+  FlowTopologyCarrier,
   InferInterceptorEntry,
   InitializedAgentBuilder,
   InspectedGraphEdge,
@@ -39,6 +69,7 @@ import type {
   NotePacket,
   PromptInterceptorEntry,
   PromptTicket,
+  RequireAllSlotsBound,
   StateGraphGuard,
   StateGraphNode,
   StaticLoopTopology,
@@ -405,15 +436,51 @@ export function* lowerTopology<State, Req>(
   })
 }
 
+/** @public */
+export interface SealedFloorInternal<EnforcedReq = never> {
+  readonly policyId: string
+  readonly hardMaxSteps: Option.Option<number>
+  readonly maxTurnSpendUsd: Option.Option<number>
+  readonly criticalToolApproval: boolean
+  readonly untaggedToolRisk: Option.Option<ToolRiskLevel>
+  readonly systemParts: ReadonlyArray<string>
+  readonly promptPartSources: ReadonlyArray<PromptPartSource>
+  readonly capabilities: ReadonlyArray<AnyCapability>
+  readonly observers: ReadonlyArray<AgentObserverEntry<EnforcedReq>>
+  readonly promptInterceptors: ReadonlyArray<PromptInterceptorEntry<any, EnforcedReq>>
+  readonly inferInterceptors: ReadonlyArray<InferInterceptorEntry<any, EnforcedReq>>
+  readonly toolInterceptors: ReadonlyArray<ToolInterceptorEntry<any, EnforcedReq>>
+}
+
+/** @public */
+export interface BuilderDefaultsSlice<DefaultReq = never> {
+  readonly systemParts: ReadonlyArray<string>
+  readonly promptPartSources: ReadonlyArray<PromptPartSource>
+  readonly capabilities: ReadonlyArray<AnyCapability>
+  readonly facets: Readonly<Record<string, unknown>>
+  readonly observers: ReadonlyArray<AgentObserverEntry<DefaultReq>>
+  readonly promptInterceptors: ReadonlyArray<PromptInterceptorEntry<any, DefaultReq>>
+  readonly inferInterceptors: ReadonlyArray<InferInterceptorEntry<any, DefaultReq>>
+  readonly toolInterceptors: ReadonlyArray<ToolInterceptorEntry<any, DefaultReq>>
+}
+
 interface BuilderInternalState<Tools extends Record<string, Tool.Any>, State, Req> {
   readonly name: string
-  readonly prompts: AgentPromptsConfig
-  readonly binding: AgentToolBinding<Tools, Req>
+  readonly sdkBrand: string
+  readonly systemParts: ReadonlyArray<string>
+  readonly promptPartSources: ReadonlyArray<PromptPartSource>
+  readonly binding: AgentToolBinding<any, Req>
   readonly setup: Option.Option<(input: AgentSetupInput) => Generator<RunEffectPacket<Req>, State, unknown>>
+  readonly capabilities: ReadonlyArray<AnyCapability>
+  readonly facets: Readonly<Record<string, unknown>>
+  readonly outputSchema: Option.Option<Schema.Top>
+  readonly defaultsSlice: Option.Option<BuilderDefaultsSlice<any>>
+  readonly enforcedFloor: Option.Option<SealedFloorInternal<any>>
   readonly observers: ReadonlyArray<AgentObserverEntry<Req>>
-  readonly promptInterceptors: ReadonlyArray<PromptInterceptorEntry<State, Req>>
-  readonly inferInterceptors: ReadonlyArray<InferInterceptorEntry<State, Req>>
-  readonly toolInterceptors: ReadonlyArray<ToolInterceptorEntry<State, Req>>
+  readonly promptInterceptors: ReadonlyArray<PromptInterceptorEntry<any, Req>>
+  readonly inferInterceptors: ReadonlyArray<InferInterceptorEntry<any, Req>>
+  readonly toolInterceptors: ReadonlyArray<ToolInterceptorEntry<any, Req>>
+  readonly toolsPhantom?: (_: Tools) => void
 }
 
 const isRunEffect = (value: unknown): value is RunEffectPacket<never> =>
@@ -501,16 +568,204 @@ function* mapProgramAmbient<State, Req>(
   }
 }
 
-const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
-  internal: BuilderInternalState<Tools, State, Req>,
+const mergeErasedToolkits = (
+  first: Toolkit.WithHandler<Record<string, BoundErasedTool>>,
+  second: Toolkit.WithHandler<Record<string, BoundErasedTool>>,
+): Toolkit.WithHandler<Record<string, BoundErasedTool>> => ({
+  tools: { ...first.tools, ...second.tools },
+  handle: (name, params, toolCallId, options) =>
+    Object.hasOwn(first.tools, name)
+      ? first.handle(name, params, toolCallId, options)
+      : second.handle(name, params, toolCallId, options),
+})
+
+const appendFreerToolsToBinding = <Req>(
+  binding: AgentToolBinding<any, Req>,
+  added: ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>,
+): AgentToolBinding<any, Req> => {
+  if (added.length === 0) {
+    return binding
+  }
+  const addedResolve = materializeFreerToolkit(added) as Effect.Effect<
+    Toolkit.WithHandler<Record<string, BoundErasedTool>>,
+    never,
+    Req
+  >
+  return Match.valueTags(binding, {
+    None: (): AgentToolBinding<any, Req> => ({
+      _tag: "FreerTools",
+      tools: added,
+      allToolkit: Toolkit.make(...added.map((t): Tool.Any => t.tool)),
+      resolve: addedResolve,
+    }),
+    FreerTools: ({ tools }): AgentToolBinding<any, Req> => {
+      const combined = [...tools, ...added]
+      return {
+        _tag: "FreerTools",
+        tools: combined,
+        allToolkit: Toolkit.make(...combined.map((t): Tool.Any => t.tool)),
+        resolve: materializeFreerToolkit(combined) as Effect.Effect<
+          Toolkit.WithHandler<Record<string, BoundErasedTool>>,
+          never,
+          Req
+        >,
+      }
+    },
+    EffectToolkit: ({ toolkit, resolve }): AgentToolBinding<any, Req> => ({
+      _tag: "FreerAndEffectToolkit",
+      baseNames: [
+        ...Object.keys(toolkit.tools),
+        ...added.map((t) => t.name).filter((n) => !Object.hasOwn(toolkit.tools, n)),
+      ],
+      resolve: Effect.flatMap(resolve, (baseKit) =>
+        Effect.map(addedResolve, (extraKit) => mergeErasedToolkits(baseKit, extraKit))),
+    }),
+    FreerAndEffectToolkit: ({ baseNames, resolve }): AgentToolBinding<any, Req> => ({
+      _tag: "FreerAndEffectToolkit",
+      baseNames: [...baseNames, ...added.map((t) => t.name).filter((n) => !baseNames.includes(n))],
+      resolve: Effect.flatMap(resolve, (baseKit) =>
+        Effect.map(addedResolve, (extraKit) => mergeErasedToolkits(baseKit, extraKit))),
+    }),
+    EffectSkills: ({ skills, allToolkit, resolveOffered }): AgentToolBinding<any, Req> => ({
+      _tag: "EffectSkills",
+      skills,
+      allToolkit,
+      resolveOffered: (records) =>
+        Effect.flatMap(resolveOffered(records), (baseKit) =>
+          Effect.map(addedResolve, (extraKit) => mergeErasedToolkits(baseKit, extraKit))),
+    }),
+    FreerSkills: ({ skills, resolveOffered }): AgentToolBinding<any, Req> => ({
+      _tag: "FreerSkills",
+      skills: {
+        ...skills,
+        baseToolNames: [
+          ...skills.baseToolNames,
+          ...added.map((t) => t.name).filter((n) => !skills.baseToolNames.includes(n)),
+        ],
+      },
+      resolveOffered: (records) =>
+        Effect.flatMap(resolveOffered(records), (baseKit) =>
+          Effect.map(addedResolve, (extraKit) => mergeErasedToolkits(baseKit, extraKit))),
+    }),
+  })
+}
+
+const clampTopologySteps = <State, Req>(
   topology: LoopTopology<State, Req>,
-): AgentSpec<Tools, State, Req> => {
-  const system = Option.fromNullishOr(internal.prompts.system).pipe(
-    Option.map((s) => s.trim()),
-    Option.filter((s) => s.length > 0),
-  )
-  const promptParts = Option.fromNullishOr(internal.prompts.parts)
-  const skillCatalogue = Match.valueTags(internal.binding, {
+  hardCapOpt: Option.Option<number>,
+): LoopTopology<State, Req> =>
+  Option.match(hardCapOpt, {
+    onNone: () => topology,
+    onSome: (cap) =>
+      Match.valueTags(topology, {
+        ReactTopology: (t): LoopTopology<State, Req> => ({ ...t, maxSteps: Math.min(t.maxSteps, cap) }),
+        ReadWriteTopology: (t): LoopTopology<State, Req> => ({ ...t, maxSteps: Math.min(t.maxSteps, cap) }),
+        StateGraphTopology: (t): LoopTopology<State, Req> => ({
+          ...t,
+          maxTransitions: Math.min(t.maxTransitions, cap),
+        }),
+        CustomLoopTopology: (t): LoopTopology<State, Req> => ({ ...t, maxSteps: Math.min(t.maxSteps, cap) }),
+      }),
+  })
+
+interface FlowGraphMeta {
+  readonly maxTotalModelSteps: number
+  readonly states: ReadonlyArray<string>
+  readonly edges: ReadonlyArray<InspectedGraphEdge>
+}
+
+const FlowGraphSymbol: unique symbol = Symbol.for("@xandreed/sdk/FlowGraphMeta")
+
+interface FacetedSpecCarrier {
+  readonly [FlowGraphSymbol]?: Option.Option<FlowGraphMeta>
+}
+
+const isFacetedAgentSpec = (spec: AnyAgentSpec<any>): spec is FacetedAgentSpec<any, any, any, any, any, any> =>
+  Predicate.hasProperty(spec, "sdkBrand") &&
+  Predicate.hasProperty(spec, "capabilities") &&
+  Predicate.hasProperty(spec, "enforcedFloor") &&
+  Predicate.hasProperty(spec, "outputSchema")
+
+const isFlowTopologyCarrier = (
+  input: unknown,
+): input is FlowTopologyCarrier<Record<never, never>, unknown, unknown> =>
+  Predicate.isTagged(input, "FlowSpec") && Predicate.hasProperty(input, "toTopology")
+
+const makeCriticalToolApprovalInterceptor = <State>(
+  untaggedRisk: Option.Option<ToolRiskLevel>,
+): ToolInterceptorEntry<State, any> => ({
+  label: Option.some("enforced.critical-tool-approval"),
+  targetNames: Option.none(),
+  run: function* (call, next, ctx) {
+    const effectiveRisk = Option.orElse(ctx.toolRisk, () => untaggedRisk)
+    if (Option.contains(effectiveRisk, "critical")) {
+      const serialized = JSON.stringify(call.params)
+      const detail =
+        typeof serialized === "string" && serialized.length > 0
+          ? `${call.name}(${serialized})`
+          : call.name
+      const decision = yield* ctx.approve({
+        action: call.name,
+        detail,
+      })
+      if (decision._tag === "Refused") {
+        return ctx.refuse(decision.message)
+      }
+    }
+    return yield* next()
+  },
+})
+
+const sealSpec = <
+  Tools extends Record<string, Tool.Any>,
+  State,
+  Req,
+  Facets extends Readonly<Record<string, unknown>> = Record<never, never>,
+  Out = string,
+  SdkBrand extends string = "@xandreed/sdk",
+>(
+  internal: BuilderInternalState<Tools, State, Req>,
+  rawTopology: LoopTopology<State, Req>,
+  flowGraphMeta: Option.Option<FlowGraphMeta> = Option.none(),
+): FacetedAgentSpec<Tools, State, Req, Facets, Out, SdkBrand> => {
+  const defaults = internal.defaultsSlice
+  const enforced = internal.enforcedFloor
+
+  const defaultCaps = Option.match(defaults, { onNone: () => [], onSome: (d) => d.capabilities })
+  const enforcedCaps = Option.match(enforced, { onNone: () => [], onSome: (e) => e.capabilities })
+  const allCapabilities: ReadonlyArray<AnyCapability> = [
+    ...defaultCaps,
+    ...internal.capabilities,
+    ...enforcedCaps,
+  ]
+
+  const allSystemParts: ReadonlyArray<string> = [
+    ...Option.match(defaults, { onNone: () => [], onSome: (d) => d.systemParts }),
+    ...defaultCaps.flatMap((c) => (c.system === undefined ? [] : [c.system])),
+    ...internal.systemParts,
+    ...internal.capabilities.flatMap((c) => (c.system === undefined ? [] : [c.system])),
+    ...Option.match(enforced, { onNone: () => [], onSome: (e) => e.systemParts }),
+    ...enforcedCaps.flatMap((c) => (c.system === undefined ? [] : [c.system])),
+  ]
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+
+  const system = allSystemParts.length === 0 ? Option.none<string>() : Option.some(allSystemParts.join("\n\n"))
+
+  const allPromptPartSources: ReadonlyArray<PromptPartSource> = [
+    ...Option.match(defaults, { onNone: () => [], onSome: (d) => d.promptPartSources }),
+    ...defaultCaps.flatMap((c) => (c.promptParts === undefined ? [] : [c.promptParts])),
+    ...internal.promptPartSources,
+    ...internal.capabilities.flatMap((c) => (c.promptParts === undefined ? [] : [c.promptParts])),
+    ...Option.match(enforced, { onNone: () => [], onSome: (e) => e.promptPartSources }),
+    ...enforcedCaps.flatMap((c) => (c.promptParts === undefined ? [] : [c.promptParts])),
+  ]
+  const promptParts = mergePromptPartSources(allPromptPartSources)
+
+  const extraCapTools = allCapabilities.flatMap((c) => c.tools ?? [])
+  const effectiveBinding = appendFreerToolsToBinding(internal.binding, extraCapTools)
+
+  const skillCatalogue = Match.valueTags(effectiveBinding, {
     None: () => Option.none<string>(),
     FreerTools: () => Option.none<string>(),
     EffectToolkit: () => Option.none<string>(),
@@ -518,7 +773,7 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     EffectSkills: ({ skills }) => Option.some(skills.catalogue),
     FreerSkills: ({ skills }) => Option.some(skills.catalogue),
   })
-  const skillIds: ReadonlyArray<SkillId> = Match.valueTags(internal.binding, {
+  const skillIds: ReadonlyArray<SkillId> = Match.valueTags(effectiveBinding, {
     None: () => [],
     FreerTools: () => [],
     EffectToolkit: () => [],
@@ -526,7 +781,7 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     EffectSkills: ({ skills }) => skills.skillIds ?? [],
     FreerSkills: ({ skills }) => skills.skillIds,
   })
-  const baseToolNames: ReadonlyArray<string> = Match.valueTags(internal.binding, {
+  const baseToolNames: ReadonlyArray<string> = Match.valueTags(effectiveBinding, {
     None: () => [],
     FreerTools: ({ tools }) => tools.map((t) => t.name),
     EffectToolkit: ({ toolkit }) => Object.keys(toolkit.tools),
@@ -534,7 +789,24 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     EffectSkills: ({ skills }) => Object.keys(skills.offered([]).tools),
     FreerSkills: ({ skills }) => skills.baseToolNames,
   })
-  const usesSkills = internal.binding._tag === "EffectSkills" || internal.binding._tag === "FreerSkills"
+  const usesSkills = effectiveBinding._tag === "EffectSkills" || effectiveBinding._tag === "FreerSkills"
+
+  const hardMaxStepsOpt = Option.flatMap(enforced, (e) => e.hardMaxSteps)
+  const topology = clampTopologySteps(rawTopology, hardMaxStepsOpt)
+
+  const criticalApprovalInterceptors: ReadonlyArray<ToolInterceptorEntry<State, Req>> = Option.match(enforced, {
+    onNone: () => [],
+    onSome: (e) => (e.criticalToolApproval ? [makeCriticalToolApprovalInterceptor<State>(e.untaggedToolRisk)] : []),
+  })
+
+  const allObservers: ReadonlyArray<AgentObserverEntry<Req>> = [
+    ...Option.match(defaults, { onNone: () => [], onSome: (d) => d.observers }),
+    ...defaultCaps.flatMap((c) => c.observers ?? []),
+    ...internal.observers,
+    ...internal.capabilities.flatMap((c) => c.observers ?? []),
+    ...Option.match(enforced, { onNone: () => [], onSome: (e) => e.observers }),
+    ...enforcedCaps.flatMap((c) => c.observers ?? []),
+  ]
 
   const instantiate = Effect.fnUntraced(function* (setupInput: AgentSetupInput): Effect.fn.Return<
     InstantiatedSpecSession<State>,
@@ -545,8 +817,30 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     const initialState = yield* runSetupGenerator(internal.setup, setupInput, ambient)
     const emptyResolved = eraseToolkitWithHandler(yield* Toolkit.empty)
 
+    const instantiateCapSlice = (caps: ReadonlyArray<AnyCapability>) =>
+      Effect.forEach(
+        caps,
+        (cap) =>
+          Effect.mapError(
+            Effect.provide(cap.instantiateInterceptors(setupInput), ambient),
+            (cause) =>
+              Predicate.isTagged(cause, "AgentEngineError")
+                ? (cause as AgentEngineError)
+                : new AgentEngineError({
+                  reason: "ExecutionFailed",
+                  message: `capability "${cap.id}" failed during turn setup`,
+                  cause,
+                }),
+          ),
+        { concurrency: 1 },
+      )
+
+    const boundDefaultCaps = yield* instantiateCapSlice(defaultCaps)
+    const boundAppCaps = yield* instantiateCapSlice(internal.capabilities)
+    const boundEnforcedCaps = yield* instantiateCapSlice(enforcedCaps)
+
     const offeredTools: InstantiatedSpecSession<State>["offeredTools"] = (records: ReadonlyArray<StoredEvent>) =>
-      Match.valueTags(internal.binding, {
+      Match.valueTags(effectiveBinding, {
         None: () =>
           Effect.succeed({
             toolkit: emptyResolved,
@@ -579,27 +873,59 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
           })),
       })
 
-    const promptInterceptors: ReadonlyArray<PromptInterceptorEntry<State, never>> = internal.promptInterceptors.map(
-      (entry) => ({
-        label: entry.label,
-        run: (prompt, next, ctx) => mapGeneratorAmbient(entry.run(prompt, next, ctx), ambient),
-      }),
-    )
+    const bindPromptList = (entries: ReadonlyArray<PromptInterceptorEntry<any, Req>>) =>
+      entries.map(
+        (entry): PromptInterceptorEntry<State, never> => ({
+          label: entry.label,
+          run: (prompt, next, ctx) => mapGeneratorAmbient(entry.run(prompt, next, ctx), ambient),
+        }),
+      )
 
-    const inferInterceptors: ReadonlyArray<InferInterceptorEntry<State, never>> = internal.inferInterceptors.map(
-      (entry) => ({
-        label: entry.label,
-        run: (req, next, ctx) => mapGeneratorAmbient(entry.run(req, next, ctx), ambient),
-      }),
-    )
+    const bindInferList = (entries: ReadonlyArray<InferInterceptorEntry<any, Req>>) =>
+      entries.map(
+        (entry): InferInterceptorEntry<State, never> => ({
+          label: entry.label,
+          run: (req, next, ctx) => mapGeneratorAmbient(entry.run(req, next, ctx), ambient),
+        }),
+      )
 
-    const toolInterceptors: ReadonlyArray<ToolInterceptorEntry<State, never>> = internal.toolInterceptors.map(
-      (entry) => ({
-        label: entry.label,
-        targetNames: entry.targetNames,
-        run: (call, next, ctx) => mapGeneratorAmbient(entry.run(call, next, ctx), ambient),
-      }),
-    )
+    const bindToolList = (entries: ReadonlyArray<ToolInterceptorEntry<any, Req>>) =>
+      entries.map(
+        (entry): ToolInterceptorEntry<State, never> => ({
+          label: entry.label,
+          targetNames: entry.targetNames,
+          run: (call, next, ctx) => mapGeneratorAmbient(entry.run(call, next, ctx), ambient),
+        }),
+      )
+
+    // Order in array: [defaults, app, enforced] -> compose*Chain wraps later entries OUTSIDE earlier entries!
+    const promptInterceptors: ReadonlyArray<PromptInterceptorEntry<State, never>> = [
+      ...bindPromptList(Option.match(defaults, { onNone: () => [], onSome: (d) => d.promptInterceptors })),
+      ...boundDefaultCaps.flatMap((b) => b.promptInterceptors),
+      ...bindPromptList(internal.promptInterceptors),
+      ...boundAppCaps.flatMap((b) => b.promptInterceptors),
+      ...bindPromptList(Option.match(enforced, { onNone: () => [], onSome: (e) => e.promptInterceptors })),
+      ...boundEnforcedCaps.flatMap((b) => b.promptInterceptors),
+    ]
+
+    const inferInterceptors: ReadonlyArray<InferInterceptorEntry<State, never>> = [
+      ...bindInferList(Option.match(defaults, { onNone: () => [], onSome: (d) => d.inferInterceptors })),
+      ...boundDefaultCaps.flatMap((b) => b.inferInterceptors),
+      ...bindInferList(internal.inferInterceptors),
+      ...boundAppCaps.flatMap((b) => b.inferInterceptors),
+      ...bindInferList(Option.match(enforced, { onNone: () => [], onSome: (e) => e.inferInterceptors })),
+      ...boundEnforcedCaps.flatMap((b) => b.inferInterceptors),
+    ]
+
+    const toolInterceptors: ReadonlyArray<ToolInterceptorEntry<State, never>> = [
+      ...bindToolList(Option.match(defaults, { onNone: () => [], onSome: (d) => d.toolInterceptors })),
+      ...boundDefaultCaps.flatMap((b) => b.toolInterceptors),
+      ...bindToolList(internal.toolInterceptors),
+      ...boundAppCaps.flatMap((b) => b.toolInterceptors),
+      ...bindToolList(Option.match(enforced, { onNone: () => [], onSome: (e) => e.toolInterceptors })),
+      ...boundEnforcedCaps.flatMap((b) => b.toolInterceptors),
+      ...bindToolList(criticalApprovalInterceptors),
+    ]
 
     const stepDsl = makeStepDsl<State>()
 
@@ -613,21 +939,99 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     }
   })
 
-  const interceptorLabels = {
-    prompt: internal.promptInterceptors.map((entry, idx) =>
-      Option.getOrElse(entry.label, () => `aroundPrompt[${idx}]`)),
-    infer: internal.inferInterceptors.map((entry, idx) =>
-      Option.getOrElse(entry.label, () => `aroundInfer[${idx}]`)),
-    tool: internal.toolInterceptors.map((entry, idx) =>
+  const promptLabelsOf = (entries: ReadonlyArray<PromptInterceptorEntry<any, any>>, prefix: string) =>
+    entries.map((entry, idx) => Option.getOrElse(entry.label, () => `${prefix}.aroundPrompt[${idx}]`))
+  const inferLabelsOf = (entries: ReadonlyArray<InferInterceptorEntry<any, any>>, prefix: string) =>
+    entries.map((entry, idx) => Option.getOrElse(entry.label, () => `${prefix}.aroundInfer[${idx}]`))
+  const toolLabelsOf = (entries: ReadonlyArray<ToolInterceptorEntry<any, any>>, prefix: string) =>
+    entries.map((entry, idx) =>
       Option.getOrElse(entry.label, () =>
         Option.match(entry.targetNames, {
-          onNone: () => `aroundTool[${idx}]`,
-          onSome: (names) => `aroundTool(${names.join(",")})`,
-        }))),
+          onNone: () => `${prefix}.aroundTool[${idx}]`,
+          onSome: (names) => `${prefix}.aroundTool(${names.join(",")})`,
+        })))
+
+  const enforcedInterceptorLabels = Option.match(enforced, {
+    onNone: () => ({ prompt: [] as ReadonlyArray<string>, infer: [] as ReadonlyArray<string>, tool: [] as ReadonlyArray<string> }),
+    onSome: (e) => ({
+      prompt: [
+        ...promptLabelsOf(e.promptInterceptors, "enforced"),
+        ...enforcedCaps.flatMap((c) => c.interceptorLabels.prompt),
+      ],
+      infer: [
+        ...inferLabelsOf(e.inferInterceptors, "enforced"),
+        ...enforcedCaps.flatMap((c) => c.interceptorLabels.infer),
+      ],
+      tool: [
+        ...toolLabelsOf(e.toolInterceptors, "enforced"),
+        ...enforcedCaps.flatMap((c) => c.interceptorLabels.tool),
+        ...(e.criticalToolApproval ? ["enforced.critical-tool-approval"] : []),
+      ],
+    }),
+  })
+
+  const interceptorLabels = {
+    prompt: [
+      ...Option.match(defaults, { onNone: () => [], onSome: (d) => promptLabelsOf(d.promptInterceptors, "defaults") }),
+      ...defaultCaps.flatMap((c) => c.interceptorLabels.prompt),
+      ...internal.promptInterceptors.map((entry, idx) => Option.getOrElse(entry.label, () => `aroundPrompt[${idx}]`)),
+      ...internal.capabilities.flatMap((c) => c.interceptorLabels.prompt),
+      ...enforcedInterceptorLabels.prompt,
+    ],
+    infer: [
+      ...Option.match(defaults, { onNone: () => [], onSome: (d) => inferLabelsOf(d.inferInterceptors, "defaults") }),
+      ...defaultCaps.flatMap((c) => c.interceptorLabels.infer),
+      ...internal.inferInterceptors.map((entry, idx) => Option.getOrElse(entry.label, () => `aroundInfer[${idx}]`)),
+      ...internal.capabilities.flatMap((c) => c.interceptorLabels.infer),
+      ...enforcedInterceptorLabels.infer,
+    ],
+    tool: [
+      ...Option.match(defaults, { onNone: () => [], onSome: (d) => toolLabelsOf(d.toolInterceptors, "defaults") }),
+      ...defaultCaps.flatMap((c) => c.interceptorLabels.tool),
+      ...internal.toolInterceptors.map((entry, idx) =>
+        Option.getOrElse(entry.label, () =>
+          Option.match(entry.targetNames, {
+            onNone: () => `aroundTool[${idx}]`,
+            onSome: (names) => `aroundTool(${names.join(",")})`,
+          }))),
+      ...internal.capabilities.flatMap((c) => c.interceptorLabels.tool),
+      ...enforcedInterceptorLabels.tool,
+    ],
   }
 
-  return {
-    _tag: "AgentSpec",
+  const mergedFacets = {
+    ...Option.match(defaults, { onNone: () => ({}), onSome: (d) => d.facets }),
+    ...internal.facets,
+  } as Facets
+
+  const capabilitiesInfo: ReadonlyArray<InspectedCapabilityInfo> = allCapabilities.map((c) => c.toInspectionInfo())
+
+  const enforcedFloorInfo: Option.Option<InspectedEnforcedFloor> = Option.map(enforced, (e) => ({
+    sdkNamespace: internal.sdkBrand,
+    policyId: e.policyId,
+    hardMaxSteps: e.hardMaxSteps,
+    maxTurnSpendUsd: e.maxTurnSpendUsd,
+    criticalToolApproval: e.criticalToolApproval,
+    interceptorLabels: enforcedInterceptorLabels,
+  }))
+
+  const decodeOutput = (rawText: string): Effect.Effect<Out, AgentEngineError> =>
+    Option.match(internal.outputSchema, {
+      onNone: () => Effect.succeed(rawText as Out),
+      onSome: (schema) => {
+        const jsonSchema = Schema.fromJsonString(schema as Schema.Codec<Out, unknown, never, never>)
+        return Effect.mapError(Schema.decodeUnknownEffect(jsonSchema)(rawText), (cause) =>
+          new AgentEngineError({
+            reason: "ExecutionFailed",
+            message: `Agent "${internal.name}" output failed schema validation`,
+            cause,
+          }))
+      },
+    })
+
+  return Object.assign(Object.create(Pipeable.Prototype), {
+    _tag: "AgentSpec" as const,
+    sdkBrand: internal.sdkBrand as SdkBrand,
     name: internal.name,
     system,
     promptParts,
@@ -635,14 +1039,20 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
     skillIds,
     baseToolNames,
     usesSkills,
-    observers: internal.observers,
+    facets: mergedFacets,
+    capabilities: capabilitiesInfo,
+    enforcedFloor: enforcedFloorInfo,
+    outputSchema: internal.outputSchema,
+    decodeOutput,
+    observers: allObservers,
     interceptorLabels,
     topology,
     instantiate,
+    [FlowGraphSymbol]: flowGraphMeta,
     on: <K extends AgentLifecycleEventName, ObsE = never, ObsR = never>(
       event: K,
       handler: (payload: AgentLifecycleEvents[K]) => void | Effect.Effect<void, ObsE, ObsR>,
-    ): AgentSpec<Tools, State, Req | ObsR> => {
+    ): FacetedAgentSpec<Tools, State, Req | ObsR, Facets, Out, SdkBrand> => {
       const invoke: (payload: unknown) => void | Effect.Effect<void, ObsE, ObsR> =
         handler as (payload: unknown) => void | Effect.Effect<void, ObsE, ObsR>
       const nextObserver: AgentObserverEntry<Req | ObsR> = {
@@ -652,21 +1062,44 @@ const sealSpec = <Tools extends Record<string, Tool.Any>, State, Req>(
           return Effect.isEffect(out) ? Effect.asVoid(out) : Effect.void
         },
       }
-      return sealSpec<Tools, State, Req | ObsR>(
+      return sealSpec<Tools, State, Req | ObsR, Facets, Out, SdkBrand>(
         {
           ...internal,
           observers: [...internal.observers, nextObserver],
         },
-        topology,
+        rawTopology,
+        flowGraphMeta,
       )
     },
-  }
+  })
 }
 
-const makeInitializedBuilder = <Tools extends Record<string, Tool.Any>, State, Req>(
+const makeInitializedBuilder = <
+  Tools extends Record<string, Tool.Any>,
+  State,
+  Req,
+  Facets extends Readonly<Record<string, unknown>> = Record<never, never>,
+  RequiredFacets extends string = never,
+  Out = string,
+  SdkBrand extends string = "@xandreed/sdk",
+  DefaultReq = never,
+  EnforcedReq = never,
+>(
   internal: BuilderInternalState<Tools, State, Req>,
-): InitializedAgentBuilder<Tools, State, Req> => {
-  const aroundTool: InitializedAgentBuilder<Tools, State, Req>["aroundTool"] = ((
+): InitializedAgentBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq> => {
+  type CurrentBuilder = InitializedAgentBuilder<
+    Tools,
+    State,
+    Req,
+    Facets,
+    RequiredFacets,
+    Out,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >
+
+  const aroundTool: CurrentBuilder["aroundTool"] = ((
     first:
       | string
       | ReadonlyArray<string>
@@ -696,15 +1129,116 @@ const makeInitializedBuilder = <Tools extends Record<string, Tool.Any>, State, R
       targetNames,
       run: fn,
     }
-    return makeInitializedBuilder<Tools, State, Req>({
+    return makeInitializedBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq>({
       ...internal,
       toolInterceptors: [...internal.toolInterceptors, entry],
     })
-  }) as InitializedAgentBuilder<Tools, State, Req>["aroundTool"]
+  }) as CurrentBuilder["aroundTool"]
 
-  return {
+  const sealFromFlowOrTopology = (target: unknown) => {
+    if (isFlowTopologyCarrier(target)) {
+      const flowTopo = target.toTopology() as LoopTopology<State, Req>
+      const graphMeta: Option.Option<FlowGraphMeta> =
+        target.inspectGraph === undefined ? Option.none() : Option.some(target.inspectGraph())
+      return sealSpec(internal, flowTopo, graphMeta)
+    }
+    return sealSpec(internal, target as LoopTopology<State, Req>, Option.none())
+  }
+
+  return Object.assign(Object.create(Pipeable.Prototype), {
     name: internal.name,
-    on: (event, handler) => {
+    system: (prompt: string) =>
+      makeInitializedBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq>({
+        ...internal,
+        systemParts: [...internal.systemParts, prompt],
+      }),
+    promptParts: (parts: PromptPartSource) =>
+      makeInitializedBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq>({
+        ...internal,
+        promptPartSources: [...internal.promptPartSources, parts],
+      }),
+    tools: <const List extends ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>>(
+      list: List & DisjointTools<Tools, FreerToolsMap<List>>,
+    ) =>
+      makeInitializedBuilder<
+        SimplifyTools<Tools & FreerToolsMap<List>>,
+        State,
+        Req | FreerToolsReq<List>,
+        Facets,
+        RequiredFacets,
+        Out,
+        SdkBrand,
+        DefaultReq,
+        EnforcedReq
+      >({
+        ...internal,
+        binding: appendFreerToolsToBinding(internal.binding, list),
+      } as BuilderInternalState<SimplifyTools<Tools & FreerToolsMap<List>>, State, Req | FreerToolsReq<List>>),
+    skills: <SkillTools extends Record<string, Tool.Any>, SkillReq = never>(
+      source: AgentFreerSkillSource<SkillTools, SkillReq> & DisjointTools<Tools, SkillTools>,
+    ) =>
+      makeInitializedBuilder<
+        SimplifyTools<Tools & SkillTools>,
+        State,
+        Req | SkillReq,
+        Facets,
+        RequiredFacets,
+        Out,
+        SdkBrand,
+        DefaultReq,
+        EnforcedReq
+      >({
+        ...internal,
+        binding: {
+          _tag: "FreerSkills",
+          skills: source,
+          resolveOffered: (records: ReadonlyArray<StoredEvent>) => source.resolveOffered(records),
+        },
+      } as BuilderInternalState<SimplifyTools<Tools & SkillTools>, State, Req | SkillReq>),
+    with: <const Caps extends ReadonlyArray<AnyCapability>>(
+      ...capabilities: Caps & DisjointTools<Tools, ToolsOfTuple<Caps>>
+    ) => {
+      const nextFacets: Record<string, unknown> = { ...internal.facets }
+      for (const cap of capabilities) {
+        nextFacets[cap.id] = cap.meta
+      }
+      return makeInitializedBuilder<
+        SimplifyTools<Tools & ToolsOfTuple<Caps>>,
+        State,
+        Req | ReqOfTuple<Caps>,
+        SimplifyRecord<Facets & FacetsOfTuple<Caps>>,
+        RequiredFacets,
+        Out,
+        SdkBrand,
+        DefaultReq,
+        EnforcedReq
+      >({
+        ...internal,
+        capabilities: [...internal.capabilities, ...capabilities],
+        facets: nextFacets,
+      } as BuilderInternalState<SimplifyTools<Tools & ToolsOfTuple<Caps>>, State, Req | ReqOfTuple<Caps>>)
+    },
+    output: <OutSchema extends Schema.Codec<any, any, never, never>>(schema: OutSchema) =>
+      makeInitializedBuilder<
+        Tools,
+        State,
+        Req,
+        Facets,
+        RequiredFacets,
+        OutSchema["Type"],
+        SdkBrand,
+        DefaultReq,
+        EnforcedReq
+      >({
+        ...internal,
+        outputSchema: Option.some(schema),
+      }),
+    replaceDefaults: () =>
+      makeInitializedBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, never, EnforcedReq>({
+        ...internal,
+        defaultsSlice: Option.none(),
+      }),
+    on: (event: AgentLifecycleEventName, handler: (payload: any) => unknown) => {
       const invoke = handler as (p: unknown) => void | Effect.Effect<void, unknown, Req>
       const obs: AgentObserverEntry<Req> = {
         event,
@@ -713,38 +1247,35 @@ const makeInitializedBuilder = <Tools extends Record<string, Tool.Any>, State, R
           return Effect.isEffect(res) ? Effect.asVoid(res) : Effect.void
         },
       }
-      return makeInitializedBuilder({
+      return makeInitializedBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq>({
         ...internal,
         observers: [...internal.observers, obs],
       })
     },
-    aroundPrompt: (fn, options) => {
+    aroundPrompt: (fn: PromptInterceptorEntry<State, Req>["run"], options?: { readonly label?: string }) => {
       const entry: PromptInterceptorEntry<State, Req> = {
         label: Option.fromNullishOr(options?.label),
-        run: fn as PromptInterceptorEntry<State, Req>["run"],
+        run: fn,
       }
-      return makeInitializedBuilder({
+      return makeInitializedBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq>({
         ...internal,
         promptInterceptors: [...internal.promptInterceptors, entry],
       })
     },
-    aroundInfer: (fn, options) => {
+    aroundInfer: (fn: InferInterceptorEntry<State, Req>["run"], options?: { readonly label?: string }) => {
       const entry: InferInterceptorEntry<State, Req> = {
         label: Option.fromNullishOr(options?.label),
-        run: fn as InferInterceptorEntry<State, Req>["run"],
+        run: fn,
       }
-      return makeInitializedBuilder({
+      return makeInitializedBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq>({
         ...internal,
         inferInterceptors: [...internal.inferInterceptors, entry],
       })
     },
     aroundTool,
-    loop: <LoopReq = never>(topology: LoopTopology<State, LoopReq>) =>
-      sealSpec<Tools, State, Req | LoopReq>(
-        internal as BuilderInternalState<Tools, State, Req | LoopReq>,
-        topology,
-      ),
-  }
+    use: sealFromFlowOrTopology as CurrentBuilder["use"],
+    loop: sealFromFlowOrTopology as CurrentBuilder["loop"],
+  })
 }
 
 interface RawInitConfig<InitReq> {
@@ -758,28 +1289,35 @@ interface RawInitConfig<InitReq> {
   readonly setup?: ((input: AgentSetupInput, ctx: typeof freerPortOps) => Generator<RunEffectPacket<InitReq>, unknown, unknown>) | undefined
 }
 
-const mergeErasedToolkits = (
-  first: Toolkit.WithHandler<Record<string, BoundErasedTool>>,
-  second: Toolkit.WithHandler<Record<string, BoundErasedTool>>,
-): Toolkit.WithHandler<Record<string, BoundErasedTool>> => ({
-  tools: { ...first.tools, ...second.tools },
-  handle: (name, params, toolCallId, options) =>
-    Object.hasOwn(first.tools, name)
-      ? first.handle(name, params, toolCallId, options)
-      : second.handle(name, params, toolCallId, options),
-})
-
-const buildRawInitialized = <InitReq = never>(
-  trimmed: string,
+const buildRawInitialized = <
+  DefaultTools extends Record<string, Tool.Any> = Record<never, never>,
+  DefaultFacets extends Readonly<Record<string, unknown>> = Record<never, never>,
+  RequiredFacets extends string = never,
+  SdkBrand extends string = "@xandreed/sdk",
+  DefaultReq = never,
+  EnforcedReq = never,
+  InitReq = never,
+>(
+  baseInternal: BuilderInternalState<DefaultTools, void, never>,
   config?: RawInitConfig<InitReq>,
-): InitializedAgentBuilder<Record<string, Tool.Any>, unknown, InitReq> => {
+): InitializedAgentBuilder<
+  DefaultTools,
+  unknown,
+  InitReq,
+  DefaultFacets,
+  RequiredFacets,
+  string,
+  SdkBrand,
+  DefaultReq,
+  EnforcedReq
+> => {
   const prompts: AgentPromptsConfig = config?.prompts ?? {}
   const setupFn = config?.setup
   const setup = setupFn === undefined
     ? Option.none<(input: AgentSetupInput) => Generator<RunEffectPacket<InitReq>, unknown, unknown>>()
     : Option.some((input: AgentSetupInput) => setupFn(input, freerPortOps))
 
-  const binding: AgentToolBinding<Record<string, Tool.Any>, InitReq> =
+  const initBinding: AgentToolBinding<Record<string, Tool.Any>, InitReq> =
     config?.tools !== undefined && config?.toolkit !== undefined
       ? {
         _tag: "FreerAndEffectToolkit",
@@ -843,27 +1381,55 @@ const buildRawInitialized = <InitReq = never>(
                 >
               },
             }
-          : { _tag: "None" }
+          : (baseInternal.binding as AgentToolBinding<Record<string, Tool.Any>, InitReq>)
 
   return makeInitializedBuilder({
-    name: trimmed,
-    prompts,
-    binding,
+    ...baseInternal,
+    systemParts: [
+      ...baseInternal.systemParts,
+      ...(prompts.system === undefined ? [] : [prompts.system]),
+    ],
+    promptPartSources: [
+      ...baseInternal.promptPartSources,
+      ...(prompts.parts === undefined ? [] : [prompts.parts]),
+    ],
+    binding: initBinding,
     setup,
-    observers: [],
-    promptInterceptors: [],
-    inferInterceptors: [],
-    toolInterceptors: [],
+    observers: [...baseInternal.observers],
+    promptInterceptors: [...baseInternal.promptInterceptors],
+    inferInterceptors: [...baseInternal.inferInterceptors],
+    toolInterceptors: [...baseInternal.toolInterceptors],
   })
 }
 
 /**
- * Start defining a disconnected Tier 1 Free-Algebra `AgentSpec` (`agent("studio-canvas").init(...).loop(...)`).
+ * Construct an `UninitializedAgentBuilder` seeded with optional SDK `defaults` and non-bypassable `enforced` floor
+ * policies (`createAgentSdk`).
  *
  * @public
  */
-export const agent = (name: string): UninitializedAgentBuilder => {
-  const trimmed = name.trim()
+export const makeGovernedAgentBuilder = <
+  DefaultTools extends Record<string, Tool.Any> = Record<never, never>,
+  DefaultFacets extends Readonly<Record<string, unknown>> = Record<never, never>,
+  RequiredFacets extends string = never,
+  SdkBrand extends string = "@xandreed/sdk",
+  DefaultReq = never,
+  EnforcedReq = never,
+>(options: {
+  readonly name: string
+  readonly sdkBrand: SdkBrand
+  readonly defaultTools?: ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>
+  readonly defaultsSlice?: Option.Option<BuilderDefaultsSlice<DefaultReq>>
+  readonly enforcedFloor?: Option.Option<SealedFloorInternal<EnforcedReq>>
+}): UninitializedAgentBuilder<
+  DefaultTools,
+  DefaultFacets,
+  RequiredFacets,
+  SdkBrand,
+  DefaultReq,
+  EnforcedReq
+> => {
+  const trimmed = options.name.trim()
   if (trimmed.length === 0) {
     return Result.getOrThrowWith(
       Result.fail("agent(name) requires a non-empty agent name"),
@@ -871,15 +1437,77 @@ export const agent = (name: string): UninitializedAgentBuilder => {
     )
   }
 
-  function initImpl<InitReq = never>(config?: RawInitConfig<InitReq>) {
-    return buildRawInitialized<InitReq>(trimmed, config)
+  const seedBinding = appendFreerToolsToBinding(
+    { _tag: "None" },
+    options.defaultTools ?? [],
+  ) as AgentToolBinding<DefaultTools, never>
+
+  const baseInternal: BuilderInternalState<DefaultTools, void, never> = {
+    name: trimmed,
+    sdkBrand: options.sdkBrand,
+    systemParts: [],
+    promptPartSources: [],
+    binding: seedBinding,
+    setup: Option.none(),
+    capabilities: [],
+    facets: {},
+    outputSchema: Option.none(),
+    defaultsSlice: options.defaultsSlice ?? Option.none(),
+    enforcedFloor: options.enforcedFloor ?? Option.none(),
+    observers: [],
+    promptInterceptors: [],
+    inferInterceptors: [],
+    toolInterceptors: [],
   }
 
-  return {
-    name: trimmed,
-    init: initImpl as UninitializedAgentBuilder["init"],
+  const initializedBase = makeInitializedBuilder<
+    DefaultTools,
+    void,
+    never,
+    DefaultFacets,
+    RequiredFacets,
+    string,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >(baseInternal)
+
+  function initImpl<InitReq = never>(config?: RawInitConfig<InitReq>) {
+    return buildRawInitialized<
+      DefaultTools,
+      DefaultFacets,
+      RequiredFacets,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq,
+      InitReq
+    >(baseInternal, config)
   }
+
+  return Object.assign(Object.create(Pipeable.Prototype), initializedBase, {
+    name: trimmed,
+    init: initImpl as UninitializedAgentBuilder<
+      DefaultTools,
+      DefaultFacets,
+      RequiredFacets,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
+    >["init"],
+  })
 }
+
+/**
+ * Start defining a disconnected Tier 1 Free-Algebra `AgentSpec` (`agent("tutor").system(...).with(...).use(flow)` or
+ * `agent("studio-canvas").init(...).loop(...)`).
+ *
+ * @public
+ */
+export const agent = (name: string): UninitializedAgentBuilder =>
+  makeGovernedAgentBuilder({
+    name,
+    sdkBrand: "@xandreed/sdk",
+  })
 
 const guardLabelOf = (guard: StateGraphGuard): string =>
   Match.valueTags(guard, {
@@ -892,8 +1520,9 @@ const guardLabelOf = (guard: StateGraphGuard): string =>
 
 /**
  * Pure zero-IO static inspection of any Tier 1 `AgentSpec` (`inspectAgent(spec)`): extracts topology kind, step/subturn
- * bounds, tool/skill/prompt-part inventories, `.on()` subscriptions, `.around*()` interceptor labels, and state-machine
- * graph nodes/edges without touching any backend or spending a token.
+ * bounds, tool/skill/prompt-part inventories, attached `Capability` facets, `enforcedFloor` policies, `.on()`
+ * subscriptions, `.around*()` interceptor labels, and state-machine graph nodes/edges without touching any backend or
+ * spending a token.
  *
  * @public
  */
@@ -911,85 +1540,103 @@ export const inspectAgent = <Tools extends Record<string, Tool.Any>, State, Req>
   })
 
   const observers = Array.from(new Set(spec.observers.map((o) => o.event)))
+  const flowCarrier = spec as AgentSpec<Tools, State, Req> & FacetedSpecCarrier
+  const attachedFlowGraph = flowCarrier[FlowGraphSymbol] ?? Option.none()
 
-  const topologyProfile = Match.valueTags(spec.topology, {
-    ReactTopology: (t) => ({
-      topologyKind: "react" as const,
-      maxSteps: t.maxSteps,
+  const topologyProfile = Option.match(attachedFlowGraph, {
+    onSome: (fg) => ({
+      topologyKind: "flow" as const,
+      maxSteps: fg.maxTotalModelSteps,
       maxSubturns: 0,
-      graphStates: t.drainSteers
-        ? ["assemble_infer", "execute_tools", "drain_steers", "completed", "step_cap"]
-        : ["assemble_infer", "execute_tools", "completed", "step_cap"],
-      graphEdges: [
-        { from: "assemble_infer", to: "completed", guard: "calls == 0" },
-        { from: "assemble_infer", to: "step_cap", guard: `step > ${t.maxSteps}` },
-        { from: "assemble_infer", to: "execute_tools", guard: "calls > 0" },
-        ...(t.drainSteers
-          ? [
-            { from: "execute_tools", to: "drain_steers", guard: "paired" },
-            { from: "drain_steers", to: "assemble_infer", guard: "next_step" },
-          ]
-          : [{ from: "execute_tools", to: "assemble_infer", guard: "next_step" }]),
-      ] satisfies ReadonlyArray<InspectedGraphEdge>,
+      graphStates: fg.states,
+      graphEdges: fg.edges,
     }),
-    ReadWriteTopology: (t) => ({
-      topologyKind: "read-write" as const,
-      maxSteps: t.maxSteps,
-      maxSubturns: 0,
-      graphStates: [
-        "assemble_infer",
-        "parallel_reads",
-        "sequential_writes",
-        ...(t.drainSteers ? ["drain_steers"] : []),
-        "completed",
-        "step_cap",
-      ],
-      graphEdges: [
-        { from: "assemble_infer", to: "completed", guard: "calls == 0" },
-        { from: "assemble_infer", to: "parallel_reads", guard: "reads > 0" },
-        { from: "parallel_reads", to: "sequential_writes", guard: "writes > 0" },
-        { from: "sequential_writes", to: t.drainSteers ? "drain_steers" : "assemble_infer", guard: "committed" },
-        ...(t.drainSteers ? [{ from: "drain_steers", to: "assemble_infer", guard: "next_step" }] : []),
-      ] satisfies ReadonlyArray<InspectedGraphEdge>,
-    }),
-    StateGraphTopology: (t) => {
-      const states = Object.keys(t.states)
-      const edges: Array<InspectedGraphEdge> = []
-      for (const [stateName, node] of Object.entries(t.states)) {
-        if (node._tag === "InferStepNode") {
-          for (const tr of node.transitions) {
-            edges.push({ from: stateName, to: tr.to, guard: guardLabelOf(tr.when) })
+    onNone: () =>
+      Match.valueTags(spec.topology, {
+        ReactTopology: (t) => ({
+          topologyKind: "react" as const,
+          maxSteps: t.maxSteps,
+          maxSubturns: 0,
+          graphStates: t.drainSteers
+            ? ["assemble_infer", "execute_tools", "drain_steers", "completed", "step_cap"]
+            : ["assemble_infer", "execute_tools", "completed", "step_cap"],
+          graphEdges: [
+            { from: "assemble_infer", to: "completed", guard: "calls == 0" },
+            { from: "assemble_infer", to: "step_cap", guard: `step > ${t.maxSteps}` },
+            { from: "assemble_infer", to: "execute_tools", guard: "calls > 0" },
+            ...(t.drainSteers
+              ? [
+                { from: "execute_tools", to: "drain_steers", guard: "paired" },
+                { from: "drain_steers", to: "assemble_infer", guard: "next_step" },
+              ]
+              : [{ from: "execute_tools", to: "assemble_infer", guard: "next_step" }]),
+          ] satisfies ReadonlyArray<InspectedGraphEdge>,
+        }),
+        ReadWriteTopology: (t) => ({
+          topologyKind: "read-write" as const,
+          maxSteps: t.maxSteps,
+          maxSubturns: 0,
+          graphStates: [
+            "assemble_infer",
+            "parallel_reads",
+            "sequential_writes",
+            ...(t.drainSteers ? ["drain_steers"] : []),
+            "completed",
+            "step_cap",
+          ],
+          graphEdges: [
+            { from: "assemble_infer", to: "completed", guard: "calls == 0" },
+            { from: "assemble_infer", to: "parallel_reads", guard: "reads > 0" },
+            { from: "parallel_reads", to: "sequential_writes", guard: "writes > 0" },
+            { from: "sequential_writes", to: t.drainSteers ? "drain_steers" : "assemble_infer", guard: "committed" },
+            ...(t.drainSteers ? [{ from: "drain_steers", to: "assemble_infer", guard: "next_step" }] : []),
+          ] satisfies ReadonlyArray<InspectedGraphEdge>,
+        }),
+        StateGraphTopology: (t) => {
+          const states = Object.keys(t.states)
+          const edges: Array<InspectedGraphEdge> = []
+          for (const [stateName, node] of Object.entries(t.states)) {
+            if (node._tag === "InferStepNode") {
+              for (const tr of node.transitions) {
+                edges.push({ from: stateName, to: tr.to, guard: guardLabelOf(tr.when) })
+              }
+              edges.push({ from: stateName, to: node.fallbackTo, guard: "fallback" })
+            } else if (node._tag === "ExecuteToolsNode" || node._tag === "DrainSteersNode") {
+              for (const tr of node.transitions ?? []) {
+                edges.push({ from: stateName, to: tr.to, guard: guardLabelOf(tr.when) })
+              }
+              edges.push({ from: stateName, to: node.to, guard: "default" })
+            }
           }
-          edges.push({ from: stateName, to: node.fallbackTo, guard: "fallback" })
-        } else if (node._tag === "ExecuteToolsNode" || node._tag === "DrainSteersNode") {
-          for (const tr of node.transitions ?? []) {
-            edges.push({ from: stateName, to: tr.to, guard: guardLabelOf(tr.when) })
+          return {
+            topologyKind: "state-graph" as const,
+            maxSteps: t.maxTransitions,
+            maxSubturns: 0,
+            graphStates: states,
+            graphEdges: edges,
           }
-          edges.push({ from: stateName, to: node.to, guard: "default" })
-        }
-      }
-      return {
-        topologyKind: "state-graph" as const,
-        maxSteps: t.maxTransitions,
-        maxSubturns: 0,
-        graphStates: states,
-        graphEdges: edges,
-      }
-    },
-    CustomLoopTopology: (t) => ({
-      topologyKind: "custom" as const,
-      maxSteps: t.maxSteps,
-      maxSubturns: t.maxSubturns,
-      graphStates: ["custom_loop_entry", "custom_loop_exit"],
-      graphEdges: [{ from: "custom_loop_entry", to: "custom_loop_exit", guard: `steps <= ${t.maxSteps}` }],
-    }),
+        },
+        CustomLoopTopology: (t) => ({
+          topologyKind: "custom" as const,
+          maxSteps: t.maxSteps,
+          maxSubturns: t.maxSubturns,
+          graphStates: ["custom_loop_entry", "custom_loop_exit"],
+          graphEdges: [{ from: "custom_loop_entry", to: "custom_loop_exit", guard: `steps <= ${t.maxSteps}` }],
+        }),
+      }),
   })
+
+  const faceted = isFacetedAgentSpec(spec)
 
   return {
     name: spec.name,
+    sdkBrand: faceted ? spec.sdkBrand : "@xandreed/sdk",
     ...topologyProfile,
     baseTools: spec.baseToolNames,
     usesSkills: spec.usesSkills,
+    hasOutputSchema: faceted ? Option.isSome(spec.outputSchema) : false,
+    capabilities: faceted ? spec.capabilities : [],
+    enforcedFloor: faceted ? spec.enforcedFloor : Option.none(),
     promptParts,
     observers,
     interceptors: spec.interceptorLabels,
@@ -1001,9 +1648,16 @@ export const inspectAgent = <Tools extends Record<string, Tool.Any>, State, Req>
  *
  * @public
  */
-export const makeToolMiddlewareContext = <State>(callId: string, toolName: string): ToolMiddlewareContext<State> => ({
+export const makeToolMiddlewareContext = <State>(
+  callId: string,
+  toolName: string,
+  annotations?: Context.Context<never>,
+): ToolMiddlewareContext<State> => ({
   ...freerPortOps,
   state: makeFreerStateOps<State>(),
+  toolRisk: annotations === undefined ? Option.none() : Context.getOption(annotations, ToolRisk),
+  toolAnnotation: <Id, S>(service: Context.Service<Id, S>) =>
+    annotations === undefined ? Option.none() : Context.getOption(annotations, service),
   refuse: (message: string): StepToolOutcome => ({
     _tag: "Refused",
     callId,

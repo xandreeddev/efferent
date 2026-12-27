@@ -196,10 +196,10 @@ describe("lesson 16's displayed program", () => {
       PAGE_GIVES.trimEnd(),
       ...FILES_LINES.trimEnd().split("\n"),
     ])
-    expect(base.filter((line) => !ours.includes(line))).toEqual(["  .init({ tools, prompts: { system } })"])
+    expect(base.filter((line) => !ours.includes(line))).toEqual(["  .system(system)", "  .tools(tools)"])
     // The program as it starts asks no one: no Approval is provided, and the agent runs every call as the base does.
     expect(DEFAULT_AGENT).not.toContain("approvalOn(")
-    expect(DEFAULT_AGENT).toContain(".loop(reactLoop({ maxSteps: MAX_STEPS }))")
+    expect(DEFAULT_AGENT).toContain(".use(reactLoop({ maxSteps: MAX_STEPS }))")
     // Its imports beside the base's: what the program uses, and the names the experiments use.
     expect(IMPORTS.split("\n").filter((line) => !BASE_IMPORTS.split("\n").includes(line))).toEqual([
       'import { Effect, Layer, Result, Stream } from "effect"',

@@ -16,7 +16,8 @@ export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
 
 const BASE_INIT = `// The agent: its tools, its prompt, a hook for each tool call, and the loop of one turn.
 const assistant = agent("assistant")
-  .init({ tools, prompts: { system } })`
+  .system(system)
+  .tools(tools)`
 
 export const WITH_READ_RESULT = `// ReadResult is the kernel's tool: it reads a part of a stored result, from the place a pointer
 // names. A program whose memory sends pointers offers it beside its own tools.

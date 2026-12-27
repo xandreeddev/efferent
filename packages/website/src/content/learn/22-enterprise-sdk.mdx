@@ -1,0 +1,88 @@
+---
+title: Capabilities, staged flows, and your own SDK
+description: "Bundle reusable guardrails and prompt parts with defineCapability, write an exhaustive repair-and-deliver flow with flow.loop and P.*, mint a governed SDK with createAgentSdk, and verify both with capabilityConformance and flowConformance."
+minutes: 25
+---
+
+import Step from '../../components/learn/Step.astro'
+import Kit from '../../components/learn/enterprise-sdk/Kit.astro'
+import Controls from '../../components/learn/enterprise-sdk/Controls.astro'
+import Experiments from '../../components/learn/enterprise-sdk/Experiments.astro'
+
+<Step n={1} id="build" title="From one agent to a shared SDK" focus="code" file="capability">
+
+{/* REAL-MODEL NOTE: run one local WebGPU model and one hosted gateway model through the four chips and note their exact behavior in Step 2. */}
+
+In [lesson 21](/learn/portable-agents/), you wrote one portable agent recipe (`agent("assistant")`) and ran it on swappable `StepBackend` layers. When several agents in one team share the same safety rules, prompt parts, tools and turn loops, copying `.aroundTool` wrappers and prompt text from file to file drifts fast — and a careless edit can drop a safety rule altogether.
+
+Efferent lets you package those shared pieces into an SDK of your own, in three small building blocks that still lower into lesson 2's same step operations:
+
+1. **A capability (`capability.ts`, `defineCapability`)** — a reusable bundle of settings, extra prompt parts, tools and wrappers that any agent attaches with `.with(…)` or `.pipe(withCap(…))`. When attached, it stamps a **facet**, its read-only settings record, onto the agent (`facetOf(assistant, pciGuard)`).
+2. **A staged flow (`flow.ts`, `flow.loop` and `P.*`)** — a turn loop written as named **stages**, phases of a turn with their own step limit and transition table, where TypeScript checks that your `.when(…)` patterns are **exhaustive** (covering every possible step outcome before `.exhaustive()` compiles).
+3. **A governed SDK (`sdk.ts`, `createAgentSdk`)** — one catalog holding your team's capabilities, tools and flows, a list of `requiredFacets` every agent must attach to compile, and an **enforced floor** (`enforced`): rules such as a hard step ceiling and mandatory approval on high-risk tools that wrap outside every agent built from that SDK and cannot be cleared by app code.
+
+</Step>
+
+<Step n={2} id="run" title="Watch a refusal, a repair, and a floor approval" focus="chat">
+
+This lesson runs on **Echo** with no download. Here charges are stored under short **tokens** such as `ch_tok_4242` (a safe identifier standing in for a payment card) rather than raw 13-to-19-digit card numbers.
+
+1. Press **Look up Ana's charge.** — `lookupCharge` carries a **risk level** of `risk: "read"` (a label on `defineTool` saying whether calling it only reads data or changes something sensitive), so it runs without asking you and Echo answers *Charge ch_tok_4242 for Ana is $49 (paid).*
+2. Press **Refund card 4111222233334242 for Ana.** — watch one turn walk through all three building blocks:
+   - **Step 1 (blocked by `pciGuard`):** Echo first tries `lookupCharge` with the raw 16-digit card number. `pciGuard`'s `.aroundTool` wrapper spots 16 digits in `call.params` and returns `ctx.refuse("PCI guard: raw card digits are blocked…")` as a failed tool result — no `throw`, and no approval pop-up wasted on a bad call.
+   - **Step 2 (repaired by `triageFlow`):** `triageFlow` matches `{ type: "tools.completed", refusedCount: P.gt(0) }` and continues the turn with a repair note at the end of the prompt. Echo reads the refusal and calls `lookupCharge({ query: "Ana" })`, getting `ch_tok_4242` (`$49`, `"paid"`).
+   - **Step 3 (gated by `sdk.ts`'s enforced floor):** Echo calls `issueRefund({ token: "ch_tok_4242", amountUsd: 49 })`. Read **tools.ts**: `issueRefund` never calls `ctx.approve` itself — it only declares `risk: "critical"`. Because `sdk.ts` sets `criticalToolApproval: true` in its enforced floor, the outermost wrapper asks you in the chat (**Approve**, **Refuse**, or **Always**). Press **Approve**: `issueRefund` runs, and Echo answers *Refunded $49 on ch_tok_4242 for Ana.*
+3. Press **Refund ch_tok_9876.** and press **Refuse** when asked — the enforced floor records your refusal (`plugin.approval.decided`) and hands `APPROVAL_REFUSED` back as the tool's failed result; Echo stops and answers *I did not issue the refund: you did not approve it.*
+
+</Step>
+
+<Step n={3} id="capability" title="A capability is pure Tier-1 data and wrappers" focus="code" file="capability">
+
+Open **capability.ts**. `defineCapability({ id, description, schema, build })` builds `pciGuard`:
+
+- `schema: Schema.Struct({ blockCardDigits: Schema.Boolean })` checks the configuration object (`{ blockCardDigits: true }`), whether passed in TypeScript or decoded from JSON via `pciGuard.decode(raw)`.
+- `meta: config` saves that configuration under `"billing.pci-guard"` on the agent, where `facetOf(assistant, pciGuard)` in **agent.ts** reads it back as `Option.some({ blockCardDigits: true })`.
+- `promptParts: billingParts` attaches `"refund-checklist"`. Open **Context** on turn 2 (`"Refund card…"`): because the request mentioned `"refund"`, `"refund-checklist"` was added inside a `[Host note: …]` at the end of the prompt while the system text at the start stayed unchanged across turn 1 and turn 2, preserving prompt caching (lesson 1).
+- `aroundTool` refuses any call whose parameters contain 13 to 19 digits in a row via `ctx.refuse(…)`, storing a failed `ToolResult` record in the journal so the model can read why and repair its call. Notice that `capability.ts` builds zero `Layer`s: any Effect service a capability uses is provided once in `main`, just like any tool's service.
+
+</Step>
+
+<Step n={4} id="flow" title="Exhaustive staged flows and P.* pattern guards" focus="code" file="flow">
+
+Open **flow.ts**. Instead of an opaque `for` loop (`customLoop`) or a one-size-fits-all `reactLoop`, `flow.loop("billing-triage", { maxSteps: MAX_STEPS }, (stage) => …)` matches each step event explicitly:
+
+- `{ type: "tools.requested" }` runs the model's requested calls in order (`ctx.runTools(ev.calls, { concurrency: 1 })`) and drains waiting steers.
+- `{ type: "tools.completed", refusedCount: P.gt(0) }` uses a **pattern guard**, `P.gt(0)`: a dual-purpose check that tests `refusedCount > 0` when the turn runs and also carries its `> 0` label as data so `inspectFlow(triageFlow)` can print `refusedCount > 0 && type == "tools.completed"` in its statechart diagram (`flowReport.mermaid`). Because `> 0` does not cover `0`, TypeScript still requires the `anyFailed: true` and `anyFailed: false` arms below before `.exhaustive()` compiles.
+- `{ type: "answer.ready" }` finishes the turn and commits the answer (`ctx.deliverOnce(ev.text)`), while `"spend.refused"` and `"stage.cap"` handle budget holds and the step limit. (Multi-stage workflows use `flow("id").stage("investigate", …).stage("harvest", …).finish()` with `ctx.goto("harvest")` and `ctx.runTools(calls, { only })` the exact same way.)
+
+</Step>
+
+<Step n={5} id="sdk" title="A governed SDK and two conformance kits" focus="code" file="sdk">
+
+Open **sdk.ts** and **agent.ts**:
+
+- `createAgentSdk` exposes `billingSdk.cap`, `billingSdk.tools` and `billingSdk.flows` directly without wrapping your agent's TypeScript type in a giant central dictionary.
+- `requiredFacets: ["billing.pci-guard"]` makes TypeScript refuse `.use(billingSdk.flows.triageFlow)` in **agent.ts** if `.with(billingSdk.cap.pciGuard(…))` is removed.
+- `enforced` (`policyId: "billing-floor"`, `hardMaxSteps: 6`, `criticalToolApproval: true`, `system`) wraps the **outermost** ring around every agent minted by `billingSdk.agent(…)`: `enforced(app(defaults(tool)))`. Even if an agent calls `.replaceDefaults()` or sets `MAX_STEPS = 12` in `flow.ts`, `inspectAgent(assistant).maxSteps` stays clamped at `6`, `enforced.system` stays in the system prompt, and every `risk: "critical"` tool asks `Approval` (so dropping `Effect.provide(approvalOn(pane))` from `main` is a TypeScript compile error naming `Approval`).
+
+Press **Run kit** to run all four checks of `capabilityConformance` on **capability.ts** (`static-inspection-purity`, `cache-prefix-stability`, `kleisli-outside-in-order`, `value-refusal-no-throw`) and all three checks of `flowConformance` on **flow.ts** (`static-graph-inspection`, `bounded-termination`, `tool-call-result-pairing`):
+
+<Kit />
+
+All seven checks run in memory in milliseconds without touching your chat session, and all seven pass.
+
+</Step>
+
+<Step n={6} id="experiments" title="Clamp steps, add a policy, and break two laws" focus="code" file="capability">
+
+Raise **Flow max steps** above `6` (try `10`) or edit **App system prompt** below — open **Context** on the next message to see `sdk.ts`'s `enforced.system` sentence still attached at the end of the system text:
+
+<Controls />
+
+Then try the three experiments below (press **Reset** in the Code pane before trying the next):
+
+<Experiments />
+
+**Next:** you have completed all 22 interactive lessons! Explore how every contract you used here runs in multi-process Node and Bun servers in [Production multi-tenant host](/docs/concepts/production-host/), read [Functional design, from scratch](/docs/concepts/functional-design/) and [The guide](/docs/guide/), or read the full design of capabilities, staged flows, `AgentIr` blueprints and enforced SDK floors in [ADR 0054](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0054-an-enterprise-agent-sdk-builder-and-staged-flow-algebra.md).
+
+</Step>

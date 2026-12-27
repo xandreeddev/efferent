@@ -189,8 +189,8 @@ And because `90%` of tool-using agents run a standard loop shape, `@xandreed/sdk
 
 ```mermaid
 flowchart TD
-  T1["Tier 1 · Pure Recipe (AgentSpec)<br/>agent(name).init(...).aroundTool(...).on(...).loop(...) + defineTool<br/>Pure data & function* generators · zero throw · zero async · inspectAgent()"]
-  T2["Tier 2 · Effect 4.0.7 Middle Runtime (interpretAgent)<br/>Scopes & cancellation · outside-in .around*() · isolated .on()<br/>skills & promptParts folding · scopedModelSpend sub-budgets"]
+  T1["Tier 1 · Pure Recipe (FacetedAgentSpec)<br/>agent(name).system(...).tools(...).with(cap).use(flow) + defineTool<br/>Pure data & function* generators · zero throw · zero async · inspectAgent()"]
+  T2["Tier 2 · Effect 4.0.7 Middle Runtime (interpretAgent)<br/>Scopes & cancellation · 3-ring SealedFloor .around*() · isolated .on()<br/>skills & promptParts folding · scopedModelSpend sub-budgets"]
   T3A["nativeStepBackend<br/>Sessions + Memory + LanguageModel"]
   T3B["durableReplayStepBackend<br/>StepCheckpointStore crash replay"]
   T3C["promiseForeignStepBackend<br/>External async/await SDKs"]
@@ -243,7 +243,7 @@ const guarded = agent("tutor")
     }
     return out
   }, { label: "tier-gate" })
-  .loop(reactLoop({ maxSteps: 5 }))
+  .use(reactLoop({ maxSteps: 5 }))
 ```
 
 ### `.on(event, handler)`: read-only, fault-isolated observers
@@ -265,7 +265,7 @@ TypeScript verifies that your custom `JournalStorage`, `Memory`, or `StepBackend
 - *"Emitting a UI card (`ctx.emitView`) updates `viewsOf(journal)` without leaking a single token into the LLM prompt."*
 - *"Rejecting an optimistic sequence conflict returns `SeqConflict` without partially writing events."*
 
-Every stateful port in Efferent ships a runnable **conformance kit** (`journalStorageConformance`, `sessionsConformance`, `memoryConformance`, `stepBackendConformance`, `stepCheckpointStoreConformance`, and more). Every kit is itself unit-tested in CI against **careless stubs** — deliberately defective implementations that break one law each — proving that every check actually catches the bug it names. You can run kits live in the browser in [Lesson 7](/learn/keep-the-conversation/), [Lesson 12](/learn/test-your-agent/), and [Lesson 21](/learn/portable-agents/).
+Every stateful port and extensibility primitive in Efferent ships a runnable **conformance kit** (`journalStorageConformance`, `sessionsConformance`, `memoryConformance`, `stepBackendConformance`, `stepCheckpointStoreConformance`, `capabilityConformance`, `opConformance`, `flowConformance`, and more). Every kit is itself unit-tested in CI against **careless stubs** — deliberately defective implementations that break one law each — proving that every check actually catches the bug it names. You can run kits live in the browser in [Lesson 7](/learn/keep-the-conversation/), [Lesson 12](/learn/test-your-agent/), [Lesson 21](/learn/portable-agents/), and [Lesson 22](/learn/enterprise-sdk/).
 
 ---
 
@@ -292,8 +292,9 @@ Whenever you spot one of these terms in `/architecture`, an ADR, or a docstring,
 
 ## Where to go next
 
+- **[Tutorial: Build an enterprise Agent SDK](/docs/concepts/sdk-tutorial/)** & **[Core interfaces reference](/docs/concepts/sdk-interfaces/)**: build shareable `defineCapability` facets, staged `flow()` statecharts with `P.*` patterns, and `createAgentSdk` governance floors.
 - **[Free-algebra agents, from scratch (4-part blog series)](https://xandreed.dev/series/free-algebra-agents-from-scratch/)**: build the generator free-algebra engine from a 24-line `while` loop up to four swappable `StepBackend`s in standalone TypeScript.
-- **[The learn track](/learn/)**: 21 interactive browser lessons starting from a three-step `tutor` in [Lesson 1](/learn/your-first-agent/) up to live `StepBackend` swaps in [Lesson 21](/learn/portable-agents/).
+- **[The learn track](/learn/)**: 22 interactive browser lessons starting from a three-step `tutor` in [Lesson 1](/learn/your-first-agent/) up to live `StepBackend` swaps in [Lesson 21](/learn/portable-agents/) and organization SDKs in [Lesson 22](/learn/enterprise-sdk/).
 - **[Architecture explorer](/architecture/)**: interactive diagrams, encoding trade-offs, and laws for all three tiers.
 - **[Philosophy & extensibility](/docs/concepts/philosophy/)**: the modal-editor kernel model and the four ways plugins compose.
 - **[The guide](/docs/guide/)**: contract-by-contract reference with executable test excerpts.

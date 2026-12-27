@@ -20,6 +20,7 @@ const findDefinition = defineTool("findDefinition", {
   parameters: Schema.Struct({ name: Schema.String.annotate({ description: "The name to look up, such as reviewPullRequest." }) }),
   success: Schema.String,
   failure: Schema.String,
+  risk: "read",
   execute: function* ({ name }, ctx) {
     const reviewed = yield* ctx.port(CurrentReviewed, Effect.succeed)
     return yield* ctx.port(LanguageServer, (server) => server.definitionOf(reviewed.repo, reviewed.at, name))

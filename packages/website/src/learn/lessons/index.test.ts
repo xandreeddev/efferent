@@ -66,9 +66,10 @@ describe("lesson definitions", () => {
     expect(Option.map(lessonOf("grade-the-grader"), (lesson) => lesson.files.map((file) => file.id))).toEqual(Option.some(["labels", "graders", "calibration", "agent", "tools", "chat", "memory"]))
     expect(Option.map(lessonOf("recall-by-meaning"), (lesson) => lesson.files.map((file) => file.id))).toEqual(Option.some(["memory", "curator", "agent", "tools", "chat"]))
     expect(Option.map(lessonOf("portable-agents"), (lesson) => lesson.files.map((file) => file.id))).toEqual(Option.some(["definition", "engine", "agent", "skills", "tools", "memory", "chat"]))
+    expect(Option.map(lessonOf("enterprise-sdk"), (lesson) => lesson.files.map((file) => file.id))).toEqual(Option.some(["capability", "flow", "sdk", "agent", "tools", "memory", "chat"]))
     expect(lessonOf("no-such-lesson")).toEqual(Option.none())
     // The list of slugs is the track's order, and every slug in it finds its lesson.
-    expect(lessonSlugs).toEqual(["your-first-agent", "tools", "your-own-plugin", "sub-agents", "compaction", "render", "keep-the-conversation", "pointers", "approvals", "skills", "remember", "test-your-agent", "evals", "model-failures", "branches", "workspace", "background-tasks", "connected-memory", "grade-the-grader", "recall-by-meaning", "portable-agents"])
+    expect(lessonSlugs).toEqual(["your-first-agent", "tools", "your-own-plugin", "sub-agents", "compaction", "render", "keep-the-conversation", "pointers", "approvals", "skills", "remember", "test-your-agent", "evals", "model-failures", "branches", "workspace", "background-tasks", "connected-memory", "grade-the-grader", "recall-by-meaning", "portable-agents", "enterprise-sdk"])
     expect(lessonSlugs.filter((slug) => Option.isNone(lessonOf(slug)))).toEqual([])
   })
 

@@ -1,6 +1,6 @@
 // Lesson 17, "Background tasks": hand work to a helper that works while you
 // keep chatting. The base program with the kernel's two task tools attached
-// (`toolkit: taskTools`), the tasks plugin over helper.ts's helper, and the
+// (`freerTaskTools`), the tasks plugin over helper.ts's helper, and the
 // page's `reportsOn(pane)` (`PageParts.reportsOn`): a task's report goes into
 // the chat's one queue, behind the messages that came before it, and `turn`
 // answers it in a turn of its own. helper.ts is the work of one task, a small
@@ -12,16 +12,15 @@ import { CONVERSATION_VOCABULARY, Core, messageOf, readJournal, turnStartedEvent
 import {
   agent,
   defineTool,
+  freerTaskTools,
   interpretAgent,
   Memory,
   nativeStepBackend,
   paired,
   promptMessage,
   reactLoop,
-  taskHandlers,
   taskReport,
   tasks,
-  taskTools,
 } from "@xandreed/sdk"
 import { programOf, run, runStatements } from "../../evaluate.ts"
 import type { Lesson, PageParts, Sources } from "../../lesson.ts"
@@ -42,7 +41,7 @@ const helperNames = (tools: unknown) => ({ Effect, agent, interpretAgent, reactL
 const agentNames = (parts: PageParts, flatMemory: unknown, tools: unknown, helper: unknown) => ({
   Effect, Stream,
   Core, turnStartedEvent,
-  agent, interpretAgent, nativeStepBackend, reactLoop, taskHandlers, taskReport, tasks, taskTools,
+  agent, freerTaskTools, interpretAgent, nativeStepBackend, reactLoop, taskReport, tasks,
   Chat,
   kernel: parts.kernel, inProcessJournal: parts.inProcessJournal, sessions: parts.sessions, chatOn: parts.chatOn,
   flatMemory, tools, helper,

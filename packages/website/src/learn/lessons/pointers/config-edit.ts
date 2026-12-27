@@ -63,7 +63,8 @@ export const olderTurns = (memory: string): Option.Option<string> =>
 const WITHOUT_READ_RESULT = `// ReadResult, the kernel's tool that reads on from a pointer, is not offered here. Memory still
 // sends pointers: they name a tool the model does not have.
 const assistant = agent("assistant")
-  .init({ tools, prompts: { system } })`
+  .system(system)
+  .tools(tools)`
 
 /** agent.ts without `ReadResult` and its handler: memory still sends pointers, which name a tool the model does not have. */
 export const noReadResult = (agent: string): Option.Option<string> =>

@@ -60,3 +60,4 @@ record it amends or supersedes. The guide,
 | [0051](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0051-child-sessions-model-call-telemetry-and-standalone-recall-by-meaning.md) | Child session indexing, model call span cost and reasoning counts, and standalone recall by meaning | accepted |
 | [0052](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0052-consistent-reads-for-journals-and-passages.md) | Consistent reads for journals and passages | accepted |
 | [0053](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0053-an-agent-s-definition-is-apart-from-the-engine-that-runs-it.md) | An agent's definition is apart from the step backend that runs it | accepted |
+| [0054](https://github.com/xandreeddev/efferent/blob/main/docs/adr/0054-an-enterprise-agent-sdk-builder-and-staged-flow-algebra.md) | An enterprise agent SDK builder, open capability facets, and a staged flow algebra | accepted |

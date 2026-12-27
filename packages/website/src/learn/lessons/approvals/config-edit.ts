@@ -22,7 +22,7 @@ export const NOBODY_LINE = "  // No approval is given here: a tool that asks has
 export const noApproval = swap(APPROVAL_LINE, NOBODY_LINE)
 
 /** The base's line that seals the agent's loop. */
-const LOOP_LINE = "  .loop(reactLoop({ maxSteps: MAX_STEPS }))\n"
+const LOOP_LINE = "  .use(reactLoop({ maxSteps: MAX_STEPS }))\n"
 
 /** An interceptor around every tool call: ask first, and return a refusal as the call's result on a no. */
 export const ASK_THEN_RUN = `  // Ask before every call, whatever the tool. A refusal is stored as the call's result: a call

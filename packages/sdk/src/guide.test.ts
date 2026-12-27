@@ -262,6 +262,7 @@ describe("docs/kernel.md", () => {
       "packages/sdk/src/node/embedders.test.ts#embedder",
       "packages/sdk/src/node/telemetry.test.ts#telemetry",
       "packages/sdk/src/guide.test.ts#portable-agent",
+      "packages/sdk/src/sdk-docs-tutorial.test.ts#enterprise-sdk",
       "packages/sdk/src/swap.test.ts#swap",
     ])
     // Every fence of the document is one of the pinned quotes: two fence lines each.
