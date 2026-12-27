@@ -8,6 +8,8 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+## 0.31.0 — 2026-12-27
+
 ### Added
 
 - `@xandreed/sdk`: Enterprise Agent SDK Builder and Staged Flow Algebra (ADR
