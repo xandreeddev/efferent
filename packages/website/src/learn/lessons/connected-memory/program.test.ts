@@ -219,7 +219,7 @@ describe("lesson 18's displayed program", () => {
     for (const [from] of REPLACED_TOOLS) expect({ from, held: FACT_TOOLS.split(from).length - 1 }).toEqual({ from, held: 1 })
     expect(changed(FACT_TOOLS, DEFAULT_TOOLS)).toEqual({
       gone: [
-        "// The agent's own tool. The kernel's two that remember across sessions (factTools) join it in",
+        "// The agent's own tool. The kernel's two that remember across sessions (freerFactTools) join it in",
         "// agent.ts: rememberFact stores a fact in the memory session, and forgetFact forgets one.",
       ],
       come: [

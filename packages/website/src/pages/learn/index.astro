@@ -59,18 +59,18 @@ const arcs: ReadonlyArray<Arc> = [
     to: 20,
   },
   {
-    code: "ARC VII · LESSON 21",
-    title: "Portable agent recipes & swappable step backends",
-    summary: "Keeping an agent's recipe (agent, defineTool, promptParts, inspectAgent) apart from the backend that runs its steps (nativeStepBackend, durableReplayStepBackend, promiseForeignStepBackend), checked by stepBackendConformance.",
+    code: "ARC VII · LESSONS 21–22",
+    title: "Portable agent recipes, capabilities, staged flows & your own SDK",
+    summary: "Keeping an agent's recipe apart from swappable StepBackend layers (stepBackendConformance), packaging reusable defineCapability facets and exhaustive P.* staged flows, and minting governed createAgentSdk catalogs verified by capabilityConformance and flowConformance.",
     from: 20,
-    to: 21,
+    to: 22,
   },
 ]
 
 const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 0)
 ---
 
-<BaseLayout title="Learn" description="Build an agent step by step in your browser across 21 interactive lessons, running real @xandreed/core and @xandreed/sdk code.">
+<BaseLayout title="Learn" description="Build an agent step by step in your browser across 22 interactive lessons, running real @xandreed/core and @xandreed/sdk code.">
   <main class="learn-index">
     <header class="learn-hero">
       <p class="learn-eyebrow">INTERACTIVE WORKBENCH · {lessons.length} LESSONS · ~{Math.round(totalMinutes / 60)} HOURS</p>
@@ -117,10 +117,10 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
       }
     </div>
 
-    <section class="learn-production" aria-labelledby="after-lesson-21">
+    <section class="learn-production" aria-labelledby="after-lesson-22">
       <header class="arc-head">
-        <p class="arc-code">AFTER LESSON 21 · PRODUCTION KERNEL</p>
-        <h2 id="after-lesson-21">After lesson 21: going to production</h2>
+        <p class="arc-code">AFTER LESSON 22 · PRODUCTION KERNEL</p>
+        <h2 id="after-lesson-22">After lesson 22: going to production</h2>
         <p>
           Every contract you ran in the browser scales directly to multi-writer servers and CLI hosts via
           <code>@xandreed/sdk</code> and <code>@xandreed/sdk/node</code>, without changing your loop.
@@ -176,7 +176,7 @@ const totalMinutes = lessons.reduce((sum, lesson) => sum + lesson.data.minutes, 
     </section>
 
     <p class="learn-note">
-      Want the plain-TypeScript tour of the functional patterns and architecture behind these 21 lessons? Read
+      Want the plain-TypeScript tour of the functional patterns and architecture behind these 22 lessons? Read
       <a href={href("/docs/concepts/functional-design")}>Functional design, from scratch</a>,
       <a href={href("/docs/concepts/philosophy")}>Philosophy &amp; extensibility</a>,
       <a href={href("/docs/concepts/lessons")}>Lessons learned</a>, and

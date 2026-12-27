@@ -23,6 +23,6 @@ export const slowHelper = swap(
 
 /** The chat's agent gets the helper's tools only: no delegate, so it works everything out in its own session. */
 export const noDelegate = swap(
-  `  .init({ tools, prompts: { system } })`,
-  `  .init({ tools: helperTools, prompts: { system } })`,
+  `  .tools(tools)`,
+  `  .tools(helperTools)`,
 )

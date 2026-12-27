@@ -185,7 +185,7 @@ describe("lesson 9's displayed program", () => {
       APPROVAL_LINE.trimEnd(),
     ])
     expect(BASE_AGENT.split("\n").filter((line) => !DEFAULT_AGENT.split("\n").includes(line))).toEqual([])
-    expect(DEFAULT_AGENT).toContain(".loop(reactLoop({ maxSteps: MAX_STEPS }))")
+    expect(DEFAULT_AGENT).toContain(".use(reactLoop({ maxSteps: MAX_STEPS }))")
     // Its imports beside the base's: autoApprove, used by the policy experiment.
     expect(IMPORTS.split("\n").filter((line) => !BASE_IMPORTS.split("\n").includes(line))).toEqual(["  autoApprove,"])
     // `approvalOn` is named by no import: it is the page's, as `pane` and `model` are, and main's comment says so.

@@ -31,7 +31,7 @@ const ports = [
   { port: "Sandboxes", asks: "A Shell whose every command runs in a sandbox of a plan.", adapter: "bwrapSandboxes", over: "bubblewrap" },
   { port: "ReviewCache", asks: "What is kept between reviews: verdicts on a base, the bot's package cache, node_modules snapshots.", adapter: "directoryCache", over: "a folder" },
   { port: "Findings", asks: "Each run's findings and verdicts, under the run.", adapter: "findingsInMemory", over: "the process's memory" },
-  { port: "ReviewTurns", asks: "Run one turn, a finder's or a check's, and say how it ended.", adapter: "kernelTurns", over: "the kernel: a model, a memory, tools, a journal" },
+  { port: "ReviewTurns", asks: "Run one turn, a finder's or a check's, and say how it ended.", adapter: "kernelTurns", over: "reviewSdk, reviewTurnGuards, interpretAgent and reviewStepBackend" },
 ] as const
 
 const reviewTurnsPort = excerpt("review-turn.port.ts", "export class ReviewTurns", "}>()(")
@@ -62,8 +62,8 @@ const policies = excerpt("prepare-review.entity.ts", "export interface ReviewPol
   <ul>
     <li><strong>Three pull request use cases</strong> cover preparation (<code>prepareReview</code>), finding, merging, checking and recording (<code>reviewPullRequest</code>), and sandboxed commands (<code>validate</code>). A separate <code>inspectDiff</code> checks added lines of a pasted patch for conflict markers and focused tests, without a forge, shell or model.</li>
     <li><strong>The pure functions</strong>: reading and rendering the diff, the file verdicts, packing, grouping, the prompts, merging into buckets, the quote check, the report. Each has table tests; the text the model reads is pinned word for word.</li>
-    <li><strong>The six tools' declarations</strong> (<code>reviewTools</code>): their names, descriptions and parameters, which every turn is offered first, in one order, before any tools a host adds.</li>
-    <li><strong>The turn's loop</strong>, inside the stock <code>kernelTurns</code>: steps, the closing call, the harvest. A host that replaces the whole <code>ReviewTurns</code> port brings its own loop instead.</li>
+    <li><strong>The six tools</strong> (<code>freerReviewTools</code> and <code>reviewTools</code>): portable <code>defineTool</code> definitions tagged with <code>ToolRisk</code> (<code>"read"</code> for reads and searches, <code>"write"</code> for <code>reportFinding</code> and <code>verdict</code>), whose names, descriptions and parameters every turn is offered first, in one order, before any tools a host adds.</li>
+    <li><strong>The turn's SDK and staged flows</strong>, inside <code>reviewSdk</code> and <code>kernelTurns</code>: <code>reviewTurnGuards</code>, <code>makeFinderFlow</code> (<code>investigate</code> &rarr; <code>harvest</code> or <code>closing</code>) and <code>makeVerifierFlow</code> (<code>verify</code> &rarr; <code>closing</code>), folded by <code>interpretAgent</code> over <code>reviewStepBackend</code>. A host that replaces the whole <code>ReviewTurns</code> port brings its own loop instead.</li>
   </ul>
   <p>
     Offline scoring lives outside this core in <code>packages/review/src/evals</code>, an

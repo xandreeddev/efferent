@@ -44,8 +44,8 @@ DeepSeek V4.1 Flash, through the gateway, called `startTask` for "In the backgro
 
 **agent.ts** is the base program with these changes:
 
-- `assistant` initializes with `.init({ tools, toolkit: taskTools, prompts: { system } })`: tools.ts's three tools and the kernel's two, **startTask** and **cancelTask**;
-- main provides `taskHandlers`, what the two tools do, and `tasks(helper)`, the kernel's tasks plugin over **helper.ts**'s helper. These come before `nativeStepBackend`: the helper runs `interpretAgent` too, and a module can use only the ones given after it;
+- `assistant` offers `.tools([...tools, ...freerTaskTools])`: tools.ts's three tools and the kernel's two, **startTask** and **cancelTask**;
+- main provides `tasks(helper)`, the kernel's tasks plugin over **helper.ts**'s helper. It comes before `nativeStepBackend`: the helper runs `interpretAgent` too, and a module can use only the ones given after it;
 - main provides `reportsOn(pane)`, the page's: where a task's report goes. Step 4 is about it.
 
 `startTask` asks the plugin to start a task, and answers at once with the task's id and its session. The plugin creates a session, a child of the chat's that its owner says is the plugin's (`plugin.tasks`), and runs one turn in it, on a fiber of its own (a separate line of work the program runs at the same time as others): the turn that called `startTask` goes on, and ends. Open **Context** and pick **Task 1: what is 6 * 7?** in the row of sessions: the task's turn, drawn as lesson 4's helper's is, with its tool step: it was offered calculator, remember and recall, called the calculator, and answered from the result. Its words stay out of the chat.

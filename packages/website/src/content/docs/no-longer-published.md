@@ -21,9 +21,9 @@ nothing of `0.23.0` or later can be mixed with them, since `@xandreed/core` and
 
 | Package | Last engine version | Deprecation notice | What a host writes instead |
 | --- | --- | --- | --- |
-| `@xandreed/runtime` | 0.22.0 | 0.23.0 | Nothing: each part is an Effect layer, composed with `Layer.provideMerge` or provided to the program; or define an `AgentSpec` with `agent(...).init(...).loop(...)` and `interpretAgent` |
+| `@xandreed/runtime` | 0.22.0 | 0.23.0 | Nothing: each part is an Effect layer, composed with `Layer.provideMerge` or provided to the program; or define a `FacetedAgentSpec` with `agent(...).system(...).tools(...).with(...).use(...)` (or `createAgentSdk`) and `interpretAgent` |
 | `@xandreed/process-host` | 0.22.0 | 0.23.0 | None yet |
-| `@xandreed/plugin-agent-loop` | 0.22.0 | 0.23.0 | `agent(...).init(...).loop(...)` with `interpretAgent` and `StepBackend` (or a custom loop over `modelAnswer` and `callTool`); `.aroundTool` / `aroundTools` for wrapping tool calls; `planned` / `plannedStepBackend` for retries and fallbacks |
+| `@xandreed/plugin-agent-loop` | 0.22.0 | 0.23.0 | `agent(...).use(flow(...) \| reactLoop(...))` with `interpretAgent` and `StepBackend` (or a custom loop over `modelAnswer` and `callTool`); `defineCapability` / `.aroundTool` / `aroundTools` for wrapping tool calls; `planned` / `plannedStepBackend` for retries and fallbacks |
 | `@xandreed/plugin-memory-window` | 0.22.0 | 0.23.0 | `summaryMemory` over the host's `Summarizer`, for a conversation kept to a budget; `flatMemory` for the whole of it |
 | `@xandreed/plugin-memory-summary` | 0.22.0 | 0.23.0 | `summaryMemory` over the host's `Summarizer` |
 | `@xandreed/plugin-memory-digest` | 0.22.0 | 0.23.0 | None yet; a long tool result is sent as its start and a pointer (`pointed`, `readResultTool` / `ReadResult`) |

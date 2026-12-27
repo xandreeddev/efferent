@@ -1,11 +1,11 @@
 // The one source of truth for lesson 17's agent.ts: the base program (lesson
 // 2's, on the SDK's reactLoop) given background tasks. The agent offers and
-// calls the kernel's two task tools beside tools.ts's three (`toolkit: taskTools`),
+// calls the kernel's two task tools beside tools.ts's three (`freerTaskTools`),
 // and `turn` takes what comes in from the chat's one queue (`chat.inputs`): a
 // message, as before, or a task's report, stored with `taskReport` (`draft`)
-// in the session that started the task. main provides the task tools' handlers,
-// the tasks plugin over helper.ts's helper, and the page's `reportsOn(pane)`,
-// which puts a report in that queue; they come before `nativeStepBackend`,
+// in the session that started the task. main provides the tasks plugin over
+// helper.ts's helper and the page's `reportsOn(pane)`, which puts a report in
+// that queue; they come before `nativeStepBackend`,
 // which the helper's `interpretAgent` uses too. The boot hook names only the
 // conversation's turns: a task's turn runs in a session of its own. The page
 // shows IMPORTS (read-only, folded) above the code the learner edits;
@@ -13,7 +13,7 @@
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS, replaced, typedModule } from "../base/agent.source.ts"
 
 /**
- * What this lesson replaces in the base's imports, as `[from, to]`: the kernel's task tools, their handlers, the
+ * What this lesson replaces in the base's imports, as `[from, to]`: the kernel's task tools, the
  * plugin and `taskReport`, and helper.ts's helper.
  */
 export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
@@ -28,25 +28,24 @@ export const REPLACED_IMPORTS: ReadonlyArray<readonly [string, string]> = [
 } from "@xandreed/sdk"`,
     `import {
   agent,
+  freerTaskTools,
   inProcessJournal,
   interpretAgent,
   nativeStepBackend,
   reactLoop,
   sessions,
-  taskHandlers,
   taskReport,
   tasks,
-  taskTools,
 } from "@xandreed/sdk"`,
   ],
   ['import { flatMemory } from "./memory.ts"', 'import { helper } from "./helper.ts"\nimport { flatMemory } from "./memory.ts"'],
 ]
 
-const INIT_LINE = "  .init({ tools, prompts: { system } })\n"
+const INIT_LINE = "  .tools(tools)\n"
 
 /** The agent's tools: tools.ts's three, and the kernel's two, each keeping its own type. */
 export const MERGED = `  // The tools: tools.ts's three, and the kernel's two that start and cancel a task.
-  .init({ tools, toolkit: taskTools, prompts: { system } })
+  .tools([...tools, ...freerTaskTools])
 `
 
 /** The base's comment and first line of the turn: it takes a message. */
@@ -116,9 +115,8 @@ const BACKEND_LINE = "  Effect.provide(nativeStepBackend), // runs each step of 
 /** main's line that provides the tasks plugin over the helper: the line the one-at-a-time experiment edits. */
 export const TASKS_LINE = "  Effect.provide(tasks(helper)), // tasks: each one runs the helper in a session of its own\n"
 
-/** The three lines this lesson adds to main: what the task tools do, the plugin, and where a report goes. */
-export const TASK_LINES = `  Effect.provide(taskHandlers), // what startTask and cancelTask do
-${TASKS_LINE}  Effect.provide(reportsOn(pane)), // where a task's report goes: the chat's queue
+/** The two lines this lesson adds to main: the plugin, and where a report goes. */
+export const TASK_LINES = `${TASKS_LINE}  Effect.provide(reportsOn(pane)), // where a task's report goes: the chat's queue
 `
 
 /**

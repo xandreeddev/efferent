@@ -48,8 +48,8 @@ checks.
   reaching services, approvals and views via `ctx.port`, `ctx.approve`,
   `ctx.emitView` and `ctx.publishProgress`. Prefer zero-layer Freer stock tools
   (`freerFileTools`, `freerShellTools`, `freerSearchTools`, `freerFactTools`,
-  `freerTaskTools`, `readResultTool`) in `.init({ tools: [...] })` and zero-layer
-  progressive skills (`defineFreerSkill`, `freerSkills`) in `.init({ skills })`;
+  `freerTaskTools`, `readResultTool`) in `.tools([...])` and zero-layer
+  progressive skills (`defineFreerSkill`, `freerSkills`) in `.skills(...)`;
   use `.init({ tools, toolkit })` or `freerToolkit` only when mixing raw Effect AI
   `Toolkit`s.
 - `lesson.ts` gives each file the names its shown imports list, no more and

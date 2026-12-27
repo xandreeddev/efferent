@@ -154,7 +154,7 @@ describe("lesson 10's displayed program", () => {
     for (const [from] of REPLACED) expect({ from, held: BASE_AGENT.split(from).length - 1 }).toEqual({ from, held: 1 })
     for (const [from] of REPLACED_IMPORTS) expect({ from, held: BASE_IMPORTS.split(from).length - 1 }).toEqual({ from, held: 1 })
     expect(changed(BASE_AGENT, DEFAULT_AGENT)).toEqual({
-      gone: ["  .init({ tools, prompts: { system } })"],
+      gone: ["  .system(system)", "  .tools(tools)"],
       come: [
         "  // skills: skillSet adds skillSet.catalogue to system, and offers each skill's tools once loaded.",
         "  .init({ skills: skillSet, prompts: { system } })",

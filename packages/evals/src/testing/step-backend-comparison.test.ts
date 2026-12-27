@@ -1,7 +1,7 @@
 // Comparing two Tier 3 `StepBackend` layers (`nativeStepBackend` vs `promiseForeignStepBackend`) as `@xandreed/evals`
-// candidates running the exact same disconnected Tier 1 `AgentSpec` (`agent(...)`), hybrid progressive `promptParts`,
-// zero-layer `freerSkills` (`defineFreerSkill` + `freerFileTools`), `.aroundTool` instrumentation + `ctx.approve`
-// policy (`Approval`), and workspace `Files` (ADR 0053).
+// candidates running the exact same disconnected Tier 1 `FacetedAgentSpec` (`agent(...)`), shareable `defineCapability`
+// (`ctx.approve` policy + `promptParts`), zero-layer `freerSkills` (`defineFreerSkill` + `freerFileTools`), staged
+// `flow.loop(...)` topology, and workspace `Files` (ADR 0053 + ADR 0054).
 import { expect, test } from "bun:test"
 import { Context, Effect, Layer, Option, Predicate, Schema } from "effect"
 import { kernel } from "@xandreed/core"
@@ -9,11 +9,13 @@ import {
   agent,
   Approval,
   autoApprove,
+  defineCapability,
   defineFreerSkill,
   definePromptPart,
   FilePath,
   Files,
   flatMemory,
+  flow,
   freerFileTools,
   freerSkills,
   inMemoryFiles,
@@ -22,10 +24,10 @@ import {
   nativeStepBackend,
   promiseForeignStepBackend,
   promptParts,
-  reactLoop,
   scriptedModel,
   sessions,
   StepBackend,
+  withCap,
 } from "@xandreed/sdk"
 import {
   defineRunnable,
@@ -81,30 +83,54 @@ const releasePrompts = promptParts(
   }),
 )
 
-/** Disconnected Tier 1 Free-Algebra `AgentSpec` shared identically across both candidate backends. */
-const portableReleaseSpec = agent("release-notes-agent")
-  .init({
-    skills: notesSkillSet,
-    prompts: {
-      system: "Prepare workspace release notes accurately.",
-      parts: releasePrompts,
-    },
-    setup: function* () {
-      return { writesApproved: 0 }
-    },
+const makeReleaseGovernanceCap = (onApprovedWrite: () => void) =>
+  defineCapability({
+    id: "release.write-governance",
+    description: "Progressive release-notes prompts and Approval gate on writeFile.",
+    schema: Schema.Struct({}),
+    build: () => ({
+      meta: {},
+      promptParts: releasePrompts,
+      aroundTool: [
+        {
+          label: "approve-release-writes",
+          target: "writeFile",
+          run: function* (call, next, ctx) {
+            const path = Predicate.isObject(call.params) && Predicate.isString(call.params["path"])
+              ? call.params["path"]
+              : ""
+            const decision = yield* ctx.approve({
+              action: "writeFile",
+              detail: path,
+            })
+            if (decision._tag === "Refused") {
+              return ctx.refuse(decision.message)
+            }
+            onApprovedWrite()
+            return yield* next()
+          },
+        },
+      ],
+    }),
   })
-  .aroundTool("writeFile", function* (call, next, ctx) {
-    const decision = yield* ctx.approve({
-      action: "writeFile",
-      detail: call.params.path,
-    })
-    if (decision._tag === "Refused") {
-      return ctx.refuse(decision.message)
-    }
-    yield* ctx.state.update((s) => ({ writesApproved: s.writesApproved + 1 }))
-    return yield* next()
-  })
-  .loop(reactLoop({ maxSteps: 4 }))
+
+const releaseFlow = flow.loop("release-notes-flow", { maxSteps: 4 }, (stage) =>
+  stage
+    .when({ type: "tools.requested" }, (ev, ctx) => ctx.runTools(ev.calls))
+    .when({ type: "tools.completed" }, (_ev, ctx) => ctx.continue())
+    .when({ type: "answer.ready" }, (ev, ctx) => ctx.deliverOnce(ev.text))
+    .when({ type: "spend.refused" }, (ev, ctx) => ctx.deliverOnce(ev.message))
+    .when({ type: "stage.cap" }, (ev, ctx) => ctx.finishStepCap(ev.lastText))
+    .exhaustive(),
+)
+
+/** Build the disconnected Tier 1 `FacetedAgentSpec` shared identically across both candidate backends. */
+const buildPortableReleaseSpec = (onApprovedWrite: () => void) =>
+  agent("release-notes-agent")
+    .system("Prepare workspace release notes accurately.")
+    .skills(notesSkillSet)
+    .pipe(withCap(makeReleaseGovernanceCap(onApprovedWrite)({})))
+    .use(releaseFlow)
 
 const plannedSteps: ReadonlyArray<ScriptedStep> = [
   { calls: [{ name: "loadSkill", params: { skill: "release-notes" } }] },
@@ -205,7 +231,10 @@ test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on 
             tailSeen = t.includes("FORMAT_RULE") && !t.includes("MIGRATION_RULE")
           })
 
-        const observedSpec = portableReleaseSpec.on("ToolFinished", ({ toolName }) =>
+        let writesApproved = 0
+        const observedSpec = buildPortableReleaseSpec(() => {
+          writesApproved += 1
+        }).on("ToolFinished", ({ toolName }) =>
           Effect.orDie(recorder.record("tool.called", { tool: toolName })),
         )
 
@@ -219,7 +248,7 @@ test("runEvaluation compares nativeStepBackend and promiseForeignStepBackend on 
           evidence: {
             toolCalls: result.toolCalls,
             tailSeen,
-            interceptedWrites: result.state.writesApproved,
+            interceptedWrites: writesApproved,
           },
         }
       }),

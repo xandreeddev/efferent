@@ -9,6 +9,8 @@ import { showView } from "../render/render.entity.functions.js"
 import { CurrentTurn } from "../turn/current-turn.port.js"
 import type { RunningTurn } from "../turn/current-turn.port.js"
 import { SentWhole } from "../turn/sent-whole.port.js"
+import type { ToolRiskLevel } from "../turn/tool-risk.entity.js"
+import { ToolRisk } from "../turn/tool-risk.port.js"
 import type {
   BoundErasedTool,
   DefinedFreerTool,
@@ -268,6 +270,7 @@ export function defineTool<
     readonly success: Success
     readonly failure?: undefined
     readonly sentWhole?: boolean
+    readonly risk?: ToolRiskLevel
     readonly execute: (
       params: Record<string, never>,
       ctx: FreerToolContext<string>,
@@ -293,6 +296,7 @@ export function defineTool<
     readonly success: Success
     readonly failure: Failure
     readonly sentWhole?: boolean
+    readonly risk?: ToolRiskLevel
     readonly execute: (
       params: Record<string, never>,
       ctx: FreerToolContext<Failure["Type"]>,
@@ -344,6 +348,7 @@ export function defineTool<
     readonly success: Success
     readonly failure?: Failure
     readonly sentWhole?: boolean
+    readonly risk?: ToolRiskLevel
     readonly execute: (
       params: Params["Type"],
       ctx: FreerToolContext<Failure["Type"]>,
@@ -360,7 +365,8 @@ export function defineTool<
     failure: failureSchema,
     failureMode: "return",
   })
-  const annotatedTool = options.sentWhole === true ? rawTool.annotate(SentWhole, true) : rawTool
+  const withWhole = options.sentWhole === true ? rawTool.annotate(SentWhole, true) : rawTool
+  const annotatedTool = options.risk !== undefined ? withWhole.annotate(ToolRisk, options.risk) : withWhole
 
   const run = Effect.fnUntraced(function* (params: Params["Type"], toolCallId: string) {
     const turn = yield* CurrentTurn

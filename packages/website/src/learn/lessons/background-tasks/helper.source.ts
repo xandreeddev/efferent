@@ -37,8 +37,9 @@ const HELPER_STEPS = 3
 // The helper agent: tools.ts's tools, its own prompt, and a short loop of at most three steps.
 // It uses the same tools as the chat's agent, so it shares their notes with the chat.
 const helperAgent = agent("helper")
-  .init({ tools, prompts: { system: helperSystem } })
-  .loop(reactLoop({ maxSteps: HELPER_STEPS }))
+  .system(helperSystem)
+  .tools(tools)
+  .use(reactLoop({ maxSteps: HELPER_STEPS }))
 
 // The work of one task. The tasks plugin runs it in a session of its own, a child of the chat's,
 // while the conversation goes on. Its model is sent only the task's text, never the conversation:

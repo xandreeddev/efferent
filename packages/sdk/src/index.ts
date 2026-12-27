@@ -16,6 +16,8 @@ export { memoryConformance, memoryWrapperConformance } from "./contracts/memory/
 export type { MemorySubject, MemoryWrapperSubject } from "./contracts/memory/memory.conformance.js"
 export { CurrentTurn } from "./contracts/turn/current-turn.port.js"
 export { SentWhole } from "./contracts/turn/sent-whole.port.js"
+export { ToolRiskLevel } from "./contracts/turn/tool-risk.entity.js"
+export { ToolRisk } from "./contracts/turn/tool-risk.port.js"
 export { COST_ATTRIBUTE, COST_BASIS_ATTRIBUTE } from "./contracts/turn/telemetry.entity.js"
 export type { CostBasis } from "./contracts/turn/telemetry.entity.js"
 export { Approval } from "./contracts/approval/approval.port.js"
@@ -204,6 +206,8 @@ export type {
   BridgedTool,
   DriverStepReply,
   DriverStepRequest,
+  InspectedCapabilityInfo,
+  InspectedEnforcedFloor,
   InspectedPromptPartInfo,
   OwnAgentTools,
 } from "./contracts/engine/engine.entity.js"
@@ -215,6 +219,7 @@ export {
   definePromptPart,
   loadedPromptPartsOf,
   matchedPromptPartsOf,
+  mergePromptPartSources,
   noPromptPartNamed,
   promptPartCatalogue,
   promptPartInstructionsIn,
@@ -269,6 +274,8 @@ export type {
   AssemblePromptInput,
   DrainedSteer,
   ExecuteToolsOptions,
+  FacetedAgentSpec,
+  FlowTopologyCarrier,
   ForbidCurrentTurn,
   InferInterceptorEntry,
   InferMiddlewareContext,
@@ -283,6 +290,7 @@ export type {
   PromptInterceptorEntry,
   PromptMiddlewareContext,
   PromptTicket,
+  RequireAllSlotsBound,
   StateGraphGuard,
   StateGraphNode,
   StateGraphTransition,
@@ -308,6 +316,7 @@ export {
   customLoop,
   inspectAgent,
   lowerTopology,
+  makeGovernedAgentBuilder,
   makeStepDsl,
   makeToolMiddlewareContext,
   parallelReadSequentialWriteLoop,
@@ -315,6 +324,129 @@ export {
   reactLoop,
   stateGraphLoop,
 } from "./contracts/engine/step-algebra.entity.functions.js"
+export type {
+  BuilderDefaultsSlice,
+  SealedFloorInternal,
+} from "./contracts/engine/step-algebra.entity.functions.js"
+export {
+  CapabilityDecodeError,
+  CapabilityDecodeErrorReason,
+  CapabilityId,
+} from "./contracts/engine/capability.entity.js"
+export type {
+  AnyCapability,
+  BoundCapabilityInterceptors,
+  Capability,
+  CapabilityBuildReq,
+  CapabilityBuildResult,
+  CapabilityDef,
+  CapabilityObserverSpec,
+  CapabilityToolInterceptorSpec,
+  CapabilityTypeId,
+  DisjointTools,
+  FacetsOfTuple,
+  ReqOfTuple,
+  RequireFacets,
+  SimplifyRecord,
+  SimplifyTools,
+  ToolsOfTuple,
+  UnionToIntersection,
+} from "./contracts/engine/capability.entity.js"
+export {
+  defineCapability,
+  facetOf,
+  withCap,
+} from "./contracts/engine/capability.entity.functions.js"
+export type { WithCapCombinator } from "./contracts/engine/capability.entity.functions.js"
+export {
+  FlowCursor,
+  FlowId,
+  FlowOpId,
+  FlowSlotId,
+  FlowSuspensionData,
+  flowSuspendedEvent,
+  PatternAstSymbol,
+  PatternLiteral,
+  StageId,
+  SuspensionTicketId,
+} from "./contracts/engine/flow.entity.js"
+export type {
+  CompiledFlowStage,
+  FlowInspection,
+  FlowOp,
+  FlowSlot,
+  FlowSpec,
+  FlowStepEvent,
+  NarrowPattern,
+  PatternAst,
+  PatternGuard,
+  StageCommandContext,
+  StagedFlowBuilder,
+  StageNotExhaustive,
+  StagePatternBuilder,
+  StageToolBatchOptions,
+  StageTransition,
+  SubtractPattern,
+  ValidStagePattern,
+} from "./contracts/engine/flow.entity.js"
+export {
+  compilePatternPredicate,
+  defineOp,
+  extractPatternAst,
+  flow,
+  flowSlot,
+  formatPatternAst,
+  inspectFlow,
+  P,
+  stageOnlyRefusalText,
+  suspendedCursorOf,
+} from "./contracts/engine/flow.entity.functions.js"
+export {
+  AgentIr,
+  AgentIrId,
+  FloorPolicyId,
+  FlowIr,
+  FlowNodeIr,
+  LeafPatternIr,
+  MatchArmIr,
+  MatchPatternIr,
+  OrgIrBindError,
+  OrgIrBindErrorReason,
+  SdkNamespaceId,
+  ToolRefId,
+  ValueSourceIr,
+} from "./contracts/engine/sdk-builder.entity.js"
+export type {
+  CatalogUpperBoundReq,
+  EnforcedBackendPolicy,
+  EnforcedFloorConfig,
+  EnforcedFloorReq,
+  EnterpriseAgentSdk,
+  MergedDefaultFacets,
+  MergedDefaultReq,
+  MergedDefaultTools,
+  SdkDefaultsConfig,
+  StatechartProjection,
+} from "./contracts/engine/sdk-builder.entity.js"
+export {
+  createAgentSdk,
+  formatMatchPatternIr,
+  lowerFlowIr,
+  matchesPatternIr,
+  projectStatechart,
+  verifyFlowIr,
+} from "./contracts/engine/sdk-builder.entity.functions.js"
+export {
+  capabilityConformance,
+  flowConformance,
+  opConformance,
+} from "./contracts/engine/sdk-builder.conformance.js"
+export type {
+  CapabilitySubject,
+  FlowOpSubject,
+  FlowSubject,
+} from "./contracts/engine/sdk-builder.conformance.js"
+export { withEnforcedStepBackend } from "./plugins/engine/enforced-step-backend.adapter.js"
 export { StepBackend } from "./contracts/engine/step-backend.port.js"
 export type {
   BackendExecuteToolsInput,

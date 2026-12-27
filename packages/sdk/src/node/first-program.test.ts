@@ -9,11 +9,12 @@ import { FetchHttpClient } from "effect/http"
 import { kernel, ModelSpend, modelSpendMemory, Sessions, withSpendCap } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import {
-  agent, autoApprove, defineFreerSkill, definePromptPart, defineTool, durableReplayStepBackend, DurableRunId,
-  factHandlers, factTools, feed, filesSearch, flatMemory, flatMemoryWith, freerFileTools, freerSearchTools,
-  freerShellTools, freerSkills, inMemoryMedia, inMemoryStepCheckpoints, inspectAgent, interpretAgent, modelCurator,
-  nativeStepBackend, planned, promiseForeignStepBackend, promptParts, reactLoop, ReadResult, readResult, recoverTurns,
-  retryable, sessions, simulateAgent, summaryMemory, turnsOf, withFacts, withMedia, withOwnedKnowledgeByMeaning,
+  agent, autoApprove, createAgentSdk, defineCapability, defineFreerSkill, definePromptPart, defineTool,
+  durableReplayStepBackend, DurableRunId, factHandlers, factTools, feed, filesSearch, flatMemory, flatMemoryWith,
+  flow, freerFileTools, freerSearchTools, freerShellTools, freerSkills, inMemoryMedia, inMemoryStepCheckpoints,
+  inspectAgent, interpretAgent, modelCurator, nativeStepBackend, planned, promiseForeignStepBackend, promptParts,
+  reactLoop, ReadResult, readResult, recoverTurns, retryable, sessions, simulateAgent, summaryMemory, turnsOf,
+  withCap, withEnforcedStepBackend, withFacts, withMedia, withOwnedKnowledgeByMeaning,
 } from "../index.js"
 import {
   anthropicModel, directoryJournal, diskFiles, erasablePostgresJournal, erasableSqliteJournal, openAiCompatibleEmbedder,
@@ -32,13 +33,11 @@ const add = defineTool("add", {
   },
 })
 
-// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + generator topology, independent of storage or engine.
+// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + composable facets, independent of storage or engine.
 const calculator = agent("first-program")
-  .init({
-    tools: [add],
-    prompts: { system: "Use a tool when it helps." },
-  })
-  .loop(reactLoop({ maxSteps: 4 }))
+  .system("Use a tool when it helps.")
+  .tools([add])
+  .use(reactLoop({ maxSteps: 4 }))
 
 // The provider reserves each call's estimated maximum before sending it.
 // A sent call with no usable bill or token counts settles at that reservation.
@@ -274,25 +273,16 @@ const coderPrompts = promptParts(
   }),
 )
 
-// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + function* generators, statically inspectable via inspectAgent:
+// Disconnected Tier 1 FacetedAgentSpec: composable facets + function* interceptors, statically inspectable via inspectAgent:
 const portableCoder = agent("portable-coder")
-  .init({
-    skills: codingKit,
-    prompts: {
-      system: "Inspect workspace files carefully and summarize findings concisely.",
-      parts: coderPrompts,
-    },
-    setup: function* () {
-      return { editsMade: 0 }
-    },
-  })
+  .system("Inspect workspace files carefully and summarize findings concisely.")
+  .promptParts(coderPrompts)
+  .skills(codingKit)
   .aroundTool("writeFile", function* (call, next, ctx) {
     if (call.params.path.startsWith("docs/")) return ctx.refuse("docs/ is read-only during triage.")
-    const out = yield* next()
-    if (out._tag === "Executed") yield* ctx.state.update((s) => ({ editsMade: s.editsMade + 1 }))
-    return out
+    return yield* next()
   }, { label: "guard-docs" })
-  .loop(reactLoop({ maxSteps: 6, stepCapNote: "Summarize what ran so far and what remains." }))
+  .use(reactLoop({ maxSteps: 6, stepCapNote: "Summarize what ran so far and what remains." }))
 
 const staticAudit = inspectAgent(portableCoder)
 
@@ -311,12 +301,76 @@ const runCounterfactual = simulateAgent(portableCoder, {
 })
 void [staticAudit, mediaMemory, turnBudget, modelCurator(), durableBackend, foreignStepLive, runOnAnyBackend, runCounterfactual]
   // --- end-recipe-5 ---
+
+  // --- recipe-6 ---
+const refundTool = defineTool("issueRefund", {
+  description: "Refund a tokenized charge in cents.",
+  parameters: Schema.Struct({ chargeToken: Schema.String, cents: Schema.Int }),
+  success: Schema.String,
+  risk: "critical",
+  execute: function* ({ chargeToken, cents }) {
+    return `refunded:${chargeToken}:${cents}`
+  },
+})
+
+const pciAudit = defineCapability({
+  id: "acme.pci-audit",
+  description: "Refuses raw 16-digit card numbers before any tool executes.",
+  schema: Schema.Struct({ blockRawPan: Schema.Boolean }),
+  build: (cfg) => ({
+    meta: cfg,
+    aroundTool: function* (call, next, ctx) {
+      if (cfg.blockRawPan && /\b\d{16}\b/.test(JSON.stringify(call.params) ?? "")) {
+        return ctx.refuse("Pass a ch_tok_* token instead of a 16-digit card number.")
+      }
+      return yield* next()
+    },
+  }),
+})
+
+const triageFlow = flow.loop("billing-triage", { maxSteps: 4 }, (stage) =>
+  stage
+    .when({ type: "tools.requested" }, (ev, ctx) => ctx.runTools(ev.calls, { concurrency: 1 }))
+    .when({ type: "tools.completed", anyFailed: true }, (ev, ctx) =>
+      ctx.continue({ note: `Fix ${ev.failedCount} refused call(s) and retry with ch_tok_*.` }))
+    .when({ type: "tools.completed", anyFailed: false }, (_ev, ctx) => ctx.continue())
+    .when({ type: "answer.ready" }, (ev, ctx) => ctx.deliverOnce(ev.text))
+    .when({ type: "spend.refused" }, (ev, ctx) => ctx.deliverOnce(ev.message))
+    .when({ type: "stage.cap" }, (ev, ctx) => ctx.finishStepCap(ev.lastText))
+    .exhaustive(),
+)
+
+const acmeSdk = createAgentSdk({
+  namespace: "@acme/agent-sdk",
+  capabilities: { pciAudit },
+  tools: { refundTool },
+  flows: { triageFlow },
+  requiredFacets: ["acme.pci-audit"],
+  enforced: {
+    policyId: "acme-soc2-floor",
+    hardMaxSteps: 6,
+    maxTurnSpendUsd: 1.5,
+    criticalToolApproval: true,
+    system: "Never reveal internal merchant secrets.",
+  },
+})
+
+const billingAgent = acmeSdk
+  .agent("billing-support")
+  .system("Help customers resolve duplicate charges.")
+  .tools([acmeSdk.tools.refundTool])
+  .pipe(withCap(acmeSdk.cap.pciAudit({ blockRawPan: true })))
+  .use(acmeSdk.flows.triageFlow)
+
+const governedBackend = withEnforcedStepBackend(acmeSdk.enforcedPolicy!)(nativeStepBackend)
+void [billingAgent, governedBackend]
+  // --- end-recipe-6 ---
 }
 void readmeSetupRecipes
 
 describe("the README's setup recipes", () => {
   const root = `${import.meta.dir}/../../../..`
-  test("quote the five typechecked recipe blocks exactly", async () => {
+  test("quote the six typechecked recipe blocks exactly", async () => {
     const sourceLines = (await Bun.file(import.meta.path).text()).split("\n")
     const recipeBody = (n: number) =>
       sourceLines
@@ -327,6 +381,6 @@ describe("the README's setup recipes", () => {
     const bodies = Array.from(setupSection.matchAll(/^```ts\n([\s\S]*?)\n```$/gm), (match) =>
       (match[1] ?? "").replace(/^(?:import (?:[\s\S]*?)from [^\n]+\n)+\n/, ""),
     )
-    expect(bodies).toEqual([1, 2, 3, 4, 5].map(recipeBody))
+    expect(bodies).toEqual([1, 2, 3, 4, 5, 6].map(recipeBody))
   })
 })

@@ -5,6 +5,7 @@ import type { ApprovalRequest } from "../approval/approval.entity.js"
 import type { Approval } from "../approval/approval.port.js"
 import type { View, ViewId } from "../render/render.entity.js"
 import type { CurrentTurn, RunningTurn } from "../turn/current-turn.port.js"
+import type { ToolRiskLevel } from "../turn/tool-risk.entity.js"
 
 /**
  * Erased Effect AI `Tool` type whose handler and schema decoding/encoding services have already been bound to an
@@ -198,6 +199,7 @@ export interface DefineFreerToolOptions<
   readonly success: Success
   readonly failure?: Failure
   readonly sentWhole?: boolean
+  readonly risk?: ToolRiskLevel
   readonly execute: (
     params: Params["Type"],
     ctx: FreerToolContext<Failure["Type"]>,

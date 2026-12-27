@@ -1,8 +1,8 @@
 // Lesson 11's tools.ts: lesson 2's calculator, declared with `defineTool`,
 // without lesson 2's `remember` and `recall` and their `notes` array. The
-// kernel's two tools that remember across sessions (`factTools`, with
-// `factHandlers`) join `tools` in agent.ts. program.test.ts checks lesson 2's
-// text still holds each piece replaced here, compiles this text, and runs it.
+// kernel's two tools that remember across sessions (`freerFactTools`) join
+// `tools` in agent.ts. program.test.ts checks lesson 2's text still holds each
+// piece replaced here, compiles this text, and runs it.
 import { replaced } from "../base/agent.source.ts"
 import { DEFAULT_TOOLS as NOTE_TOOLS, TOOLS_IMPORTS as NOTE_IMPORTS } from "../tools/tools.source.ts"
 
@@ -49,8 +49,8 @@ export const recall = defineTool("recall", {
 /** Lesson 2's tool list. */
 const NOTE_LIST = "export const tools = [calculator, remember, recall]"
 
-/** This lesson's tool list: the agent's own tool, joined in agent.ts by the kernel's `factTools`. */
-export const TOOLS_LIST = `// The agent's own tool. The kernel's two that remember across sessions (factTools) join it in
+/** This lesson's tool list: the agent's own tool, joined in agent.ts by the kernel's `freerFactTools`. */
+export const TOOLS_LIST = `// The agent's own tool. The kernel's two that remember across sessions (freerFactTools) join it in
 // agent.ts: rememberFact stores a fact in the memory session, and forgetFact forgets one.
 export const tools = [calculator]`
 

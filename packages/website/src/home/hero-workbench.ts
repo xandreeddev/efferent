@@ -19,6 +19,7 @@ import {
   agent,
   Approval,
   autoApprove,
+  defineCapability,
   defineFreerSkill,
   definePromptPart,
   defineTool,
@@ -27,6 +28,7 @@ import {
   FilesRefused,
   flatMemory,
   flatMemoryWith,
+  flow,
   freerFactTools,
   freerFileTools,
   freerSkills,
@@ -37,12 +39,12 @@ import {
   nativeStepBackend,
   promiseForeignStepBackend,
   promptParts,
-  reactLoop,
   readResultTool,
   sessions,
   ViewData,
   ViewId,
   viewsOf,
+  withCap,
   withFacts,
 } from "@xandreed/sdk"
 import type { Decision, Shown } from "@xandreed/sdk"
@@ -115,6 +117,7 @@ const calculator = defineTool("calculator", {
   }),
   success: Schema.Number,
   failure: Schema.String,
+  risk: "read",
   execute: function* ({ a, op, b }, ctx) {
     if (op === "/" && b === 0) return yield* ctx.fail("cannot divide by zero")
     return { "+": a + b, "-": a - b, "*": a * b, "/": a / b }[op]
@@ -128,6 +131,7 @@ const lookup = defineTool("lookup", {
   }),
   success: Schema.String,
   failure: Schema.String,
+  risk: "read",
   execute: function* ({ topic }) {
     return ARTICLES[topic] ?? ""
   },
@@ -142,6 +146,7 @@ const show = defineTool("show", {
   }),
   success: Schema.String,
   failure: Schema.String,
+  risk: "write",
   execute: function* ({ id, table, n }, ctx) {
     const spec = table === "squares"
       ? { title: `Squares to ${n}`, columns: ["n", "n²"], rows: Array.from({ length: n }, (_, i) => [String(i + 1), String((i + 1) ** 2)]) }
@@ -209,23 +214,35 @@ export const heroPromptParts = promptParts(
 export const HERO_SYSTEM =
   "You are an interactive Efferent agent running live in the browser. Use your tools and skills concisely."
 
+export const workbenchPromptsCapability = defineCapability({
+  id: "workbench.formatting",
+  description: "Progressive conversion and workspace prompt parts.",
+  schema: Schema.Struct({}),
+  build: () => ({
+    meta: {},
+    promptParts: heroPromptParts,
+  }),
+})
+
+export const workbenchFlow = flow.loop("workbench-flow", { maxSteps: 6 }, (stage) =>
+  stage
+    .when({ type: "tools.requested" }, (ev, ctx) => ctx.runTools(ev.calls))
+    .when({ type: "tools.completed" }, (_ev, ctx) => ctx.continue())
+    .when({ type: "answer.ready" }, (ev, ctx) => ctx.deliverOnce(ev.text))
+    .when({ type: "spend.refused" }, (ev, ctx) => ctx.deliverOnce(ev.message))
+    .when({ type: "stage.cap" }, (ev, ctx) =>
+      ctx.finishStepCap(ev.lastText || "Summarize what ran so far in one short sentence."))
+    .exhaustive(),
+)
+
 export const heroAgent = agent("workbench-agent")
-  .init({
-    skills: heroSkills,
-    prompts: {
-      system: HERO_SYSTEM,
-      parts: heroPromptParts,
-    },
-  })
-  .loop(
-    reactLoop({
-      maxSteps: 6,
-      stepCapNote: "Summarize what ran so far in one short sentence.",
-    }),
-  )
+  .system(HERO_SYSTEM)
+  .skills(heroSkills)
+  .pipe(withCap(workbenchPromptsCapability({})))
+  .use(workbenchFlow)
 
 const SEED_FILES: Readonly<Record<string, string>> = {
-  "notes/roadmap.md": "# Efferent Kernel\n- Sessions + append-only journal\n- 4-way Effect Layer plugins\n- 3-Tier Free-Algebra AgentSpec & StepBackend",
+  "notes/roadmap.md": "# Efferent Kernel\n- Sessions + append-only journal\n- 4-way Effect Layer plugins\n- Capabilities, staged flow() & StepBackend",
 }
 
 /** Fast deterministic Echo model for crisp interactive landing-page responses, recording prompt prefixes to verify cache stability. */

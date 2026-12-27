@@ -9,7 +9,7 @@
 import { DEFAULT_AGENT as TOOLS_AGENT, IMPORTS as TOOLS_IMPORTS } from "../tools/agent.source.ts"
 
 /** Lesson 2's hand-written `customLoop` over the five step operations. */
-const CUSTOM_LOOP = `  .loop(
+const CUSTOM_LOOP = `  .use(
     // One turn as a loop over steps: build the prompt, call the model, run any calls, take any steers.
     customLoop({ maxSteps: MAX_STEPS }, function* (step) {
       for (let n = 1; n <= MAX_STEPS; n++) {
@@ -29,7 +29,7 @@ const CUSTOM_LOOP = `  .loop(
   )`
 
 /** The same loop as the SDK's built-in topology. */
-const REACT_LOOP = `  .loop(reactLoop({ maxSteps: MAX_STEPS }))`
+const REACT_LOOP = `  .use(reactLoop({ maxSteps: MAX_STEPS }))`
 
 /** Lesson 2's `return result.text` at the end of `turn`. */
 const RETURN_TEXT = `    return result.text`

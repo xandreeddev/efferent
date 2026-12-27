@@ -62,6 +62,13 @@ export const docsNav: DocGroup[] = [
     ],
   },
   {
+    group: "Building an Agent SDK",
+    items: [
+      { slug: "concepts/sdk-tutorial", label: "Tutorial: Enterprise Agent SDK" },
+      { slug: "concepts/sdk-interfaces", label: "Core interfaces reference" },
+    ],
+  },
+  {
     group: "Concepts",
     items: [
       { slug: "concepts/production-host", label: "Production multi-tenant host" },

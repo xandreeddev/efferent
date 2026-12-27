@@ -207,7 +207,7 @@ describe("lesson 17's displayed program", () => {
       expect({ from, held: times(typedModule(IMPORTS, DEFAULT_AGENT), from) }).toEqual({ from, held: 1 })
   })
 
-  test("agent.ts beside the base: the input a turn takes, taskTools in init, a report stored with taskReport, the hook, the loop over inputs, and main's lines", () => {
+  test("agent.ts beside the base: the input a turn takes, freerTaskTools in tools, a report stored with taskReport, the hook, the loop over inputs, and main's lines", () => {
     const ours = DEFAULT_AGENT.split("\n")
     const base = BASE_AGENT.split("\n")
     const added = [MERGED, INPUT_TURN, STORE_INPUT, CHAT_HOOK, ON_EACH_INPUT, PAGE_GIVES, TASK_LINES]
@@ -215,7 +215,7 @@ describe("lesson 17's displayed program", () => {
       .filter((line) => !base.includes(line))
     expect(ours.filter((line) => !base.includes(line))).toEqual(added)
     expect(base.filter((line) => !ours.includes(line))).toEqual([
-      "  .init({ tools, prompts: { system } })",
+      "  .tools(tools)",
       "// One turn: run the agent on your message, and every one that waited behind it.",
       "const turn = (message) =>",
       "      message,",
@@ -238,10 +238,9 @@ describe("lesson 17's displayed program", () => {
     )
     // Its imports beside the base's.
     expect(IMPORTS.split("\n").filter((line) => !BASE_IMPORTS.split("\n").includes(line))).toEqual([
-      "  taskHandlers,",
+      "  freerTaskTools,",
       "  taskReport,",
       "  tasks,",
-      "  taskTools,",
       'import { helper } from "./helper.ts"',
     ])
     // `reportsOn` is named by no import: it is the page's, and main's comment says so.
@@ -257,8 +256,9 @@ describe("lesson 17's displayed program", () => {
     expect(times(DEFAULT_HELPER, DECLARATION)).toBe(1)
     expect(helperModuleOf(DEFAULT_HELPER)).toContain("export const helper = (session: OpenSession, task: string) =>\n")
     // A small agent over tools.ts's tools, on reactLoop, three steps at most, interpreted inside openSession; the wait comes first.
-    expect(DEFAULT_HELPER).toContain('.init({ tools, prompts: { system: helperSystem } })')
-    expect(DEFAULT_HELPER).toContain(".loop(reactLoop({ maxSteps: HELPER_STEPS }))")
+    expect(DEFAULT_HELPER).toContain(".system(helperSystem)")
+    expect(DEFAULT_HELPER).toContain(".tools(tools)")
+    expect(DEFAULT_HELPER).toContain(".use(reactLoop({ maxSteps: HELPER_STEPS }))")
     expect(DEFAULT_HELPER).toContain("openSession: session,")
     expect(DEFAULT_HELPER).toContain("const HELPER_STEPS = 3")
     expect(DEFAULT_HELPER.indexOf(WAIT)).toBeLessThan(DEFAULT_HELPER.indexOf("interpretAgent(helperAgent,"))

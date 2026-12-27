@@ -32,11 +32,12 @@ const MAX_STEPS = 5
 
 // The agent: its tools, its prompt, a hook for each tool call, and the loop of one turn.
 const assistant = agent("assistant")
-  .init({ tools, prompts: { system } })
+  .system(system)
+  .tools(tools)
   .on("ToolStarted", ({ step, toolName }) =>
     Effect.flatMap(Chat, (chat) => chat.status(\`step \${step}: \${toolName}\`)),
   )
-  .loop(reactLoop({ maxSteps: MAX_STEPS }))`
+  .use(reactLoop({ maxSteps: MAX_STEPS }))`
 
 const PORTABLE_SPEC_COMMENT = `// Tier 1 lives in definition.ts (assistant) and Tier 3 in engine.ts (backendLive).
 // Tier 2 (interpretAgent) folds the same agent specification over whichever backend main provides.`

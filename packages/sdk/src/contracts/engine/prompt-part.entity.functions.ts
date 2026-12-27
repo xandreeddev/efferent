@@ -1,14 +1,16 @@
-import { Option, Predicate, Result, Schema } from "effect"
-import type { Prompt } from "effect/ai"
+import { Effect, Option, Predicate, Result, Schema } from "effect"
+import { Toolkit } from "effect/ai"
+import type { Prompt, Tool } from "effect/ai"
 import type { StoredEvent } from "@xandreed/core"
 import { hostNote, questionOf } from "../memory/memory.entity.functions.js"
+import { runCheckedTool } from "../turn/tool-call.entity.functions.js"
 import {
   LOAD_PROMPT_PART,
   LoadedPromptPart,
   PROMPT_PART_SUMMARY_LIMIT,
   PromptPartId,
 } from "./prompt-part.entity.js"
-import type { PromptPart, PromptPartOptions } from "./prompt-part.entity.js"
+import type { PromptPart, PromptPartLoaderTool, PromptPartOptions, PromptPartSource } from "./prompt-part.entity.js"
 
 const decodeId = Schema.decodeUnknownOption(PromptPartId)
 const decodeLoaded = Schema.decodeUnknownOption(LoadedPromptPart)
@@ -210,4 +212,70 @@ export const promptPartsTailNote = (
   if (matched.length > 0) notes.push(activePromptPartsNote(matched))
   if (compacted.length > 0) notes.push(promptPartsReloadNote(compacted))
   return notes.length === 0 ? Option.none() : Option.some(notes.join("\n\n"))
+}
+
+/**
+ * Merge zero or more `PromptPartSource` bundles into a single deduplicated `PromptPartSource` without constructing any
+ * `Layer` (`contracts/engine` stays pure), preserving `LoadPromptPart` validation and listing all merged part ids on
+ * unknown part lookups.
+ *
+ * @public
+ */
+export const mergePromptPartSources = (
+  sources: ReadonlyArray<PromptPartSource>,
+): Option.Option<PromptPartSource> => {
+  if (sources.length === 0) return Option.none()
+  if (sources.length === 1) return Option.some(sources[0]!)
+
+  const seen = new Set<PromptPartId>()
+  const allParts: Array<PromptPart> = []
+  for (const src of sources) {
+    for (const part of src.parts) {
+      if (!seen.has(part.id)) {
+        seen.add(part.id)
+        allParts.push(part)
+      }
+    }
+  }
+  Result.getOrThrowWith(promptPartsProblem(allParts), (problem) => new Error(problem))
+  const template = sources[0]!.loaderTool
+  const rawTool = template.tool
+
+  const loaderTool: PromptPartLoaderTool = {
+    name: template.name,
+    description: template.description,
+    parametersJsonSchema: template.parametersJsonSchema,
+    ...(rawTool === undefined ? {} : { tool: rawTool }),
+    run: (call, turn) => {
+      if (rawTool === undefined) {
+        return template.run(call, turn)
+      }
+      const typedTool = rawTool as Tool.Tool<
+        typeof LOAD_PROMPT_PART,
+        {
+          readonly parameters: Schema.Struct<{ readonly part: typeof Schema.String }>
+          readonly success: typeof LoadedPromptPart
+          readonly failure: typeof Schema.String
+          readonly failureMode: "return"
+        }
+      >
+      const kit = Toolkit.make(typedTool)
+      return Effect.flatMap(
+        kit.toHandlers({
+          loadPromptPart: ({ part }) =>
+            Option.match(Option.fromNullishOr(allParts.find((one) => one.id === part)), {
+              onNone: () => Effect.fail(noPromptPartNamed(part, allParts)),
+              onSome: (found) => Effect.succeed({ part: found.id, instructions: found.instructions }),
+            }),
+        }),
+        (handlersCtx) => Effect.flatMap(Effect.provide(kit, handlersCtx), (resolved) => runCheckedTool(resolved, call, turn)),
+      )
+    },
+  }
+
+  return Option.some({
+    parts: allParts,
+    catalogue: promptPartCatalogue(allParts),
+    loaderTool,
+  })
 }

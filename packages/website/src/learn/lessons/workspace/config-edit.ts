@@ -59,7 +59,7 @@ export const keepDocs = swap(SANDBOX, KEEP_DOCS)
 export const slowWrites = swap(SANDBOX, SLOW_WRITES)
 
 /** The base's line that seals the agent's loop. */
-const LOOP_LINE = "  .loop(reactLoop({ maxSteps: MAX_STEPS }))\n"
+const LOOP_LINE = "  .use(reactLoop({ maxSteps: MAX_STEPS }))\n"
 
 /** An interceptor around the two tools that write: ask first, and return a refusal as the call's result on a no. */
 export const ASK_FIRST = `  // The app asks before a call that writes: the file tools ask no one. The key is the path

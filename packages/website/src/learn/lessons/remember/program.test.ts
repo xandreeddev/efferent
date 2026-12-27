@@ -21,7 +21,7 @@ import type { Trace } from "../../runtime.ts"
 import { BASE_AGENT, IMPORTS as BASE_IMPORTS } from "../base/agent.source.ts"
 import { CHAT } from "../tools/chat.source.ts"
 import { DEFAULT_TOOLS as NOTE_TOOLS, TOOLS_IMPORTS as NOTE_IMPORTS } from "../tools/tools.source.ts"
-import { CHAT_HOOK, DEFAULT_AGENT, documentOf, FACTS_INIT, FACTS_LINE, IMPORTS, MEMORY_LINE, moduleOf, REPLACED, REPLACED_IMPORTS } from "./agent.source.ts"
+import { CHAT_HOOK, DEFAULT_AGENT, documentOf, FACTS_INIT, IMPORTS, MEMORY_LINE, moduleOf, REPLACED, REPLACED_IMPORTS } from "./agent.source.ts"
 import { FACTS_FIRST, factsFirst, LIMIT_ONE, limitOne, RECALL_TOOLS_LIST, UNWRAPPED, withoutWrapper, withRecallTool } from "./config-edit.ts"
 import { remember as rememberLesson } from "./lesson.ts"
 import { DEFAULT_MEMORY, INTRO, MEMORY_IMPORTS, memoryDocumentOf, memoryModuleOf, WRAPPED } from "./memory.source.ts"
@@ -159,12 +159,12 @@ const applied = (id: string): Files => {
 }
 
 describe("lesson 11's displayed program", () => {
-  test("agent.ts is the base program with factTools on assistant, the boot hook naming only the conversation's turns, the kernel's handlers in main, and memory.ts's memory: nothing else differs", () => {
+  test("agent.ts is the base program with freerFactTools on assistant, the boot hook naming only the conversation's turns, and memory.ts's memory: nothing else differs", () => {
     for (const [from] of REPLACED) expect({ from, held: BASE_AGENT.split(from).length - 1 }).toEqual({ from, held: 1 })
     for (const [from] of REPLACED_IMPORTS) expect({ from, held: BASE_IMPORTS.split(from).length - 1 }).toEqual({ from, held: 1 })
     expect(changed(BASE_AGENT, DEFAULT_AGENT)).toEqual({
       gone: [
-        "  .init({ tools, prompts: { system } })",
+        "  .tools(tools)",
         "    // On boot: hook an event, to run code when it fires. Here, the chat's status line names each turn.",
         "    yield* core.on(turnStartedEvent, ({ data }) => chat.status(`turn ${data.turn}`), {",
         '      name: "boot",',
@@ -172,7 +172,7 @@ describe("lesson 11's displayed program", () => {
         "  Effect.provide(flatMemory), // what of the journal the model sees",
       ],
       come: [
-        "  .init({ tools, toolkit: factTools, prompts: { system } })",
+        "  .tools([...tools, ...freerFactTools])",
         "    // On boot: hook an event, to run code when it fires. Here, the chat's status line names each",
         "    // turn of the conversation. A rememberFact call opens a turn too, on the memory session: the",
         "    // hook passes that one over.",
@@ -181,22 +181,21 @@ describe("lesson 11's displayed program", () => {
         "      (event) =>",
         "        event.session === chat.session ? chat.status(`turn ${event.data.turn}`) : Effect.void,",
         '      { name: "boot", wait: true },',
-        "  Effect.provide(factHandlers), // the kernel's two tools: each call is a turn on the memory session",
         "  Effect.provide(memory), // what the model sees: the conversation, then the facts that stand",
       ],
     })
     expect(DEFAULT_AGENT).toContain(FACTS_INIT)
     expect(DEFAULT_AGENT).toContain(CHAT_HOOK)
-    // The kernel's handlers are given right after nativeStepBackend, and before the sessions they write through.
-    expect(DEFAULT_AGENT).toContain(`  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n${FACTS_LINE}${MEMORY_LINE}  Effect.provide(chatOn(pane)), // the chat pane: your messages in, answers out\n  Effect.provide(sessions()), // conversations and their turns\n`)
+    // memory.ts's memory is given right after nativeStepBackend, and before the sessions it reads through.
+    expect(DEFAULT_AGENT).toContain(`  Effect.provide(nativeStepBackend), // runs each step of the agent on the kernel below\n${MEMORY_LINE}  Effect.provide(chatOn(pane)), // the chat pane: your messages in, answers out\n  Effect.provide(sessions()), // conversations and their turns\n`)
     // Nothing in the turn function changes: one turn, from its comment to the program's, is the base's text.
     const turnOf = (agent: string) => agent.slice(agent.indexOf("// One turn:"), agent.indexOf("// The program: it runs as long as the page is open."))
     expect(turnOf(BASE_AGENT).length).toBeGreaterThan(300)
     expect(turnOf(DEFAULT_AGENT)).toBe(turnOf(BASE_AGENT))
-    // Its imports beside the base's: the kernel's factTools and factHandlers, and memory.ts's one name.
+    // Its imports beside the base's: the kernel's freerFactTools, and memory.ts's one name.
     expect(changed(BASE_IMPORTS, IMPORTS)).toEqual({
       gone: ['import { flatMemory } from "./memory.ts"'],
-      come: ["  factHandlers,", "  factTools,", 'import { memory } from "./memory.ts"'],
+      come: ["  freerFactTools,", 'import { memory } from "./memory.ts"'],
     })
     expect(documentOf(DEFAULT_AGENT).startsWith(`${IMPORTS}\n\n// The system text`)).toBe(true)
   })
@@ -223,7 +222,7 @@ describe("lesson 11's displayed program", () => {
         "export const tools = [calculator, remember, recall]",
       ],
       come: [
-        "// The agent's own tool. The kernel's two that remember across sessions (factTools) join it in",
+        "// The agent's own tool. The kernel's two that remember across sessions (freerFactTools) join it in",
         "// agent.ts: rememberFact stores a fact in the memory session, and forgetFact forgets one.",
         "export const tools = [calculator]",
       ],
@@ -358,14 +357,12 @@ describe("lesson 11's displayed program", () => {
     expect(result.calls[4]?.slice(-2)).toEqual([called("recallFacts", {}), answered([`f1: ${NAME}`])])
   })
 
-  test("type-level: the program that leaves out the kernel's handlers or sessions() does not compile, and the compiler names what is missing", () => {
-    // `run` says its program needs nothing more. The agent uses `factTools`, so running it needs `factHandlers`:
-    // take main's line away, and tsc refuses the program where its type is written out.
-    const withoutHandlers = DEFAULT_AGENT.replace(FACTS_LINE, "")
-    expect(withoutHandlers).not.toContain("factHandlers")
-    write("missing/handlers", { agent: withoutHandlers })
-    // `recallFacts` yields `ctx.effect(rememberedFacts)`, putting `Sessions` in its requirements: without `sessions()`
-    // in `main`, tsc refuses the program naming `Sessions`.
+  test("type-level: the program that leaves out memory or sessions() does not compile, and the compiler names what is missing", () => {
+    // `run` says its program needs nothing more. Leaving out `memory` leaves `Memory` unsatisfied, and leaving out
+    // `sessions()` leaves `Sessions` (required by `freerFactTools`, `withFacts` and `recallFacts`) unsatisfied.
+    const withoutMemory = DEFAULT_AGENT.replace(MEMORY_LINE, "")
+    expect(withoutMemory).not.toContain("Effect.provide(memory)")
+    write("missing/memory", { agent: withoutMemory })
     const recall = applied("recall-tool")
     const sessionsLine = "  Effect.provide(sessions()), // conversations and their turns\n"
     const withoutSessions = DEFAULT_AGENT.replace(sessionsLine, "")
@@ -378,10 +375,9 @@ describe("lesson 11's displayed program", () => {
     rmSync(new URL("./missing/", dir), { recursive: true, force: true })
     expect(checked.exitCode).not.toBe(0)
     const errors = said.split("\n").filter((line) => line.includes("error TS"))
-    expect(errors.map((line) => line.slice(0, line.indexOf("(")))).toEqual(["src/learn/lessons/remember/generated-program-check/missing/handlers/agent.ts", "src/learn/lessons/remember/generated-program-check/missing/sessions/agent.ts"])
-    expect(errors[0]).toContain("rememberFact")
-    expect(errors[0]).toContain("forgetFact")
-    expect(said).toContain("Type 'Handler<\"rememberFact\">' is not assignable to type 'never'")
+    expect(errors.map((line) => line.slice(0, line.indexOf("(")))).toEqual(["src/learn/lessons/remember/generated-program-check/missing/memory/agent.ts", "src/learn/lessons/remember/generated-program-check/missing/sessions/agent.ts"])
+    expect(errors[0]).toContain("Memory")
+    expect(said).toContain("Type 'Memory' is not assignable to type 'never'")
     expect(errors[1]).toContain("Sessions")
     expect(said).toContain("Type 'Sessions' is not assignable to type 'never'")
   }, 120_000)

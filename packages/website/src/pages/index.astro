@@ -4,7 +4,7 @@ import HeroWorkbench from "../components/home/HeroWorkbench.astro"
 import { href, GITHUB } from "../lib/nav"
 
 const modules = [
-  ["01", "AgentSpec ≠ StepBackend", "Author pure Free-Algebra agents & defineTool once; fold via interpretAgent on nativeStepBackend, durableReplayStepBackend, or promiseForeignStepBackend.", "/docs/concepts/philosophy"],
+  ["01", "Capabilities, flows & StepBackend", "Compose shareable defineCapability facets and staged flow() statecharts in createAgentSdk; fold via interpretAgent across swappable StepBackends.", "/docs/concepts/sdk-tutorial"],
   ["02", "4-way Layer plugins", "Replace a Layer, wrap a contract, react with Core.on, or record in the journal — zero lifecycle hook soup.", "/docs/concepts/philosophy"],
   ["03", "Cache-stable & curated memory", "Preserve prompt caches with batch summaries, stateless pointers, multimodal MediaStore attachments, and post-turn entity + pgvector recall.", "/docs/concepts/lessons"],
   ["04", "Production Postgres & gates", "Multi-writer Postgres journals, expiring claims, scoped ModelSpend sub-budgets, SSE feeds, Foundry AST gates, and calibrated evals.", "/docs/concepts/production-host"],
@@ -17,22 +17,22 @@ const tracks = [
   ["12–14", "Tests, evals & retries", "Scripted turnsOf, Wilson eval gates, ExecutionPlan retries", "/learn/test-your-agent"],
   ["15–17", "Branches, files & tasks", "Closed-turn forks, confined workspace, background tasks", "/learn/branches"],
   ["18–20", "Curated knowledge", "Entity curation, grader calibration, BM25 + vector recall", "/learn/connected-memory"],
-  ["21", "Portable agents & backends", "3-Tier Free-Algebra AgentSpec, swappable StepBackend & stepBackendConformance", "/learn/portable-agents"],
+  ["21–22", "Portable agents, flows & SDKs", "Free-Algebra AgentSpec, swappable StepBackend, defineCapability, staged flow() & createAgentSdk", "/learn/portable-agents"],
 ]
 ---
-<BaseLayout title="Efferent — compose the agent" description="An Effect-native agent framework for Browser, Node 24 & Bun: a small session/journal/spend kernel, swappable Layer plugins & engines, and 21 interactive browser lessons." hasMain>
+<BaseLayout title="Efferent — compose the agent" description="An Effect-native agent framework for Browser, Node 24 & Bun: a small session/journal/spend kernel, shareable capabilities & staged flows, swappable Layer plugins & engines, and 22 interactive browser lessons." hasMain>
   <main id="main">
   <section class="intro">
-    <p class="eyebrow">EFFECT 4 / PORTABLE DEFINITIONS &amp; SWAPPABLE ENGINES / BROWSER + NODE 24 + BUN</p>
+    <p class="eyebrow">EFFECT 4 / CAPABILITIES, STAGED FLOWS &amp; SWAPPABLE ENGINES / BROWSER + NODE 24 + BUN</p>
     <div class="headline">
       <h1>Compose the agent.<br /><em>Own the harness.</em></h1>
       <p>A small kernel, every other part an Effect layer.<br />Your program is the loop — and the engine swaps cleanly.</p>
     </div>
     <div class="actions">
       <a class="primary" href={href("/docs/getting-started")}>Start building <span>↗</span></a>
-      <a href={href("/architecture")}>New architecture →</a>
-      <a href={href("/learn")}>21 interactive lessons →</a>
-      <a href={href("/docs/concepts/production-host")}>Production Postgres guide →</a>
+      <a href={href("/docs/concepts/sdk-tutorial")}>Enterprise SDK tutorial →</a>
+      <a href={href("/learn")}>22 interactive lessons →</a>
+      <a href={href("/docs/concepts/sdk-interfaces")}>Core interfaces →</a>
     </div>
     <HeroWorkbench />
     <div class="install">
@@ -61,7 +61,7 @@ const tracks = [
   <section class="curriculum">
     <header>
       <p class="eyebrow">LEARN IN THE BROWSER · ZERO SETUP</p>
-      <h2>21 hands-on lessons, live in the page.</h2>
+      <h2>22 hands-on lessons, live in the page.</h2>
       <p>Run real kernel code on instant Echo rules, local WebGPU/CPU models, or AI Gateway — and see how <a href={href("/review")}>efferent-review</a> puts the same kernel to work reviewing pull requests in bubblewrap sandboxes.</p>
     </header>
     <div class="track-grid">

@@ -113,13 +113,13 @@ the build, the link check) and `bun test packages/website/src/learn`.
     prompts, journal records and replies.
   - Tools are defined with `defineTool(name, { ..., execute: function* (params, ctx) })`,
     reaching ports, approvals and UI views via `ctx.port`, `ctx.approve`,
-    `ctx.emitView` and `ctx.publishProgress` (`defineFreerSkill` and
-    `freerSkills` bundle `defineTool` skills with zero handler layers, as in
-    lesson 21, while `freerToolkit` lifts `defineTool` definitions into
-    `{ toolkit, handlers }` for `skills(...)`, as in lesson 10, and
-    `.init({ tools, toolkit })` mixes `defineTool` arrays — including the
-    SDK's `readResultTool` and `freer*Tools` helpers — with stock kernel
-    `Toolkit`s).
+    `ctx.emitView` and `ctx.publishProgress`. Agents compose facets directly via
+    `agent(name).system(...).tools(...).promptParts(...).skills(...).with(...).use(...)`
+    (`defineFreerSkill` and `freerSkills` bundle `defineTool` skills with zero
+    handler layers, as in lesson 21, while `freerToolkit` lifts `defineTool`
+    definitions into `{ toolkit, handlers }` for `skills(...)`, as in lesson 10,
+    and `.init({ tools, toolkit })` mixes `defineTool` arrays with stock kernel
+    `Toolkit`s, as in lessons 8 and 16).
   - `lesson.ts` gives each file exactly the names its imports list
     (`agentNames`, `toolsNames`, …): a name added to shown imports is added
     there, and one removed is removed. What the page gives and no import
@@ -791,6 +791,17 @@ the build, the link check) and `bun test packages/website/src/learn`.
   `promiseForeignStepBackend`, `durableReplayStepBackend` +
   `inMemoryStepCheckpoints`, and a broken out-of-order backend caught by
   the seven-check `stepBackendConformance` kit under `Lesson.kits.backend`).
+- **Lesson 22's capabilities, staged flows, and governed SDK**
+  (`lessons/enterprise-sdk/`, ADR 0054): bundles a reusable card-digit
+  guardrail and progressive `refund-checklist` prompt part in `capability.ts`
+  (`defineCapability`), models a repair-and-deliver turn in `flow.ts`
+  (`flow.loop`, `P.gt(0)`, `inspectFlow`), mints a governed catalog in `sdk.ts`
+  (`createAgentSdk` with `requiredFacets: ["billing.pci-guard"]` and
+  `enforced: { policyId: "billing-floor", hardMaxSteps: 6, criticalToolApproval: true, system }`
+  gating `tools.ts`'s `risk: "critical"` `issueRefund` automatically), builds
+  `assistant` in `agent.ts` with `.with(...)`, `inspectAgent` and `facetOf` over
+  `PageParts.approvalOn(pane)`, and runs all seven checks of
+  `capabilityConformance` and `flowConformance` under `Lesson.kits.sdk`.
 - **A hosted model through the Vercel AI Gateway**, with the learner's
   own key (`models/gateway.ts`, the last card of the model list).
   - The wire is pure and holds no key (`gateway-wire.ts`: `wireMessages`,
@@ -1039,6 +1050,16 @@ the build, the link check) and `bun test packages/website/src/learn`.
     `loadPromptPart` with `<id>` where `loadPromptPart` is offered (and keeps
     lesson 10's `namedToLoad` from mistaking `"prompt"` for a skill name),
     answering `"Loaded prompt part <id>."` when no further call remains.
+  - Lesson 22's rules, in `echoStep` and `readingOf`, asleep unless
+    `lookupCharge` or `issueRefund` is offered, placed ahead of lessons 2 to
+    9's rules: "look up <customer>'s charge" or "look up ch_tok_…" calls
+    `lookupCharge`; a "refund" message with a 13-to-19-digit card number tries
+    `lookupCharge` with those digits first so `pciGuard` refuses it, repairs to
+    `lookupCharge` with the customer's name once a `"PCI guard:"` failure is in
+    the step's results, and after `lookupCharge` returns a `"paid"` charge on a
+    refund turn calls `issueRefund({ token, amountUsd })`; an `issueRefund`
+    that failed with `APPROVAL_REFUSED` is answered `"I did not issue the
+    refund: you did not approve it."`.
   - A turn that failed leaves its message in the journal with no answer:
     Echo treats it as waiting, and the next turn answers it with the new
     one (two calls where one was expected).

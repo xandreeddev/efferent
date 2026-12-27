@@ -48,13 +48,46 @@ export { NO_SKILLS, RepoSkill, REVIEW_SKILLS_FILE, ShownSkills, SKILLS_SHOWN, Sk
 export { callsFor, groupSkills, routedSkills, skillsShown } from "./repo-skills.entity.functions.js"
 export { filesText, focusPrefix, focusPrompt, reviewPrefix, reviewPrompt, stepCapNote, verifyPrompt, walkOrders } from "./review-prompt.entity.functions.js"
 export { REVIEW_TOOLS_VERSION, Reviewed, ReviewStage } from "./review-tools.entity.js"
-export { ListFiles, ReadDiff, ReadLines, ReportFinding, reviewToolHandlers, reviewTools, SearchCode, Verdict as VerdictTool } from "./review-tools.adapter.js"
+export {
+  freerReviewTools,
+  ListFiles,
+  listFilesTool,
+  ReadDiff,
+  readDiffTool,
+  ReadLines,
+  readLinesTool,
+  ReportFinding,
+  reportFindingTool,
+  reviewToolHandlers,
+  reviewTools,
+  SearchCode,
+  searchCodeTool,
+  Verdict as VerdictTool,
+  verdictTool,
+} from "./review-tools.adapter.js"
 export { DEFAULT_MAX_STEPS, TurnEnded, TurnLimits, TurnResult } from "./review-turn.entity.js"
 export { ReviewTurns } from "./review-turn.port.js"
 export type { HostToolsOffered, TurnInput } from "./review-turn.port.js"
 export { CurrentReviewed } from "./current-reviewed.port.js"
-export { freerHostTools, kernelTurns } from "./review-turn.adapter.js"
-export type { HostToolNeeds, HostTools, KernelTurnsOptions, NoStockNames } from "./review-turn.adapter.js"
+export { ReviewTurnControl } from "./review-turn-control.port.js"
+export type { ReviewClosingState, ReviewStepMeta } from "./review-turn-control.port.js"
+export {
+  beginReviewClosingOp,
+  completeReviewClosingOp,
+  finderFlow,
+  inspectReviewStepOp,
+  logHarvestFailureOp,
+  makeFinderFlow,
+  makeVerifierFlow,
+  recordClosingSummaryOp,
+  reviewSdk,
+  reviewTurnGuards,
+  ReviewTurnGuardsConfig,
+  verifierFlow,
+} from "./review-sdk.adapter.js"
+export type { ReviewTurnGuardsMeta, ReviewTurnGuardsState } from "./review-sdk.adapter.js"
+export { freerHostTools, kernelTurns, reviewStepBackend } from "./review-turn.adapter.js"
+export type { HostToolNeeds, HostTools, KernelTurnsOptions, NoStockNames, ReviewStepBackendOptions } from "./review-turn.adapter.js"
 export { DEFAULT_BUDGET, DEFAULT_MAX_COST, DEFAULT_REVIEW_MODEL, Effort, HAIKU_REVIEW_MODEL, KNOWN_REVIEW_MODELS, ModelWire, ReviewModel } from "./review-model.entity.js"
 export { thoughtsOf, withThoughts } from "./review-turn.entity.functions.js"
 export type { Thought } from "./review-turn.entity.functions.js"

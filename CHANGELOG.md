@@ -10,6 +10,33 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ### Added
 
+- `@xandreed/sdk`: Enterprise Agent SDK Builder and Staged Flow Algebra (ADR
+  0054) — `ToolRisk` (`"read" | "write" | "critical"`) on `defineTool` and
+  `ToolMiddlewareContext` (`toolRisk`, `toolAnnotation`), `Vocab`-free open
+  capability facets (`defineCapability`, `Capability`, `CapabilityDef`,
+  `withCap`, `facetOf`, isolated per-turn `CapState`, `DisjointTools`,
+  `RequireFacets`), `Pipeable` faceted `agent()` builder (`.system`,
+  `.promptParts`, `.tools`, `.skills`, `.with`, `.output`, `.replaceDefaults`,
+  `.use`, `FacetedAgentSpec`), dual-carrier `Effect.Match`-compatible `P.*`
+  pattern guards (`PatternGuard`, `PatternAst`, `NarrowPattern`,
+  `SubtractPattern`), staged statechart flows (`flow`, `flow.loop`, `defineOp`,
+  `flowSlot`, `inspectFlow`, `stageCandidate` / `deliverStaged` / `deliverOnce`,
+  wire-invariant `runTools(calls, { only })` with `stageOnlyRefusalText`,
+  fiber-free durable suspension `flowSuspendedEvent` / `suspendedCursorOf`),
+  `createAgentSdk` (`defaults` vs non-bypassable `enforced` `SealedFloor`,
+  `withEnforcedStepBackend`), canonical `Schema`-validated `AgentIr` / `FlowIr`
+  (`projectStatechart`, `verifyFlowIr`, `lowerFlowIr`, statically bounded
+  `sdk.bindIr` over `CatalogUpperBoundReq`), and runnable conformance kits
+  (`capabilityConformance`, `opConformance`, `flowConformance`) with isolated
+  careless-stub self-tests.
+- `@xandreed/review` and `@xandreed/website`: migrate `@xandreed/review` onto
+  `freerReviewTools` (`ToolRisk`), `reviewTurnGuards` (`defineCapability`),
+  staged `finderFlow` and `verifierFlow` (`flow` + `P.*` + `defineOp`),
+  `reviewSdk` (`createAgentSdk`), and `reviewStepBackend`; migrate `/learn`
+  Lessons 1–21, the live landing `HeroWorkbench`, `/architecture`, `README.md`,
+  and docs onto composable `agent()` facets; and add interactive Lesson 22
+  (`22-enterprise-sdk.mdx`) plus the Enterprise Agent SDK tutorial and Core
+  Interfaces reference.
 - `@xandreed/sdk`: `StaticLoopTopology` type export (`reactLoop`,
   `parallelReadsSequentialWrites`, `stateGraphLoop`), optional input-override
   arguments on `.aroundPrompt` / `.aroundInfer` / `.aroundTool` `next(override?)`

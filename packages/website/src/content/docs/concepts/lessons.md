@@ -200,16 +200,21 @@ emissions inside one framework's proprietary loop prevents teams from running
 fair A/B comparisons across execution backends — or reusing their tested harness
 when experimenting with another runtime.
 
-- **What replaced it ([ADR 0053](/docs/decisions/)):** `defineTool` and
-  `agent(name).init(...).on(...).around*().loop(...)` capture an agent's tools,
-  progressive `skills`, progressive `promptParts` (auto-loading matching partial
-  prompts at the tail while offering `loadPromptPart` mid-turn so prompt-cache
-  prefixes stay byte-stable), value-based `ctx.refuse` middleware, and loop
-  topology (`reactLoop`, `parallelReadsSequentialWrites`, `stateGraphLoop`, or
-  `customLoop`) as a disconnected Free-Algebra `AgentSpec` (`inspectAgent`),
-  folded by Effect 4.0.7's `interpretAgent` across swappable `Layer<StepBackend>`
-  adapters (`nativeStepBackend`, `durableReplayStepBackend`,
-  `promiseForeignStepBackend`, `simulatorStepBackend`) held to the seven-check
-  `stepBackendConformance` kit.
+- **What replaced it ([ADR 0053](/docs/decisions/), [ADR 0054](/docs/decisions/)):** `defineTool(..., { risk })`,
+  `defineCapability` (`withCap`, isolated per-turn `CapState`), staged `flow()` /
+  `flow.loop()` statecharts (`P.*` dual-carrier patterns, `flowSlot`, `defineOp`),
+  `createAgentSdk` (`defaults` vs non-bypassable `enforced` `SealedFloor` +
+  canonical `AgentIr`), and `agent(name).system(...).tools(...).with(...).use(...)`
+  capture an agent's tools, progressive `skills`, progressive `promptParts`
+  (auto-loading matching partial prompts at the tail while offering `loadPromptPart`
+  mid-turn so prompt-cache prefixes stay byte-stable), value-based `ctx.refuse`
+  middleware, and turn statecharts as a disconnected Free-Algebra `FacetedAgentSpec`
+  (`inspectAgent`, `inspectFlow`), folded by Effect 4.0.7's `interpretAgent`
+  across swappable `Layer<StepBackend>` adapters (`nativeStepBackend`,
+  `durableReplayStepBackend`, `promiseForeignStepBackend`, `simulatorStepBackend`)
+  held to `stepBackendConformance`, `capabilityConformance`, `opConformance`, and
+  `flowConformance`.
 - **Try it live:** [21. Portable agents](/learn/portable-agents) ·
+  [22. Enterprise SDK](/learn/enterprise-sdk) ·
+  [Tutorial: Enterprise Agent SDK](/docs/concepts/sdk-tutorial/) ·
   [Production multi-tenant host](/docs/concepts/production-host/)

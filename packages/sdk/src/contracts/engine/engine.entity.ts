@@ -9,6 +9,38 @@ import type { BoundErasedTool, FreerReqCarrier } from "./freer.entity.js"
 import type { PromptPartId } from "./prompt-part.entity.js"
 
 /**
+ * Summary of an attached Tier-1 `Capability` surfaced by `inspectAgent(spec)`.
+ *
+ * @public
+ */
+export interface InspectedCapabilityInfo {
+  readonly id: string
+  readonly description: string
+  readonly meta: unknown
+  readonly toolNames: ReadonlyArray<string>
+  readonly promptPartIds: ReadonlyArray<PromptPartId>
+}
+
+/**
+ * Static governance floor summary surfaced by `inspectAgent(spec)` when an agent was created by an `EnterpriseAgentSdk`
+ * with a non-bypassable `enforced` policy (`SealedFloor`).
+ *
+ * @public
+ */
+export interface InspectedEnforcedFloor {
+  readonly sdkNamespace: string
+  readonly policyId: string
+  readonly hardMaxSteps: Option.Option<number>
+  readonly maxTurnSpendUsd: Option.Option<number>
+  readonly criticalToolApproval: boolean
+  readonly interceptorLabels: {
+    readonly prompt: ReadonlyArray<string>
+    readonly infer: ReadonlyArray<string>
+    readonly tool: ReadonlyArray<string>
+  }
+}
+
+/**
  * Default maximum number of model steps a loop topology takes per turn when `maxSteps` is omitted.
  *
  * @public

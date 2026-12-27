@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import type { Effect, Option } from "effect"
+import type { Context, Effect, Option, Pipeable } from "effect"
 import type { Prompt, Tool, Toolkit } from "effect/ai"
 import type { ModelSpend, ModelSpendExceeded, SessionId, StoredDraft, StoredEvent, Usage } from "@xandreed/core"
 import type { ApprovalRequest } from "../approval/approval.entity.js"
@@ -11,12 +11,25 @@ import type { View, ViewId } from "../render/render.entity.js"
 import type { SkillId } from "../skill/skill.entity.js"
 import type { CurrentTurn } from "../turn/current-turn.port.js"
 import type { ModelToolCall, OwnTools } from "../turn/tool-call.entity.functions.js"
+import type { ToolRiskLevel } from "../turn/tool-risk.entity.js"
+import type {
+  AnyCapability,
+  DisjointTools,
+  FacetsOfTuple,
+  ReqOfTuple,
+  RequireFacets,
+  SimplifyRecord,
+  SimplifyTools,
+  ToolsOfTuple,
+} from "./capability.entity.js"
 import type {
   AgentEngineError,
   AgentFreerSkillSource,
   AgentOutcome,
   AgentServices,
   AgentSkillSource,
+  InspectedCapabilityInfo,
+  InspectedEnforcedFloor,
   InspectedPromptPartInfo,
   IsolationMode,
 } from "./engine.entity.js"
@@ -560,6 +573,10 @@ export interface InferMiddlewareContext<State> extends FreerPortOps {
  */
 export interface ToolMiddlewareContext<State> extends FreerPortOps {
   readonly state: FreerStateOps<State>
+  /** Read the invoked tool's `ToolRisk` annotation (`"read" | "write" | "critical"`), or `Option.none()` if untagged. */
+  readonly toolRisk: Option.Option<ToolRiskLevel>
+  /** Read any `Context.Service` annotation attached to the invoked tool (`SentWhole`, `ToolRisk`, or org tags). */
+  readonly toolAnnotation: <Id, S>(service: Context.Service<Id, S>) => Option.Option<S>
   /** Return a typed `Refused` tool outcome value without throwing an exception. */
   readonly refuse: (message: string) => StepToolOutcome
   /** Check standing journal grants or ask `Approval` under `CurrentTurn`. */
@@ -736,7 +753,78 @@ export interface AgentSpec<
 }
 
 /**
- * Fluent immutable builder returned by `agent(name).init(...)` prior to sealing `.loop(...)`.
+ * Compile-time guard verifying that every `flowSlot` declared on a `FlowSpec` has been fulfilled via `.bind({...})`
+ * before the flow is attached to an agent.
+ *
+ * @public
+ */
+export type RequireAllSlotsBound<UnboundSlots> =
+  [keyof UnboundSlots] extends [never]
+    ? unknown
+    : `Cannot seal agent: flow still has unbound slots (${Extract<keyof UnboundSlots, string>}); call flow.bind({...}) first`
+
+/**
+ * Structural protocol satisfied by any staged `FlowSpec` (`flow(...)` / `flow.loop(...)`), enabling `.use(...)` and
+ * `.loop(...)` on `InitializedAgentBuilder` to accept both `LoopTopology` and `FlowSpec` without circular runtime
+ * dependencies.
+ *
+ * @public
+ */
+export interface FlowTopologyCarrier<
+  UnboundSlots = Record<never, never>,
+  out Out = string,
+  out Req = never,
+> extends FreerReqCarrier<Req> {
+  readonly _tag: "FlowSpec"
+  readonly id: string
+  readonly toTopology: () => LoopTopology<any, Req>
+  readonly inspectGraph?: () => {
+    readonly maxTotalModelSteps: number
+    readonly states: ReadonlyArray<string>
+    readonly edges: ReadonlyArray<InspectedGraphEdge>
+  }
+  readonly unboundSlotsPhantom?: () => UnboundSlots
+  readonly outPhantom?: () => Out
+}
+
+/**
+ * Rich, `Vocab`-free sealed agent specification produced by `.use(...)` and `.loop(...)`.
+ *
+ * Extends `AgentSpec<Tools, State, Req>` and Effect's `Pipeable` while exposing attached capability `facets`,
+ * `capabilities` summaries, structured `outputSchema` + effectful `decodeOutput`, `sdkBrand`, and any enterprise
+ * `enforcedFloor` (`SealedFloor`) metadata. Notice **zero** catalog dictionary parameter is retained, guaranteeing
+ * minimal `.d.ts` declaration emit (`TS2742`-free) across multi-package workspaces.
+ *
+ * @public
+ */
+export interface FacetedAgentSpec<
+  Tools extends Record<string, Tool.Any> = Record<never, never>,
+  State = void,
+  out Req = never,
+  out Facets extends Readonly<Record<string, unknown>> = Record<never, never>,
+  out Out = string,
+  out SdkBrand extends string = "@xandreed/sdk",
+> extends AgentSpec<Tools, State, Req>, Pipeable.Pipeable {
+  readonly sdkBrand: SdkBrand
+  readonly facets: Facets
+  readonly capabilities: ReadonlyArray<InspectedCapabilityInfo>
+  readonly enforcedFloor: Option.Option<InspectedEnforcedFloor>
+  readonly outputSchema: Option.Option<Schema.Top>
+  readonly decodeOutput: (rawText: string) => Effect.Effect<Out, AgentEngineError>
+  readonly on: <K extends AgentLifecycleEventName, ObsE = never, ObsR = never>(
+    event: K,
+    handler: (
+      payload: AgentLifecycleEvents[K],
+    ) => (void | Effect.Effect<void, ObsE, ObsR>) & ForbidCurrentTurn<ObsR>,
+  ) => FacetedAgentSpec<Tools, State, Req | ObsR, Facets, Out, SdkBrand>
+}
+
+/**
+ * Composable, `Vocab`-free, `Pipeable` immutable agent builder (`ADR 0053` + `ADR 0054`).
+ *
+ * Supports both classic `.init(...).loop(...)` authoring and orthogonal capability composition via `.system(...)`,
+ * `.promptParts(...)`, `.tools(...)`, `.skills(...)`, `.with(...capabilities)`, `.pipe(withCap(...))`, `.output(...)`,
+ * `.replaceDefaults()`, and `.use(flowOrTopology)`.
  *
  * @public
  */
@@ -744,15 +832,118 @@ export interface InitializedAgentBuilder<
   Tools extends Record<string, Tool.Any>,
   State,
   out Req = never,
-> {
+  Facets extends Readonly<Record<string, unknown>> = Record<never, never>,
+  RequiredFacets extends string = never,
+  Out = string,
+  SdkBrand extends string = "@xandreed/sdk",
+  out DefaultReq = never,
+  out EnforcedReq = never,
+> extends Pipeable.Pipeable {
   readonly name: string
+
+  /** Append or set cache-stable Zone-0 system instructions on the agent. */
+  readonly system: (
+    prompt: string,
+  ) => InitializedAgentBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq>
+
+  /** Attach or merge progressive `promptParts(...)` without mutating prior turns' cached prefixes. */
+  readonly promptParts: (
+    parts: PromptPartSource,
+  ) => InitializedAgentBuilder<Tools, State, Req, Facets, RequiredFacets, Out, SdkBrand, DefaultReq, EnforcedReq>
+
+  /** Attach portable `defineTool(...)` tools with compile-time `DisjointTools` duplicate-name protection. */
+  readonly tools: <const List extends ReadonlyArray<DefinedFreerTool<string, any, any, any, any>>>(
+    list: List & DisjointTools<Tools, FreerToolsMap<List>>,
+  ) => InitializedAgentBuilder<
+    SimplifyTools<Tools & FreerToolsMap<List>>,
+    State,
+    Req | FreerToolsReq<List>,
+    Facets,
+    RequiredFacets,
+    Out,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >
+
+  /** Attach progressive zero-layer `freerSkills(baseTools, ...skills)`. */
+  readonly skills: <SkillTools extends Record<string, Tool.Any>, SkillReq = never>(
+    source: AgentFreerSkillSource<SkillTools, SkillReq> & DisjointTools<Tools, SkillTools>,
+  ) => InitializedAgentBuilder<
+    SimplifyTools<Tools & SkillTools>,
+    State,
+    Req | SkillReq,
+    Facets,
+    RequiredFacets,
+    Out,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >
+
+  /** Attach one or more shareable `Capability` facets (`defineCapability`) in declaration order. */
+  readonly with: <const Caps extends ReadonlyArray<AnyCapability>>(
+    ...capabilities: Caps & DisjointTools<Tools, ToolsOfTuple<Caps>>
+  ) => InitializedAgentBuilder<
+    SimplifyTools<Tools & ToolsOfTuple<Caps>>,
+    State,
+    Req | ReqOfTuple<Caps>,
+    SimplifyRecord<Facets & FacetsOfTuple<Caps>>,
+    RequiredFacets,
+    Out,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >
+
+  /** Declare a typed Effect `Schema` output contract decoded from final turn JSON output. */
+  readonly output: <OutSchema extends Schema.Codec<any, any, never, never>>(
+    schema: OutSchema,
+  ) => InitializedAgentBuilder<
+    Tools,
+    State,
+    Req,
+    Facets,
+    RequiredFacets,
+    OutSchema["Type"],
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >
+
+  /**
+   * Clear overridable SDK `defaults` seeded by `createAgentSdk({ defaults })` while preserving `EnforcedReq` and the
+   * outer non-bypassable `SealedFloor` ring.
+   */
+  readonly replaceDefaults: () => InitializedAgentBuilder<
+    Tools,
+    State,
+    Req,
+    Facets,
+    RequiredFacets,
+    Out,
+    SdkBrand,
+    never,
+    EnforcedReq
+  >
+
   /** Attach a passive co-algebraic observer (forbidden from requiring `CurrentTurn`; failures are logged & isolated). */
   readonly on: <K extends AgentLifecycleEventName, ObsE = never, ObsR = never>(
     event: K,
     handler: (
       payload: AgentLifecycleEvents[K],
     ) => (void | Effect.Effect<void, ObsE, ObsR>) & ForbidCurrentTurn<ObsR>,
-  ) => InitializedAgentBuilder<Tools, State, Req | ObsR>
+  ) => InitializedAgentBuilder<
+    Tools,
+    State,
+    Req | ObsR,
+    Facets,
+    RequiredFacets,
+    Out,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >
 
   /** Wrap `AssemblePrompt` in an associative outside-in `function*` Kleisli interceptor. */
   readonly aroundPrompt: <Yielded = never>(
@@ -762,7 +953,17 @@ export interface InitializedAgentBuilder<
       ctx: PromptMiddlewareContext<State>,
     ) => Generator<Yielded, PromptTicket, unknown>,
     options?: { readonly label?: string },
-  ) => InitializedAgentBuilder<Tools, State, Req | ReqOfGenerator<Generator<Yielded, PromptTicket, unknown>>>
+  ) => InitializedAgentBuilder<
+    Tools,
+    State,
+    Req | ReqOfGenerator<Generator<Yielded, PromptTicket, unknown>>,
+    Facets,
+    RequiredFacets,
+    Out,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >
 
   /** Wrap `Infer` in an associative outside-in `function*` Kleisli interceptor. */
   readonly aroundInfer: <Yielded = never>(
@@ -772,7 +973,17 @@ export interface InitializedAgentBuilder<
       ctx: InferMiddlewareContext<State>,
     ) => Generator<Yielded, StepInferReply, unknown>,
     options?: { readonly label?: string },
-  ) => InitializedAgentBuilder<Tools, State, Req | ReqOfGenerator<Generator<Yielded, StepInferReply, unknown>>>
+  ) => InitializedAgentBuilder<
+    Tools,
+    State,
+    Req | ReqOfGenerator<Generator<Yielded, StepInferReply, unknown>>,
+    Facets,
+    RequiredFacets,
+    Out,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  >
 
   /** Wrap all tools or narrowed tool name(s) in an associative outside-in `function*` Kleisli interceptor. */
   readonly aroundTool: {
@@ -783,7 +994,17 @@ export interface InitializedAgentBuilder<
         ctx: ToolMiddlewareContext<State>,
       ) => Generator<Yielded, StepToolOutcome, unknown>,
       options?: { readonly label?: string },
-    ): InitializedAgentBuilder<Tools, State, Req | ReqOfGenerator<Generator<Yielded, StepToolOutcome, unknown>>>
+    ): InitializedAgentBuilder<
+      Tools,
+      State,
+      Req | ReqOfGenerator<Generator<Yielded, StepToolOutcome, unknown>>,
+      Facets,
+      RequiredFacets,
+      Out,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
+    >
 
     <const Target extends keyof Tools & string, Yielded = never>(
       target: Target | ReadonlyArray<Target>,
@@ -793,21 +1014,85 @@ export interface InitializedAgentBuilder<
         ctx: ToolMiddlewareContext<State>,
       ) => Generator<Yielded, StepToolOutcome, unknown>,
       options?: { readonly label?: string },
-    ): InitializedAgentBuilder<Tools, State, Req | ReqOfGenerator<Generator<Yielded, StepToolOutcome, unknown>>>
+    ): InitializedAgentBuilder<
+      Tools,
+      State,
+      Req | ReqOfGenerator<Generator<Yielded, StepToolOutcome, unknown>>,
+      Facets,
+      RequiredFacets,
+      Out,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
+    >
   }
 
-  /** Seal the agent specification with a closed `LoopTopology` (`reactLoop`, `stateGraphLoop`, ...) or `customLoop`. */
-  readonly loop: <LoopReq = never>(
-    topology: LoopTopology<State, LoopReq>,
-  ) => AgentSpec<Tools, State, Req | LoopReq>
+  /**
+   * Bind an execution flow (`FlowSpec` from `flow(...)` / `flow.loop(...)` or a `LoopTopology` such as `reactLoop()`)
+   * and seal into a `FacetedAgentSpec`. Verifies `RequireFacets` and `RequireAllSlotsBound` at compile time.
+   */
+  readonly use: {
+    <UnboundSlots, FlowOut, FlowReq = never>(
+      flow: FlowTopologyCarrier<UnboundSlots, FlowOut, FlowReq> &
+        RequireFacets<Facets, RequiredFacets> &
+        RequireAllSlotsBound<UnboundSlots>,
+    ): FacetedAgentSpec<
+      Tools,
+      State,
+      Req | DefaultReq | EnforcedReq | FlowReq,
+      Facets,
+      string extends Out ? FlowOut : Out,
+      SdkBrand
+    >
+    <LoopReq = never>(
+      topology: LoopTopology<State, LoopReq> & RequireFacets<Facets, RequiredFacets>,
+    ): FacetedAgentSpec<Tools, State, Req | DefaultReq | EnforcedReq | LoopReq, Facets, Out, SdkBrand>
+  }
+
+  /** Seal the agent specification with a `LoopTopology` (`reactLoop`, `stateGraphLoop`, `customLoop`) or `FlowSpec`. */
+  readonly loop: {
+    <LoopReq = never>(
+      topology: LoopTopology<State, LoopReq> & RequireFacets<Facets, RequiredFacets>,
+    ): FacetedAgentSpec<Tools, State, Req | DefaultReq | EnforcedReq | LoopReq, Facets, Out, SdkBrand>
+    <UnboundSlots, FlowOut, FlowReq = never>(
+      flow: FlowTopologyCarrier<UnboundSlots, FlowOut, FlowReq> &
+        RequireFacets<Facets, RequiredFacets> &
+        RequireAllSlotsBound<UnboundSlots>,
+    ): FacetedAgentSpec<
+      Tools,
+      State,
+      Req | DefaultReq | EnforcedReq | FlowReq,
+      Facets,
+      string extends Out ? FlowOut : Out,
+      SdkBrand
+    >
+  }
 }
 
 /**
- * Entry builder returned by `agent(name)`.
+ * Entry builder returned by `agent(name)`. Supports both immediate `.init(...)` and direct orthogonal capability
+ * composition (`.system(...)`, `.tools(...)`, `.with(...)`, `.pipe(...)`, `.use(...)`).
  *
  * @public
  */
-export interface UninitializedAgentBuilder {
+export interface UninitializedAgentBuilder<
+  DefaultTools extends Record<string, Tool.Any> = Record<never, never>,
+  DefaultFacets extends Readonly<Record<string, unknown>> = Record<never, never>,
+  RequiredFacets extends string = never,
+  SdkBrand extends string = "@xandreed/sdk",
+  out DefaultReq = never,
+  out EnforcedReq = never,
+> extends InitializedAgentBuilder<
+    DefaultTools,
+    void,
+    never,
+    DefaultFacets,
+    RequiredFacets,
+    string,
+    SdkBrand,
+    DefaultReq,
+    EnforcedReq
+  > {
   readonly name: string
   readonly init: {
     /** Initialize with both portable `defineTool(...)` Freer tools and an Effect AI `Toolkit` (`fileTools`, `factTools`, `taskTools`, `Toolkit.make(ReadResult)`). */
@@ -826,9 +1111,15 @@ export interface UninitializedAgentBuilder {
         ctx: FreerPortOps,
       ) => Generator<SetupYield, State, unknown>
     }): InitializedAgentBuilder<
-      FreerToolsMap<List> & ExtraTools,
+      SimplifyTools<DefaultTools & FreerToolsMap<List> & ExtraTools>,
       State,
-      FreerToolsReq<List> | AgentServices<ExtraTools> | ReqOfGenerator<Generator<SetupYield, State, unknown>>
+      FreerToolsReq<List> | AgentServices<ExtraTools> | ReqOfGenerator<Generator<SetupYield, State, unknown>>,
+      DefaultFacets,
+      RequiredFacets,
+      string,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
     >
 
     /** Initialize with portable `defineTool(...)` Freer tools. */
@@ -846,9 +1137,15 @@ export interface UninitializedAgentBuilder {
         ctx: FreerPortOps,
       ) => Generator<SetupYield, State, unknown>
     }): InitializedAgentBuilder<
-      FreerToolsMap<List>,
+      SimplifyTools<DefaultTools & FreerToolsMap<List>>,
       State,
-      FreerToolsReq<List> | ReqOfGenerator<Generator<SetupYield, State, unknown>>
+      FreerToolsReq<List> | ReqOfGenerator<Generator<SetupYield, State, unknown>>,
+      DefaultFacets,
+      RequiredFacets,
+      string,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
     >
 
     /** Initialize with an Effect AI `Toolkit` (`fileTools`, `shellTools`, `Toolkit.make(...)`). */
@@ -866,9 +1163,15 @@ export interface UninitializedAgentBuilder {
         ctx: FreerPortOps,
       ) => Generator<SetupYield, State, unknown>
     }): InitializedAgentBuilder<
-      Tools,
+      SimplifyTools<DefaultTools & Tools>,
       State,
-      AgentServices<Tools> | ReqOfGenerator<Generator<SetupYield, State, unknown>>
+      AgentServices<Tools> | ReqOfGenerator<Generator<SetupYield, State, unknown>>,
+      DefaultFacets,
+      RequiredFacets,
+      string,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
     >
 
     /** Initialize with zero-layer progressive `freerSkills(baseTools, ...freerSkills)`. */
@@ -887,9 +1190,15 @@ export interface UninitializedAgentBuilder {
         ctx: FreerPortOps,
       ) => Generator<SetupYield, State, unknown>
     }): InitializedAgentBuilder<
-      Tools,
+      SimplifyTools<DefaultTools & Tools>,
       State,
-      SkillReq | ReqOfGenerator<Generator<SetupYield, State, unknown>>
+      SkillReq | ReqOfGenerator<Generator<SetupYield, State, unknown>>,
+      DefaultFacets,
+      RequiredFacets,
+      string,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
     >
 
     /** Initialize with progressive `skills(baseToolkit, ...skills)`. */
@@ -907,9 +1216,15 @@ export interface UninitializedAgentBuilder {
         ctx: FreerPortOps,
       ) => Generator<SetupYield, State, unknown>
     }): InitializedAgentBuilder<
-      Tools,
+      SimplifyTools<DefaultTools & Tools>,
       State,
-      AgentServices<Tools> | ReqOfGenerator<Generator<SetupYield, State, unknown>>
+      AgentServices<Tools> | ReqOfGenerator<Generator<SetupYield, State, unknown>>,
+      DefaultFacets,
+      RequiredFacets,
+      string,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
     >
 
     /** Initialize a conversational agent without tools (with prompts or setup). */
@@ -926,18 +1241,24 @@ export interface UninitializedAgentBuilder {
         ctx: FreerPortOps,
       ) => Generator<SetupYield, State, unknown>
     }): InitializedAgentBuilder<
-      Record<string, never>,
+      DefaultTools,
       State,
-      ReqOfGenerator<Generator<SetupYield, State, unknown>>
+      ReqOfGenerator<Generator<SetupYield, State, unknown>>,
+      DefaultFacets,
+      RequiredFacets,
+      string,
+      SdkBrand,
+      DefaultReq,
+      EnforcedReq
     >
 
     /** Initialize a bare conversational agent with default empty configuration. */
-    (): InitializedAgentBuilder<Record<string, never>, void, never>
+    (): InitializedAgentBuilder<DefaultTools, void, never, DefaultFacets, RequiredFacets, string, SdkBrand, DefaultReq, EnforcedReq>
   }
 }
 
 /**
- * Static edge extracted from a closed `LoopTopology` by `inspectAgent(spec)`.
+ * Static edge extracted from a closed `LoopTopology` or `FlowSpec` by `inspectAgent(spec)`.
  *
  * @public
  */
@@ -949,18 +1270,22 @@ export interface InspectedGraphEdge {
 
 /**
  * Zero-IO static inspection of an `AgentSpec` (`inspectAgent(spec)`): extracts topology kind, step/subturn bounds,
- * tool/skill/prompt-part inventory, subscribed observer events, Kleisli interceptor chains, and finite state-machine
- * graph nodes/edges prior to running any backend.
+ * tool/skill/prompt-part inventory, attached `Capability` facets, `enforcedFloor` governance metadata, subscribed
+ * observer events, Kleisli interceptor chains, and finite state-machine graph nodes/edges prior to running any backend.
  *
  * @public
  */
 export interface AgentInspection {
   readonly name: string
-  readonly topologyKind: "react" | "read-write" | "state-graph" | "custom"
+  readonly sdkBrand: string
+  readonly topologyKind: "react" | "read-write" | "state-graph" | "flow" | "custom"
   readonly maxSteps: number
   readonly maxSubturns: number
   readonly baseTools: ReadonlyArray<string>
   readonly usesSkills: boolean
+  readonly hasOutputSchema: boolean
+  readonly capabilities: ReadonlyArray<InspectedCapabilityInfo>
+  readonly enforcedFloor: Option.Option<InspectedEnforcedFloor>
   readonly promptParts: ReadonlyArray<InspectedPromptPartInfo>
   readonly observers: ReadonlyArray<AgentLifecycleEventName>
   readonly interceptors: {
