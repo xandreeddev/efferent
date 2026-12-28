@@ -8,6 +8,14 @@ section into the new version. Releases before 0.11.0 are not recorded here.
 
 ## Unreleased
 
+### Repository
+
+- Rewrite `README.md` around a concise progressive pitch (one portable agent,
+  `defineCapability` + exhaustive `flow.loop` + `createAgentSdk` governance,
+  and `Layer`-based runtime swaps) and move the six detailed setup recipes into
+  `packages/website/src/content/docs/getting-started.md`, all pinned by
+  `packages/sdk/src/node/first-program.test.ts`.
+
 ## 0.31.0 — 2026-12-27
 
 ### Added
