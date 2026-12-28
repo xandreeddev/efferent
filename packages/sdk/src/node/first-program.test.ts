@@ -4,17 +4,17 @@
 // the program would.
 import { describe, expect, test } from "bun:test"
 import { Config, ConfigProvider, Duration, Effect, ExecutionPlan, Layer, Schedule, Schema } from "effect"
-import { Toolkit } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { kernel, ModelSpend, modelSpendMemory, Sessions, withSpendCap } from "@xandreed/core"
 import type { SessionId } from "@xandreed/core"
 import {
   agent, autoApprove, createAgentSdk, defineCapability, defineFreerSkill, definePromptPart, defineTool,
-  durableReplayStepBackend, DurableRunId, factHandlers, factTools, feed, filesSearch, flatMemory, flatMemoryWith,
-  flow, freerFileTools, freerSearchTools, freerShellTools, freerSkills, inMemoryMedia, inMemoryStepCheckpoints,
-  inspectAgent, interpretAgent, modelCurator, nativeStepBackend, planned, promiseForeignStepBackend, promptParts,
-  reactLoop, ReadResult, readResult, recoverTurns, retryable, sessions, simulateAgent, summaryMemory, turnsOf,
-  withCap, withEnforcedStepBackend, withFacts, withMedia, withOwnedKnowledgeByMeaning,
+  durableReplayStepBackend, DurableRunId, feed, filesSearch, flatMemory, flatMemoryWith,
+  flow, freerFactTools, freerFileTools, freerSearchTools, freerShellTools, freerSkills, inMemoryMedia,
+  inMemoryStepCheckpoints, inspectAgent, inspectFlow, interpretAgent, modelCurator, nativeStepBackend, P,
+  planned, promiseForeignStepBackend, promptParts, reactLoop, readResultTool, recoverTurns, retryable,
+  sessions, simulateAgent, summaryMemory, turnsOf, withCap, withEnforcedStepBackend, withFacts, withMedia,
+  withOwnedKnowledgeByMeaning,
 } from "../index.js"
 import {
   anthropicModel, directoryJournal, diskFiles, erasablePostgresJournal, erasableSqliteJournal, openAiCompatibleEmbedder,
@@ -23,7 +23,6 @@ import {
 import { scratch } from "./testing.js"
 
 // #region first-program
-// A portable Freer tool: pure schema + generator body, zero throw or async/await, never stored in the journal.
 const add = defineTool("add", {
   description: "Add two numbers.",
   parameters: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
@@ -33,32 +32,26 @@ const add = defineTool("add", {
   },
 })
 
-// Disconnected Tier 1 Free-Algebra AgentSpec: pure data + composable facets, independent of storage or engine.
 const calculator = agent("first-program")
   .system("Use a tool when it helps.")
   .tools([add])
   .use(reactLoop({ maxSteps: 4 }))
 
-// The provider reserves each call's estimated maximum before sending it.
-// A sent call with no usable bill or token counts settles at that reservation.
 const MODEL = "gpt-5-mini"
 const model = Layer.unwrap(Effect.map(Config.Redacted("OPENAI_API_KEY"), (apiKey) => openAiCompatibleModel({
   model: MODEL,
   baseUrl: "https://api.openai.com/v1",
   apiKey,
   maxOutputTokens: 1024,
-  // OpenAI's reasoning models take the cap as max_completion_tokens and refuse the older max_tokens.
   outputField: "max_completion_tokens",
   spend: { prices: { [MODEL]: { input: 0.25, output: 2 } }, caps: { total: 0.1 } },
 })))
 
-// One turn: fold the AgentSpec on the active StepBackend (`nativeStepBackend` over Sessions, Memory, and LanguageModel).
 const turn = (conversation: SessionId, message: string) =>
   Effect.map(interpretAgent(calculator, { session: conversation, message }), (result) =>
     result.outcome === "step-cap" && result.text === "" ? "I stopped after 4 steps." : result.text,
   )
 
-// The program: close a turn a killed run left open, then go on with the conversation the folder holds, or start one.
 const program = (message: string) => Effect.gen(function* () {
   yield* recoverTurns
   const conversations = yield* Sessions
@@ -67,7 +60,6 @@ const program = (message: string) => Effect.gen(function* () {
   return yield* turn(conversation, message)
 })
 
-// The parts, each a layer whose type says what it needs. Swap `nativeStepBackend` without changing `calculator`.
 const stack = (directory: string) => nativeStepBackend.pipe(
   Layer.provideMerge(Layer.merge(flatMemory, model)),
   Layer.provideMerge(sessions()),
@@ -159,8 +151,46 @@ describe("the documents that show the first program", () => {
   })
 })
 
-/** Typechecked copies of the README's four Setup recipes so they cannot drift from the public API. */
-const readmeSetupRecipes = () => {
+/** Typechecked copies of the README's runtime-swap showcase and getting-started's six Setup recipes. */
+const documentedShowcasesAndRecipes = () => {
+  // --- readme-swap ---
+const localLlama = openAiCompatibleModel({
+  model: "llama3.2",
+  baseUrl: "http://127.0.0.1:11434/v1",
+  maxOutputTokens: 2048,
+  spend: { prices: {}, uncapped: ["llama3.2"] },
+})
+
+// Primary Claude with prompt caching + automatic fallback to local Ollama before the first token streams:
+const claude = Layer.unwrap(Effect.map(Config.Redacted("ANTHROPIC_API_KEY"), (apiKey) =>
+  anthropicModel({
+    model: "claude-sonnet-4-5",
+    apiKey,
+    maxOutputTokens: 4096,
+    spend: { prices: { "claude-sonnet-4-5": { input: 3, output: 15 } }, caps: { total: 1.0 } },
+  })))
+const resilientPlan = ExecutionPlan.make(
+  { provide: claude, attempts: 2, schedule: Schedule.exponential("250 millis"), while: retryable },
+  { provide: localLlama },
+)
+
+// Multi-writer Postgres journal with expiring turn claims and resumable Last-Event-ID SSE streaming:
+const prodStore = Layer.merge(sessions({ claim: { holdFor: Duration.minutes(2) } }), feed()).pipe(
+  Layer.provideMerge(erasablePostgresJournal({ schema: "efferent" })),
+  Layer.provideMerge(kernel()),
+)
+
+// Or replay deterministic counterfactuals in CI with zero network calls and zero API keys:
+const assistant = agent("triage").system("Answer concisely.").use(reactLoop({ maxSteps: 3 }))
+const dryRun = simulateAgent(assistant, {
+  message: "Refund ch_tok_4242",
+  rules: [{ _tag: "Answer", text: "Refunded." }],
+})
+void [resilientPlan, prodStore, dryRun]
+  // --- end-readme-swap ---
+}
+
+const gettingStartedSetupRecipes = () => {
   // --- recipe-1 ---
 // Anthropic Messages with prompt caching, adaptive thinking, and worst-case spend reservation in ModelSpend.
 const claude = Layer.unwrap(Effect.map(Config.Redacted("ANTHROPIC_API_KEY"), (apiKey) =>
@@ -219,12 +249,11 @@ void [localStore, multiTenantBase]
   // --- end-recipe-2 ---
 
   // --- recipe-3 ---
-// Clip tool results above 400 estimated tokens to a 120-token preview + pointer; let the model page via ReadResult.
+// Clip tool results above 400 estimated tokens to a 120-token preview + pointer; attach zero-layer tools to `agent(...).tools(memoryTools)`.
 const pointerMemory = withFacts({ limit: 20 })(
   flatMemoryWith({ pointers: { overTokens: 400, previewTokens: 120 } }),
 )
-const memoryTools = Toolkit.merge(Toolkit.make(ReadResult), factTools)
-const memoryHandlers = Layer.merge(Toolkit.make(ReadResult).toLayer({ readResult }), factHandlers)
+const memoryTools = [readResultTool, ...freerFactTools]
 
 // Or bound total conversation tokens with batch summaries + per-owner hybrid knowledge recall:
 const boundedKnowledgeMemory = withOwnedKnowledgeByMeaning({
@@ -233,7 +262,7 @@ const boundedKnowledgeMemory = withOwnedKnowledgeByMeaning({
   limit: 8,
   walk: 4,
 })(summaryMemory({ budgetTokens: 32_000 }))
-void [pointerMemory, memoryTools, memoryHandlers, boundedKnowledgeMemory]
+void [pointerMemory, memoryTools, boundedKnowledgeMemory]
   // --- end-recipe-3 ---
 
   // --- recipe-4 ---
@@ -313,15 +342,15 @@ const refundTool = defineTool("issueRefund", {
   },
 })
 
-const pciAudit = defineCapability({
-  id: "acme.pci-audit",
-  description: "Refuses raw 16-digit card numbers before any tool executes.",
+const pciGuard = defineCapability({
+  id: "acme.pci-guard",
+  description: "Refuses raw 16-digit card numbers before any tool runs.",
   schema: Schema.Struct({ blockRawPan: Schema.Boolean }),
   build: (cfg) => ({
     meta: cfg,
     aroundTool: function* (call, next, ctx) {
       if (cfg.blockRawPan && /\b\d{16}\b/.test(JSON.stringify(call.params) ?? "")) {
-        return ctx.refuse("Pass a ch_tok_* token instead of a 16-digit card number.")
+        return ctx.refuse("Use a ch_tok_* token instead of a raw card number.")
       }
       return yield* next()
     },
@@ -331,8 +360,9 @@ const pciAudit = defineCapability({
 const triageFlow = flow.loop("billing-triage", { maxSteps: 4 }, (stage) =>
   stage
     .when({ type: "tools.requested" }, (ev, ctx) => ctx.runTools(ev.calls, { concurrency: 1 }))
-    .when({ type: "tools.completed", anyFailed: true }, (ev, ctx) =>
-      ctx.continue({ note: `Fix ${ev.failedCount} refused call(s) and retry with ch_tok_*.` }))
+    .when({ type: "tools.completed", refusedCount: P.gt(0) }, (ev, ctx) =>
+      ctx.continue({ note: `Repair ${ev.refusedCount} refused call(s) using a ch_tok_* token.` }))
+    .when({ type: "tools.completed", anyFailed: true }, (_ev, ctx) => ctx.continue())
     .when({ type: "tools.completed", anyFailed: false }, (_ev, ctx) => ctx.continue())
     .when({ type: "answer.ready" }, (ev, ctx) => ctx.deliverOnce(ev.text))
     .when({ type: "spend.refused" }, (ev, ctx) => ctx.deliverOnce(ev.message))
@@ -342,10 +372,10 @@ const triageFlow = flow.loop("billing-triage", { maxSteps: 4 }, (stage) =>
 
 const acmeSdk = createAgentSdk({
   namespace: "@acme/agent-sdk",
-  capabilities: { pciAudit },
+  capabilities: { pciGuard },
   tools: { refundTool },
   flows: { triageFlow },
-  requiredFacets: ["acme.pci-audit"],
+  requiredFacets: ["acme.pci-guard"],
   enforced: {
     policyId: "acme-soc2-floor",
     hardMaxSteps: 6,
@@ -355,32 +385,40 @@ const acmeSdk = createAgentSdk({
   },
 })
 
+// Missing `pciGuard` is a compile error; `enforced` wraps outermost and cannot be cleared by app code.
 const billingAgent = acmeSdk
   .agent("billing-support")
   .system("Help customers resolve duplicate charges.")
   .tools([acmeSdk.tools.refundTool])
-  .pipe(withCap(acmeSdk.cap.pciAudit({ blockRawPan: true })))
+  .pipe(withCap(acmeSdk.cap.pciGuard({ blockRawPan: true })))
   .use(acmeSdk.flows.triageFlow)
 
+const diagram = inspectFlow(triageFlow).mermaid
 const governedBackend = withEnforcedStepBackend(acmeSdk.enforcedPolicy!)(nativeStepBackend)
-void [billingAgent, governedBackend]
+void [billingAgent, diagram, governedBackend]
   // --- end-recipe-6 ---
 }
-void readmeSetupRecipes
+void [documentedShowcasesAndRecipes, gettingStartedSetupRecipes]
 
-describe("the README's setup recipes", () => {
+describe("the README showcases and getting-started setup recipes", () => {
   const root = `${import.meta.dir}/../../../..`
-  test("quote the six typechecked recipe blocks exactly", async () => {
+  const stripImports = (code: string) => code.replace(/^(?:import (?:[\s\S]*?)from [^\n]+\n)+\n/, "")
+
+  test("README quotes the SDK showcase and runtime-swap block, and getting-started quotes all six setup recipes", async () => {
     const sourceLines = (await Bun.file(import.meta.path).text()).split("\n")
-    const recipeBody = (n: number) =>
+    const block = (tag: string) =>
       sourceLines
-        .slice(sourceLines.indexOf(`  // --- recipe-${n} ---`) + 1, sourceLines.indexOf(`  // --- end-recipe-${n} ---`))
+        .slice(sourceLines.indexOf(`  // --- ${tag} ---`) + 1, sourceLines.indexOf(`  // --- end-${tag} ---`))
         .join("\n")
+
     const readme = await Bun.file(`${root}/README.md`).text()
-    const setupSection = readme.slice(readme.indexOf("\n## Setup recipes\n"))
-    const bodies = Array.from(setupSection.matchAll(/^```ts\n([\s\S]*?)\n```$/gm), (match) =>
-      (match[1] ?? "").replace(/^(?:import (?:[\s\S]*?)from [^\n]+\n)+\n/, ""),
-    )
-    expect(bodies).toEqual([1, 2, 3, 4, 5, 6].map(recipeBody))
+    const readmeBlocks = Array.from(readme.matchAll(/^```ts\n([\s\S]*?)\n```$/gm), (m) => stripImports(m[1] ?? ""))
+    expect(readmeBlocks.includes(block("recipe-6"))).toBe(true)
+    expect(readmeBlocks.includes(block("readme-swap"))).toBe(true)
+
+    const guide = await Bun.file(`${root}/packages/website/src/content/docs/getting-started.md`).text()
+    const setupSection = guide.slice(guide.indexOf("\n## Setup recipes\n"))
+    const bodies = Array.from(setupSection.matchAll(/^```ts\n([\s\S]*?)\n```$/gm), (m) => stripImports(m[1] ?? ""))
+    expect(bodies).toEqual([1, 2, 3, 4, 5, 6].map((n) => block(`recipe-${n}`)))
   })
 })
